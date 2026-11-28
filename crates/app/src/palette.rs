@@ -445,7 +445,6 @@ mod tests {
         }
     }
 
-    #[test]
     const SHOWN: Toggles = Toggles {
         gridlines: Some(true),
         headings: Some(true),
