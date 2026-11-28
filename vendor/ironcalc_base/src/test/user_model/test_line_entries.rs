@@ -399,3 +399,16 @@ fn showing_a_column_hidden_with_no_entry_before_leaves_none() {
     model.set_columns_hidden_in_bulk(0, 2, 4, false).unwrap();
     assert!(columns_of(&model).is_empty());
 }
+
+#[test]
+fn an_edit_that_changes_nothing_is_still_one_undo_step() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "1").unwrap();
+    model.set_columns_hidden_in_bulk(0, 1, 1, false).unwrap();
+    model.set_rows_hidden_in_bulk(0, 1, 1, false).unwrap();
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "1");
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "");
+}

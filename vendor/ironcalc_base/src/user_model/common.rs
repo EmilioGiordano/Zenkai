@@ -2254,10 +2254,9 @@ impl<'a> UserModel<'a> {
         self.apply_row_changes(sheet, changes)
     }
 
+    // An edit that changes nothing still pushes its diff: like the per-line setters, every
+    // call that succeeds is one undo step, which callers counting undo steps depend on.
     fn apply_row_changes(&mut self, sheet: u32, changes: Vec<RowChange>) -> Result<(), String> {
-        if changes.is_empty() {
-            return Ok(());
-        }
         let visibility = changes.iter().any(RowChange::changes_visibility);
         self.model
             .workbook
@@ -2314,10 +2313,8 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         planned: Option<Vec<Col>>,
     ) -> Result<(), String> {
-        let Some(new) = planned else {
-            return Ok(());
-        };
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let new = planned.unwrap_or_else(|| worksheet.cols.clone());
         let old = std::mem::replace(&mut worksheet.cols, new.clone());
         self.push_diff_list(vec![Diff::SetColumnEntries { sheet, old, new }]);
         Ok(())
