@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use zenkai_xlsx_reader::start_tag_names;
@@ -39,19 +40,18 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     let names: BTreeSet<&str> = start_tag_names(text.as_bytes())
         .filter_map(|name| std::str::from_utf8(name).ok())
         .collect();
-    let damaged_filter = names.contains("autoFilter") && is_filter_damaged(text);
+    let has_filter = names.contains("autoFilter");
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
+        let damaged_filter =
+            has_filter && root_start_tag(text) == Some("worksheet") && is_filter_damaged(text);
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
             .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
             .collect();
         return Ok(kinds.into_iter().collect());
-    }
-    if damaged_filter {
-        found.push(Unsupported::DamagedFilter);
     }
     // The engine reads parts with this same roxmltree, so a part it cannot parse can
     // never feed it a formula; rejecting here would only refuse valid files (VML).
@@ -62,6 +62,13 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             return Ok(found);
         }
     };
+    let root = document.root_element();
+    if has_filter
+        && root.tag_name().name() == "worksheet"
+        && ironcalc::import::is_auto_filter_damaged(root)
+    {
+        found.push(Unsupported::DamagedFilter);
+    }
     let data_bar_ids = extended_rules::data_bar_ids(&document);
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let name = node.tag_name().name();
@@ -82,11 +89,41 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     Ok(found)
 }
 
+// Local name of the first element start tag, skipping XML prolog declarations and comments.
+fn root_start_tag(mut rest: &str) -> Option<&str> {
+    loop {
+        let start = rest.find('<')?;
+        rest = &rest[start + 1..];
+        if let Some(after) = rest.strip_prefix("!--") {
+            let end = after.find("-->")?;
+            rest = &after[end + 3..];
+        } else if let Some(after) = rest.strip_prefix('?') {
+            let end = after.find("?>")?;
+            rest = &after[end + 2..];
+        } else if let Some(after) = rest.strip_prefix('!') {
+            let end = after.find('>')?;
+            rest = &after[end + 1..];
+        } else if rest.starts_with('/') {
+            return None;
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/' | '<'))
+                .unwrap_or(rest.len());
+            let name = &rest[..end];
+            return name.rsplit(':').next().filter(|local| !local.is_empty());
+        }
+    }
+}
+
 // Whether the part is a sheet whose <autoFilter> holds something the reader drops, judged as
 // the reader judges it, on the sheet without its cells, which may be most of the part.
 fn is_filter_damaged(text: &str) -> bool {
-    let (head, _, tail) = split_at_cell_data(text);
-    let outside = format!("{head}{tail}");
+    let (head, data, tail) = split_at_cell_data(text);
+    let outside = if data.is_empty() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("{head}{tail}"))
+    };
     roxmltree::Document::parse(&outside).is_ok_and(|document| {
         let sheet = document.root_element();
         sheet.tag_name().name() == "worksheet" && ironcalc::import::is_auto_filter_damaged(sheet)
@@ -211,6 +248,30 @@ mod tests {
         }
         let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B2"><autoFilter/></table>"#;
         assert!(check_part(table.as_bytes()).unwrap().is_empty());
+        let prefixed = concat!(
+            r#"<?xml version="1.0"?><!-- <table/> -->"#,
+            r#"<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<x:sheetData/><x:autoFilter/></x:worksheet>"#
+        );
+        assert_eq!(
+            check_part(prefixed.as_bytes()).unwrap(),
+            [Unsupported::DamagedFilter]
+        );
+    }
+
+    #[test]
+    fn root_start_tag_skips_prolog_and_strips_prefix() {
+        assert_eq!(root_start_tag("<worksheet/>"), Some("worksheet"));
+        assert_eq!(
+            root_start_tag(r#"<?xml version="1.0"?><!-- <worksheet/> --><table ref="A1"/>"#),
+            Some("table")
+        );
+        assert_eq!(
+            root_start_tag(r#"<?xml version="1.0"?><x:worksheet xmlns:x="urn:x"/>"#),
+            Some("worksheet")
+        );
+        assert_eq!(root_start_tag("</worksheet>"), None);
+        assert_eq!(root_start_tag("<!-- unclosed"), None);
     }
 
     #[test]
