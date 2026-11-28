@@ -163,6 +163,19 @@ const RESIZE_GRIP: f32 = 4.0;
 const MIN_COLUMN_WIDTH: f32 = 8.0;
 const MIN_ROW_HEIGHT: f32 = 4.0;
 
+#[derive(Default)]
+struct Suggestion {
+    highlighted: usize,
+    first: Cell<usize>,
+}
+
+impl Suggestion {
+    fn reset(&mut self) {
+        self.highlighted = 0;
+        self.first.set(0);
+    }
+}
+
 pub struct Grid {
     label: SharedString,
     focus: FocusHandle,
@@ -190,7 +203,7 @@ pub struct Grid {
     resize_hover: Option<Edge>,
     fill_target: Option<Range>,
     fill_hover: bool,
-    suggestion: usize,
+    suggestion: Suggestion,
     used_end: CellPos,
     scroll_drag: Option<ScrollDrag>,
 }
@@ -250,7 +263,7 @@ impl Grid {
             resize_hover: None,
             fill_target: None,
             fill_hover: false,
-            suggestion: 0,
+            suggestion: Suggestion::default(),
             used_end: CellPos::default(),
             scroll_drag: None,
         }
@@ -562,9 +575,10 @@ impl Grid {
     fn navigate(&mut self, direction: Direction, extend: bool, cx: &mut Context<Self>) {
         let shown = self.suggestions().len();
         if shown > 0 && !extend && matches!(direction, Direction::Up | Direction::Down) {
-            self.suggestion = match direction {
-                Direction::Up => (self.suggestion + shown - 1) % shown,
-                _ => (self.suggestion + 1) % shown,
+            let highlighted = self.suggestion.highlighted.min(shown - 1);
+            self.suggestion.highlighted = match direction {
+                Direction::Up => (highlighted + shown - 1) % shown,
+                _ => (highlighted + 1) % shown,
             };
             cx.notify();
             return;
@@ -1220,7 +1234,7 @@ impl Grid {
                 editor.text.insert_str(editor.caret, typed);
                 editor.caret += typed.len();
                 editor.point = None;
-                self.suggestion = 0;
+                self.suggestion.reset();
             }
             None => {
                 let pos = self.selection.active;
@@ -1254,7 +1268,10 @@ impl Grid {
     // Tab with the list open inserts the highlighted function and its "(", as in Excel.
     fn accept_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
         let suggestions = self.suggestions();
-        let index = self.suggestion.min(suggestions.len().saturating_sub(1));
+        let index = self
+            .suggestion
+            .highlighted
+            .min(suggestions.len().saturating_sub(1));
         let Some(name) = suggestions.get(index).copied() else {
             return false;
         };
@@ -1268,7 +1285,7 @@ impl Grid {
         editor.text.replace_range(start..editor.caret, &inserted);
         editor.caret = start + inserted.len();
         editor.point = None;
-        self.suggestion = 0;
+        self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
         cx.notify();
         true
@@ -1285,7 +1302,7 @@ impl Grid {
         let left = right - self.layout.col_width(editor.pos.col);
         let top = bottom - self.layout.row_height(editor.pos.row);
         let theme = cx.theme();
-        let highlighted = self.suggestion.min(suggestions.len() - 1);
+        let highlighted = self.suggestion.highlighted.min(suggestions.len() - 1);
         let name = suggestions[highlighted];
         let signature =
             autocomplete::arguments(name).map(|arguments| format!("{name}({arguments})"));
@@ -1313,8 +1330,9 @@ impl Grid {
             matches: suggestions.len(),
             hint: signature.is_some(),
             highlighted,
-            first: 0,
+            first: self.suggestion.first.get(),
         });
+        self.suggestion.first.set(placed.first);
         Some(deferred(
             div()
                 .absolute()
@@ -1656,6 +1674,7 @@ impl Render for Grid {
                         let end = next_boundary(&editor.text, editor.caret);
                         editor.text.replace_range(editor.caret..end, "");
                         editor.point = None;
+                        g.suggestion.reset();
                         cx.emit(GridEvent::EditChanged);
                         cx.notify();
                     }
@@ -1669,6 +1688,7 @@ impl Render for Grid {
                         editor.text.replace_range(start..editor.caret, "");
                         editor.caret = start;
                         editor.point = None;
+                        g.suggestion.reset();
                     }
                     None => {
                         let pos = g.selection.active;
