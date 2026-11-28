@@ -4340,7 +4340,7 @@ impl Workspace {
             .child(toolbar::render(
                 &self.active_style,
                 &self.colors,
-                self.filter_view.is_some(),
+                self.filter_view().is_some(),
                 cx,
             ))
             .children(
