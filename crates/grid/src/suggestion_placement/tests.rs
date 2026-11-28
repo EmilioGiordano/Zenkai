@@ -2,6 +2,24 @@ use super::*;
 
 const SCALES: [f32; 8] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Below,
+    Above,
+}
+
+fn side_of(placement: Placement, cell: Rect) -> Side {
+    if placement.y + placement.height <= cell.top + 1e-3 {
+        Side::Above
+    } else {
+        assert!(
+            placement.y >= cell.bottom - 1e-3,
+            "{placement:?} covers {cell:?}"
+        );
+        Side::Below
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Board {
     scale: f32,
@@ -83,6 +101,7 @@ fn near(actual: f32, expected: f32) -> bool {
 fn assert_placed(
     name: &str,
     placement: Placement,
+    cell: Rect,
     (x, y, width, height): (f32, f32, f32, f32),
     (rows, first, side): (usize, usize, Side),
 ) {
@@ -93,7 +112,7 @@ fn assert_placed(
         (x, y, width, height)
     );
     assert_eq!(
-        (placement.rows, placement.first, placement.side),
+        (placement.rows, placement.first, side_of(placement, cell)),
         (rows, first, side),
         "{name}"
     );
@@ -268,91 +287,123 @@ fn board_captions_are_the_expected_placements() {
         ),
     ];
     for (name, board, rect, rest) in cases {
-        assert_placed(name, board.place(), rect, rest);
+        assert_placed(name, board.place(), board.cell(), rect, rest);
     }
 }
 
 #[test]
 fn each_vertical_rule_is_reachable_below_and_above() {
     let base = Board::new(1.0, 720.0, 480.0);
-    let below_in_view = base.at(1.0, 2.0).place();
-    assert_eq!(below_in_view.side, Side::Below);
-    assert!(near(below_in_view.y, 198.0));
+    let side = |board: Board| side_of(board.place(), board.cell());
+
+    let below_in_view = base.at(1.0, 2.0);
+    assert_eq!(side(below_in_view), Side::Below);
+    assert!(near(below_in_view.place().y, 198.0));
 
     let above_in_view = Board {
         matches: 8,
         ..base.at(2.0, 12.0)
-    }
-    .place();
-    assert_eq!((above_in_view.side, above_in_view.rows), (Side::Above, 8));
-    assert!(near(above_in_view.y, 140.0));
+    };
+    assert_eq!(side(above_in_view), Side::Above);
+    assert_eq!(above_in_view.place().rows, 8);
+    assert!(near(above_in_view.place().y, 140.0));
 
     let below_cut = Board {
         matches: 8,
         ..Board::new(2.0, 900.0, 640.0).at(2.0, 6.0)
-    }
-    .place();
-    assert_eq!((below_cut.side, below_cut.rows), (Side::Below, 4));
+    };
+    assert_eq!(side(below_cut), Side::Below);
+    assert_eq!(below_cut.place().rows, 4);
 
     let below_whole = Board {
         zoom: 3.0,
         ..base.at(1.0, 1.0)
-    }
-    .place();
-    assert_eq!((below_whole.side, below_whole.rows), (Side::Below, 5));
+    };
+    assert_eq!(side(below_whole), Side::Below);
+    assert_eq!(below_whole.place().rows, 5);
 
     let tall = Board {
         row_height: 500.0,
         ..base.at(2.0, 2.0)
-    }
-    .place();
-    assert_eq!((tall.side, tall.rows), (Side::Above, 3));
-
-    let above_whole = Request {
-        cell: Rect {
-            left: 100.0,
-            top: 200.0,
-            right: 164.0,
-            bottom: 310.0,
-        },
-        ..base.request()
     };
-    let above_whole = place(above_whole);
-    assert_eq!((above_whole.side, above_whole.rows), (Side::Above, 5));
+    assert_eq!(side(tall), Side::Above);
+    assert_eq!(tall.place().rows, 3);
+
+    let cell = Rect {
+        left: 100.0,
+        top: 200.0,
+        right: 164.0,
+        bottom: 310.0,
+    };
+    let above_whole = place(Request {
+        cell,
+        ..base.request()
+    });
+    assert_eq!(side_of(above_whole, cell), Side::Above);
+    assert_eq!(above_whole.rows, 5);
     assert!(near(above_whole.y, 200.0 - 2.0 - 154.0));
 }
 
 #[test]
 fn fallback_keeps_one_row_next_to_the_cell_on_the_side_with_more_room() {
+    let cell = Rect {
+        left: 100.0,
+        top: 20.0,
+        right: 164.0,
+        bottom: 40.0,
+    };
     let request = Request {
         rem: 16.0,
-        cell: Rect {
-            left: 100.0,
-            top: 50.0,
-            right: 164.0,
-            bottom: 70.0,
-        },
+        cell,
         view: Rect {
             left: 0.0,
-            top: 30.0,
+            top: 10.0,
             right: 720.0,
-            bottom: 120.0,
+            bottom: 55.0,
         },
         window_width: 720.0,
-        window_height: 130.0,
+        window_height: 60.0,
         matches: 3,
         hint: true,
         highlighted: 2,
         first: 0,
     };
+    assert!(request.window_height < height(request.rem, 1, true));
     let below = place(request);
     assert_placed(
-        "short window",
+        "window shorter than one row and its hint",
         below,
-        (100.0, 72.0, 320.0, 74.0),
+        cell,
+        (100.0, 42.0, 320.0, 74.0),
         (1, 2, Side::Below),
     );
-    assert!(below.y >= request.cell.bottom + 2.0);
+}
+
+#[test]
+fn no_matches_show_no_rows_and_a_tiny_window_gives_no_negative_width() {
+    let none = Board {
+        matches: 0,
+        highlighted: 0,
+        ..Board::new(1.0, 720.0, 480.0).at(1.0, 2.0)
+    };
+    let hopeless = Request {
+        window_height: 120.0,
+        view: Rect {
+            bottom: 90.0,
+            ..none.view()
+        },
+        ..none.request()
+    };
+    for request in [none.request(), hopeless] {
+        let placement = place(request);
+        assert_eq!((placement.rows, placement.first), (0, 0));
+    }
+
+    let narrow = place(Request {
+        window_width: 10.0,
+        ..none.request()
+    });
+    assert!(narrow.width >= 0.0);
 }
 
 #[test]
@@ -404,6 +455,7 @@ fn check_invariants(board: Board) {
         ..request.cell
     };
     let (top, bottom) = (placement.y, placement.y + placement.height);
+    let above = bottom <= cell.top + 1e-3;
     assert!(
         near(placement.height, height(rem, placement.rows, true)),
         "{note}"
@@ -418,13 +470,10 @@ fn check_invariants(board: Board) {
         "right margin: {note}"
     );
     assert!(
-        bottom <= board.window_height - 8.0 + 1e-3 || placement.side == Side::Above,
+        bottom <= board.window_height - 8.0 + 1e-3 || above,
         "{note}"
     );
-    assert!(
-        top >= 34.0 * board.scale - 1e-3 || placement.side == Side::Below,
-        "{note}"
-    );
+    assert!(top >= 34.0 * board.scale - 1e-3 || !above, "{note}");
     assert!((1..=board.matches).contains(&placement.rows), "{note}");
     assert!(placement.first + placement.rows <= board.matches, "{note}");
     assert!(

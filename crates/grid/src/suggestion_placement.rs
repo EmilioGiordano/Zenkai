@@ -20,12 +20,6 @@ pub(crate) struct Rect {
     pub bottom: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Side {
-    Below,
-    Above,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Request {
     pub rem: f32,
@@ -47,7 +41,6 @@ pub(crate) struct Placement {
     pub height: f32,
     pub rows: usize,
     pub first: usize,
-    pub side: Side,
 }
 
 pub(crate) fn height(rem: f32, rows: usize, hint: bool) -> f32 {
@@ -73,40 +66,36 @@ pub(crate) fn place(request: Request) -> Placement {
         bottom: request.cell.bottom.min(view.bottom),
         ..request.cell
     };
-    let width = (WIDTH_REMS * rem).min(window_width - 2.0 * WINDOW_MARGIN);
+    let width = (WIDTH_REMS * rem)
+        .min(window_width - 2.0 * WINDOW_MARGIN)
+        .max(0.0);
     let x = left_edge(cell.left, view, width, window_width);
 
     let below = cell.bottom + CELL_GAP;
     let full = height(rem, matches, hint);
     let above = cell.top - CELL_GAP - full;
-    let (side, y, rows) = if below + full <= view.bottom {
-        (Side::Below, below, matches)
+    let (y, rows) = if below + full <= view.bottom {
+        (below, matches)
     } else if above >= view.top {
-        (Side::Above, above, matches)
+        (above, matches)
     } else {
         let room_below = window_height - WINDOW_MARGIN - below;
         let room_above = cell.top - CELL_GAP - TITLE_BAR_REMS * rem;
-        let side = if room_below >= room_above {
-            Side::Below
-        } else {
-            Side::Above
-        };
-        let room = match side {
-            Side::Below => room_below,
-            Side::Above => room_above,
-        };
+        let place_below = room_below >= room_above;
+        let room = if place_below { room_below } else { room_above };
         let rows = (1..=matches)
             .rev()
             .find(|&rows| height(rem, rows, hint) <= room)
-            .unwrap_or(1);
-        let y = match side {
-            Side::Below => below,
-            Side::Above => cell.top - CELL_GAP - height(rem, rows, hint),
+            .unwrap_or(matches.min(1));
+        let y = if place_below {
+            below
+        } else {
+            cell.top - CELL_GAP - height(rem, rows, hint)
         };
-        (side, y, rows)
+        (y, rows)
     };
 
-    let lowest_first = (highlighted + 1).saturating_sub(rows);
+    let lowest_first = highlighted.saturating_add(1).saturating_sub(rows);
     let first = first
         .max(lowest_first)
         .min(highlighted)
@@ -118,7 +107,6 @@ pub(crate) fn place(request: Request) -> Placement {
         height: height(rem, rows, hint),
         rows,
         first,
-        side,
     }
 }
 
