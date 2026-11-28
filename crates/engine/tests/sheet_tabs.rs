@@ -670,30 +670,45 @@ fn with_auto_tab_color(path: &Path) {
     with_tab_color_xml(path, r#"<tabColor auto="1"/>"#);
 }
 
-#[test]
-fn clearing_a_color_set_on_a_sheet_that_opened_with_an_automatic_one_removes_the_element() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auto.xlsx");
-    with_auto_tab_color(&path);
-    for reader in READERS {
-        let untouched = open(&path, reader);
-        assert_eq!(untouched.sheets()[0].color, None);
-        let kept = save(&untouched, &dir.path().join("kept.xlsx"));
-        assert_eq!(
-            tab_color(&kept, 1).get("auto").map(String::as_str),
-            Some("1"),
-            "an untouched sheet keeps its element: {reader:?}"
-        );
+fn with_indexed_tab_color(path: &Path) {
+    with_tab_color_xml(path, r#"<tabColor indexed="64"/>"#);
+}
 
-        let mut book = open(&path, reader);
-        book.set_sheet_color(SheetId(0), Some(GREEN)).unwrap();
-        book.set_sheet_color(SheetId(0), None).unwrap();
-        let saved = save(&book, &dir.path().join("cleared.xlsx"));
-        assert!(
-            tab_color(&saved, 1).is_empty(),
-            "{:?}: {reader:?}",
-            tab_color(&saved, 1)
-        );
+#[test]
+fn setting_then_clearing_a_tab_color_on_an_auto_or_indexed_sheet_keeps_the_element() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, xml, attr, value) in [
+        ("auto.xlsx", r#"<tabColor auto="1"/>"#, "auto", "1"),
+        (
+            "indexed.xlsx",
+            r#"<tabColor indexed="64"/>"#,
+            "indexed",
+            "64",
+        ),
+    ] {
+        let path = dir.path().join(name);
+        with_tab_color_xml(&path, xml);
+        for reader in READERS {
+            let untouched = open(&path, reader);
+            assert_eq!(untouched.sheets()[0].color, None, "{name}: {reader:?}");
+            let kept = save(&untouched, &dir.path().join(format!("kept-{name}")));
+            assert_eq!(
+                tab_color(&kept, 1).get(attr).map(String::as_str),
+                Some(value),
+                "an untouched sheet keeps its element: {name} ({reader:?})"
+            );
+
+            let mut book = open(&path, reader);
+            book.set_sheet_color(SheetId(0), Some(GREEN)).unwrap();
+            book.set_sheet_color(SheetId(0), None).unwrap();
+            let saved = save(&book, &dir.path().join(format!("cleared-{name}")));
+            assert_eq!(
+                tab_color(&saved, 1).get(attr).map(String::as_str),
+                Some(value),
+                "{name} ({reader:?}): {:?}",
+                tab_color(&saved, 1)
+            );
+        }
     }
 }
 
@@ -726,41 +741,78 @@ fn undoing_a_tab_color_edit_keeps_the_file_element_without_rewriting_the_sheet()
 }
 
 #[test]
-fn clearing_an_automatic_or_indexed_tab_color_directly_drops_the_element() {
+fn set_clear_undo_undo_keeps_the_file_element_without_rewriting_the_sheet() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, xml) in [
-        ("auto.xlsx", r#"<tabColor auto="1"/>"#),
-        ("indexed.xlsx", r#"<tabColor indexed="64"/>"#),
+    for (name, build) in [
+        ("themed.xlsx", one_themed_sheet as fn(&Path)),
+        ("auto.xlsx", with_auto_tab_color as fn(&Path)),
+        ("indexed.xlsx", with_indexed_tab_color as fn(&Path)),
+    ] {
+        let path = dir.path().join(name);
+        build(&path);
+        let original = std::fs::read(&path).unwrap();
+        let original_sheet = part(&original, "xl/worksheets/sheet1.xml");
+        let mut book = open(&path, XlsxReader::Fast);
+        book.set_sheet_color(SheetId(0), Some(GREEN)).unwrap();
+        book.set_sheet_color(SheetId(0), None).unwrap();
+        book.undo().unwrap();
+        assert_eq!(book.sheets()[0].color, Some(GREEN), "{name}");
+        book.undo().unwrap();
+        let saved = save(&book, &path);
+        assert_eq!(
+            part(&saved, "xl/worksheets/sheet1.xml"),
+            original_sheet,
+            "{name}: set, clear, undo, undo must leave the sheet part untouched"
+        );
+        let full = book.to_xlsx().unwrap();
+        assert!(
+            same_tab_color(&tab_color(&full, 1), &tab_color(&original, 1)),
+            "{name}: full save must keep the original tabColor"
+        );
+    }
+}
+
+#[test]
+fn no_color_on_an_auto_or_indexed_sheet_keeps_the_element_and_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, xml, attr, value) in [
+        ("auto.xlsx", r#"<tabColor auto="1"/>"#, "auto", "1"),
+        (
+            "indexed.xlsx",
+            r#"<tabColor indexed="64"/>"#,
+            "indexed",
+            "64",
+        ),
     ] {
         let path = dir.path().join(name);
         with_tab_color_xml(&path, xml);
         for reader in READERS {
             let mut book = open(&path, reader);
             assert_eq!(book.sheets()[0].color, None, "{name}: {reader:?}");
+            book.set_input(SheetId(0), CellPos::default(), "99")
+                .unwrap();
             book.set_sheet_color(SheetId(0), None).unwrap();
-            let saved = save(&book, &dir.path().join(format!("cleared-{name}")));
-            assert!(
-                tab_color(&saved, 1).is_empty(),
+            let saved = save(&book, &dir.path().join(format!("kept-{name}")));
+            assert_eq!(
+                tab_color(&saved, 1).get(attr).map(String::as_str),
+                Some(value),
                 "{name} ({reader:?}): {:?}",
                 tab_color(&saved, 1)
             );
+            book.undo().unwrap();
+            assert_eq!(
+                book.cell(SheetId(0), CellPos::default()).text,
+                "99",
+                "{name} ({reader:?}): undo must only undo No color"
+            );
+            book.undo().unwrap();
+            assert_eq!(
+                book.cell(SheetId(0), CellPos::default()).text,
+                "1",
+                "{name} ({reader:?}): second undo must undo the cell edit"
+            );
         }
     }
-}
-
-#[test]
-fn every_undo_is_counted_and_a_redo_is_not() {
-    let mut book = three_sheets();
-    book.undo().unwrap();
-    assert_eq!(book.undo_count(), 0);
-    book.hide_sheet(SheetId(1)).unwrap();
-    assert_eq!(book.undo_count(), 0);
-    book.undo().unwrap();
-    assert_eq!(book.undo_count(), 1);
-    book.undo().unwrap();
-    assert_eq!(book.undo_count(), 1);
-    book.redo().unwrap();
-    assert_eq!(book.undo_count(), 1);
 }
 
 #[test]

@@ -225,9 +225,6 @@ pub struct SheetSettings {
     // The sheet's tab color as the model held it when the file was read, by `color_key`: a
     // save keeps the file's own tabColor element for as long as the model still says that.
     pub tab_color_read: String,
-    // An unmodeled file color (such as auto="1" or indexed="64") was cleared by the user,
-    // so a save writes no tabColor instead of keeping the original element.
-    pub tab_color_cleared: bool,
     pub view: String,
     pub format: Option<String>,
     pub print: String,
@@ -241,17 +238,10 @@ impl SheetSettings {
         *self == SheetSettings::default()
     }
 
-    pub(crate) fn has_unmodeled_tab_color(&self) -> bool {
-        !self.tab_color_cleared
-            && self.tab_color_read.is_empty()
-            && self.properties.contains("<tabColor")
-    }
-
-    // `color` is what the model holds now; a color that differs from what was read, or an
-    // unmodeled file color the user cleared, is written from it, else the file's element stays.
+    // `color` is what the model holds now; a color that differs from what was read is
+    // written from it, else the file's element stays.
     pub(crate) fn with_tab_color(mut self, color: &Color) -> SheetSettings {
-        let cleared = self.tab_color_cleared && *color == Color::None;
-        if cleared || color_key(color) != self.tab_color_read {
+        if color_key(color) != self.tab_color_read {
             self.properties = properties_with_tab_color(&self.properties, color);
         }
         self
@@ -320,7 +310,6 @@ impl SheetSettings {
         SheetSettings {
             properties: self.properties.clone(),
             tab_color_read: self.tab_color_read.clone(),
-            tab_color_cleared: self.tab_color_cleared,
             view: self.view.clone(),
             format: self.format.clone(),
             print: self.print.clone(),
@@ -415,21 +404,6 @@ impl Carried {
             dropped: BTreeMap::new(),
             losses: 0,
             moves: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn has_unmodeled_tab_color(&self, sheet_id: u32) -> bool {
-        self.sheets
-            .get(&sheet_id)
-            .is_some_and(SheetSettings::has_unmodeled_tab_color)
-    }
-
-    pub(crate) fn clear_tab_color(&mut self, sheet_id: u32) {
-        if let Some(settings) = self.sheets.get_mut(&sheet_id)
-            && settings.tab_color_read.is_empty()
-            && settings.properties.contains("<tabColor")
-        {
-            settings.tab_color_cleared = true;
         }
     }
 
@@ -1265,28 +1239,19 @@ mod tests {
     }
 
     #[test]
-    fn with_tab_color_drops_an_unmodeled_color_only_when_cleared() {
+    fn with_tab_color_keeps_an_unmodeled_color_until_a_color_is_chosen() {
         let auto = SheetSettings {
             properties: r#"<sheetPr><tabColor auto="1"/></sheetPr>"#.to_string(),
             ..SheetSettings::default()
         };
-        assert!(auto.has_unmodeled_tab_color());
         assert_eq!(
             auto.clone().with_tab_color(&Color::None).properties,
             r#"<sheetPr><tabColor auto="1"/></sheetPr>"#
         );
-        let mut carried = Carried::new(HashMap::from([(1, auto)]));
-        assert!(carried.has_unmodeled_tab_color(1));
-        carried.clear_tab_color(1);
-        assert!(!carried.has_unmodeled_tab_color(1));
         assert_eq!(
-            carried
-                .get(1)
-                .unwrap()
-                .clone()
-                .with_tab_color(&Color::None)
+            auto.with_tab_color(&Color::Rgb("#00B050".to_string()))
                 .properties,
-            ""
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
         );
     }
 }

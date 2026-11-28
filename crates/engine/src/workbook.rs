@@ -12,7 +12,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::inputs_plan::plan_inputs;
-use crate::model::{CachedModel, HistoryStep, content_cells_within, for_each_within};
+use crate::model::{CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within};
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
@@ -188,14 +188,20 @@ pub enum SheetChangeCause {
     Undo,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct SheetSnapshot {
+    id: u32,
+    name: String,
+    state: ironcalc::base::types::SheetState,
+    color: String,
+}
+
 pub struct Workbook {
     pub(crate) model: CachedModel,
     pub(crate) carried: Carried,
     pub(crate) saved: SavedSlot,
     // What the file held when it was opened, for a save that knows nothing newer.
     pub(crate) opened: Vec<Unsupported>,
-    // Undos taken that changed the workbook since it was built or woken.
-    pub(crate) undos: u64,
     // Whether the last edit that changed the sheet list was a command or an undo.
     pub(crate) last_sheet_change: SheetChangeCause,
 }
@@ -671,7 +677,6 @@ impl Workbook {
             carried: Carried::default(),
             saved: SavedSlot::default(),
             opened: Vec::new(),
-            undos: 0,
             last_sheet_change: SheetChangeCause::Command,
         })
     }
@@ -710,27 +715,21 @@ impl Workbook {
         evaluated(model, carried, saved, opened.to_vec())
     }
 
-    pub fn undo_count(&self) -> u64 {
-        self.undos
-    }
-
     pub fn last_sheet_change(&self) -> SheetChangeCause {
         self.last_sheet_change
     }
 
-    fn sheet_states(&self) -> Vec<(u32, String, ironcalc::base::types::SheetState, Color)> {
+    fn sheet_states(&self) -> Vec<SheetSnapshot> {
         self.model
             .get_model()
             .workbook
             .worksheets
             .iter()
-            .map(|ws| {
-                (
-                    ws.sheet_id,
-                    ws.name.clone(),
-                    ws.state.clone(),
-                    ws.color.clone(),
-                )
+            .map(|ws| SheetSnapshot {
+                id: ws.sheet_id,
+                name: ws.name.clone(),
+                state: ws.state.clone(),
+                color: color_key(&ws.color),
             })
             .collect()
     }
@@ -931,31 +930,32 @@ impl Workbook {
         self.step_profiled(HistoryStep::Redo)
     }
 
-    fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
+    fn step_history<T>(
+        &mut self,
+        step: HistoryStep,
+        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
+    ) -> Result<T, EngineError> {
         let had_step = match step {
             HistoryStep::Undo => self.model.can_undo(),
             HistoryStep::Redo => self.model.can_redo(),
         };
         let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
-        let profile = self
-            .model
-            .step(step, |model, take| profiled(model, take))
-            .map_err(rejected);
-        self.history_replayed(moved, profile.is_ok(), step);
-        if had_step && profile.is_ok() {
-            if matches!(step, HistoryStep::Undo) {
-                self.undos += 1;
-            }
-            if before.as_deref() != Some(self.sheet_states().as_slice()) {
-                self.last_sheet_change = match step {
-                    HistoryStep::Undo => SheetChangeCause::Undo,
-                    HistoryStep::Redo => SheetChangeCause::Command,
-                };
-            }
+        let result = self.model.step(step, run).map_err(rejected);
+        self.history_replayed(moved, result.is_ok(), step);
+        if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
+            self.last_sheet_change = match step {
+                HistoryStep::Undo => SheetChangeCause::Undo,
+                HistoryStep::Redo => SheetChangeCause::Command,
+            };
         }
         self.keep_selection_visible();
-        Ok(self.warmed(profile?))
+        result
+    }
+
+    fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
+        let profile = self.step_history(step, |model, take| profiled(model, take))?;
+        Ok(self.warmed(profile))
     }
 
     fn warmed(&self, mut profile: EditProfile) -> EditProfile {
@@ -1845,38 +1845,11 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        let had_undo = self.model.can_undo();
-        let before = had_undo.then(|| self.sheet_states());
-        let moved = self.replay_moves(HistoryStep::Undo);
-        let undone = self
-            .model
-            .step(HistoryStep::Undo, |model, take| take(model))
-            .map_err(rejected);
-        self.history_replayed(moved, undone.is_ok(), HistoryStep::Undo);
-        if had_undo && undone.is_ok() {
-            self.undos += 1;
-            if before.as_deref() != Some(self.sheet_states().as_slice()) {
-                self.last_sheet_change = SheetChangeCause::Undo;
-            }
-        }
-        self.keep_selection_visible();
-        undone
+        self.step_history(HistoryStep::Undo, |model, take| take(model))
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        let had_redo = self.model.can_redo();
-        let before = had_redo.then(|| self.sheet_states());
-        let moved = self.replay_moves(HistoryStep::Redo);
-        let redone = self
-            .model
-            .step(HistoryStep::Redo, |model, take| take(model))
-            .map_err(rejected);
-        self.history_replayed(moved, redone.is_ok(), HistoryStep::Redo);
-        if had_redo && redone.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
-            self.last_sheet_change = SheetChangeCause::Command;
-        }
-        self.keep_selection_visible();
-        redone
+        self.step_history(HistoryStep::Redo, |model, take| take(model))
     }
 
     fn sizes(&self, sheet: SheetId) -> SheetSizes {
@@ -2206,25 +2179,17 @@ impl Engine for Workbook {
         Ok(())
     }
 
+    // No color on a sheet already showing no color still records an undo step so Ctrl+Z never
+    // undoes an unrelated earlier edit.
     fn set_sheet_color(&mut self, sheet: SheetId, color: Option<Rgb>) -> Result<(), EngineError> {
         let color = color.map_or(Color::None, |rgb| Color::Rgb(format!("#{:06X}", rgb.0)));
-        let sheet_key = self.sheet_key(sheet);
-        let clearing_unmodeled = color == Color::None
-            && sheet_key.is_some_and(|id| self.carried.has_unmodeled_tab_color(id));
-        let unchanged = self
-            .model
-            .get_worksheets_properties()
-            .get(sheet.0 as usize)
-            .is_some_and(|props| props.color == color);
-        if unchanged && !clearing_unmodeled {
-            return Ok(());
-        }
+        let unchanged = color != Color::None
+            && self
+                .model
+                .get_worksheets_properties()
+                .get(sheet.0 as usize)
+                .is_some_and(|props| props.color == color);
         if unchanged {
-            self.model.count_style_edit();
-            if let Some(id) = sheet_key {
-                self.carried.clear_tab_color(id);
-            }
-            self.last_sheet_change = SheetChangeCause::Command;
             return Ok(());
         }
         self.model
@@ -2232,11 +2197,6 @@ impl Engine for Workbook {
             .map_err(rejected)
             .inspect(|()| {
                 self.model.count_style_edit();
-                if color == Color::None
-                    && let Some(id) = sheet_key
-                {
-                    self.carried.clear_tab_color(id);
-                }
                 self.last_sheet_change = SheetChangeCause::Command;
             })
     }
@@ -2595,7 +2555,6 @@ fn warmed(
         carried,
         saved,
         opened,
-        undos: 0,
         last_sheet_change: SheetChangeCause::Command,
     };
     tracing::info_span!("open_warm_used_areas").in_scope(|| workbook.warm_used_areas());
@@ -3030,5 +2989,17 @@ mod tests {
         assert_eq!(find("Total").scope, None);
         assert_eq!(find("Local").scope, Some(SheetId(0)));
         assert!(find("Total").refers_to.ends_with("$B$2:$B$9"));
+    }
+
+    #[test]
+    fn sheet_states_compare_a_nan_tint_equal_to_itself() {
+        let model = Model::new_empty("nan-tint", LOCALE, "UTC", LANGUAGE).unwrap();
+        let mut raw = model.workbook;
+        raw.worksheets[0].color = Color::Theme(4, f64::NAN);
+        let mut book = Workbook::from_book(raw).unwrap();
+        assert_eq!(book.sheet_states(), book.sheet_states());
+        book.set_input(SheetId(0), CellPos::default(), "1").unwrap();
+        book.undo().unwrap();
+        assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
     }
 }
