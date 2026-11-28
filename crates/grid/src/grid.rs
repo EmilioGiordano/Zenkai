@@ -18,6 +18,7 @@ use crate::formula_refs;
 use crate::layout::Layout;
 use crate::paint::{self, Colors, Frame, HighContrast};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
+use crate::suggestion_placement::{self as placement, Rect, Request};
 
 pub const HEADER_HEIGHT: f32 = 22.0;
 const MIN_ROW_HEADER_WIDTH: f32 = 48.0;
@@ -231,6 +232,19 @@ const RESIZE_GRIP: f32 = 4.0;
 const MIN_COLUMN_WIDTH: f32 = 8.0;
 const MIN_ROW_HEIGHT: f32 = 4.0;
 
+#[derive(Default)]
+struct Suggestion {
+    highlighted: usize,
+    first: Cell<usize>,
+}
+
+impl Suggestion {
+    fn reset(&mut self) {
+        self.highlighted = 0;
+        self.first.set(0);
+    }
+}
+
 pub struct Grid {
     label: SharedString,
     focus: FocusHandle,
@@ -259,7 +273,7 @@ pub struct Grid {
     resize_hover: Option<Edge>,
     fill_target: Option<Range>,
     fill_hover: bool,
-    suggestion: usize,
+    suggestion: Suggestion,
     used_end: CellPos,
     scroll_drag: Option<ScrollDrag>,
     filter: Option<Arc<FilterBar>>,
@@ -328,7 +342,7 @@ impl Grid {
             resize_hover: None,
             fill_target: None,
             fill_hover: false,
-            suggestion: 0,
+            suggestion: Suggestion::default(),
             used_end: CellPos::default(),
             scroll_drag: None,
             filter: None,
@@ -460,6 +474,7 @@ impl Grid {
         self.top = self.layout.row_from(RowIdx::default());
         self.left = self.layout.col_from(ColIdx::default());
         self.editor = None;
+        self.suggestion.reset();
         self.marquee = None;
         self.selection = Selection {
             active: CellPos::default(),
@@ -623,6 +638,7 @@ impl Grid {
         cx: &mut Context<Self>,
     ) {
         let caret = text.len();
+        self.suggestion.reset();
         self.editor = Some(Editor {
             pos,
             text,
@@ -636,6 +652,7 @@ impl Grid {
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editor.take().is_some() {
+            self.suggestion.reset();
             cx.emit(GridEvent::EditChanged);
             cx.notify();
         }
@@ -643,12 +660,14 @@ impl Grid {
 
     pub fn take_edit(&mut self, cx: &mut Context<Self>) -> Option<(CellPos, String)> {
         let editor = self.editor.take()?;
+        self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
         Some((editor.pos, editor.text))
     }
 
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.take() {
+            self.suggestion.reset();
             cx.emit(GridEvent::Commit {
                 pos: editor.pos,
                 text: editor.text,
@@ -685,9 +704,10 @@ impl Grid {
     fn navigate(&mut self, direction: Direction, extend: bool, cx: &mut Context<Self>) {
         let shown = self.suggestions().len();
         if shown > 0 && !extend && matches!(direction, Direction::Up | Direction::Down) {
-            self.suggestion = match direction {
-                Direction::Up => (self.suggestion + shown - 1) % shown,
-                _ => (self.suggestion + 1) % shown,
+            let highlighted = self.suggestion.highlighted.min(shown - 1);
+            self.suggestion.highlighted = match direction {
+                Direction::Up => (highlighted + shown - 1) % shown,
+                _ => (highlighted + 1) % shown,
             };
             cx.notify();
             return;
@@ -1350,7 +1370,7 @@ impl Grid {
                 editor.text.insert_str(editor.caret, typed);
                 editor.caret += typed.len();
                 editor.point = None;
-                self.suggestion = 0;
+                self.suggestion.reset();
             }
             None => {
                 let pos = self.selection.active;
@@ -1384,7 +1404,10 @@ impl Grid {
     // Tab with the list open inserts the highlighted function and its "(", as in Excel.
     fn accept_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
         let suggestions = self.suggestions();
-        let index = self.suggestion.min(suggestions.len().saturating_sub(1));
+        let index = self
+            .suggestion
+            .highlighted
+            .min(suggestions.len().saturating_sub(1));
         let Some(name) = suggestions.get(index).copied() else {
             return false;
         };
@@ -1398,13 +1421,21 @@ impl Grid {
         editor.text.replace_range(start..editor.caret, &inserted);
         editor.caret = start + inserted.len();
         editor.point = None;
-        self.suggestion = 0;
+        self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
         cx.notify();
         true
     }
 
-    fn render_suggestions(&self, cx: &App) -> Option<impl IntoElement> {
+    // A drag in progress keeps receiving moves while it crosses the popover.
+    fn pointer_busy(&self) -> bool {
+        self.dragging
+            || self.edge_drag.is_some()
+            || self.fill_target.is_some()
+            || self.scroll_drag.is_some()
+    }
+
+    fn render_suggestions(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
         let suggestions = self.suggestions();
         let editor = self.editor.as_ref()?;
         if suggestions.is_empty() {
@@ -1413,31 +1444,105 @@ impl Grid {
         let right = self.col_right(editor.pos.col)?;
         let bottom = self.row_bottom(editor.pos.row)?;
         let left = right - self.layout.col_width(editor.pos.col);
+        let top = bottom - self.layout.row_height(editor.pos.row);
         let theme = cx.theme();
-        let highlighted = self.suggestion.min(suggestions.len() - 1);
-        Some(
+        let pointer_busy = self.pointer_busy();
+        let highlighted = self.suggestion.highlighted.min(suggestions.len() - 1);
+        let name = suggestions[highlighted];
+        let signature =
+            autocomplete::arguments(name).map(|arguments| format!("{name}({arguments})"));
+        let (origin_x, origin_y) = (
+            f32::from(self.bounds.origin.x),
+            f32::from(self.bounds.origin.y),
+        );
+        let viewport = window.viewport_size();
+        let placed = placement::place(Request {
+            rem: f32::from(window.rem_size()),
+            cell: Rect {
+                left: origin_x + left * self.zoom,
+                top: origin_y + top * self.zoom,
+                right: origin_x + right * self.zoom,
+                bottom: origin_y + bottom * self.zoom,
+            },
+            view: Rect {
+                left: origin_x,
+                top: origin_y,
+                right: origin_x + f32::from(self.bounds.size.width),
+                bottom: origin_y + f32::from(self.bounds.size.height),
+            },
+            window_width: f32::from(viewport.width),
+            window_height: f32::from(viewport.height),
+            matches: suggestions.len(),
+            hint: signature.is_some(),
+            highlighted,
+            first: self.suggestion.first.get(),
+        });
+        self.suggestion.first.set(placed.first);
+        Some(deferred(
             div()
                 .absolute()
-                .left(px(left * self.zoom))
-                .top(px(bottom * self.zoom + 2.0))
-                .min_w(px(160.0))
-                .py_1()
+                .left(px(placed.x - origin_x))
+                .top(px(placed.y - origin_y))
+                .w(px(placed.width))
+                .h(px(placed.height))
+                .py(rems(placement::LIST_PADDING_REMS))
                 .bg(theme.popover)
                 .border_1()
                 .border_color(theme.border)
-                .rounded_md()
+                .rounded(rems(placement::RADIUS_REMS))
                 .shadow_md()
                 .text_sm()
+                .line_height(rems(placement::ROW_REMS))
                 .text_color(theme.popover_foreground)
-                .children(suggestions.into_iter().enumerate().map(|(index, name)| {
+                .cursor_default()
+                .when(!pointer_busy, |popover| {
+                    popover
+                        .occlude()
+                        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .children(
+                    suggestions
+                        .into_iter()
+                        .enumerate()
+                        .skip(placed.first)
+                        .take(placed.rows)
+                        .map(|(index, name)| {
+                            div()
+                                .h(rems(placement::ROW_REMS))
+                                .px(rems(placement::ROW_PADDING_REMS))
+                                .line_height(rems(placement::ROW_REMS))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .when(index == highlighted, |row| {
+                                    row.bg(theme.accent).text_color(theme.accent_foreground)
+                                })
+                                .child(name)
+                        }),
+                )
+                .children(signature.map(|signature| {
                     div()
-                        .px_2()
-                        .when(index == highlighted, |row| {
-                            row.bg(theme.accent).text_color(theme.accent_foreground)
-                        })
-                        .child(name)
+                        .mt(rems(placement::HINT_GAP_REMS))
+                        .h(rems(placement::HINT_REMS))
+                        .px(rems(placement::HINT_PADDING_REMS))
+                        .pt(rems(placement::LIST_PADDING_REMS))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .overflow_hidden()
+                        .text_xs()
+                        .line_height(rems(placement::HINT_LINE_REMS))
+                        .text_color(theme.popover_foreground)
+                        .child(
+                            div()
+                                .w_full()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(signature),
+                        )
                 })),
-        )
+        ))
     }
 
     pub fn merge_at(&self, pos: CellPos) -> Option<Range> {
@@ -1674,6 +1779,7 @@ impl Render for Grid {
                     return;
                 };
                 g.tab_start = None;
+                g.suggestion.reset();
                 cx.emit(GridEvent::CommitToSelection {
                     pos: editor.pos,
                     text: editor.text,
@@ -1737,6 +1843,7 @@ impl Render for Grid {
                         let end = next_boundary(&editor.text, editor.caret);
                         editor.text.replace_range(editor.caret..end, "");
                         editor.point = None;
+                        g.suggestion.reset();
                         cx.emit(GridEvent::EditChanged);
                         cx.notify();
                     }
@@ -1750,6 +1857,7 @@ impl Render for Grid {
                         editor.text.replace_range(start..editor.caret, "");
                         editor.caret = start;
                         editor.point = None;
+                        g.suggestion.reset();
                     }
                     None => {
                         let pos = g.selection.active;
@@ -1824,7 +1932,7 @@ impl Render for Grid {
                 )
                 .size_full(),
             )
-            .children(self.render_suggestions(cx))
+            .children(self.render_suggestions(window, cx))
             .children(self.render_filter_buttons(cx))
     }
 }
