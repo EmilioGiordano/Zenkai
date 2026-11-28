@@ -1,6 +1,6 @@
 use crate::{
     model::Model,
-    number_format::{get_default_num_fmt_id, get_new_num_fmt_index, get_num_fmt},
+    number_format::{get_default_num_fmt_id, get_new_num_fmt_index, get_num_fmt, get_num_fmt_str},
     types::{
         Border, CellStyleXfs, CellStyles, CellXfs, Dxf, Fill, Font, NumFmt, Style, StyleIncludes,
         Styles,
@@ -482,20 +482,10 @@ impl Styles {
     }
 
     pub(crate) fn style_is_text_format(&self, index: i32) -> bool {
-        let Some(xf) = usize::try_from(index)
+        usize::try_from(index)
             .ok()
             .and_then(|i| self.cell_xfs.get(i))
-        else {
-            return false;
-        };
-        if let Some(num_fmt) = self
-            .num_fmts
-            .iter()
-            .find(|nf| nf.num_fmt_id == xf.num_fmt_id)
-        {
-            return num_fmt.format_code == "@";
-        }
-        xf.num_fmt_id == 49
+            .is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &self.num_fmts) == "@")
     }
 
     pub(crate) fn get_style(&self, index: i32) -> Result<Style, String> {

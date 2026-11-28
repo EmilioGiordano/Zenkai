@@ -165,7 +165,9 @@ impl<'a> UserModel<'a> {
                     column: target_column,
                     row: target_row,
                 };
-                let new_value = if is_cut {
+                let new_value = if value.style.num_fmt == "@" {
+                    value.text.clone()
+                } else if is_cut {
                     self.model
                         .move_cell_value_to_area(&value.text, source, target, area)?
                 } else {
@@ -200,6 +202,24 @@ impl<'a> UserModel<'a> {
         self.pending_recalculation.add_area(target_area);
         // set the new values and styles
         for (target_row, target_column, old_value, old_style, new_value, style) in changes {
+            // Apply the pasted style first when either side uses `@`, so `set_user_input`
+            // parses under the pasted style instead of the target's prior one.
+            let target_is_text = self
+                .model
+                .get_cell_style_index(sheet, target_row, target_column)
+                .is_ok_and(|s| self.model.workbook.styles.style_is_text_format(s));
+            let set_style_first = new_value.is_some() && (style.num_fmt == "@" || target_is_text);
+            if set_style_first {
+                self.model
+                    .set_cell_style(sheet, target_row, target_column, &style)?;
+                diff_list.push(Diff::SetCellStyle {
+                    sheet,
+                    row: target_row,
+                    column: target_column,
+                    old_value: Box::new(old_style.clone()),
+                    new_value: Box::new(style.clone()),
+                });
+            }
             if let Some(ref v) = new_value {
                 self.model
                     .set_user_input(sheet, target_row, target_column, v.clone())?;
@@ -211,16 +231,18 @@ impl<'a> UserModel<'a> {
                     old_value: Box::new(old_value),
                 });
             }
-            self.model
-                .set_cell_style(sheet, target_row, target_column, &style)?;
+            if !set_style_first || style.num_fmt != "@" || style.quote_prefix {
+                self.model
+                    .set_cell_style(sheet, target_row, target_column, &style)?;
 
-            diff_list.push(Diff::SetCellStyle {
-                sheet,
-                row: target_row,
-                column: target_column,
-                old_value: Box::new(old_style),
-                new_value: Box::new(style),
-            });
+                diff_list.push(Diff::SetCellStyle {
+                    sheet,
+                    row: target_row,
+                    column: target_column,
+                    old_value: Box::new(old_style),
+                    new_value: Box::new(style),
+                });
+            }
         }
         if is_cut {
             for row in source_first_row..=source_last_row {

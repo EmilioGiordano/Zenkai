@@ -662,3 +662,66 @@ fn input_under_text_format_stays_text() {
         Ok(CellValue::Number(8.0))
     );
 }
+
+#[test]
+fn leading_apostrophe_under_text_format_stays_literal() {
+    let mut model = new_empty_model();
+    let mut text_style = model.get_style_for_cell(0, 1, 1).unwrap();
+    text_style.num_fmt = "@".to_string();
+
+    model.set_cell_style(0, 1, 1, &text_style).unwrap();
+    model.set_cell_style(0, 2, 1, &text_style).unwrap();
+    model.set_cell_style(0, 3, 1, &text_style).unwrap();
+    model.set_user_input(0, 1, 1, "'abc".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "''abc".to_string()).unwrap();
+    model.set_user_input(0, 3, 1, "'".to_string()).unwrap();
+
+    let mut quoted_text_style = text_style.clone();
+    quoted_text_style.quote_prefix = true;
+    model.set_cell_style(0, 4, 1, &quoted_text_style).unwrap();
+    model.set_user_input(0, 4, 1, "'abc".to_string()).unwrap();
+
+    model.set_row_style(0, 5, &text_style).unwrap();
+    model.set_user_input(0, 5, 2, "'abc".to_string()).unwrap();
+
+    model.set_column_style(0, 3, &text_style).unwrap();
+    model.set_user_input(0, 1, 3, "'abc".to_string()).unwrap();
+    model.set_user_input(0, 2, 3, "=1+1".to_string()).unwrap();
+    model.set_user_input(0, 3, 3, "0008".to_string()).unwrap();
+
+    for (from, to) in [(1, 6), (2, 7), (3, 8)] {
+        let extended = model.extend_to(0, from, 3, to, 3).unwrap();
+        model.set_user_input(0, to, 3, extended).unwrap();
+    }
+
+    model.set_user_input(0, 1, 4, "'abc".to_string()).unwrap();
+    model.evaluate();
+
+    for (row, col, expected) in [
+        (1, 1, "'abc"),
+        (2, 1, "''abc"),
+        (3, 1, "'"),
+        (4, 1, "'abc"),
+        (5, 2, "'abc"),
+        (1, 3, "'abc"),
+        (6, 3, "'abc"),
+        (7, 3, "=1+1"),
+        (8, 3, "0008"),
+    ] {
+        assert_eq!(
+            model.get_cell_value_by_index(0, row, col),
+            Ok(CellValue::String(expected.to_string())),
+            "cell ({row}, {col})"
+        );
+        assert!(
+            !model.get_style_for_cell(0, row, col).unwrap().quote_prefix,
+            "cell ({row}, {col}) must not set quote_prefix"
+        );
+    }
+
+    assert_eq!(
+        model.get_cell_value_by_index(0, 1, 4),
+        Ok(CellValue::String("abc".to_string()))
+    );
+    assert!(model.get_style_for_cell(0, 1, 4).unwrap().quote_prefix);
+}

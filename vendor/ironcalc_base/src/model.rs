@@ -2003,8 +2003,13 @@ impl<'a> Model<'a> {
                         self.language,
                     );
                     // The result is typed into the target, where "00123" would become a number
-                    // and "=1+1" a formula even after Clear Formats drops the quote prefix.
-                    let quoted = matches!(cell, Cell::SharedString { .. })
+                    // and "=1+1" a formula even after Clear Formats drops the quote prefix, unless
+                    // the target itself has the `@` format (which keeps any leading `'` verbatim).
+                    let target_is_text = self
+                        .get_cell_style_index(sheet, target_row, target_column)
+                        .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
+                    let quoted = !target_is_text
+                        && matches!(cell, Cell::SharedString { .. })
                         && (self.workbook.styles.style_is_quote_prefix(cell.get_style())
                             || self.text_would_retype(&text));
                     if quoted {
@@ -2494,8 +2499,19 @@ impl<'a> Model<'a> {
             return Ok(());
         }
 
-        // If value starts with "'" then we force the style to be quote_prefix
         let style_index = self.get_cell_style_index(sheet, row, column)?;
+        if self.workbook.styles.style_is_text_format(style_index) {
+            let new_style_index = if self.workbook.styles.style_is_quote_prefix(style_index) {
+                self.workbook
+                    .styles
+                    .get_style_without_quote_prefix(style_index)?
+            } else {
+                style_index
+            };
+            self.set_cell_with_string(sheet, row, column, &value, new_style_index)?;
+            return Ok(());
+        }
+        // If value starts with "'" then we force the style to be quote_prefix
         if let Some(new_value) = value.strip_prefix('\'') {
             let new_style = self
                 .workbook
@@ -2509,10 +2525,6 @@ impl<'a> Model<'a> {
                     .workbook
                     .styles
                     .get_style_without_quote_prefix(style_index)?;
-            }
-            if self.workbook.styles.style_is_text_format(new_style_index) {
-                self.set_cell_with_string(sheet, row, column, &value, new_style_index)?;
-                return Ok(());
             }
             if let Some(formula) = self.formula_without_prefix(&value) {
                 let formula_index =
@@ -2844,7 +2856,8 @@ impl<'a> Model<'a> {
         Ok(formula_index)
     }
 
-    pub(crate) fn set_cell_with_string(
+    /// Stores `value` as a string cell with `style` without parsing or looking up the cell's style.
+    pub fn set_cell_with_string(
         &mut self,
         sheet: u32,
         row: i32,

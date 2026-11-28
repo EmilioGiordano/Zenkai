@@ -558,12 +558,22 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_extending_a_text_cell_gives_text_to_type_again` and
   `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
   `src/test/test_actions.rs`.
-- `Model::set_user_input` stores non-empty input as a string when the cell's effective
-  number format (cell style, else row style, else column style) is `@`, as Excel does, so
-  typing `0008`, `08/10/2026` or `=1+1` into a Text-formatted cell, row or column keeps it
-  text (`src/model.rs`, `set_user_input`; `src/styles.rs`, `style_is_text_format`). Stands
-  on its own. Test: `input_under_text_format_stays_text` in
-  `src/test/test_set_user_input.rs`.
+- `Model::set_user_input` checks the cell's effective number format (cell style, else row
+  style, else column style) for `@` before leading-apostrophe handling, as Excel does, so
+  typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column
+  keeps it text verbatim and clears any prior `quote_prefix`. `Model::extend_to` omits the
+  leading `'` when the target has effective `@`, and `UserModel::paste_from_clipboard` applies
+  the pasted style before `set_user_input` when either side uses `@` (`src/model.rs`,
+  `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`, `paste_from_clipboard`;
+  `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
+  `input_under_text_format_stays_text` and
+  `leading_apostrophe_under_text_format_stays_literal` in `src/test/test_set_user_input.rs`.
+- `Model::set_cell_with_string` is public so callers importing known strings (such as CSV
+  Text columns) can store them with their style without a per-cell style lookup
+  (`src/model.rs`). Stands on its own.
+- `number_format::get_num_fmt_str` returns the format code for a `numFmtId` as `&str` without
+  allocating, handling negative ids as `"general"`, and `get_num_fmt` delegates to it
+  (`src/number_format.rs`). Stands on its own.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:
