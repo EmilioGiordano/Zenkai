@@ -311,8 +311,8 @@ proptest! {
             ),
         );
         let painted = book.paint_format(sheet, source, sheet, target).unwrap();
-        let exp_h = if th >= sh && th % sh == 0 { th } else { sh };
-        let exp_w = if tw >= sw && tw % sw == 0 { tw } else { sw };
+        let exp_h = if th >= sh && th.is_multiple_of(sh) { th } else { sh };
+        let exp_w = if tw >= sw && tw.is_multiple_of(sw) { tw } else { sw };
         prop_assert_eq!(painted.start, target.start);
         prop_assert_eq!(painted.rows(), exp_h);
         prop_assert_eq!(painted.cols(), exp_w);
