@@ -77,7 +77,7 @@ pub fn button_box(cell: Rect, zoom: f32) -> Option<Rect> {
     let side = (BUTTON_SIZE * zoom)
         .min(cell.height - 2.0)
         .min(cell.width - 4.0);
-    (cell.width >= MIN_COLUMN && side >= MIN_BOX).then(|| Rect {
+    (cell.width >= MIN_COLUMN && side >= MIN_BOX).then_some(Rect {
         x: cell.x + cell.width - 2.0 - side,
         y: cell.y + cell.height - 2.0 - side,
         width: side,
