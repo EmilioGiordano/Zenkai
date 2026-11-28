@@ -10,7 +10,7 @@ use zenkai_engine::{
 };
 use zenkai_formats::{
     CsvError, CsvWriter, Delimiter, Fidelity, FinalNewline, MAX_CSV_BYTES, ParsedCsv, TextColumns,
-    apply, import_input, parse_csv, text_input,
+    apply, import_input, parse_csv,
 };
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, MAX_ROWS, RowIdx, SheetId};
@@ -174,19 +174,15 @@ pub fn workbook_from_rows(
     mut rows: Vec<Vec<String>>,
     text: &TextColumns,
 ) -> Result<Workbook, String> {
-    for row in &mut rows {
-        for (column, field) in row.iter_mut().enumerate() {
-            let input = if text.holds_field(column) {
-                text_input(field)
-            } else {
-                import_input(field)
-            };
-            let rewritten = match input {
-                Cow::Owned(owned) => Some(owned),
-                Cow::Borrowed(_) => None,
-            };
-            if let Some(owned) = rewritten {
-                *field = owned;
+    if *text != TextColumns::Everything {
+        for row in &mut rows {
+            for (column, field) in row.iter_mut().enumerate() {
+                if text.holds_field(column) {
+                    continue;
+                }
+                if let Cow::Owned(owned) = import_input(field) {
+                    *field = owned;
+                }
             }
         }
     }

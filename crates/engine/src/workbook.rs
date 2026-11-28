@@ -533,15 +533,13 @@ fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id:
     if xf.num_fmt_id == default_xf.num_fmt_id {
         return false;
     }
-    let fmt = |id: i32| {
-        if id < 0 {
-            "general".to_string()
-        } else {
-            ironcalc::base::number_format::get_num_fmt(id, &styles.num_fmts)
-        }
-    };
-    let code = fmt(xf.num_fmt_id);
-    code != "@" && code != fmt(default_xf.num_fmt_id)
+    let code = ironcalc::base::number_format::get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts);
+    code != "@"
+        && code
+            != ironcalc::base::number_format::get_num_fmt_str(
+                default_xf.num_fmt_id,
+                &styles.num_fmts,
+            )
 }
 
 impl Workbook {
@@ -810,7 +808,18 @@ impl Workbook {
         }
         let parts = cells
             .iter()
-            .map(|(input, _)| split_trailing_number(input))
+            .map(|(input, view)| {
+                split_trailing_number(input).or_else(|| {
+                    let text_digits = view.kind == ValueKind::Text
+                        && view.style.num_fmt == "@"
+                        && !input.is_empty()
+                        && input.len() <= 15
+                        && input.bytes().all(|byte| byte.is_ascii_digit());
+                    text_digits
+                        .then(|| input.parse().ok().map(|n| (String::new(), n, input.len())))
+                        .flatten()
+                })
+            })
             .collect::<Option<Vec<_>>>()?;
         let (prefix, _, width) = parts[0].clone();
         if parts.iter().any(|(p, _, _)| *p != prefix) {
@@ -849,62 +858,93 @@ impl Workbook {
                 "{height} rows by {width} columns do not fit in a sheet"
             )));
         }
-        rows.iter()
-            .flatten()
-            .try_for_each(|text| check_input(text))?;
+        let width_cols = usize::try_from(width).unwrap_or(0);
+        let text_cols: Vec<bool> = (0..width_cols)
+            .map(|col_index| {
+                u16::try_from(col_index)
+                    .ok()
+                    .and_then(ColIdx::new)
+                    .is_some_and(&is_text)
+            })
+            .collect();
+        for row in rows {
+            for (col_index, field) in row.iter().enumerate() {
+                if !text_cols.get(col_index).copied().unwrap_or(false) {
+                    check_input(field)?;
+                }
+            }
+        }
         let mut model =
             Model::new_empty("Book1", LOCALE, timezone(), LANGUAGE).map_err(rejected)?;
-        let default_style = model.get_style_for_cell(0, 1, 1).map_err(rejected)?;
-        let mut text_style: Option<i32> = None;
-        let width_cols = usize::try_from(width).unwrap_or(0);
-        let default_width = model
-            .workbook
-            .worksheet(0)
-            .map_err(rejected)?
-            .get_actual_column_width(1)
-            .map_err(rejected)?
-            / COLUMN_WIDTH_FACTOR;
-        for col_index in 0..width_cols {
-            let text_col = u16::try_from(col_index)
-                .ok()
-                .and_then(ColIdx::new)
-                .is_some_and(&is_text);
-            if !text_col {
-                continue;
-            }
-            let style_index = *text_style.get_or_insert_with(|| {
-                let mut style = default_style.clone();
-                style.num_fmt = "@".to_string();
+        let text_style = if text_cols.iter().any(|&col| col) {
+            let mut style = model.get_style_for_cell(0, 1, 1).map_err(rejected)?;
+            style.num_fmt = "@".to_string();
+            Some(
                 model
                     .workbook
                     .styles
                     .get_style_index(&style)
-                    .unwrap_or_else(|| model.workbook.styles.create_new_style(&style))
-            });
-            let col_num = col_index as i32 + 1;
-            model
+                    .unwrap_or_else(|| model.workbook.styles.create_new_style(&style)),
+            )
+        } else {
+            None
+        };
+        // Cells are populated before `ws.cols` so General columns pay no column-list scan
+        // inside `set_user_input`.
+        for (row_index, row) in rows.iter().enumerate() {
+            let row_num = row_index as i32 + 1;
+            for (col_index, field) in row.iter().enumerate() {
+                if field.is_empty() {
+                    continue;
+                }
+                let col_num = col_index as i32 + 1;
+                if let Some(style) =
+                    text_style.filter(|_| text_cols.get(col_index).copied().unwrap_or(false))
+                {
+                    model
+                        .set_cell_with_string(0, row_num, col_num, field, style)
+                        .map_err(rejected)?;
+                } else {
+                    model
+                        .set_user_input(0, row_num, col_num, field.clone())
+                        .map_err(rejected)?;
+                }
+            }
+        }
+        if let Some(style_index) = text_style {
+            let default_width = model
                 .workbook
-                .worksheet_mut(0)
+                .worksheet(0)
                 .map_err(rejected)?
-                .cols
-                .push(ironcalc::base::types::Col {
-                    min: col_num,
-                    max: col_num,
+                .get_actual_column_width(1)
+                .map_err(rejected)?
+                / COLUMN_WIDTH_FACTOR;
+            let ws_cols = &mut model.workbook.worksheet_mut(0).map_err(rejected)?.cols;
+            let mut push_run = |min, max| {
+                ws_cols.push(ironcalc::base::types::Col {
+                    min,
+                    max,
                     width: default_width,
                     custom_width: false,
                     hidden: false,
                     style: Some(style_index),
                 });
-        }
-        for (row_index, row) in rows.iter().enumerate() {
-            let row_num = row_index as i32 + 1;
-            for (col_index, field) in row.iter().enumerate() {
-                if !field.is_empty() {
-                    let col_num = col_index as i32 + 1;
-                    model
-                        .set_user_input(0, row_num, col_num, field.clone())
-                        .map_err(rejected)?;
+            };
+            let mut run: Option<(i32, i32)> = None;
+            for (col_index, &col_is_text) in text_cols.iter().enumerate() {
+                let col_num = col_index as i32 + 1;
+                match (col_is_text, &mut run) {
+                    (true, Some((_, max))) => *max = col_num,
+                    (true, None) => run = Some((col_num, col_num)),
+                    (false, _) => {
+                        if let Some((min, max)) = run.take() {
+                            push_run(min, max);
+                        }
+                    }
                 }
+            }
+            if let Some((min, max)) = run {
+                push_run(min, max);
             }
         }
         let mut user_model = UserModel::from_model(model);
@@ -3465,13 +3505,18 @@ mod tests {
         let a3 = CellPos::new(RowIdx::clamped(2), ColIdx::clamped(0));
         let b1 = CellPos::new(RowIdx::clamped(0), ColIdx::clamped(1));
         let rows = vec![
-            vec!["'00123".to_string(), "5".to_string()],
-            vec!["'=1+1".to_string(), "6".to_string()],
+            vec!["00123".to_string(), "5".to_string()],
+            vec!["=1+1".to_string(), "6".to_string()],
         ];
         let mut book = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
+        assert_eq!(book.cell(sheet, a1).text, "00123");
+        assert_eq!(book.cell(sheet, a2).text, "=1+1");
         assert_eq!(book.cell(sheet, a1).style.num_fmt, "@");
         assert_eq!(book.cell(sheet, b1).style.num_fmt, "general");
         assert!(!book.range_has_style(sheet, Range::new(a1, a2)));
+
+        book.set_input(sheet, b1, "'00123").unwrap();
+        assert!(!book.range_has_style(sheet, Range::single(b1)));
 
         book.fill(sheet, Range::single(a2), true).unwrap();
         book.extend(sheet, Range::single(a2), Range::new(a2, a3))
@@ -3491,12 +3536,13 @@ mod tests {
         let sheet = SheetId(0);
         let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
         let rows = vec![
-            vec!["'00123".to_string(), "1".to_string()],
+            vec!["00123".to_string(), "1".to_string()],
             vec![String::new(), "2".to_string()],
         ];
         let mut book = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
         let ws = book.model.get_model().workbook.worksheet(0).unwrap();
         assert!(ws.cell(2, 1).is_none());
+        assert_eq!(book.cell(sheet, at(0, 0)).text, "00123");
 
         book.set_input(sheet, at(2, 0), "0008").unwrap();
         book.set_input(sheet, at(3, 0), "08/10/2026").unwrap();
@@ -3519,6 +3565,48 @@ mod tests {
             assert_eq!(view.number, None, "{pos}");
             assert_eq!(view.style.num_fmt, "@", "{pos}");
         }
+    }
+
+    #[test]
+    fn adjacent_text_columns_coalesce_into_column_ranges() {
+        let sheet = SheetId(0);
+        let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        let rows = vec![vec![
+            "001".to_string(),
+            "=1+1".to_string(),
+            "3".to_string(),
+            "'quoted".to_string(),
+            "5".to_string(),
+        ]];
+
+        let all_text = Workbook::from_inputs_with_text(&rows, |_| true).unwrap();
+        let cols = &all_text
+            .model
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cols;
+        assert_eq!(cols.len(), 1);
+        assert_eq!((cols[0].min, cols[0].max), (1, 5));
+        for (col, expected) in ["001", "=1+1", "3", "'quoted", "5"].into_iter().enumerate() {
+            let view = all_text.cell(sheet, at(0, col as i64));
+            assert_eq!(view.kind, ValueKind::Text);
+            assert_eq!(view.text, expected);
+            assert_eq!(view.style.num_fmt, "@");
+        }
+
+        let sparse =
+            Workbook::from_inputs_with_text(&rows, |col| matches!(col.get(), 0 | 1 | 3)).unwrap();
+        let cols = &sparse.model.get_model().workbook.worksheet(0).unwrap().cols;
+        assert_eq!(cols.len(), 2);
+        assert_eq!((cols[0].min, cols[0].max), (1, 2));
+        assert_eq!((cols[1].min, cols[1].max), (4, 4));
+        assert_eq!(sparse.cell(sheet, at(0, 0)).kind, ValueKind::Text);
+        assert_eq!(sparse.cell(sheet, at(0, 1)).text, "=1+1");
+        assert_eq!(sparse.cell(sheet, at(0, 2)).number, Some(3.0));
+        assert_eq!(sparse.cell(sheet, at(0, 3)).text, "'quoted");
+        assert_eq!(sparse.cell(sheet, at(0, 4)).number, Some(5.0));
     }
 
     #[test]

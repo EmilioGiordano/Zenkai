@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -160,16 +159,6 @@ pub fn find_at_risk(rows: &[Vec<String>]) -> Vec<AtRisk> {
     found.into_values().collect()
 }
 
-// What the engine is given for a field of a Text column: its apostrophe prefix makes the cell
-// text, whatever the field looks like. An empty field stays empty.
-pub fn text_input(field: &str) -> Cow<'_, str> {
-    if field.is_empty() {
-        Cow::Borrowed(field)
-    } else {
-        Cow::Owned(format!("'{field}"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,12 +269,5 @@ mod tests {
         );
         assert!(TextColumns::default().is_empty());
         assert!(!chosen.is_empty() && !TextColumns::Everything.is_empty());
-    }
-
-    #[test]
-    fn a_text_field_is_given_to_the_engine_with_an_apostrophe_and_an_empty_one_is_not() {
-        assert_eq!(text_input("00123"), "'00123");
-        assert_eq!(text_input("'a"), "''a");
-        assert_eq!(text_input(""), "");
     }
 }
