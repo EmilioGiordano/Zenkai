@@ -5,6 +5,7 @@ use zenkai_xlsx_reader::start_tag_names;
 use crate::error::EngineError;
 use crate::extended_rules;
 use crate::file::Unsupported;
+use crate::sheet_settings::split_at_cell_data;
 
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 // Engine parsing and evaluation recurse on the formula tree; a dedicated stack
@@ -38,11 +39,19 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     let names: BTreeSet<&str> = start_tag_names(text.as_bytes())
         .filter_map(|name| std::str::from_utf8(name).ok())
         .collect();
+    let damaged_filter = names.contains("autoFilter") && is_filter_damaged(text);
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
-        let kinds: BTreeSet<Unsupported> = names.into_iter().filter_map(element_kind).collect();
+        let kinds: BTreeSet<Unsupported> = names
+            .into_iter()
+            .filter_map(element_kind)
+            .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
+            .collect();
         return Ok(kinds.into_iter().collect());
+    }
+    if damaged_filter {
+        found.push(Unsupported::DamagedFilter);
     }
     // The engine reads parts with this same roxmltree, so a part it cannot parse can
     // never feed it a formula; rejecting here would only refuse valid files (VML).
@@ -71,6 +80,17 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         }
     }
     Ok(found)
+}
+
+// Whether the part is a sheet whose <autoFilter> holds something the reader drops, judged as
+// the reader judges it, on the sheet without its cells, which may be most of the part.
+fn is_filter_damaged(text: &str) -> bool {
+    let (head, _, tail) = split_at_cell_data(text);
+    let outside = format!("{head}{tail}");
+    roxmltree::Document::parse(&outside).is_ok_and(|document| {
+        let sheet = document.root_element();
+        sheet.tag_name().name() == "worksheet" && ironcalc::import::is_auto_filter_damaged(sheet)
+    })
 }
 
 // What an element of this name holds, wherever in a part it is found.
@@ -164,6 +184,33 @@ mod tests {
         let whole_column =
             sheet(r#"<c r="A1"><f t="shared" ref="A1:A1048576" si="0">B1*2</f></c>"#);
         assert!(check_part(whole_column.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_filter_the_reader_drops_part_of_is_found_with_formulas_or_without() {
+        let filtered = |filter: &str, cell: &str| {
+            let xml = format!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">{cell}</row></sheetData>{filter}</worksheet>"#
+            );
+            check_part(xml.as_bytes()).unwrap()
+        };
+        let formula = r#"<c r="A1"><f>1+1</f></c>"#;
+        for cell in ["", formula] {
+            assert!(filtered(r#"<autoFilter ref="A1:B2"/>"#, cell).is_empty());
+            for damaged in [
+                r#"<autoFilter ref="A0:B2"/>"#,
+                "<autoFilter/>",
+                r#"<autoFilter ref="A1:B2"><filterColumn colId="7"/></autoFilter>"#,
+            ] {
+                assert_eq!(
+                    filtered(damaged, cell),
+                    [Unsupported::DamagedFilter],
+                    "{damaged}"
+                );
+            }
+        }
+        let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B2"><autoFilter/></table>"#;
+        assert!(check_part(table.as_bytes()).unwrap().is_empty());
     }
 
     #[test]

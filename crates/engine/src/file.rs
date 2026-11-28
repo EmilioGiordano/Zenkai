@@ -37,6 +37,7 @@ pub enum Unsupported {
     DataModel,
     WorkbookProtection,
     PrinterSettings,
+    DamagedFilter,
 }
 
 impl Unsupported {
@@ -67,6 +68,7 @@ impl Unsupported {
             Unsupported::DataModel => "data model (Power Pivot)",
             Unsupported::WorkbookProtection => "workbook protection",
             Unsupported::PrinterSettings => "printer settings",
+            Unsupported::DamagedFilter => "a damaged filter",
         }
     }
 }

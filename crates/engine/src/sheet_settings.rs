@@ -874,7 +874,7 @@ pub fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 // Splits a sheet part into what comes before <sheetData>, the cell data, and what comes
 // after it. A part without cell data is all head.
-fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
+pub(crate) fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
     let Some((start, open_end)) = cell_data_start(part) else {
         return (part, "", "");
     };

@@ -5,8 +5,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use zenkai_engine::{
-    Engine, ReaderComparison, SaveTarget, Workbook, XlsxReader, compare_readers, open_xlsx_with,
-    save_xlsx,
+    Engine, ReaderComparison, SaveTarget, Unsupported, Workbook, XlsxReader, compare_readers,
+    open_xlsx_with, save_xlsx, scan_unsupported,
 };
 use zenkai_types::{CellPos, ColumnCriteria};
 
@@ -328,5 +328,44 @@ fn a_rule_with_an_extension_in_another_namespace_round_trips() {
         assert_eq!(reopened.auto_filter(SHEET), Some(view));
         let twice = sheet_xml(&reopened.to_xlsx().unwrap());
         assert_eq!(filter_element(&twice), filter_element(&written));
+    }
+}
+
+fn dropped_by_a_save(book: &Workbook, dir: &Path) -> Vec<Unsupported> {
+    let snapshot = book
+        .save_snapshot(&dir.join("saved.xlsx"), SaveTarget::Document)
+        .unwrap();
+    snapshot.dropped().to_vec()
+}
+
+#[test]
+fn a_filter_the_readers_drop_part_of_is_reported_and_lost_only_with_its_sheet() {
+    let damaged = r#"<autoFilter ref="A1:C6"><filterColumn colId="9"/></autoFilter>"#;
+    let bytes = xlsx(&excel_sheet(damaged));
+    assert_eq!(
+        scan_unsupported(&bytes).unwrap(),
+        [Unsupported::DamagedFilter]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    for reader in READERS {
+        let path = dir.path().join("damaged.xlsx");
+        std::fs::write(&path, &bytes).unwrap();
+        let opened = open_xlsx_with(&path, reader).unwrap();
+        assert_eq!(opened.unsupported, [Unsupported::DamagedFilter]);
+        let mut book = opened.workbook;
+        assert_eq!(book.auto_filter(SHEET).unwrap().range, range("A1:C6"));
+        // Only the streaming reader keeps the file's parts for a save to copy.
+        let untouched = dropped_by_a_save(&book, dir.path());
+        if reader == XlsxReader::Fast {
+            assert!(untouched.is_empty(), "{untouched:?}");
+        } else {
+            assert_eq!(untouched, [Unsupported::DamagedFilter]);
+        }
+        book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
+            .unwrap();
+        assert_eq!(
+            dropped_by_a_save(&book, dir.path()),
+            [Unsupported::DamagedFilter]
+        );
     }
 }
