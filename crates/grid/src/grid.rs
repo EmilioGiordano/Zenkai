@@ -1349,6 +1349,10 @@ impl Grid {
                 .text_sm()
                 .line_height(rems(placement::ROW_REMS))
                 .text_color(theme.popover_foreground)
+                .cursor_default()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .children(
                     suggestions
                         .into_iter()
