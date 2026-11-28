@@ -546,7 +546,7 @@ mod tests {
             r#"</filterColumn></autoFilter>"#
         );
         let xml = format!(
-            "<worksheet><sheetData><row r=\"1\"/></sheetData>{filter}<mergeCells/></worksheet>"
+            "<worksheet><sheetViews><sheetView workbookViewId=\"0\"></sheetView></sheetViews><sheetData><row r=\"1\"/></sheetData>{filter}<mergeCells/></worksheet>"
         );
         let order = [
             "</sheetData>",
