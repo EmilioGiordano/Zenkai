@@ -26,7 +26,7 @@ use crate::table_headers::{headers_match, tables_on};
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
-    Rows(RowJob),
+    Rows(Box<RowJob>),
 }
 
 impl SheetPatch {
@@ -161,14 +161,14 @@ pub(crate) fn patch_plan(
             if let Some(sheet) = data.book.worksheets.get(index) {
                 dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
-            sheets.push(SheetPatch::Rows(row_job(
+            sheets.push(SheetPatch::Rows(Box::new(row_job(
                 data,
                 carried,
                 index,
                 part,
                 blocks,
                 &prints[index].bounds(),
-            )?));
+            )?)));
             continue;
         }
         let in_file = match intact {
