@@ -103,15 +103,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The xlsx import reads a sheet's `<autoFilter>` into `Worksheet::auto_filter`: its range,
   each `<filterColumn>` with its value list (`<filters>`, with `blank`) or, for any other
   rule (custom, dynamic, colour, top 10, icon), the rule's XML rebuilt as text and kept,
-  every element and attribute with its namespace declared where it changes, extension
-  lists and nested elements included, and its `<sortState>`, dropped alone when it lies
-  outside the sheet. Capped in columns, values and sort conditions; a kept rule is bounded
-  by its part, which the open budget charges. The rows a filter with criteria hides are
-  counted as hidden by it. The export writes the filter back right after `</sheetData>`,
-  values escaped (`src/import/auto_filter.rs`, `src/import/worksheets.rs`,
+  extension lists and nested elements included, its `<sortState>`, dropped alone when it
+  lies outside the sheet, and the `<extLst>` of the filter and of its sort. Only elements
+  of the main namespace are read. Every other namespace of a rebuilt fragment gets one
+  prefix, the file's when free, declared once on each root using it, and the rebuilt
+  fragments of a filter never take more than its bytes in the file plus 4 KB for those
+  declarations; a rule past that is dropped. Capped in columns (a duplicate `colId` is
+  found with one flag per column), values and sort conditions. `is_auto_filter_damaged`
+  says whether the reader drops part of a sheet's `<autoFilter>` (a range outside the
+  sheet, a column, a rule, values, a sort or an unknown child), for the caller to report.
+  The rows a filter with criteria hides are counted as hidden by it, and by its kept rules
+  when it has some. The export writes the filter back right after `</sheetData>`, values
+  escaped (`src/import/auto_filter.rs`, `src/import/mod.rs`, `src/import/worksheets.rs`,
   `src/export/auto_filter.rs`, `src/export/worksheets.rs`). Needs the AutoFilter model of
   the `ironcalc_base` patch. Tests: the module tests of `src/import/auto_filter.rs` and
   `an_auto_filter_round_trips_with_the_rows_it_hides` in `src/export/test/test_export.rs`.
+- The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
+  reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
+  its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
 - The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
   sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
   drops the file's own one for a filtered sheet so it is never written twice
@@ -189,16 +198,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/common.rs`, `src/user_model/undo_redo.rs`). Needs the incremental
   recalculation: it records the row's cells as edited.
 - A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
-  sort state, and the rows it hides listed apart from rows hidden by hand), set through
-  `UserModel::set_auto_filter` as one undoable diff, with `set_scattered_rows_hidden` hiding
-  or showing any set of rows as one diff that stores only the rows it flips. Inserting or
-  deleting rows and columns moves the filter, its hidden rows and its sort, in a diff of its
-  own after the move's so undo and redo restore it exactly; deleting a sheet and undoing
-  brings its filter back (`src/auto_filter.rs`, `src/types.rs`, `src/model.rs`,
+  sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
+  and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`
+  as one undoable diff that stores each side without its lists of rows and the rows it
+  moves in or out of them, with `set_scattered_rows_hidden` hiding or showing any set of
+  rows as one diff that stores only the rows it flips. Inserting or deleting rows and
+  columns moves the filter, its rows and its sort, in a diff of its own after the move's so
+  undo and redo restore it exactly; a filtered row the move leaves the filter no longer
+  lists (the new header, or every row once the last criterion or the filter goes) is shown
+  in the same step. A row shown by hand leaves the filter's list. Deleting a sheet and
+  undoing brings its filter back (`src/auto_filter.rs`, `src/types.rs`, `src/model.rs`,
   `src/user_model/common.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`).
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
-  is refused by `set_auto_filter` and by `Model::from_workbook`, so a workbook decoded from
-  bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
+  is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
+  whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
   above: both diffs record the rows whose cells SUBTOTAL must read again
   (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
 - SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
