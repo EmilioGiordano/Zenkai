@@ -13,7 +13,7 @@ use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::expressions::parser::stringify::to_excel_string;
 use ironcalc::base::expressions::types::CellReferenceRC;
 use ironcalc::base::types::{Cell, Row, Worksheet};
-use ironcalc::export::{SharedFormula, row_styles, write_rows_xml};
+use ironcalc::export::{SharedFormula, ValueMetadata, row_styles, write_rows_xml};
 use zenkai_xlsx_reader::{AnchorKind, BasePackage, ReachingAnchor, RowSpan, cannot_splice};
 
 use crate::error::EngineError;
@@ -318,8 +318,10 @@ impl RowJob {
                 .copied()
                 .unwrap_or(SharedFormula::No)
         };
+        // The rows go back into the file they were read from, with its metadata part.
+        let kept = ValueMetadata::Kept;
         if self.outline.is_empty() {
-            return write_rows_xml(out, &self.sheet, &self.formulas, styles, rows, shared);
+            return write_rows_xml(out, &self.sheet, &self.formulas, styles, rows, shared, kept);
         }
         let mut written = Vec::new();
         write_rows_xml(
@@ -329,6 +331,7 @@ impl RowJob {
             styles,
             rows,
             shared,
+            kept,
         )?;
         out.write_all(&with_row_outline(&written, &self.outline)?)
     }

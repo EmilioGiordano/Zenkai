@@ -378,3 +378,44 @@ fn sorting_moves_cells_that_keep_a_cached_value_and_refuses_cached_arrays() {
         assert_arrays_at(&book, pos("C3"), pos("F3"));
     }
 }
+
+#[test]
+fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
+    let sheet = SheetId(0);
+    let getting_data = r#"<c r="B1" t="e"><f>BDP(A1)</f><v>#GETTING_DATA</v></c>"#;
+    let calc = r#"<c r="C1" t="e" vm="1"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
+    let date = r#"<c r="D1" t="d"><f>BDT(A1)</f><v>2024-01-31T00:00:00</v></c>"#;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D2"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{getting_data}{calc}{date}</row><row r="2"><c r="A2"><v>1</v></c></row></sheetData></worksheet>"#
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("errors.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(book.unknown_functions(), &["BDP", "BDQ", "BDT"]);
+
+        // An edit in the same rows rewrites them in place, into the file and its metadata.
+        book.set_input(sheet, pos("A2"), "7").unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(r#"<c r="A2"><v>7</v></c>"#), "{saved}");
+        for expected in [getting_data, calc, date] {
+            assert!(saved.contains(expected), "{expected} in {saved}");
+        }
+
+        // A new sheet makes the save write every part, with a metadata part of its own.
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.add_sheet().unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        for expected in [
+            getting_data,
+            r#"<c r="C1" t="e"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#,
+            date,
+        ] {
+            assert!(saved.contains(expected), "{expected} in {saved}");
+        }
+        assert!(!saved.contains("vm="), "{saved}");
+    }
+}

@@ -36,7 +36,8 @@ use ironcalc_base::{
         utils::number_to_column,
     },
     types::{
-        ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, Worksheet,
+        ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
+        StoredValue, Worksheet,
     },
     LAST_COLUMN,
 };
@@ -50,6 +51,29 @@ enum ExportedFormulaValue<'a> {
     Number(f64),
     Text(&'a str),
     Error(&'a Error),
+    Stored(&'a StoredValue),
+}
+
+/// Whether the package written holds the value metadata part the `vm` index of a cell
+/// read from it points into: only then is that index written back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueMetadata {
+    Kept,
+    Dropped,
+}
+
+// The type, value metadata attribute and escaped value of a kept value, as the file had them.
+fn stored_parts(stored: &StoredValue, value_metadata: ValueMetadata) -> (&str, String, String) {
+    let t = match stored.kind {
+        StoredKind::Error => "e",
+        StoredKind::SharedString => "s",
+        StoredKind::Date => "d",
+    };
+    let vm = match (value_metadata, stored.vm) {
+        (ValueMetadata::Kept, Some(vm)) => format!(" vm=\"{vm}\""),
+        _ => String::new(),
+    };
+    (t, vm, escape_xml(&stored.text).to_string())
 }
 
 fn exported_formula_value(value: &FormulaValue) -> io::Result<ExportedFormulaValue<'_>> {
@@ -65,7 +89,11 @@ fn exported_formula_value(value: &FormulaValue) -> io::Result<ExportedFormulaVal
             CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
             CachedValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
             CachedValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
-            CachedValue::Error(error) => Ok(ExportedFormulaValue::Error(&error.ei)),
+            // A value the file wrote that has no name in the model goes back as written.
+            CachedValue::Error(error) => Ok(match &error.stored {
+                Some(stored) => ExportedFormulaValue::Stored(stored),
+                None => ExportedFormulaValue::Error(&error.ei),
+            }),
         },
     }
 }
@@ -169,6 +197,7 @@ pub fn write_worksheet_xml<W: Write>(
     parsed_formulas: &[(Node, StaticResult)],
     dimension: &str,
     is_sheet_selected: bool,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let mut cols_str: Vec<String> = vec![];
     let mut merged_cells_str: Vec<String> = vec![];
@@ -336,6 +365,7 @@ pub fn write_worksheet_xml<W: Write>(
             &sheet_name,
             *row_index,
             row_style_dict.get(row_index),
+            value_metadata,
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
@@ -387,6 +417,7 @@ fn write_row<W: Write>(
     sheet_name: &str,
     row_index: i32,
     row_style: Option<&Row>,
+    value_metadata: ValueMetadata,
     mut shared_of: impl FnMut(i32, &Cell) -> SharedFormula,
 ) -> io::Result<()> {
     let row_style_str = row_style_attributes(row_style);
@@ -401,6 +432,7 @@ fn write_row<W: Write>(
             cell,
             parsed_formulas,
             shared,
+            value_metadata,
         )?;
     }
     write!(writer, "</row>")
@@ -424,6 +456,7 @@ pub fn write_rows_xml<W: Write>(
     row_styles: &HashMap<i32, &Row>,
     rows: &[i32],
     shared: impl Fn(i32, i32) -> SharedFormula,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let sheet_name = worksheet.get_name();
     for &row_index in rows {
@@ -434,6 +467,7 @@ pub fn write_rows_xml<W: Write>(
             &sheet_name,
             row_index,
             row_styles.get(&row_index).copied(),
+            value_metadata,
             |column_index, _| shared(row_index, column_index),
         )?;
     }
@@ -448,6 +482,7 @@ fn write_cell<W: Write>(
     cell: &Cell,
     parsed_formulas: &[(Node, StaticResult)],
     shared: SharedFormula,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let column_name = number_to_column(column_index).unwrap();
     let cell_name = format!("{column_name}{row_index}");
@@ -571,6 +606,13 @@ fn write_cell<W: Write>(
                         "<c r=\"{cell_name}\" t=\"e\"{style}>{formula}<v>{ei}</v></c>"
                     )
                 }
+                ExportedFormulaValue::Stored(stored) => {
+                    let (t, vm, v) = stored_parts(stored, value_metadata);
+                    write!(
+                        writer,
+                        "<c r=\"{cell_name}\" t=\"{t}\"{style}{vm}>{formula}<v>{v}</v></c>"
+                    )
+                }
             }
         }
         Cell::SpillCell(spill) => {
@@ -631,6 +673,13 @@ fn write_cell<W: Write>(
                     write!(
                         writer,
                         r#"<c r="{cell_name}"{style} t="e"{cm}><f t="array" ref="{range}">{formula}</f><v>{ei}</v></c>"#
+                    )
+                }
+                ExportedFormulaValue::Stored(stored) => {
+                    let (t, vm, v) = stored_parts(stored, value_metadata);
+                    write!(
+                        writer,
+                        r#"<c r="{cell_name}"{style} t="{t}"{cm}{vm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
                     )
                 }
             }

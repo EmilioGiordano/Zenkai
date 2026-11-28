@@ -422,6 +422,7 @@ fn written_worksheet_matches_the_saved_part() {
         &model.parsed_formulas[0],
         "A1:B3",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     assert_eq!(String::from_utf8(written).unwrap(), part);
@@ -504,6 +505,7 @@ fn a_run_of_the_same_formula_is_written_as_a_shared_formula() {
         &model.parsed_formulas[0],
         "A1:C6",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let part = String::from_utf8(written).unwrap();
@@ -572,6 +574,7 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
             },
             _ => SharedFormula::No,
         },
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     assert_eq!(
@@ -607,6 +610,7 @@ fn columns_moved_past_the_last_column_are_written_inside_the_sheet() {
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -638,6 +642,7 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -725,6 +730,7 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -748,4 +754,69 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         written.contains(r#"<c r="E1" t="b"><f>MYFLAG(A1)</f><v>1</v></c>"#),
         "{written}"
     );
+}
+
+#[test]
+fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
+    use crate::export::ValueMetadata;
+    use ironcalc_base::{
+        expressions::token::Error,
+        types::{FormulaValue, StoredKind},
+        Model,
+    };
+
+    let mut seed = new_empty_model();
+    for column in 1..=5 {
+        seed.set_user_input(0, 1, column, format!("=BDP({column})"))
+            .unwrap();
+    }
+    let mut book = seed.workbook;
+    let read = |kind, ei, value, vm| {
+        FormulaValue::read_as_error(kind, ei, "Sheet1!A1".to_string(), Some(value), vm)
+    };
+    let values = [
+        read(StoredKind::Error, Error::ERROR, "#GETTING_DATA", None),
+        read(StoredKind::Error, Error::CALC, "#VALUE!", Some("1")),
+        read(StoredKind::Date, Error::NIMPL, "2024-01-31T00:00:00", None),
+        read(StoredKind::SharedString, Error::NIMPL, "3", None),
+        read(StoredKind::Error, Error::NA, "#N/A", None),
+    ];
+    let sheet = &mut book.worksheets[0];
+    for (column, value) in (1..).zip(values) {
+        let cell = sheet.sheet_data.get_mut(1, column).unwrap();
+        *cell.formula_value_mut().unwrap() = value;
+    }
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+
+    let written = |value_metadata| {
+        let mut written = Vec::new();
+        crate::export::write_worksheet_xml(
+            &mut written,
+            &model.workbook.worksheets[0],
+            &model.parsed_formulas[0],
+            "A1:E1",
+            true,
+            value_metadata,
+        )
+        .unwrap();
+        String::from_utf8(written).unwrap()
+    };
+    let kept = written(ValueMetadata::Kept);
+    for cell in [
+        r#"<c r="A1" t="e"><f>BDP(1)</f><v>#GETTING_DATA</v></c>"#,
+        r#"<c r="B1" t="e" vm="1"><f>BDP(2)</f><v>#VALUE!</v></c>"#,
+        r#"<c r="C1" t="d"><f>BDP(3)</f><v>2024-01-31T00:00:00</v></c>"#,
+        r#"<c r="D1" t="s"><f>BDP(4)</f><v>3</v></c>"#,
+        r#"<c r="E1" t="e"><f>BDP(5)</f><v>#N/A</v></c>"#,
+    ] {
+        assert!(kept.contains(cell), "{cell} in {kept}");
+    }
+    // Without the file's metadata part the index would point nowhere.
+    let dropped = written(ValueMetadata::Dropped);
+    assert!(
+        dropped.contains(r#"<c r="B1" t="e"><f>BDP(2)</f><v>#VALUE!</v></c>"#),
+        "{dropped}"
+    );
+    assert!(!dropped.contains("vm="), "{dropped}");
 }

@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
-use ironcalc::export::get_shared_string_item_xml;
+use ironcalc::export::{ValueMetadata, get_shared_string_item_xml};
 use zenkai_xlsx_reader::{
     BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, Written, is_cannot_splice,
     relationships_part,
@@ -330,7 +330,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, *job)?
+                    // The file's metadata part is copied with the rest of the package.
+                    write_sheet(&mut parts, *job, ValueMetadata::Kept)?
                 }
                 SheetPatch::Rows(job) => {
                     let _span =

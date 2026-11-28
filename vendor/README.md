@@ -106,6 +106,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   function cached values patch in `ironcalc_base`. Test:
   `cached_unknown_function_values_export_with_their_formula_and_type` in
   `src/export/test/test_export.rs`.
+- The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
+  through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
+  with its original `t`, text and, when the package written holds the file's metadata part
+  (`ValueMetadata::Kept`, a new argument of `write_worksheet_xml` and `write_rows_xml`), its
+  `vm`; IronCalc's own save writes its own metadata part and drops it
+  (`src/import/worksheets.rs`, `src/export/worksheets.rs`, `src/export/mod.rs`). Needs the
+  kept file values patch in `ironcalc_base`. Test:
+  `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -601,6 +610,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
   `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A formula value a file wrote that the model reads as an error keeps what the file wrote
+  (`ErrorValue::stored`: its `t` of `e`, `s` or `d`, the text of its `<v>` and its `vm`)
+  whenever the error would not write it back: an error with no name in the model, such as
+  `#GETTING_DATA`, an error with value metadata, a shared string or a date
+  (`FormulaValue::read_as_error` in `src/types.rs`, `src/open_budget.rs`). Stands on its
+  own; the xlsx export of `ironcalc` writes it for cached values. Test:
+  `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in `ironcalc`'s
+  `src/export/test/test_export.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:
