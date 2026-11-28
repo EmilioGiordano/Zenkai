@@ -2,11 +2,12 @@
 // rows it hides listed apart from rows hidden by hand, which no filter command shows.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use ironcalc::base::Model;
 use ironcalc::base::cell::CellValue;
 use ironcalc::base::types::{
-    AutoFilter, CellType, FilterColumn, FilterCriteria, SortCondition, SortState,
+    AutoFilter, CellType, FilterColumn, FilterCriteria, SortCondition, SortState, Worksheet,
 };
 use zenkai_types::{
     CellPos, ColIdx, ColumnCriteria, FilterItem, FilterList, FilterView, MAX_FILTER_ITEMS, Range,
@@ -33,12 +34,30 @@ fn col_index(column: i32) -> ColIdx {
     ColIdx::clamped(i64::from(column) - 1)
 }
 
-// The hidden rows, read as IronCalc reads them: the first entry of a row counts.
-fn hidden_rows(model: &Model, sheet: SheetId) -> Result<HashSet<i32>, EngineError> {
-    let worksheet = model
+fn worksheet<'a>(model: &'a Model, sheet: SheetId) -> Result<&'a Worksheet, EngineError> {
+    model
         .workbook
         .worksheet(sheet.0)
-        .map_err(|_| EngineError::UnknownSheet(sheet))?;
+        .map_err(|_| EngineError::UnknownSheet(sheet))
+}
+
+// The hidden rows of `rows`, sorted. IronCalc keeps a row's entries unsorted, so they are
+// all looked at, but only those hidden in `rows` are kept.
+fn hidden_rows_in(worksheet: &Worksheet, rows: RangeInclusive<i32>) -> Vec<i32> {
+    let mut hidden: Vec<i32> = worksheet
+        .rows
+        .iter()
+        .filter(|row| row.hidden && rows.contains(&row.r))
+        .map(|row| row.r)
+        .collect();
+    hidden.sort_unstable();
+    hidden.dedup();
+    hidden
+}
+
+// The hidden rows, read as IronCalc reads them: the first entry of a row counts.
+fn hidden_rows(model: &Model, sheet: SheetId) -> Result<HashSet<i32>, EngineError> {
+    let worksheet = worksheet(model, sheet)?;
     let mut seen = HashSet::with_capacity(worksheet.rows.len());
     let mut hidden = HashSet::new();
     for row in &worksheet.rows {
@@ -285,7 +304,7 @@ impl Workbook {
     }
 
     // The rows of `range` an edit over it skips: in a filter that hides rows, as in Excel,
-    // every hidden row of its data. 0-based.
+    // every hidden row of its data, the ones hidden by hand too. 0-based.
     pub(crate) fn skipped_rows(
         &self,
         sheet: SheetId,
@@ -294,14 +313,14 @@ impl Workbook {
         let Some(filter) = self.sheet_filter(sheet)? else {
             return Ok(HashSet::new());
         };
-        if filter.filtered_rows.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let hidden = hidden_rows(self.model.get_model(), sheet)?;
         let first = (*filter.data_rows().start()).max(row_i32(range.start.row));
         let last = (*filter.data_rows().end()).min(row_i32(range.end.row));
-        Ok((first..=last)
-            .filter(|row| hidden.contains(row))
+        if filter.filtered_rows.is_empty() || first > last {
+            return Ok(HashSet::new());
+        }
+        let worksheet = worksheet(self.model.get_model(), sheet)?;
+        Ok(hidden_rows_in(worksheet, first..=last)
+            .into_iter()
             .filter_map(|row| u32::try_from(row - 1).ok())
             .collect())
     }
@@ -319,19 +338,14 @@ impl Workbook {
         Ok(())
     }
 
+    // The rows the filter lists are hidden: the model shows none without leaving the list.
     pub(crate) fn auto_filter(&self, sheet: SheetId) -> Option<FilterView> {
         let filter = self.sheet_filter(sheet).ok()??;
-        let hidden = hidden_rows(self.model.get_model(), sheet).ok()?;
         let data_rows = filter.data_rows();
         let total = u32::try_from(data_rows.clone().count()).unwrap_or(0);
-        let hidden_data = hidden.iter().filter(|row| data_rows.contains(*row)).count();
-        let filtered_out = runs(
-            filter
-                .filtered_rows
-                .iter()
-                .copied()
-                .filter(|row| hidden.contains(row)),
-        );
+        let hidden_data =
+            hidden_rows_in(worksheet(self.model.get_model(), sheet).ok()?, data_rows).len();
+        let filtered_out = runs(filter.filtered_rows.iter().copied());
         let column = |offset: i32| col_index(filter.first_column + offset);
         Some(FilterView {
             range: Range::new(
@@ -365,11 +379,9 @@ impl Workbook {
         range: Range,
     ) -> Result<(), EngineError> {
         if let Some(filter) = self.sheet_filter(sheet)? {
-            let hidden = hidden_rows(self.model.get_model(), sheet)?;
             let shown: Vec<(i32, bool)> = filter
                 .filtered_rows
                 .iter()
-                .filter(|row| hidden.contains(*row))
                 .map(|row| (*row, false))
                 .collect();
             return self.write_filter(sheet, None, &shown);

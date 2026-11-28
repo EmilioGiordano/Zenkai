@@ -607,6 +607,20 @@ fn the_filter_follows_inserted_and_deleted_rows_and_columns() {
 }
 
 #[test]
+fn rows_hidden_by_hand_count_against_the_records_found_and_are_skipped() {
+    let mut book = filtered_people();
+    book.set_rows_hidden(SHEET, range("A2:A2"), true).unwrap();
+    let view = book.auto_filter(SHEET).unwrap();
+    assert_eq!((view.found, view.total), (2, 6));
+    assert_eq!(view.filtered_out, [(row(3), row(3)), (row(6), row(7))]);
+    book.clear(SHEET, range("B1:B7")).unwrap();
+    let qty: Vec<String> = (2..=7)
+        .map(|number| book.input(SHEET, CellPos::new(row(number), col('B'))))
+        .collect();
+    assert_eq!(qty, ["1", "2", "", "", "5", "6"]);
+}
+
+#[test]
 fn deleting_the_whole_filter_range_removes_the_filter() {
     let mut book = people();
     book.delete_rows(SHEET, row(1), 7).unwrap();
