@@ -282,6 +282,12 @@ pub(crate) fn narrow_kept_rows(model: &mut Model, cancel: &AtomicBool) -> Result
             .unwrap_or(u64::MAX)
             .saturating_mul(u64::try_from(value_columns).unwrap_or(u64::MAX));
         if checks > MAX_NARROW_CHECKS {
+            tracing::warn!(
+                sheet = %model.workbook.worksheets[index].name,
+                checks,
+                limit = MAX_NARROW_CHECKS,
+                "too many rows to narrow; the filter's kept rules keep every hidden row"
+            );
             continue;
         }
         let sheet = SheetId(sheet);
