@@ -24,20 +24,36 @@ const DIALOG_TOP: f32 = 96.0;
 const DIALOG_BOTTOM_MARGIN: f32 = 16.0;
 // Everything in the dialog that is not the list: title, label, footer, hint, padding, gaps.
 const CHROME_HEIGHT: f32 = 230.0;
+const ROW_PADDING: f32 = 8.0;
+const SCROLL_GUTTER: f32 = 12.0;
 const CHECK: &str = "✓";
 
+#[derive(Clone, Copy)]
+enum ButtonEmphasis {
+    Standard,
+    Primary,
+}
+
+#[derive(Clone, Copy)]
+enum ButtonState<'a> {
+    Enabled(&'a FocusHandle),
+    Disabled,
+}
+
 // A button the dialog focuses itself, so its ring is the shared one and not the widget's own.
-// `focus` is `None` for a disabled button, which then takes no focus.
 fn dialog_button(
     id: &'static str,
     label: &'static str,
-    focus: Option<&FocusHandle>,
-    primary: bool,
+    state: ButtonState<'_>,
+    emphasis: ButtonEmphasis,
     action: Box<dyn Action>,
     window: &Window,
     theme: &gpui_kit::component::Theme,
 ) -> impl IntoElement {
-    let focused = focus.is_some_and(|handle| handle.is_focused(window));
+    let focused = match state {
+        ButtonState::Enabled(handle) => handle.is_focused(window),
+        ButtonState::Disabled => false,
+    };
     let on_key = action.boxed_clone();
     let on_click = action;
     let mut wrapper = div()
@@ -52,21 +68,27 @@ fn dialog_button(
                 window.dispatch_action(on_key.boxed_clone(), cx);
             }
         });
-    if let Some(handle) = focus {
-        wrapper = wrapper.track_focus(handle);
-    } else {
-        wrapper = wrapper.a11y_synthetic_children(|builder| {
-            builder.parent_node().set_disabled();
-        });
-    }
-    let mut button = Button::new((id, 1usize))
+    let disabled = match state {
+        ButtonState::Enabled(handle) => {
+            wrapper = wrapper.track_focus(handle);
+            false
+        }
+        ButtonState::Disabled => {
+            wrapper = wrapper.a11y_synthetic_children(|builder| {
+                builder.parent_node().set_disabled();
+            });
+            true
+        }
+    };
+    let button = Button::new((id, 1usize))
         .label(label)
         .tab_stop(false)
-        .disabled(focus.is_none())
+        .disabled(disabled)
         .on_click(move |_, window, cx| window.dispatch_action(on_click.boxed_clone(), cx));
-    if primary {
-        button = button.primary();
-    }
+    let button = match emphasis {
+        ButtonEmphasis::Standard => button,
+        ButtonEmphasis::Primary => button.primary(),
+    };
     wrapper.child(button)
 }
 
@@ -244,6 +266,7 @@ impl Workspace {
     fn render_unhide_rows(
         &self,
         range: Range<usize>,
+        right_pad: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
@@ -266,7 +289,8 @@ impl Workspace {
                         .h(rem_px(ROW_HEIGHT))
                         .w_full()
                         .flex_none()
-                        .px_2()
+                        .pl(rem_px(ROW_PADDING))
+                        .pr(rem_px(right_pad))
                         .gap_2()
                         .items_center()
                         .when(selected, |el| el.bg(theme.list_active))
@@ -308,6 +332,11 @@ impl Workspace {
             - CHROME_HEIGHT;
         let total = dialog.selection.rows();
         let shown = rows_shown(total, room);
+        let right_pad = if total > shown {
+            ROW_PADDING + SCROLL_GUTTER
+        } else {
+            ROW_PADDING
+        };
         let chosen = dialog.selection.count();
         let count = if chosen == 1 {
             t!("unhide.count_one", n = chosen, m = total)
@@ -331,8 +360,8 @@ impl Workspace {
                 uniform_list(
                     "unhide-list",
                     total,
-                    cx.processor(|this, range: Range<usize>, window, cx| {
-                        this.render_unhide_rows(range, window, cx)
+                    cx.processor(move |this, range: Range<usize>, window, cx| {
+                        this.render_unhide_rows(range, right_pad, window, cx)
                     }),
                 )
                 .track_scroll(&dialog.scroll)
@@ -356,8 +385,8 @@ impl Workspace {
             .child(dialog_button(
                 "unhide-cancel",
                 t!("button.cancel"),
-                Some(&dialog.cancel_focus),
-                false,
+                ButtonState::Enabled(&dialog.cancel_focus),
+                ButtonEmphasis::Standard,
                 Box::new(CancelUnhide),
                 window,
                 theme,
@@ -365,8 +394,12 @@ impl Workspace {
             .child(dialog_button(
                 "unhide-ok",
                 t!("button.ok"),
-                (chosen > 0).then_some(&dialog.ok_focus),
-                true,
+                if chosen > 0 {
+                    ButtonState::Enabled(&dialog.ok_focus)
+                } else {
+                    ButtonState::Disabled
+                },
+                ButtonEmphasis::Primary,
                 Box::new(ConfirmUnhide),
                 window,
                 theme,

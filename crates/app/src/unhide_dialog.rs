@@ -28,6 +28,7 @@ pub(crate) fn hidden_sheets(sheets: &[SheetInfo]) -> Vec<HiddenSheet> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
     selected: Vec<bool>,
+    chosen: usize,
     focus: usize,
     anchor: usize,
 }
@@ -41,6 +42,7 @@ impl Selection {
         }
         Selection {
             selected,
+            chosen: usize::from(rows > 0),
             focus: 0,
             anchor: 0,
         }
@@ -55,7 +57,7 @@ impl Selection {
     }
 
     pub(crate) fn count(&self) -> usize {
-        self.selected.iter().filter(|selected| **selected).count()
+        self.chosen
     }
 
     pub(crate) fn rows(&self) -> usize {
@@ -78,6 +80,9 @@ impl Selection {
         self.selected.fill(false);
         if let Some(selected) = self.selected.get_mut(row) {
             *selected = true;
+            self.chosen = 1;
+        } else {
+            self.chosen = 0;
         }
         self.focus = row;
         self.anchor = row;
@@ -85,9 +90,13 @@ impl Selection {
 
     fn select_range(&mut self, from: usize, to: usize) {
         let (first, last) = (from.min(to), from.max(to));
+        let mut chosen = 0;
         for (row, selected) in self.selected.iter_mut().enumerate() {
-            *selected = (first..=last).contains(&row);
+            let on = (first..=last).contains(&row);
+            *selected = on;
+            chosen += usize::from(on);
         }
+        self.chosen = chosen;
         self.focus = to;
     }
 
@@ -124,6 +133,11 @@ impl Selection {
     fn toggle(&mut self, row: usize) {
         if let Some(selected) = self.selected.get_mut(row) {
             *selected = !*selected;
+            if *selected {
+                self.chosen += 1;
+            } else {
+                self.chosen -= 1;
+            }
             self.focus = row;
             self.anchor = row;
         }
@@ -131,6 +145,7 @@ impl Selection {
 
     pub(crate) fn select_all(&mut self) {
         self.selected.fill(true);
+        self.chosen = self.selected.len();
     }
 
     pub(crate) fn click(&mut self, row: usize, ctrl: bool, shift: bool) {
@@ -186,7 +201,9 @@ mod tests {
     use super::{HiddenSheet, Selection, chosen_from, hidden_sheets, rows_shown};
 
     fn rows(selection: &Selection) -> Vec<usize> {
-        selection.selected_rows()
+        let selected = selection.selected_rows();
+        assert_eq!(selection.count(), selected.len());
+        selected
     }
 
     #[test]
@@ -235,6 +252,9 @@ mod tests {
         assert_eq!(rows(&selection), [0, 2]);
         selection.toggle_focused();
         assert_eq!(rows(&selection), [0]);
+        selection.move_focus(-2);
+        selection.toggle_focused();
+        assert!(rows(&selection).is_empty());
     }
 
     #[test]
