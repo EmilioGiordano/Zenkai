@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::{
     expressions::parser::Node,
     functions::Function,
+    language::get_default_language,
     model::{Model, ParsedDefinedName},
     types::FormulaValue,
 };
@@ -37,6 +38,7 @@ fn normalize_unknown_name(name: &str) -> String {
     upper
         .strip_prefix("_XLFN._XLWS.")
         .or_else(|| upper.strip_prefix("_XLFN."))
+        .or_else(|| upper.strip_prefix("_XLL."))
         .unwrap_or(&upper)
         .to_string()
 }
@@ -59,6 +61,13 @@ fn unknown_functions_in_node(
                     if !is_bound && !is_defined_lambda(name, sheet, parsed_defined_names) {
                         found.push(normalize_unknown_name(name));
                     }
+                    for arg in args.iter().rev() {
+                        stack.push(Step::Visit(arg));
+                    }
+                }
+                // Recognized, but the stub only ever gives #N/IMPL!, so the file's value is kept.
+                Node::FunctionKind { kind, args } if kind.is_stub() => {
+                    found.push(kind.to_localized_name(get_default_language()));
                     for arg in args.iter().rev() {
                         stack.push(Step::Visit(arg));
                     }
@@ -409,5 +418,67 @@ mod tests {
             restored.get_formatted_cell_value(0, 3, 1).unwrap(),
             "#NAME?"
         );
+    }
+
+    // A workbook whose cells hold the formulas with the cached values a file would give them.
+    fn book_with_cached(
+        names: &[(&str, &str)],
+        cells: &[(i32, i32, &str, FormulaValue)],
+    ) -> crate::types::Workbook {
+        let mut seed = Model::new_empty("cached", "en", "UTC", "en").unwrap();
+        seed.set_user_input(0, 10, 1, "4".to_string()).unwrap();
+        for (name, formula) in names {
+            seed.new_defined_name(name, None, formula).unwrap();
+        }
+        for (row, column, formula, _) in cells {
+            seed.set_user_input(0, *row, *column, formula.to_string())
+                .unwrap();
+        }
+        let mut book = seed.workbook;
+        for (row, column, _, value) in cells {
+            let cell = book.worksheets[0]
+                .sheet_data
+                .get_mut(*row, *column)
+                .unwrap();
+            *cell.formula_value_mut().unwrap() = value.clone();
+        }
+        book
+    }
+
+    fn is_cached(model: &Model, row: i32, column: i32) -> bool {
+        model
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(row, column)
+            .is_some_and(Cell::is_cached_value)
+    }
+
+    #[test]
+    fn forecast_ets_stubs_and_xll_add_in_calls_keep_their_cached_values() {
+        let book = book_with_cached(
+            &[],
+            &[
+                (
+                    1,
+                    1,
+                    "=FORECAST.ETS(A10,A10:A12,A10:A12)",
+                    FormulaValue::Number(7.5),
+                ),
+                (
+                    2,
+                    1,
+                    "=_xll.BDP(\"IBM\",\"PX_LAST\")",
+                    FormulaValue::Number(185.5),
+                ),
+            ],
+        );
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        assert_eq!(model.unknown_functions(), &["BDP", "FORECAST.ETS"]);
+        model.evaluate_opened().unwrap();
+        assert!(is_cached(&model, 1, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "7.5");
+        assert!(is_cached(&model, 2, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "185.5");
     }
 }

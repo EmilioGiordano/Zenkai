@@ -2293,6 +2293,17 @@ impl Function {
     pub(crate) fn returns_reference(&self) -> bool {
         matches!(self, Function::Indirect | Function::Offset)
     }
+
+    /// Recognized by the parser but only ever returning `#N/IMPL!`.
+    pub(crate) fn is_stub(&self) -> bool {
+        matches!(
+            self,
+            Function::ForecastEts
+                | Function::ForecastEtsConfint
+                | Function::ForecastEtsSeasonality
+                | Function::ForecastEtsStat
+        )
+    }
 }
 
 // The FORECAST.ETS family is recognized but its stubs always return #N/IMPL!, so the names
@@ -2300,15 +2311,7 @@ impl Function {
 pub fn implemented_function_names() -> Vec<String> {
     let language = get_default_language();
     Function::into_iter()
-        .filter(|function| {
-            !matches!(
-                function,
-                Function::ForecastEts
-                    | Function::ForecastEtsConfint
-                    | Function::ForecastEtsSeasonality
-                    | Function::ForecastEtsStat
-            )
-        })
+        .filter(|function| !function.is_stub())
         .map(|function| function.to_localized_name(language))
         .collect()
 }

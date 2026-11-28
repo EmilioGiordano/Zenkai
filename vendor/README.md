@@ -564,6 +564,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/stringify.rs`, `src/user_model/common.rs`). Needs the `CellStore`,
   incremental recalculation, criteria ranges and `from_reader_with_history` patches. Tests
   in `src/unknown_functions.rs`.
+- The FORECAST.ETS stubs, which only return `#N/IMPL!`, count as unknown functions, so their
+  cached values are kept, and an `_xll.` add-in prefix is dropped from a reported name
+  (`Function::is_stub` in `src/functions/mod.rs`, `src/unknown_functions.rs`). Needs the
+  unknown function cached values patch. Test:
+  `forecast_ets_stubs_and_xll_add_in_calls_keep_their_cached_values` in
+  `src/unknown_functions.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:
