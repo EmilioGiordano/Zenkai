@@ -92,7 +92,7 @@ impl Workspace {
         let range = match range {
             Some(Some(range)) => range,
             Some(None) => {
-                self.notify(Severity::Info, t!("notice.no_cells_found"), cx);
+                self.notify(Severity::Info, t!("filter.nothing_to_filter"), cx);
                 return;
             }
             None => {
