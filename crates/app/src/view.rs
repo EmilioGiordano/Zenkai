@@ -3086,10 +3086,7 @@ impl Workspace {
         let active = self.documents.active();
         let strip: &[StripTab] = active.map_or(&[][..], |document| document.strip());
         let (can_hide, can_unhide) = active.map_or((false, false), |document| {
-            (
-                sheet_tabs::can_hide(&document.sheets, document.sheet),
-                document.has_hidden_sheets(),
-            )
+            (document.can_hide(), document.has_hidden_sheets())
         });
         let bar_edge = theme.muted_foreground;
         let tabs = strip.iter().map(|shown| {

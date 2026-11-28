@@ -50,8 +50,9 @@ impl Workspace {
             return true;
         }
         if !document.is_shown(sheet) {
-            let notice = sheet_tabs::sheet_hidden_notice(&document.sheets, sheet);
-            self.notify(Severity::Info, notice, cx);
+            if let Some(notice) = sheet_tabs::sheet_hidden_notice(&document.sheets, sheet) {
+                self.notify(Severity::Info, notice, cx);
+            }
             return false;
         }
         self.switch_sheet(sheet, window, cx);

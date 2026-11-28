@@ -7,8 +7,7 @@ use zenkai_i18n::t;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
-    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, SheetChangeCause, Stamp,
-    Unsupported, Workbook,
+    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Stamp, Unsupported, Workbook,
 };
 use zenkai_grid::{GridCell, ViewState};
 use zenkai_types::{CellPos, Contents, LoggedChange, Range, SheetId, SheetInfo, WorkbookId};
@@ -19,7 +18,7 @@ use crate::entry::{FileSeen, display_name};
 use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
-use crate::sheet_tabs::{self, Cause, StripTab, UnhideOrigin};
+use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -61,6 +60,8 @@ pub struct Document {
     // The tabs the strip draws and their ids, rebuilt only when the sheets change.
     strip: Vec<StripTab>,
     strip_ids: Vec<SheetId>,
+    visible_count: usize,
+    can_hide: bool,
     has_hidden: bool,
     // The name of the hidden sheet the strip stopped showing when a visible one appeared, for
     // one notice.
@@ -167,6 +168,8 @@ impl Document {
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
         let strip_ids = strip.iter().map(|tab| tab.id).collect();
+        let visible_count = sheet_tabs::visible_count(&sheets);
+        let can_hide = sheet_tabs::can_hide_with(visible_count, &sheets, sheet);
         let has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
         let csv = path
             .as_deref()
@@ -189,6 +192,8 @@ impl Document {
             unhidden: Vec::new(),
             strip,
             strip_ids,
+            visible_count,
+            can_hide,
             has_hidden,
             left_hidden: None,
             sheets_version: 0,
@@ -570,16 +575,12 @@ impl Document {
         };
         self.sheets_stale = false;
         let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
-        let cause = match last_change {
-            SheetChangeCause::Command => Cause::Command,
-            SheetChangeCause::Undo => Cause::Undo,
-        };
         let before = self.sheet;
         self.sheet = sheet_tabs::settled_active(
             &self.sheets,
             &sheets,
             SheetId(self.sheet.0.min(last)),
-            cause,
+            last_change,
             &self.unhidden,
         );
         let changed = self.sheets != sheets;
@@ -588,6 +589,8 @@ impl Document {
             self.left_hidden = sheet_tabs::hidden_sheet_left(&self.strip, &sheets, &strip);
             self.strip_ids = strip.iter().map(|tab| tab.id).collect();
             self.strip = strip;
+            self.visible_count = sheet_tabs::visible_count(&sheets);
+            self.can_hide = sheet_tabs::can_hide_with(self.visible_count, &sheets, self.sheet);
             self.has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
             self.sheets = sheets;
             self.sheets_version += 1;
@@ -619,6 +622,10 @@ impl Document {
 
     pub fn has_hidden_sheets(&self) -> bool {
         self.has_hidden
+    }
+
+    pub fn can_hide(&self) -> bool {
+        self.can_hide
     }
 
     pub fn sheets_version(&self) -> u64 {
@@ -2110,8 +2117,16 @@ mod tests {
     fn strip_ids_stays_in_sync_with_strip() {
         let mut document = three_sheets();
         assert_eq!(document.strip_ids(), [SheetId(0), SheetId(1), SheetId(2)]);
+        assert_eq!(document.visible_count, 3);
+        assert!(document.can_hide());
         hide(&mut document, 1);
         assert_eq!(document.strip_ids(), [SheetId(0), SheetId(2)]);
+        assert_eq!(document.visible_count, 2);
+        assert!(document.can_hide());
+        hide(&mut document, 2);
+        assert_eq!(document.strip_ids(), [SheetId(0)]);
+        assert_eq!(document.visible_count, 1);
+        assert!(!document.can_hide());
     }
 
     #[test]

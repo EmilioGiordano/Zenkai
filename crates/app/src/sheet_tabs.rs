@@ -3,6 +3,8 @@ use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{Rgb, SheetId, SheetInfo, SheetVisibility};
 
+pub(crate) use zenkai_engine::SheetChangeCause as Cause;
+
 use crate::tab_colors::{self, Swatch};
 
 const MAX_ORIGINS: usize = 32;
@@ -20,12 +22,6 @@ pub(crate) fn remember(origins: &mut Vec<UnhideOrigin>, origin: UnhideOrigin) {
     if origins.len() > MAX_ORIGINS {
         origins.remove(0);
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cause {
-    Command,
-    Undo,
 }
 
 // The sheets the tab strip lists: the visible ones. A file with none is shown through its
@@ -115,39 +111,39 @@ pub(crate) fn strip(sheets: &[SheetInfo]) -> Vec<StripTab> {
         .collect()
 }
 
-fn visible_count(sheets: &[SheetInfo]) -> usize {
+pub(crate) fn visible_count(sheets: &[SheetInfo]) -> usize {
     sheets
         .iter()
         .filter(|sheet| sheet.visibility == SheetVisibility::Visible)
         .count()
 }
 
+fn is_visible(sheets: &[SheetInfo], id: SheetId) -> bool {
+    sheets
+        .iter()
+        .any(|sheet| sheet.id == id && sheet.visibility == SheetVisibility::Visible)
+}
+
 // The sheet is visible and no other one is, so hiding or deleting it would leave none.
 pub(crate) fn only_visible(sheets: &[SheetInfo], id: SheetId) -> bool {
-    visible_count(sheets) == 1
-        && sheets
-            .iter()
-            .any(|sheet| sheet.id == id && sheet.visibility == SheetVisibility::Visible)
+    visible_count(sheets) == 1 && is_visible(sheets, id)
 }
 
 pub(crate) fn can_hide(sheets: &[SheetInfo], id: SheetId) -> bool {
-    visible_count(sheets) > 1
-        && sheets
-            .iter()
-            .any(|sheet| sheet.id == id && sheet.visibility == SheetVisibility::Visible)
+    can_hide_with(visible_count(sheets), sheets, id)
 }
 
-pub(crate) fn sheet_hidden_notice(sheets: &[SheetInfo], sheet: SheetId) -> String {
-    let name = sheets
-        .iter()
-        .find(|info| info.id == sheet)
-        .map(|info| info.name.as_str())
-        .unwrap_or_default();
-    t!("notice.sheet_hidden", name = name)
+pub(crate) fn can_hide_with(visible: usize, sheets: &[SheetInfo], id: SheetId) -> bool {
+    visible > 1 && is_visible(sheets, id)
+}
+
+pub(crate) fn sheet_hidden_notice(sheets: &[SheetInfo], sheet: SheetId) -> Option<String> {
+    let name = sheets.iter().find(|info| info.id == sheet)?.name.as_str();
+    Some(t!("notice.sheet_hidden", name = name))
 }
 
 // Resolves the target by name inside the queued edit so an in-flight delete or reorder
-// cannot color a different sheet that took over the old position; skips if the name is gone.
+// cannot color a different sheet that took over the old position; refuses if the name is gone.
 pub(crate) fn set_color_by_name(
     wb: &mut Workbook,
     sheet: SheetId,
@@ -162,30 +158,36 @@ pub(crate) fn set_color_by_name(
         .map(|info| info.id);
     match target {
         Some(id) => wb.set_sheet_color(id, color),
-        None => Ok(()),
+        None => Err(EngineError::Rejected(t!("notice.sheet_gone").to_string())),
     }
 }
 
 // Resolves each chosen hidden sheet by name inside the queued edit and skips any whose
-// name is gone or that is no longer hidden.
+// name is gone or that is no longer hidden; refuses when none remain and a target is gone.
 pub(crate) fn unhide_by_name(
     wb: &mut Workbook,
     targets: &[(SheetId, String)],
 ) -> Result<(), EngineError> {
     let sheets = wb.sheets();
-    let resolved: Vec<SheetId> = targets
-        .iter()
-        .filter_map(|(id, name)| {
-            sheets
-                .get(id.0 as usize)
-                .filter(|info| info.name == *name)
-                .or_else(|| sheets.iter().find(|info| info.name == *name))
-                .filter(|info| info.visibility == SheetVisibility::Hidden)
-                .map(|info| info.id)
-        })
-        .collect();
+    let mut resolved = Vec::new();
+    let mut missing = false;
+    for (id, name) in targets {
+        let found = sheets
+            .get(id.0 as usize)
+            .filter(|info| info.name == *name)
+            .or_else(|| sheets.iter().find(|info| info.name == *name));
+        match found {
+            Some(info) if info.visibility == SheetVisibility::Hidden => resolved.push(info.id),
+            Some(_) => {}
+            None => missing = true,
+        }
+    }
     if resolved.is_empty() {
-        return Ok(());
+        return if missing {
+            Err(EngineError::Rejected(t!("notice.sheet_gone").to_string()))
+        } else {
+            Ok(())
+        };
     }
     wb.unhide_sheets(&resolved)
 }
@@ -587,15 +589,16 @@ mod tests {
     }
 
     #[test]
-    fn hidden_sheet_notice_names_the_sheet_and_unhide_command() {
+    fn hidden_sheet_notice_names_the_sheet_and_skips_unknown_ids() {
         let sheets = book(&[("Summary", V), ("Lookups", H)]);
-        let notice = sheet_hidden_notice(&sheets, SheetId(1));
+        let notice = sheet_hidden_notice(&sheets, SheetId(1)).unwrap();
         assert!(notice.contains("Lookups"), "{notice}");
         assert!(notice.contains("Unhide sheet"), "{notice}");
+        assert_eq!(sheet_hidden_notice(&sheets, SheetId(99)), None);
     }
 
     #[test]
-    fn set_color_by_name_follows_a_shifted_sheet_and_skips_a_deleted_or_renamed_one() {
+    fn set_color_by_name_follows_a_shifted_sheet_and_refuses_a_deleted_or_renamed_one() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.add_sheet().unwrap();
         wb.add_sheet().unwrap();
@@ -607,10 +610,11 @@ mod tests {
         assert_eq!(wb.sheets()[0].color, None);
         assert_eq!(wb.sheets()[1].color, Some(green));
 
-        // After renaming, the old name matches nothing and touches no sheet.
+        // After renaming, the old name matches nothing, touches no sheet, and reports it gone.
         wb.rename_sheet(SheetId(1), "Renamed").unwrap();
         let red = Rgb(0xFF_00_00);
-        set_color_by_name(&mut wb, SheetId(1), &target_name, Some(red)).unwrap();
+        let error = set_color_by_name(&mut wb, SheetId(1), &target_name, Some(red)).unwrap_err();
+        assert_eq!(error.to_string(), zenkai_i18n::t!("notice.sheet_gone"));
         assert_eq!(wb.sheets()[0].color, None);
         assert_eq!(wb.sheets()[1].color, Some(green));
     }
@@ -629,7 +633,7 @@ mod tests {
             &mut wb,
             &[
                 (SheetId(2), s2.clone()),
-                (SheetId(1), s1),
+                (SheetId(1), s1.clone()),
                 (SheetId(0), "Gone".to_string()),
             ],
         )
@@ -637,5 +641,11 @@ mod tests {
         let after = wb.sheets();
         assert_eq!(after[1].name, s2);
         assert_eq!(after[1].visibility, SheetVisibility::Visible);
+
+        // Asking only for a sheet that is already visible succeeds quietly.
+        unhide_by_name(&mut wb, &[(SheetId(2), s1)]).unwrap();
+        // Asking only for a deleted or renamed sheet reports it gone.
+        let error = unhide_by_name(&mut wb, &[(SheetId(0), "Gone".to_string())]).unwrap_err();
+        assert_eq!(error.to_string(), zenkai_i18n::t!("notice.sheet_gone"));
     }
 }
