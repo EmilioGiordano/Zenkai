@@ -419,3 +419,39 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
         assert!(!saved.contains("vm="), "{saved}");
     }
 }
+
+#[test]
+fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_index() {
+    let sheet = SheetId(0);
+    let calc = r#"<c r="B1" t="e" vm="1"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
+    let dropped = r#"<c r="B1" t="e"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B1"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{calc}</row></sheetData></worksheet>"#
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+
+        // A new sheet makes the save write every part, IronCalc's metadata part among them.
+        book.add_sheet().unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(dropped), "{saved}");
+
+        // The model still holds the index, but the file no longer holds the part it was for.
+        book.set_input(sheet, pos("A1"), "11").unwrap();
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(r#"<c r="A1"><v>11</v></c>"#), "{saved}");
+        assert!(saved.contains(dropped), "{saved}");
+        assert!(!saved.contains("vm="), "{saved}");
+
+        let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_eq!(reopened.unknown_functions(), &["BDQ"]);
+        assert_eq!(reopened.cell(sheet, pos("A1")).text, "11");
+        assert_eq!(reopened.cell(sheet, pos("B1")).text, "#VALUE!");
+        assert_eq!(reopened.input(sheet, pos("B1")), "=BDQ(A1)");
+    }
+}
