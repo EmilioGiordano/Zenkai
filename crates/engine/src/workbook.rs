@@ -2388,7 +2388,9 @@ pub fn format_preview(value: f64, code: &str) -> Result<String, EngineError> {
 }
 
 fn engine_model(book: ironcalc::base::types::Workbook) -> Result<Model<'static>, EngineError> {
-    Model::from_workbook(book, LANGUAGE).map_err(model_error)
+    let mut model = Model::from_workbook(book, LANGUAGE).map_err(model_error)?;
+    crate::auto_filter::narrow_kept_rows(&mut model);
+    Ok(model)
 }
 
 fn model_error(error: String) -> EngineError {

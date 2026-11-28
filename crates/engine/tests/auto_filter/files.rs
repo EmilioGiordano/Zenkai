@@ -369,3 +369,30 @@ fn a_filter_the_readers_drop_part_of_is_reported_and_lost_only_with_its_sheet() 
         );
     }
 }
+
+// Shows Name x and z, and hides Total 40 by a rule only Excel can edit: the list hides row
+// 3 and the rule row 5.
+const BY_LIST_AND_RULE: &str = concat!(
+    r#"<autoFilter ref="A1:C6"><filterColumn colId="0"><filters><filter val="x"/>"#,
+    r#"<filter val="z"/></filters></filterColumn><filterColumn colId="2"><customFilters>"#,
+    r#"<customFilter operator="notEqual" val="40"/></customFilters></filterColumn></autoFilter>"#
+);
+
+#[test]
+fn a_row_only_a_list_hid_shows_once_the_list_lets_it_through() {
+    let dir = tempfile::tempdir().unwrap();
+    for reader in READERS {
+        let mut book = open(dir.path(), &xlsx(&excel_sheet(BY_LIST_AND_RULE)), reader);
+        assert_eq!(hidden_rows(&book), [3, 5, 9]);
+        book.set_column_filter(SHEET, col('A'), shown(&["x", "y", "z"], false))
+            .unwrap();
+        assert_eq!(hidden_rows(&book), [5, 9]);
+        book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
+            .unwrap();
+        assert_eq!(hidden_rows(&book), [3, 5, 9]);
+        book.set_column_filter(SHEET, col('C'), None).unwrap();
+        assert_eq!(hidden_rows(&book), [3, 5, 9]);
+        book.set_column_filter(SHEET, col('A'), None).unwrap();
+        assert_eq!(hidden_rows(&book), [9]);
+    }
+}

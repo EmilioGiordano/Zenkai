@@ -88,9 +88,14 @@ struct Shown {
 }
 
 // Read as the grid reads a cell, so the list shows what the cells show.
-fn shown(book: &Workbook, sheet: SheetId, row: i32, column: i32) -> Shown {
-    let model = book.model.get_model();
-    let readable = book.formatted_text(sheet, CellPos::new(row_index(row), col_index(column)));
+fn shown(model: &Model, sheet: SheetId, row: i32, column: i32) -> Shown {
+    let readable = match model.get_formatted_cell_value(sheet.0, row, column) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            tracing::warn!(%error, row, column, "could not read cell");
+            None
+        }
+    };
     let is_error = readable.is_none()
         || model
             .workbook
@@ -116,54 +121,84 @@ fn shown(book: &Workbook, sheet: SheetId, row: i32, column: i32) -> Shown {
     }
 }
 
-// The criteria of a filter's columns, ready to test rows against.
-enum ColumnTest {
-    Values {
-        values: HashSet<String>,
-        blank: bool,
-    },
-    // A rule kept from the file: a row passes it while the filter does not hide it.
-    Kept,
+// Which of a filter's criteria a test of its rows reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    All,
+    // Every column but this offset, as the column's own list shows.
+    AllBut(i32),
+    // Only the lists of values, which the engine evaluates.
+    Values,
 }
 
-struct RowCriteria {
-    columns: Vec<(i32, ColumnTest)>,
+// The criteria of a filter's columns, ready to test rows against. The rules kept from the
+// file hide the filter's kept rows, whichever of them hid each one.
+struct RowCriteria<'a> {
+    values: Vec<(i32, HashSet<String>, bool)>,
+    kept_rows: &'a [i32],
 }
 
-impl RowCriteria {
-    fn of(filter: &AutoFilter, skipped: Option<i32>) -> RowCriteria {
-        let columns = filter
-            .columns
-            .iter()
-            .filter(|column| Some(column.column) != skipped)
-            .filter_map(|column| {
-                let test = match &column.criteria {
-                    FilterCriteria::None => return None,
-                    FilterCriteria::Values { values, blank } => ColumnTest::Values {
-                        values: values.iter().map(|v| v.to_lowercase()).collect(),
-                        blank: *blank,
-                    },
-                    FilterCriteria::Kept(_) => ColumnTest::Kept,
-                };
-                Some((filter.first_column + column.column, test))
-            })
-            .collect();
-        RowCriteria { columns }
+impl<'a> RowCriteria<'a> {
+    fn of(filter: &'a AutoFilter, read: Read) -> RowCriteria<'a> {
+        let mut criteria = RowCriteria {
+            values: Vec::new(),
+            kept_rows: &[],
+        };
+        for column in &filter.columns {
+            if read == Read::AllBut(column.column) {
+                continue;
+            }
+            match &column.criteria {
+                FilterCriteria::None => {}
+                FilterCriteria::Values { values, blank } => criteria.values.push((
+                    filter.first_column + column.column,
+                    values.iter().map(|v| v.to_lowercase()).collect(),
+                    *blank,
+                )),
+                FilterCriteria::Kept(_) if read != Read::Values => {
+                    criteria.kept_rows = &filter.kept_rows;
+                }
+                FilterCriteria::Kept(_) => {}
+            }
+        }
+        criteria
     }
 
-    // `hidden_now` is whether the filter hides the row before this test.
-    fn passes(&self, book: &Workbook, sheet: SheetId, row: i32, hidden_now: bool) -> bool {
-        self.columns.iter().all(|(column, test)| match test {
-            ColumnTest::Kept => !hidden_now,
-            ColumnTest::Values { values, blank } => {
-                let text = shown(book, sheet, row, *column).order.text;
+    fn passes(&self, model: &Model, sheet: SheetId, row: i32) -> bool {
+        self.kept_rows.binary_search(&row).is_err()
+            && self.values.iter().all(|(column, values, blank)| {
+                let text = shown(model, sheet, row, *column).order.text;
                 if text.is_empty() {
                     *blank
                 } else {
                     values.contains(&text)
                 }
-            }
-        })
+            })
+    }
+}
+
+// A file does not say which criterion hid a row, so the kept rules of each filter are
+// taken to hide the rows it hides that every list of values lets through, read from the
+// values the file stores, the ones Excel filtered by.
+pub(crate) fn narrow_kept_rows(model: &mut Model) {
+    for (sheet, index) in (0u32..).zip(0..model.workbook.worksheets.len()) {
+        let Some(filter) = &model.workbook.worksheets[index].auto_filter else {
+            continue;
+        };
+        if !filter.has_kept_rules() {
+            continue;
+        }
+        let sheet = SheetId(sheet);
+        let values = RowCriteria::of(filter, Read::Values);
+        let kept: Vec<i32> = filter
+            .kept_rows
+            .iter()
+            .copied()
+            .filter(|row| values.passes(model, sheet, *row))
+            .collect();
+        if let Some(filter) = &mut model.workbook.worksheets[index].auto_filter {
+            filter.kept_rows = kept;
+        }
     }
 }
 
@@ -225,15 +260,19 @@ impl Workbook {
     // Hides the data rows `filter`'s criteria reject and shows the others the filter hid,
     // leaving rows hidden by hand hidden, and lists the rows it hides in the filter.
     fn refilter(&mut self, sheet: SheetId, mut filter: AutoFilter) -> Result<(), EngineError> {
-        let hidden = hidden_rows(self.model.get_model(), sheet)?;
-        let tests = RowCriteria::of(&filter, None);
+        if !filter.has_kept_rules() {
+            filter.kept_rows.clear();
+        }
+        let model = self.model.get_model();
+        let hidden = hidden_rows(model, sheet)?;
+        let tests = RowCriteria::of(&filter, Read::All);
         let mut changes = Vec::new();
         let mut filtered_rows = Vec::new();
         for row in filter.data_rows() {
             let hidden_now = hidden.contains(&row);
             let by_filter = hidden_now && filter.is_filtered(row);
             let by_hand = hidden_now && !by_filter;
-            let fails = !tests.passes(self, sheet, row, by_filter);
+            let fails = !tests.passes(model, sheet, row);
             if fails && !by_hand {
                 filtered_rows.push(row);
             }
@@ -423,8 +462,8 @@ impl Workbook {
                 ..FilterList::default()
             });
         }
-        let hidden = hidden_rows(self.model.get_model(), sheet)?;
-        let others = RowCriteria::of(filter, Some(offset));
+        let model = self.model.get_model();
+        let others = RowCriteria::of(filter, Read::AllBut(offset));
         let search = search.to_lowercase();
         let column = filter.first_column + offset;
         let mut items: BTreeMap<ItemOrder, (String, u32)> = BTreeMap::new();
@@ -432,11 +471,10 @@ impl Workbook {
         let mut blanks = 0u32;
         let mut truncated = false;
         for row in filter.data_rows() {
-            let by_filter = hidden.contains(&row) && filter.is_filtered(row);
-            if !others.passes(self, sheet, row, by_filter) {
+            if !others.passes(model, sheet, row) {
                 continue;
             }
-            let Shown { text, order } = shown(self, sheet, row, column);
+            let Shown { text, order } = shown(model, sheet, row, column);
             if text.is_empty() {
                 blanks = blanks.saturating_add(1);
                 continue;
