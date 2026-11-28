@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 use zenkai_agent::protected_view::FileOrigin;
-use zenkai_engine::{Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable};
+use zenkai_engine::{Engine, Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
@@ -599,6 +599,13 @@ impl Workspace {
         true
     }
 
+    fn unknown_functions_notice(&self) -> Option<String> {
+        self.documents
+            .active()?
+            .workbook()
+            .and_then(|workbook| document::unknown_functions_notice(workbook.unknown_functions()))
+    }
+
     fn announce_opened(
         &mut self,
         started: Option<Instant>,
@@ -608,6 +615,9 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
+        let unknown = document
+            .workbook()
+            .and_then(|workbook| document::unknown_functions_notice(workbook.unknown_functions()));
         if document.read_only {
             let text = with_time(t!("notice.opened_read_only").to_string(), started);
             self.notify(Severity::Warning, text, cx);
@@ -620,8 +630,11 @@ impl Workspace {
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
             let text = with_time(t!("notice.protected_view").to_string(), started);
             self.notify(Severity::Warning, text, cx);
-        } else if let Some(started) = started {
+        } else if let Some(started) = started.filter(|_| unknown.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
+            self.notify(Severity::Info, text, cx);
+        }
+        if let Some(text) = unknown {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -827,14 +840,23 @@ impl Workspace {
         if dump_lost {
             let text = hibernation_lost_text(name, provenance);
             self.notify(Severity::Warning, text, cx);
+            if let Some(text) = self.unknown_functions_notice() {
+                self.notify(Severity::Info, text, cx);
+            }
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
             self.notify(Severity::Warning, text, cx);
+            if let Some(text) = self.unknown_functions_notice() {
+                self.notify(Severity::Info, text, cx);
+            }
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
                     self.notify(Severity::Warning, text, cx);
+                    if let Some(text) = self.unknown_functions_notice() {
+                        self.notify(Severity::Info, text, cx);
+                    }
                 }
                 Provenance::File | Provenance::Dump => {
                     self.announce_opened(started, Opened::Lazy, cx)
