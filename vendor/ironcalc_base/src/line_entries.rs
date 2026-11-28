@@ -7,7 +7,6 @@
 //! entries they do not touch keep their order, so undoing an edit gives the sheet back
 //! exactly.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use crate::constants::{self, LAST_COLUMN, LAST_ROW};
@@ -42,40 +41,24 @@ fn compress(slots: &[Option<Col>], first: i32) -> Vec<Col> {
     cols
 }
 
-// The first entry of each row, and the entries after it that name the same row.
+// The first entry of each row: the one IronCalc reads and the only one an edit changes.
 struct RowIndex<'a> {
     first: HashMap<i32, &'a Row>,
-    later: HashMap<i32, Vec<&'a Row>>,
 }
 
 impl<'a> RowIndex<'a> {
     fn of(rows: &'a [Row]) -> RowIndex<'a> {
         let mut first = HashMap::new();
-        let mut later: HashMap<i32, Vec<&Row>> = HashMap::new();
         for row in rows {
-            match first.entry(row.r) {
-                Entry::Vacant(slot) => {
-                    slot.insert(row);
-                }
-                Entry::Occupied(_) => later.entry(row.r).or_default().push(row),
-            }
+            first.entry(row.r).or_insert(row);
         }
-        RowIndex { first, later }
+        RowIndex { first }
     }
 
     // The change that gives `row` the entry `new` as its first, if that is a change.
     fn change(&self, row: i32, new: Option<Row>) -> Option<RowChange> {
         let old = self.first.get(&row).map(|entry| (*entry).clone());
-        (old != new).then(|| RowChange {
-            row,
-            old,
-            new,
-            duplicates: self
-                .later
-                .get(&row)
-                .map(|entries| entries.iter().map(|entry| (*entry).clone()).collect())
-                .unwrap_or_default(),
-        })
+        (old != new).then_some(RowChange { row, old, new })
     }
 }
 
@@ -156,54 +139,54 @@ impl Worksheet {
         changes
     }
 
-    /// Sets each changed row to its new entry, or to its old one when `undo`. The entries
-    /// of the other rows stay where they are; a row's entry takes the place of its first.
+    /// Sets each changed row to its new entry, or to its old one when `undo`. A row that
+    /// has an entry changes it where it stands, so no entry moves; one that has none gets
+    /// it (or loses it) with the other rows in order when they are in order, else at the end.
     pub(crate) fn apply_row_changes(&mut self, changes: &[RowChange], undo: bool) {
-        let affected: HashMap<i32, &RowChange> =
-            changes.iter().map(|change| (change.row, change)).collect();
-        let target = |change: &RowChange| {
-            let first = if undo { &change.old } else { &change.new };
-            first
-                .iter()
-                .chain(change.duplicates.iter())
-                .cloned()
-                .collect::<Vec<Row>>()
-        };
-        let mut rows = Vec::with_capacity(self.rows.len() + changes.len());
-        let mut placed: HashSet<i32> = HashSet::new();
-        for entry in self.rows.drain(..) {
-            match affected.get(&entry.r) {
-                None => rows.push(entry),
-                Some(change) => {
-                    if placed.insert(entry.r) {
-                        rows.extend(target(change));
-                    }
+        let mut first_at: HashMap<i32, usize> = HashMap::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            first_at.entry(row.r).or_insert(at);
+        }
+        let mut removed: HashSet<usize> = HashSet::new();
+        let mut fresh: Vec<&Row> = Vec::new();
+        for change in changes {
+            let (from, to) = if undo {
+                (&change.new, &change.old)
+            } else {
+                (&change.old, &change.new)
+            };
+            let at = from.as_ref().and_then(|_| first_at.get(&change.row));
+            match (at, to) {
+                (Some(at), Some(row)) => self.rows[*at] = row.clone(),
+                (Some(at), None) => {
+                    removed.insert(*at);
                 }
+                (None, Some(row)) => fresh.push(row),
+                (None, None) => {}
             }
         }
-        let mut fresh: Vec<&RowChange> = changes
-            .iter()
-            .filter(|change| !placed.contains(&change.row))
-            .collect();
-        fresh.sort_by_key(|change| change.row);
-        if rows.windows(2).all(|pair| pair[0].r <= pair[1].r) {
+        if !removed.is_empty() {
+            let mut at = 0;
+            self.rows.retain(|_| {
+                at += 1;
+                !removed.contains(&(at - 1))
+            });
+        }
+        fresh.sort_by_key(|row| row.r);
+        if self.rows.windows(2).all(|pair| pair[0].r <= pair[1].r) {
+            let rows = std::mem::take(&mut self.rows);
             let mut merged = Vec::with_capacity(rows.len() + fresh.len());
             let mut pending = fresh.into_iter().peekable();
             for row in rows {
-                while let Some(change) = pending.next_if(|change| change.row < row.r) {
-                    merged.extend(target(change));
+                while let Some(new) = pending.next_if(|new| new.r < row.r) {
+                    merged.push(new.clone());
                 }
                 merged.push(row);
             }
-            for change in pending {
-                merged.extend(target(change));
-            }
+            merged.extend(pending.cloned());
             self.rows = merged;
         } else {
-            for change in fresh {
-                rows.extend(target(change));
-            }
-            self.rows = rows;
+            self.rows.extend(fresh.into_iter().cloned());
         }
     }
 
@@ -319,9 +302,10 @@ impl Worksheet {
     }
 
     /// The entries of the sheet's columns after the columns `first` to `last` are hidden
-    /// or shown, as [Worksheet::set_column_hidden] does for each: hiding keeps the width
-    /// (the default one for a column that has none of its own), and showing drops the entry
-    /// of a column that has nothing left to say. `None` when nothing changes.
+    /// or shown. A column keeps the width and the custom flag it has, so showing gives back
+    /// what hiding took; one with no entry gets one at the default width, and showing drops
+    /// the entry of a column that has nothing left to say: no style and the default width,
+    /// not set by hand. `None` when nothing changes.
     pub(crate) fn plan_columns_hidden(
         &self,
         first: i32,
@@ -345,20 +329,11 @@ impl Worksheet {
                     hidden: true,
                     style: None,
                 });
-                if !col.custom_width {
-                    col.width = constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR;
-                }
                 col.hidden = true;
-                col.custom_width =
-                    col.width * constants::COLUMN_WIDTH_FACTOR != constants::DEFAULT_COLUMN_WIDTH;
                 Some(col)
             } else {
                 col.and_then(|mut col| {
                     col.hidden = false;
-                    if !col.custom_width {
-                        col.width =
-                            constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR;
-                    }
                     (col.style.is_some() || !col.has_default_width()).then_some(col)
                 })
             };

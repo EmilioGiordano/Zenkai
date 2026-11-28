@@ -324,3 +324,78 @@ fn hostile_overlapping_entries_are_resolved_without_visiting_every_column_of_eac
     model.set_column_widths(0, &[(1, 16_384, 180.0)]).unwrap();
     assert_eq!(model.get_column_width(0, 16_384).unwrap(), 180.0);
 }
+
+#[test]
+fn a_duplicate_row_that_is_not_next_to_its_first_stays_where_it_is() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+        row(3, 10.0, false),
+        row(5, 10.0, false),
+        row(3, 20.0, false),
+    ];
+    let before = rows_of(&model);
+    model.set_row_heights(0, &[(3, 62.5)]).unwrap();
+    let after = rows_of(&model);
+    assert_eq!(after[1..], before[1..]);
+    assert_eq!(after[0].r, 3);
+    assert_eq!(model.get_row_height(0, 3).unwrap(), 62.5);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model), after);
+    model.undo().unwrap();
+    model.set_rows_hidden_in_bulk(0, 3, 3, true).unwrap();
+    assert_eq!(rows_of(&model)[2], before[2]);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+}
+
+#[test]
+fn a_row_that_got_an_entry_loses_it_and_the_others_do_not_move_on_undo() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+        row(3, 10.0, false),
+        row(5, 10.0, false),
+        row(3, 20.0, false),
+    ];
+    let before = rows_of(&model);
+    model.set_row_heights(0, &[(4, 62.5)]).unwrap();
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+}
+
+fn hide_and_show_keep(entry: Col) {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().cols = vec![entry.clone()];
+    model.set_columns_hidden_in_bulk(0, 2, 2, true).unwrap();
+    assert_eq!(model.get_column_width(0, 2).unwrap(), 0.0);
+    model.set_columns_hidden_in_bulk(0, 2, 2, false).unwrap();
+    assert_eq!(columns_of(&model), [entry.clone()]);
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(columns_of(&model), [entry]);
+}
+
+#[test]
+fn hiding_and_showing_a_column_gives_back_the_entry_it_had() {
+    // A width the file gives without customWidth.
+    hide_and_show_keep(Col {
+        custom_width: false,
+        ..column(2, 2, 15.0)
+    });
+    // A width set to 70 px, which is the default width stored.
+    hide_and_show_keep(column(2, 2, 10.0));
+    hide_and_show_keep(Col {
+        style: Some(1),
+        ..column(2, 2, 7.0)
+    });
+}
+
+#[test]
+fn showing_a_column_hidden_with_no_entry_before_leaves_none() {
+    let mut model = new_empty_user_model();
+    model.set_columns_hidden_in_bulk(0, 2, 4, true).unwrap();
+    assert_eq!(columns_of(&model).len(), 1);
+    model.set_columns_hidden_in_bulk(0, 2, 4, false).unwrap();
+    assert!(columns_of(&model).is_empty());
+}

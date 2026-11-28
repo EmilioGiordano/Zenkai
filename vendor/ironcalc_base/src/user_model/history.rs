@@ -29,8 +29,6 @@ pub(crate) struct RowChange {
     // The first entry that names the row, which is the one IronCalc reads.
     pub(crate) old: Option<Row>,
     pub(crate) new: Option<Row>,
-    // The entries after it that name the same row, as they are in both states.
-    pub(crate) duplicates: Vec<Row>,
 }
 
 impl RowChange {
