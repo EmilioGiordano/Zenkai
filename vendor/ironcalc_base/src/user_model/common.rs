@@ -14,14 +14,15 @@ use crate::{
     },
     model::{FmtSettings, Model},
     types::{
-        Alignment, ArrayKind, BorderItem, Cell, CellType, Col, Color, HorizontalAlignment,
-        SheetProperties, SheetState, Style, Theme, VerticalAlignment, Workbook,
+        Alignment, ArrayKind, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
+        HorizontalAlignment, SheetProperties, SheetState, Style, Theme, VerticalAlignment,
+        Workbook,
     },
 };
 
 use crate::user_model::history::{
-    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowData,
-    StepCells,
+    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowChange,
+    RowData, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -2218,9 +2219,158 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Gives each listed row `(row, height)` its height, in the unit of
+    /// [UserModel::set_rows_height], in one pass and one diff. The per-row setters scan the
+    /// entries for every row.
+    pub fn set_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        if heights
+            .iter()
+            .any(|(_, height)| !height.is_finite() || *height < 0.0)
+        {
+            return Err("Can not set a negative or infinite height".to_string());
+        }
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_row_heights(heights);
+        self.apply_row_changes(sheet, changes)
+    }
+
+    /// Hides or shows the rows `row_start` to `row_end` in one pass and one diff. Hiding
+    /// gives every row without an entry one; showing only changes the rows that have one.
+    pub fn set_rows_hidden_in_bulk(
+        &mut self,
+        sheet: u32,
+        row_start: i32,
+        row_end: i32,
+        hidden: bool,
+    ) -> Result<(), String> {
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_rows_hidden(row_start, row_end, hidden);
+        self.apply_row_changes(sheet, changes)
+    }
+
+    // An edit that changes nothing still pushes its diff: like the per-line setters, every
+    // call that succeeds is one undo step, which callers counting undo steps depend on.
+    fn apply_row_changes(&mut self, sheet: u32, changes: Vec<RowChange>) -> Result<(), String> {
+        let visibility = changes.iter().any(RowChange::changes_visibility);
+        self.model
+            .workbook
+            .worksheet_mut(sheet)?
+            .apply_row_changes(&changes, false);
+        self.push_diff_list(vec![Diff::SetRowEntries { sheet, changes }]);
+        if visibility {
+            self.evaluate_if_not_paused();
+        }
+        Ok(())
+    }
+
+    /// Gives each run of columns `(first, last, width)` its width, in the unit of
+    /// [UserModel::set_columns_width], in one pass and one diff. A column keeps its style and
+    /// whether it is hidden.
+    pub fn set_column_widths(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+    ) -> Result<(), String> {
+        if runs
+            .iter()
+            .any(|(_, _, width)| !width.is_finite() || *width < 0.0)
+        {
+            return Err("Can not set a negative or infinite width".to_string());
+        }
+        let planned = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_column_widths(runs);
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Hides or shows the columns `column_start` to `column_end` in one pass and one diff,
+    /// as [UserModel::set_columns_hidden] does for each, without moving the selection.
+    pub fn set_columns_hidden_in_bulk(
+        &mut self,
+        sheet: u32,
+        column_start: i32,
+        column_end: i32,
+        hidden: bool,
+    ) -> Result<(), String> {
+        let planned = self.model.workbook.worksheet(sheet)?.plan_columns_hidden(
+            column_start,
+            column_end,
+            hidden,
+        );
+        self.apply_column_entries(sheet, planned)
+    }
+
+    fn apply_column_entries(
+        &mut self,
+        sheet: u32,
+        planned: Option<Vec<Col>>,
+    ) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let new = planned.unwrap_or_else(|| worksheet.cols.clone());
+        let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        self.push_diff_list(vec![Diff::SetColumnEntries { sheet, old, new }]);
+        Ok(())
+    }
+
+    /// Whether an edit group is open, so the edits that follow join one undo step already.
+    pub fn is_edit_group_open(&self) -> bool {
+        self.edit_group.is_some()
+    }
+
+    /// Sets the sizes the sheet's rows and columns without an entry of their own take
+    pub fn set_default_sizes(&mut self, sheet: u32, sizes: DefaultSizes) -> Result<(), String> {
+        let old_value = self.model.workbook.worksheet(sheet)?.default_sizes;
+        if old_value == sizes {
+            return Ok(());
+        }
+        self.model.set_default_sizes(sheet, sizes)?;
+        self.push_diff_list(vec![Diff::SetDefaultSizes {
+            sheet,
+            new_value: sizes,
+            old_value,
+        }]);
+        Ok(())
+    }
+
+    /// Returns the sizes the sheet's rows and columns without an entry of their own take
+    pub fn get_default_sizes(&self, sheet: u32) -> Result<DefaultSizes, String> {
+        Ok(self.model.workbook.worksheet(sheet)?.default_sizes)
+    }
+
     /// Returns true in the grid lines for
     pub fn get_show_grid_lines(&self, sheet: u32) -> Result<bool, String> {
         Ok(self.model.workbook.worksheet(sheet)?.show_grid_lines)
+    }
+
+    /// Set the row numbers and column letters in the worksheet to visible (`true`) or hidden (`false`)
+    pub fn set_show_row_col_headers(
+        &mut self,
+        sheet: u32,
+        show_row_col_headers: bool,
+    ) -> Result<(), String> {
+        let old_value = self.model.workbook.worksheet(sheet)?.show_row_col_headers;
+        self.model
+            .set_show_row_col_headers(sheet, show_row_col_headers)?;
+
+        self.push_diff_list(vec![Diff::SetShowRowColHeaders {
+            sheet,
+            new_value: show_row_col_headers,
+            old_value,
+        }]);
+        Ok(())
+    }
+
+    /// Returns true when the row numbers and column letters of the sheet are shown
+    pub fn get_show_row_col_headers(&self, sheet: u32) -> Result<bool, String> {
+        Ok(self.model.workbook.worksheet(sheet)?.show_row_col_headers)
     }
 
     /// Returns the largest column in the row less than a column whose cell has a non empty value.
