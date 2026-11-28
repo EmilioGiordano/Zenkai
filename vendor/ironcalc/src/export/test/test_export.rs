@@ -251,7 +251,7 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
     assert_eq!(book.matches("_xlnm._FilterDatabase").count(), 2, "{book}");
     assert!(
         book.contains(
-            r#"<definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">'My Sheet'!$A$2:$B$8</definedName>"#
+            r#"<definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">&apos;My Sheet&apos;!$A$2:$B$8</definedName>"#
         ),
         "{book}"
     );
