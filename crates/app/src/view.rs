@@ -4284,11 +4284,11 @@ impl Render for Workspace {
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
         let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
+        let root = Self::with_tab_color_actions(root, cx);
+        let root = Self::with_unhide_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
-            .map(|root| Self::with_tab_color_actions(root, cx))
-            .map(|root| Self::with_unhide_actions(root, cx))
             .key_context({
                 let mut context = KeyContext::default();
                 context.add("Workspace");
