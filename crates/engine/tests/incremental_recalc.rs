@@ -382,6 +382,7 @@ fn filter(model: &mut UserModel, sheet: u32, header: i32, hides: &[bool]) -> Res
         }],
         filtered_rows: rows,
         sort_state: None,
+        extensions: String::new(),
     };
     model.begin_edit_group()?;
     let written = model

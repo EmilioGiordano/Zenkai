@@ -30,6 +30,8 @@ use crate::error::XlsxError;
 
 use shared_strings::read_shared_strings;
 
+pub use auto_filter::is_auto_filter_damaged;
+
 use metadata::load_metadata;
 use styles::load_styles;
 use util::get_attribute;

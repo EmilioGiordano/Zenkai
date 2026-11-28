@@ -221,6 +221,8 @@ pub struct AutoFilter {
     pub filtered_rows: Vec<i32>,
     /// The last sort of the range, kept for Excel's Reapply
     pub sort_state: Option<SortState>,
+    /// Its `<extLst>` as written in the file, written back as it is; empty when it has none
+    pub extensions: String,
 }
 
 // ECMA-376-1:2016 section 18.3.2.7
@@ -255,6 +257,8 @@ pub struct SortState {
     pub conditions: Vec<SortCondition>,
     /// Its other attributes as written in the file, escaped, each with a leading space
     pub attributes: String,
+    /// Its `<extLst>` as written in the file; empty when it has none
+    pub extensions: String,
 }
 
 // ECMA-376-1:2016 section 18.3.1.91

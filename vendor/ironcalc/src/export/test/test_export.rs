@@ -189,7 +189,9 @@ fn an_auto_filter_round_trips_with_the_rows_it_hides() {
                 attributes: r#" sortBy="value""#.to_string(),
             }],
             attributes: r#" caseSensitive="1""#.to_string(),
+            extensions: r#"<extLst><ext uri="{B}"/></extLst>"#.to_string(),
         }),
+        extensions: r#"<extLst><ext uri="{A}"><thing/></ext></extLst>"#.to_string(),
     };
     model.set_auto_filter(0, Some(filter.clone())).unwrap();
     model.evaluate();
@@ -233,6 +235,7 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
         columns: Vec::new(),
         filtered_rows: Vec::new(),
         sort_state: None,
+        extensions: String::new(),
     };
     model.set_auto_filter(1, Some(filter)).unwrap();
     model.evaluate();

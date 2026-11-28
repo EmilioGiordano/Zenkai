@@ -35,7 +35,9 @@ fn filter() -> AutoFilter {
                 attributes: String::new(),
             }],
             attributes: String::new(),
+            extensions: String::new(),
         }),
+        extensions: String::new(),
     }
 }
 

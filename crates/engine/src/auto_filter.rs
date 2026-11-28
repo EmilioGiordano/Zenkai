@@ -343,6 +343,7 @@ impl Workbook {
             columns: Vec::new(),
             filtered_rows: Vec::new(),
             sort_state: None,
+            extensions: String::new(),
         };
         self.write_filter(sheet, Some(filter), &[])
     }
@@ -544,6 +545,7 @@ impl Workbook {
                 attributes: String::new(),
             }],
             attributes: String::new(),
+            extensions: String::new(),
         });
         self.as_one_undo_step(|book| {
             if let Some(moved) = &moved {

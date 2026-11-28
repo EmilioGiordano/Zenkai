@@ -317,9 +317,10 @@ fn a_rule_with_an_extension_in_another_namespace_round_trips() {
         let once = book.to_xlsx().unwrap();
         let written = sheet_xml(&once);
         assert!(
-            written.contains(
-                r#"<note xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main""#
-            ),
+            written.contains(concat!(
+                r#"<extLst xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+                r#"<ext uri="{0E3DA8D3-0E7B-4B5A-9F6C-6E2C1D2B4C77}"><x14:note x14:on="1"/>"#
+            )),
             "{written}"
         );
         let elsewhere = tempfile::tempdir().unwrap();

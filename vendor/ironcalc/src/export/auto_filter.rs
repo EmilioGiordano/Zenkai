@@ -82,7 +82,7 @@ pub(crate) fn get_auto_filter_xml(filter: Option<&AutoFilter>) -> String {
                     .collect();
                 format!("<filters{blank}>{values}</filters>")
             }
-            FilterCriteria::Kept(xml) => xml.clone(),
+            FilterCriteria::Kept(rule) => rule.clone(),
         };
         let attributes = format!("colId=\"{}\"{hidden_button}{show_button}", column.column);
         if criteria.is_empty() {
@@ -123,11 +123,12 @@ pub(crate) fn get_auto_filter_xml(filter: Option<&AutoFilter>) -> String {
         );
         if let (Some(conditions), Some(state_reference)) = (conditions, state_reference) {
             inner.push_str(&format!(
-                "<sortState ref=\"{state_reference}\"{}>{conditions}</sortState>",
-                state.attributes
+                "<sortState ref=\"{state_reference}\"{}>{conditions}{}</sortState>",
+                state.attributes, state.extensions
             ));
         }
     }
+    inner.push_str(&filter.extensions);
     if inner.is_empty() {
         format!("<autoFilter ref=\"{reference}\"/>")
     } else {

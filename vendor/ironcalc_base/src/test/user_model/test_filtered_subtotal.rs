@@ -21,6 +21,7 @@ fn filter_on_column_a(filtered_rows: Vec<i32>) -> AutoFilter {
         }],
         filtered_rows,
         sort_state: None,
+        extensions: String::new(),
     }
 }
 
