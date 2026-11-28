@@ -68,6 +68,11 @@ fn hidden_rows(model: &Model, sheet: SheetId) -> Result<HashSet<i32>, EngineErro
     Ok(hidden)
 }
 
+// The bytes of the texts a filter list holds at most, each held three times while the list
+// is built: as shown, ignoring case, and in the index by text. Excel's 10,000 items with
+// labels of 255 bytes, longer than any column shows, take 2.5 MB.
+const MAX_FILTER_LIST_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
 // Excel's order for a filter list, the order of an ascending sort.
 #[derive(Clone, Debug)]
 struct ItemOrder {
@@ -535,6 +540,7 @@ impl Workbook {
         let mut by_text: HashMap<String, ItemOrder> = HashMap::new();
         let mut blanks = 0u32;
         let mut truncated = false;
+        let mut text_bytes = 0usize;
         for row in filter.data_rows() {
             if !others.passes(model, sheet, row) {
                 continue;
@@ -553,13 +559,16 @@ impl Workbook {
                 }
                 continue;
             }
+            text_bytes += text.len();
             by_text.insert(order.text.clone(), order.clone());
             items.insert(order, (text, 1));
-            if items.len() > MAX_FILTER_ITEMS {
+            while items.len() > MAX_FILTER_ITEMS || text_bytes > MAX_FILTER_LIST_TEXT_BYTES {
                 truncated = true;
-                if let Some((last, _)) = items.pop_last() {
-                    by_text.remove(&last.text);
-                }
+                let Some((last, (text, _))) = items.pop_last() else {
+                    break;
+                };
+                text_bytes -= text.len();
+                by_text.remove(&last.text);
             }
         }
         let (shown_values, blank_shown) = match &criteria {
@@ -725,4 +734,42 @@ pub(crate) fn rows_around(range: Range, skipped: &HashSet<u32>) -> Vec<(RowIdx, 
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_types::{CellPos, ColIdx, FilterList, Range, RowIdx, SheetId};
+
+    use super::MAX_FILTER_LIST_TEXT_BYTES;
+    use crate::workbook::{Engine, Workbook};
+
+    const TEXT_BYTES: usize = 32_000;
+
+    fn listed(values: usize) -> FilterList {
+        let mut book = Workbook::new_empty().unwrap();
+        let mut rows = vec![vec!["Head".to_string()]];
+        rows.extend((0..values).map(|i| vec![format!("{i:05}{}", "x".repeat(TEXT_BYTES - 5))]));
+        book.set_inputs(SheetId(0), CellPos::default(), &rows)
+            .unwrap();
+        let last = CellPos::new(
+            RowIdx::clamped(i64::try_from(values).unwrap()),
+            ColIdx::clamped(0),
+        );
+        book.toggle_auto_filter(SheetId(0), Range::new(CellPos::default(), last))
+            .unwrap();
+        book.filter_values(SheetId(0), ColIdx::clamped(0), "")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_list_stops_at_its_text_budget_and_says_so() {
+        let fitting = MAX_FILTER_LIST_TEXT_BYTES / TEXT_BYTES;
+        let at = listed(fitting);
+        assert!(!at.truncated);
+        assert_eq!(at.items.len(), fitting);
+        let past = listed(fitting + 1);
+        assert!(past.truncated);
+        assert_eq!(past.items.len(), fitting);
+        assert!(past.items[0].text.starts_with("00000"));
+    }
 }
