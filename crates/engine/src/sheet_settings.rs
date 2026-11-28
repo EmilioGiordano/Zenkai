@@ -243,7 +243,11 @@ pub struct SheetSettings {
 
 impl SheetSettings {
     pub fn is_empty(&self) -> bool {
-        *self == SheetSettings::default()
+        let written = SheetSettings {
+            tab_color_read: String::new(),
+            ..self.clone()
+        };
+        written == SheetSettings::default()
     }
 
     // `color` is what the model holds now; a color that differs from what was read is
