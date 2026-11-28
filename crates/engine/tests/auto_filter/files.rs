@@ -8,7 +8,7 @@ use zenkai_engine::{
     Engine, ReaderComparison, SaveTarget, Unsupported, Workbook, XlsxReader, compare_readers,
     open_xlsx_with, save_xlsx, scan_unsupported,
 };
-use zenkai_types::{CellPos, ColumnCriteria};
+use zenkai_types::{CellPos, ColumnCriteria, StyleChange};
 
 use super::{SHEET, col, hidden_rows, pos, range, row, shown};
 
@@ -426,4 +426,49 @@ fn a_row_only_a_list_hid_shows_once_the_list_lets_it_through() {
         book.set_column_filter(SHEET, col('A'), None).unwrap();
         assert_eq!(hidden_rows(&book), [9]);
     }
+}
+
+// H1:H2 and F2:G2 are arrays entered with Ctrl+Shift+Enter, which a clear may only take
+// whole, so clearing column G or rows 2 and 3 is refused. A dynamic array's spill would not
+// be: it spills again. A refused Clear All changes nothing and takes no undo step, so the
+// undo after it takes back the edit before it.
+#[test]
+fn a_refused_clear_all_over_filtered_lines_leaves_the_sheet_and_its_history_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let sheet = excel_sheet(BY_NAME)
+        .replace(
+            "<v>90</v></c></row>",
+            r#"<v>90</v></c><c r="H1"><f t="array" ref="H1:H2">B2:B3</f><v>1</v></c></row>"#,
+        )
+        .replace(
+            r#"<c r="C2"><v>10</v></c></row>"#,
+            concat!(
+                r#"<c r="C2"><v>10</v></c><c r="F2"><f t="array" ref="F2:G2">B2:C2</f><v>1</v></c>"#,
+                r#"<c r="G2"><v>10</v></c><c r="H2"><v>2</v></c></row>"#
+            ),
+        );
+    let mut book = open(dir.path(), &xlsx(&sheet), XlsxReader::Fast);
+    assert_eq!(hidden_rows(&book), [3, 5, 9]);
+    book.apply_style(SHEET, range("G1:G1048576"), StyleChange::Bold(true))
+        .unwrap();
+    book.set_input(SHEET, pos("J1"), "before").unwrap();
+    for refused in ["G1:G1048576", "A2:XFD3"] {
+        assert!(book.clear_all(SHEET, range(refused)).is_err(), "{refused}");
+        for (a1, text) in [
+            ("H1", "1"),
+            ("H2", "2"),
+            ("F2", "1"),
+            ("G2", "10"),
+            ("B2", "1"),
+            ("B3", "2"),
+        ] {
+            assert_eq!(book.cell(SHEET, pos(a1)).text, text, "{a1}");
+        }
+        for a1 in ["G2", "G3", "G8"] {
+            assert!(book.cell(SHEET, pos(a1)).style.bold, "{a1}");
+        }
+    }
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, pos("J1")), "");
+    assert!(book.cell(SHEET, pos("G8")).style.bold);
 }

@@ -710,38 +710,6 @@ fn clear_all_over_the_whole_sheet_keeps_a_hundred_hidden_row_styles_as_row_style
     assert_eq!(book.input(SHEET, pos("A2")), "x");
 }
 
-// D2 spills from C2 and E2 from E1, so clearing column D or rows 2 and 3 would clear part of
-// a dynamic array. A refused Clear All changes nothing and takes no undo step: the undo after
-// it takes back the edit before it.
-#[test]
-fn a_refused_clear_all_over_filtered_lines_leaves_the_sheet_and_its_history_as_they_were() {
-    let mut book = filtered_people();
-    book.apply_style(SHEET, range("D1:D1048576"), StyleChange::Bold(true))
-        .unwrap();
-    book.set_input(SHEET, pos("C2"), "=SEQUENCE(1,2)").unwrap();
-    book.set_input(SHEET, pos("E1"), "=SEQUENCE(2)").unwrap();
-    book.set_input(SHEET, pos("F1"), "before").unwrap();
-    for refused in [whole_column('D'), range("A2:XFD3")] {
-        assert!(book.clear_all(SHEET, refused).is_err(), "{refused:?}");
-        for (a1, text) in [
-            ("E1", "1"),
-            ("E2", "2"),
-            ("C2", "1"),
-            ("D2", "2"),
-            ("B2", "1"),
-            ("B3", "2"),
-        ] {
-            assert_eq!(book.cell(SHEET, pos(a1)).text, text, "{a1}");
-        }
-        for a1 in ["D2", "D3", "D8"] {
-            assert!(book.cell(SHEET, pos(a1)).style.bold, "{a1}");
-        }
-    }
-    book.undo().unwrap();
-    assert_eq!(book.input(SHEET, pos("F1")), "");
-    assert_eq!(book.input(SHEET, pos("E1")), "=SEQUENCE(2)");
-}
-
 #[test]
 fn a_sort_moves_only_the_rows_a_filter_shows() {
     let mut book = filtered_people();
