@@ -154,16 +154,16 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
             }
             None => edits.push((node.range(), list(&names))),
         },
-        // CT_Workbook puts definedNames right after these, which follow sheets.
+        // CT_Workbook puts definedNames right after these, which follow sheets; elements of
+        // other namespaces are not part of that order and are stepped over.
         None => {
             let before = std::iter::successors(sheets.next_sibling(), |node| node.next_sibling())
                 .take_while(|node| {
                     !node.is_element()
-                        || ["functionGroups", "externalReferences"]
-                            .iter()
-                            .any(|name| node.has_tag_name((MAIN_NAMESPACE, *name)))
+                        || node.tag_name().namespace() != Some(MAIN_NAMESPACE)
+                        || follows_sheets(node)
                 })
-                .filter(|node| node.is_element())
+                .filter(follows_sheets)
                 .last()
                 .unwrap_or(sheets);
             let at = before.range().end;
@@ -171,6 +171,12 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
         }
     }
     Ok(spliced(text, edits))
+}
+
+fn follows_sheets(node: &roxmltree::Node) -> bool {
+    ["functionGroups", "externalReferences"]
+        .iter()
+        .any(|name| node.has_tag_name((MAIN_NAMESPACE, *name)))
 }
 
 impl BasePackage {
@@ -544,6 +550,16 @@ mod tests {
             filter_names(&foreign_sheets, &[0], NAME_0),
             format!(
                 r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><functionGroups/><definedNames>{NAME_0}</definedNames><foo:sheets/><calcPr/></workbook>"#
+            )
+        );
+
+        let foreign_before_references = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><foo:sheets/><externalReferences/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&foreign_before_references, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><foo:sheets/><externalReferences/><definedNames>{NAME_0}</definedNames></workbook>"#
             )
         );
 
