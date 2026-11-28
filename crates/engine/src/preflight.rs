@@ -239,11 +239,14 @@ mod tests {
                 "<autoFilter/>",
                 r#"<autoFilter ref="A1:B2"><filterColumn colId="7"/></autoFilter>"#,
             ] {
-                assert_eq!(
-                    filtered(damaged, cell),
-                    [Unsupported::DamagedFilter],
-                    "{damaged}"
-                );
+                // A lookalike end tag in a comment must not hide the filter after the cells.
+                for after in ["", "<!-- </sheetData> -->"] {
+                    assert_eq!(
+                        filtered(format!("{damaged}{after}").as_str(), cell),
+                        [Unsupported::DamagedFilter],
+                        "{damaged}{after}"
+                    );
+                }
             }
         }
         let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B2"><autoFilter/></table>"#;

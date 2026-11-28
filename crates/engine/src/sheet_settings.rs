@@ -1051,23 +1051,72 @@ fn cell_data_start(part: &str) -> Option<(usize, usize)> {
     None
 }
 
+// The last </sheetData> from `from` on. It is looked for from the end, since what follows
+// the cell data is short; only a part whose end holds a comment, a CDATA section or a
+// processing instruction, which could hide a lookalike, is read through from `from`.
 fn cell_data_end(part: &str, from: usize) -> Option<(usize, usize)> {
     let at = part[from..].rfind("sheetData>")? + from;
+    let after = &part[at..];
+    let hidden = ["-->", "]]>", "?>"].iter().any(|end| after.contains(end));
+    match end_tag_at(part, from, at) {
+        Some(close) if !hidden => Some((close, at + "sheetData>".len())),
+        _ => last_cell_data_end_tag(part, from),
+    }
+}
+
+// Where the end tag whose `sheetData>` is at `at` starts, if that is one.
+fn end_tag_at(part: &str, from: usize, at: usize) -> Option<usize> {
     let before = &part[from..at];
-    let close = if before.ends_with("</") {
-        at - 2
-    } else {
-        let prefix_start = before.rfind("</")?;
-        let prefix = &before[prefix_start + 2..];
-        let valid_prefix = prefix.len() > 1
-            && prefix.ends_with(':')
-            && !prefix.contains(|c: char| c.is_ascii_whitespace() || c == '<' || c == '>');
-        if !valid_prefix {
-            return None;
+    if before.ends_with("</") {
+        return Some(at - 2);
+    }
+    let prefix_start = before.rfind("</")?;
+    let prefix = &before[prefix_start + 2..];
+    let valid_prefix = prefix.len() > 1
+        && prefix.ends_with(':')
+        && !prefix.contains(|c: char| c.is_ascii_whitespace() || c == '<' || c == '>');
+    valid_prefix.then_some(from + prefix_start)
+}
+
+// Read the way an XML reader reads it: `<` only ever opens markup, and comments, CDATA
+// sections and processing instructions are skipped whole.
+fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
+    let mut found = None;
+    let mut offset = from;
+    while let Some(at) = part[offset..].find('<') {
+        let start = offset + at;
+        let rest = &part[start..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skipped {
+            let Some(end) = rest[open.len()..].find(close) else {
+                return found;
+            };
+            offset = start + open.len() + end + close.len();
+            continue;
         }
-        from + prefix_start
-    };
-    Some((close, at + "sheetData>".len()))
+        offset = start + 1;
+        let Some(tag) = rest.strip_prefix("</") else {
+            continue;
+        };
+        let name_end = tag
+            .find(|c: char| c.is_ascii_whitespace() || c == '>')
+            .unwrap_or(tag.len());
+        let (prefix, local) = tag[..name_end]
+            .rsplit_once(':')
+            .unwrap_or(("_", &tag[..name_end]));
+        if local != "sheetData" || prefix.is_empty() {
+            continue;
+        }
+        let Some(close) = tag[name_end..].find('>') else {
+            return found;
+        };
+        if tag[name_end..name_end + close].trim().is_empty() {
+            found = Some((start, start + 2 + name_end + close + 1));
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -1249,6 +1298,29 @@ mod tests {
         assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
         carried.history_replayed([1, 2]);
         assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));
+    }
+
+    #[test]
+    fn cell_data_ends_at_its_own_end_tag_and_never_at_one_inside_markup() {
+        let data = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+        for tail in [
+            "<!-- </sheetData> --><autoFilter ref=\"A1:B2\"/>",
+            "<autoFilter ref=\"A1:B2\"/><!-- </sheetData> -->",
+            "<autoFilter ref=\"A1:B2\"/><?pi </sheetData> ?>",
+            "<autoFilter ref=\"A1:B2\"/><!-- <![CDATA[ --><!-- ]]> </x:sheetData > -->",
+            "<headerFooter><oddHeader>sheetData></oddHeader></headerFooter>",
+        ] {
+            let part = sheet(&format!("<sheetData>{data}</sheetData>{tail}"));
+            let (_, cells, after) = split_at_cell_data(&part);
+            assert_eq!(cells, data, "{part}");
+            assert!(after.starts_with(tail), "{after}");
+        }
+        let prefixed = format!("<x:sheetData>{data}</x:sheetData ><!-- </x:sheetData> -->");
+        let (_, cells, after) = split_at_cell_data(&prefixed);
+        assert_eq!(cells, data);
+        assert_eq!(after, "<!-- </x:sheetData> -->");
+        let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
+        assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
     }
 
     #[test]
