@@ -438,6 +438,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
   and `fill_style_index_rejects_a_style_the_workbook_lacks` in
   `src/test/user_model/test_fill_style.rs`.
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+  `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
+  entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
+  and after, and `Diff::SetColumnEntries`, the column entries before and after), where the
+  per-line setters scan the entries for every line. Each edit changes the first entry of a
+  row or column where it stands, the one IronCalc reads, and keeps the entries it does not
+  touch in order, so undo restores them exactly; hiding and showing a column keep its width
+  and custom flag, and showing drops an entry left with nothing to say. A call that changes
+  nothing is still one undo step, as with the per-line setters. A change of visibility
+  recalculates what reads the rows; the AutoFilter patch above also takes rows shown in bulk
+  out of the filter. The bitcode encoding of the history changes. Needs the patch that
+  recalculates what reads rows hidden or shown (`src/line_entries.rs`,
+  `src/user_model/common.rs`, `history.rs`, `undo_redo.rs`, `recalculation.rs`). Tests:
+  `src/test/user_model/test_line_entries.rs`.
 - `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
