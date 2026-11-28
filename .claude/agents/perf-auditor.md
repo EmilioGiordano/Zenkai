@@ -115,8 +115,11 @@ Every number in the report comes with the command that produced it.
 
 ## Known false positives
 
-None yet. Add an entry here each time a finding of this auditor turns out wrong, with the
-pattern and why it is fine.
+Add an entry here each time a finding of this auditor turns out wrong, with the pattern
+and why it is fine.
+
+- `Styled::line_clamp` (gpui-pre 0.3.8) does not discard its style: `text_style()`
+  returns `&mut TextStyleRefinement`, so the clamp applies (PR #341, round 4).
 
 ## Blocking policy
 
