@@ -292,14 +292,16 @@ mod tests {
         let column = Range::parse_a1("A1:A1048576").unwrap();
         book.set_columns_hidden(SHEET, column, true).unwrap();
         fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
-        assert!(heights(&book).is_empty());
+        assert_eq!(heights(&book), [(0, DEFAULT_ROW_HEIGHT)]);
     }
 
+    // Typing text with a line break makes IronCalc give the row a taller height of its own, so
+    // fitting brings that row back to the default rather than leaving it without an entry.
     #[test]
     fn text_that_does_not_wrap_never_makes_a_row_taller() {
         let mut book = book_with(&[("A1", "one\ntwo")]);
         fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
-        assert!(heights(&book).is_empty());
+        assert_eq!(heights(&book), [(0, DEFAULT_ROW_HEIGHT)]);
     }
 
     #[test]
