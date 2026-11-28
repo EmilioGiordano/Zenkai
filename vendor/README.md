@@ -127,7 +127,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/export/auto_filter.rs`, `src/export/workbook.rs`, `src/import/mod.rs`). Needs the
   AutoFilter import and export above. Test:
   `a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter` in
-  `src/export/test/test_export.rs`.
+  `src/export/test/test_export.rs`. `get_filter_database_xml`, which writes those names, is
+  public so a caller that copies the workbook part from an existing file can put in the
+  names a moved filter needs (`src/export/auto_filter.rs`, `src/export/mod.rs`).
 
 Zenkai-only, not for upstream:
 

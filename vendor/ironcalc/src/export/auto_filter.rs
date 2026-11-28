@@ -11,8 +11,9 @@ pub(crate) fn is_filter_database(name: &str) -> bool {
 }
 
 /// A `_xlnm._FilterDatabase` defined name for each sheet with an AutoFilter, written from
-/// the filter so it always names the filter's current range.
-pub(crate) fn get_filter_database_xml(worksheets: &[Worksheet]) -> String {
+/// the filter so it always names the filter's current range. Public so a caller that copies
+/// an existing workbook part can put in the names a moved filter needs.
+pub fn get_filter_database_xml(worksheets: &[Worksheet]) -> String {
     let mut xml = String::new();
     for (index, worksheet) in worksheets.iter().enumerate() {
         let Some(filter) = &worksheet.auto_filter else {
