@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::{h_flex, v_flex};
@@ -12,15 +12,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
-use zenkai_engine::{Copied, Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
+use zenkai_engine::{Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
 use zenkai_formats::{Delimiter, apply, guess, parse_csv};
 use zenkai_grid::{
-    CycleReference, DeleteForward, Direction, EditMode, Grid, GridEvent, Layout, SheetView,
+    CycleReference, Direction, EditMode, Grid, GridEvent, Hidden, Layout, SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, Contents, HAlign, NumberFormat, Range, Rgb, SheetId,
-    StyleChange, WorkbookId,
+    BorderPreset, CellPos, CellStyle, ColIdx, Contents, HAlign, LineAxis, LineSize, NumberFormat,
+    Range, Rgb, RowIdx, SheetId, StyleChange, WorkbookId,
 };
 
 mod agent_access;
@@ -32,12 +32,14 @@ mod chat_dock;
 mod close_dialog;
 mod closing;
 mod csv_files;
+mod display;
 mod messages;
 mod notice_card;
 mod notices;
 mod pdfs;
 mod save_flow;
 mod settings_gate;
+mod size_dialog;
 mod space_panel;
 mod text_actions;
 mod text_save;
@@ -57,6 +59,7 @@ use zenkai_agent::settings::{HeldChange, PermissionMode};
 use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
+use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, height_of_lines, wrapped_lines};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -75,8 +78,10 @@ use crate::find::{self, FindBar, FindResults};
 use crate::format_dialog::{self, FormatDialog};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
+use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, copy_still_current};
 use crate::jump::jump_target;
 use crate::keymap;
+use crate::line_size::Lines;
 use crate::memory;
 use crate::open_loads::OpenLoads;
 use crate::palette;
@@ -87,6 +92,7 @@ use crate::recent;
 use crate::recovery;
 use crate::refresh::{CellsRefresh, MissedRefreshes};
 use crate::region;
+use crate::selection_menu;
 use crate::session::{SaveOrder, Session};
 use crate::sidebar_item::human_size;
 use crate::space_appearance::SpaceAppearance;
@@ -96,6 +102,7 @@ use crate::start_view;
 use crate::stats::{self, SelectionStats, StatsJob};
 use crate::theme;
 use crate::toolbar;
+use crate::visible_cells::{CopyScope, CopyShape, VisibleMark};
 use zenkai_agent::status_summary::{StatusSummary, SummaryItem};
 
 mod budget;
@@ -124,6 +131,7 @@ use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
 use search::SearchOverlay;
 use sidebar::SidebarState;
+use size_dialog::SizeDialog;
 use theme_picker::ThemePicker;
 
 struct FormulaBarEdit {
@@ -134,14 +142,6 @@ struct FormulaBarEdit {
     generation: u64,
     original: String,
     _events: Subscription,
-}
-
-#[derive(Clone)]
-struct InternalClip {
-    copied: Copied,
-    cut: bool,
-    range: Range,
-    sheet: SheetId,
 }
 
 #[derive(Clone, Copy)]
@@ -172,8 +172,6 @@ const SAVE_AGAIN_LIMIT: Duration = Duration::from_secs(300);
 const CHANGED_FILE_REPLACE: usize = 1;
 const CHANGED_FILE_SAVE_AS: usize = 2;
 const MAX_AUTOSUM_SCAN: usize = 10_000;
-const MAX_AUTOFIT_CELLS: usize = 100_000;
-const AUTOFIT_CHAR_WIDTH: f32 = 7.5;
 
 const MAX_REPLACE_CELLS: usize = 100_000;
 const FONT_SIZES: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
@@ -209,7 +207,9 @@ pub struct Workspace {
     escape_cancelled_open: bool,
     last_recalc: Option<Duration>,
     diagnostics: bool,
-    clipboard_source: Option<InternalClip>,
+    clipboard_source: Option<Arc<InternalClip>>,
+    visible_mark: VisibleMark,
+    copy_request: u64,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
     search: Option<SearchOverlay>,
@@ -225,6 +225,7 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     recent_saves: Arc<AtomicU64>,
     format_dialog: Option<FormatDialog>,
+    size_dialog: Option<SizeDialog>,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
     focus: FocusHandle,
@@ -440,6 +441,8 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            visible_mark: VisibleMark::default(),
+            copy_request: 0,
             chart: None,
             palette: None,
             search: None,
@@ -452,6 +455,7 @@ impl Workspace {
             recent: Vec::new(),
             recent_saves: Arc::new(AtomicU64::new(0)),
             format_dialog: None,
+            size_dialog: None,
             generate: None,
             colors,
             focus: cx.focus_handle(),
@@ -567,6 +571,10 @@ impl Workspace {
                     layout: Layout::from_sizes(&wb.sizes(sheet)),
                     frozen_rows,
                     frozen_cols,
+                    hidden: Hidden {
+                        gridlines: !wb.gridlines_shown(sheet),
+                        headings: !wb.headings_shown(sheet),
+                    },
                     merges: wb.merged(sheet),
                 }
             })
@@ -721,10 +729,10 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_palette(&self) -> Option<impl IntoElement> {
+    fn render_palette(&self, cx: &App) -> Option<impl IntoElement> {
         let state = self.palette.as_ref()?;
         Some(command_overlay(
-            palette::groups(&self.recent)
+            palette::groups(&self.recent, self.palette_toggles(cx))
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
@@ -1192,6 +1200,7 @@ impl Workspace {
     ) {
         match event {
             GridEvent::SelectionChanged => {
+                self.visible_mark.clear();
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
@@ -1269,7 +1278,14 @@ impl Workspace {
                 let (source, target) = (*source, *target);
                 self.edit(window, cx, move |wb| wb.extend(sheet, source, target));
             }
-            GridEvent::AutoFitRequested(col) => self.auto_fit(*col, window, cx),
+            GridEvent::AutoFitRequested(col) => {
+                let lines = Lines::single(LineAxis::Column, u32::from(col.get()));
+                self.auto_fit(lines, window, cx)
+            }
+            GridEvent::AutoFitRowRequested(row) => {
+                let lines = Lines::single(LineAxis::Row, row.get());
+                self.auto_fit(lines, window, cx)
+            }
             GridEvent::EndRequested { extend } => {
                 let Some(end) = self
                     .documents
@@ -1344,6 +1360,8 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return false;
         };
+        // A copy still running describes cells this edit is about to change.
+        self.copy_request += 1;
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -2640,41 +2658,121 @@ impl Workspace {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        // A copy still running in the background must not land over this newer one.
+        self.copy_request += 1;
         let range = self.selection(cx);
+        let scope = self.visible_mark.copy_scope();
+        let shape = CopyShape::of(range, scope, self.grid.read(cx).layout());
         let Some(document) = self.documents.active() else {
             return;
         };
         let sheet = document.sheet;
-        let outcome = document.workbook_mut().map(|mut workbook| {
-            let end = workbook.used_end(sheet);
-            let clipped = range.clip_to(end).unwrap_or(Range::single(range.start));
-            if clipped.cell_count() > clipboard::MAX_COPY_CELLS {
-                return None;
+        // Several rectangles are several engine copies: they run off the UI thread.
+        if shape.block_count() > 1 {
+            self.copy_in_background(range, shape, cut, cx);
+            return;
+        }
+        let outcome = document
+            .workbook_mut()
+            .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
+        self.finish_copy(outcome, range, cx);
+    }
+
+    fn copy_in_background(
+        &mut self,
+        range: Range,
+        shape: CopyShape,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.active() else {
+            return;
+        };
+        let Some(shared) = document.begin_read() else {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return;
+        };
+        let sheet = document.sheet;
+        let Some(started) = self.copy_stamp() else {
+            return;
+        };
+        self.start_long_job(LongJob::Calculating, cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut workbook = shared.write().unwrap_or_else(PoisonError::into_inner);
+                    InternalClip::copy(&mut workbook, sheet, range, shape, cut)
+                })
+                .await;
+            let update = this.update(cx, |this, cx| {
+                this.end_long_job(LongJob::Calculating, cx);
+                if copy_still_current(started, this.copy_stamp()) {
+                    this.finish_copy(Some(outcome), range, cx);
+                }
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed during a copy");
             }
-            Some(workbook.copy(sheet, clipped))
-        });
+        })
+        .detach();
+    }
+
+    fn copy_stamp(&self) -> Option<CopyStamp> {
+        let document = self.documents.active()?;
+        Some(CopyStamp {
+            request: self.copy_request,
+            document: document.id,
+            generation: document.generation(),
+        })
+    }
+
+    fn finish_copy(
+        &mut self,
+        outcome: Option<Result<CopyOutcome, EngineError>>,
+        range: Range,
+        cx: &mut Context<Self>,
+    ) {
         match outcome {
             None => self.notify(Severity::Warning, t!("notice.still_calculating"), cx),
-            Some(None) => {
+            Some(Ok(CopyOutcome::NoCells)) => {
+                self.notify(Severity::Info, t!("notice.no_cells_found"), cx);
+            }
+            Some(Ok(CopyOutcome::TooLarge)) => {
                 self.notify(
                     Severity::Warning,
                     t!("notice.selection_too_large_to_copy"),
                     cx,
                 );
             }
-            Some(Some(Ok(copied))) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.text.clone()));
-                self.clipboard_source = Some(InternalClip {
-                    copied,
-                    cut,
-                    range,
-                    sheet,
-                });
+            Some(Ok(CopyOutcome::TooManyAreas)) => {
+                self.notify(Severity::Warning, t!("notice.copy_too_many_areas"), cx);
+            }
+            Some(Ok(CopyOutcome::CutNeedsOneArea)) => {
+                self.notify(Severity::Warning, t!("notice.cut_needs_one_area"), cx);
+            }
+            Some(Ok(CopyOutcome::Copied(clip))) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
+                self.clipboard_source = Some(Arc::new(clip));
                 self.grid
                     .update(cx, |grid, cx| grid.set_marquee(Some(range), cx));
             }
-            Some(Some(Err(error))) => self.notify(Severity::Error, error.to_string(), cx),
+            Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
         }
+    }
+
+    fn select_visible_cells(&mut self, cx: &mut Context<Self>) {
+        let selection = self.selection(cx);
+        let shape = CopyShape::of(
+            selection,
+            CopyScope::VisibleOnly,
+            self.grid.read(cx).layout(),
+        );
+        if shape.is_empty() {
+            self.notify(Severity::Info, t!("notice.no_cells_found"), cx);
+            return;
+        }
+        self.visible_mark.set();
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2685,11 +2783,17 @@ impl Workspace {
             return;
         };
         let origin = self.grid.read(cx).selection().active;
-        let internal = self
-            .clipboard_source
-            .take_if(|clip| clip.copied.text == text);
+        let internal = self.clipboard_source.take_if(|clip| clip.text == text);
+        if internal
+            .as_ref()
+            .is_some_and(|clip| clip.runs_past_the_edge_at(origin))
+        {
+            self.clipboard_source = internal;
+            self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
+            return;
+        }
         let (height, width) = match &internal {
-            Some(clip) => (clip.range.rows(), clip.range.cols()),
+            Some(clip) => (clip.shape.row_count(), clip.shape.col_count()),
             None => {
                 let rows = clipboard::parse_tsv(&text);
                 let height = u32::try_from(rows.len()).unwrap_or(u32::MAX);
@@ -2705,9 +2809,7 @@ impl Workspace {
             .map(|clip| clip.range);
         if let Some(clip) = internal {
             let keep = (!clip.cut).then(|| clip.clone());
-            self.edit(window, cx, move |wb| {
-                wb.paste(sheet, origin, &clip.copied, clip.cut)
-            });
+            self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
             // Pasting a copy keeps copy mode, so the same cells can be pasted again.
             self.clipboard_source = keep;
         }
@@ -2740,10 +2842,13 @@ impl Workspace {
         let source = self
             .clipboard_source
             .as_ref()
-            .filter(|clip| clip.copied.text == text)
-            .map(|clip| (clip.sheet, clip.range));
-        let (height, width) = match source {
-            Some((_, range)) => (i64::from(range.rows()), i64::from(range.cols())),
+            .filter(|clip| clip.text == text)
+            .cloned();
+        let (height, width) = match &source {
+            Some(clip) => (
+                i64::from(clip.shape.row_count()),
+                i64::from(clip.shape.col_count()),
+            ),
             None => {
                 let rows = clipboard::values_only(&text);
                 (
@@ -2756,7 +2861,7 @@ impl Workspace {
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         self.edit(window, cx, move |wb| {
             let rows = match source {
-                Some((from, range)) => clipboard::cell_values(wb, from, range),
+                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
                 None => clipboard::values_only(&text),
             };
             wb.set_inputs(sheet, origin, &rows)
@@ -2848,7 +2953,9 @@ impl Workspace {
         )
     }
 
+    // With the bar hidden this is only Go To's Name Box, in a row of its own.
     fn render_formula_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar_shown = display::formula_bar_shown(cx);
         let theme = cx.theme();
         let grid = self.grid.read(cx);
         let selection = grid.selection();
@@ -2895,15 +3002,17 @@ impl Workspace {
                     .child(name)
                     .into_any_element(),
             })
-            .child(
-                div()
-                    .text_sm()
-                    .italic()
-                    .text_color(theme.muted_foreground)
-                    .px_1()
-                    .child("fx"),
-            )
-            .children(self.formula_bar.as_ref().map(|bar| {
+            .when(bar_shown, |row| {
+                row.child(
+                    div()
+                        .text_sm()
+                        .italic()
+                        .text_color(theme.muted_foreground)
+                        .px_1()
+                        .child("fx"),
+                )
+            })
+            .children(self.formula_bar.as_ref().filter(|_| bar_shown).map(|bar| {
                 div()
                     .id("formula-bar-edit")
                     .key_context("FormulaBar")
@@ -2912,7 +3021,7 @@ impl Workspace {
                     .flex_1()
                     .child(Input::new(&bar.input))
             }))
-            .when(self.formula_bar.is_none(), |row| {
+            .when(bar_shown && self.formula_bar.is_none(), |row| {
                 row.child(
                     div()
                         .id("formula-content")
@@ -3213,6 +3322,9 @@ impl Workspace {
 
     // Excel's Ctrl+1, Number tab: categories, a custom code and a sample of the active cell.
     fn open_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.size_dialog.is_some() {
+            return;
+        }
         let active = self.grid.read(cx).selection().active;
         let Some(document) = self.documents.active() else {
             return;
@@ -3492,25 +3604,6 @@ impl Workspace {
                     StyleChange::NumberFormat(NumberFormat::Time),
                 )
             })
-        });
-    }
-
-    // Double-click on a header edge: as wide as the longest displayed text in the column.
-    fn auto_fit(&mut self, col: ColIdx, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.active_sheet() else {
-            return;
-        };
-        self.edit(window, cx, move |wb| {
-            let longest = wb
-                .filled_cells(sheet)
-                .into_iter()
-                .filter(|pos| pos.col == col)
-                .take(MAX_AUTOFIT_CELLS)
-                .map(|pos| wb.cell(sheet, pos).text.chars().count())
-                .max()
-                .unwrap_or(0);
-            let width = (longest as f32 * AUTOFIT_CHAR_WIDTH + 12.0).clamp(24.0, 600.0);
-            wb.set_column_width(sheet, col, width)
         });
     }
 
@@ -4065,7 +4158,10 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .child(toolbar::render(&self.active_style, &self.colors, cx))
-            .child(self.render_formula_bar(cx))
+            .children(
+                (display::formula_bar_shown(cx) || self.go_to.is_some())
+                    .then(|| self.render_formula_bar(cx)),
+            )
             .children(self.render_agent_review(cx))
             .children(self.render_held_settings(cx))
             .children(self.render_find(cx))
@@ -4083,8 +4179,12 @@ impl Workspace {
                             .child(self.grid.clone())
                             .children(self.render_review_popover(cx))
                             .context_menu({
-                                let grid_focus = self.grid.focus_handle(cx);
-                                move |menu, _, _| cell_menu(menu, grid_focus.clone())
+                                let grid = self.grid.clone();
+                                let grid_focus = grid.focus_handle(cx);
+                                move |menu, _, cx| {
+                                    let target = grid.read(cx).menu_target();
+                                    selection_menu::build(menu, grid_focus.clone(), target)
+                                }
                             }),
                     )
                     .children(
@@ -4238,6 +4338,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, _, cx| {
                 this.select_current_region(cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
+                this.select_visible_cells(cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &FreezeTopRow, window, cx| this.freeze(1, 0, window, cx)),
             )
@@ -4291,6 +4394,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ToggleSummarySum, _, cx| {
                 toggle_summary_item(SummaryItem::Sum, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleGridlines, window, cx| {
+                this.toggle_gridlines(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleHeadings, window, cx| {
+                    this.toggle_headings(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleFormulaBar, window, cx| {
+                this.toggle_formula_bar(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleFormulas, _, cx| {
                 this.show_formulas = !this.show_formulas;
                 let message = if this.show_formulas {
@@ -4317,6 +4431,26 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CloseFormatDialog, window, cx| {
                 this.close_format_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RowHeight, window, cx| {
+                this.open_size_dialog(LineAxis::Row, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ColumnWidth, window, cx| {
+                this.open_size_dialog(LineAxis::Column, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoFitRowHeight, window, cx| {
+                this.auto_fit_selection(LineAxis::Row, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoFitColumnWidth, window, cx| {
+                this.auto_fit_selection(LineAxis::Column, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ApplyLineSize, window, cx| {
+                    this.apply_size_dialog(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CloseLineSizeDialog, window, cx| {
+                this.close_size_dialog(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ConfirmCloseDialog, window, cx| {
                 this.confirm_close_dialog(window, cx)
@@ -4760,7 +4894,7 @@ impl Render for Workspace {
                     }))
                     .children(self.render_chat(window, cx)),
             )
-            .children(self.render_palette())
+            .children(self.render_palette(cx))
             .children(self.render_theme_picker(cx))
             .children(self.render_search(cx))
             .children(self.render_busy(busy_label, cx))
@@ -4769,6 +4903,7 @@ impl Render for Workspace {
             .children(self.render_messages(cx))
             .children(self.render_csv_preview(cx))
             .children(self.render_format_dialog(cx))
+            .children(self.render_size_dialog(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
@@ -4816,32 +4951,6 @@ fn file_label(path: &Path) -> String {
     )
 }
 
-// Excel's cell context menu, trimmed to what Zenkai supports. Actions go to the grid so
-// they act on the selection the right click just set.
-fn cell_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
-    menu.action_context(grid_focus)
-        .menu(t!("menu.cut"), Box::new(Cut))
-        .menu(t!("menu.copy"), Box::new(Copy))
-        .menu(t!("menu.paste"), Box::new(Paste))
-        .menu(t!("menu.paste_values"), Box::new(PasteValues))
-        .separator()
-        .menu(t!("menu.insert_rows"), Box::new(InsertRows))
-        .menu(t!("menu.insert_columns"), Box::new(InsertColumns))
-        .menu(t!("menu.delete_rows"), Box::new(DeleteRows))
-        .menu(t!("menu.delete_columns"), Box::new(DeleteColumns))
-        .separator()
-        .menu(t!("menu.clear_contents"), Box::new(DeleteForward))
-        .menu(t!("menu.clear_formats"), Box::new(ClearFormats))
-        .menu(t!("menu.clear_all"), Box::new(ClearAll))
-        .separator()
-        .menu(t!("menu.sort_ascending"), Box::new(SortAscending))
-        .menu(t!("menu.sort_descending"), Box::new(SortDescending))
-        .separator()
-        .menu(t!("menu.generate_data"), Box::new(GenerateData))
-        .separator()
-        .menu(t!("menu.insert_chart"), Box::new(InsertChart))
-}
-
 // Excel's sheet tab menu; it acts on the active sheet.
 fn sheet_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
     menu.action_context(grid_focus)
@@ -4886,8 +4995,6 @@ fn enter_text(
 // instead, and text keeps overflowing.
 // Each default-width column of `range` grows to its widest formatted number, once.
 fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-    let sizes = wb.sizes(sheet);
-    let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     // Small ranges are read cell by cell, and so is the used part of a large one when it
     // is small; otherwise only where the sheet has content.
     let cells: Vec<CellPos> = if range.cell_count() <= MAX_AUTOFIT_CELLS as u64 {
@@ -4899,33 +5006,37 @@ fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
                 .positions()
                 .filter(|pos| !wb.input(sheet, *pos).is_empty())
                 .collect(),
-            Some(_) => wb
-                .filled_cells(sheet)
-                .into_iter()
-                .filter(|pos| range.contains(*pos))
-                .take(MAX_AUTOFIT_CELLS)
-                .collect(),
+            Some(_) => wb.filled_cells_within(sheet, range, MAX_AUTOFIT_CELLS),
         }
     };
+    // Only the columns the cells are in are measured, once each.
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<std::collections::BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let columns: std::collections::HashMap<ColIdx, LineSize> = cols
+        .iter()
+        .copied()
+        .zip(wb.column_sizes(sheet, &cols))
+        .collect();
+    let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
-        let custom = sizes
-            .columns
-            .iter()
-            .any(|span| span.first <= pos.col && pos.col <= span.last);
         let view = wb.cell(sheet, pos);
-        if custom || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
         let entry = needed.entry(pos.col).or_insert(0.0);
         *entry = entry.max(width);
     }
-    for (col, width) in needed {
-        if width > zenkai_types::DEFAULT_COL_WIDTH {
-            wb.set_column_width(sheet, col, width)?;
-        }
-    }
-    Ok(())
+    let widened: Vec<(ColIdx, ColIdx, f32)> = needed
+        .into_iter()
+        .filter(|(col, width)| *width > columns[col].pixels)
+        .map(|(col, width)| (col, col, width))
+        .collect();
+    wb.set_column_widths(sheet, &widened)
 }
 
 // Excel grows default-height rows to show every wrapped line; the line count is
@@ -4935,47 +5046,57 @@ fn grow_wrapped_rows(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
     if range.cell_count() > MAX_AUTOFIT_CELLS as u64 {
         return Ok(());
     }
-    let sizes = wb.sizes(sheet);
-    let custom_rows: std::collections::HashSet<zenkai_types::RowIdx> =
-        sizes.rows.iter().map(|(row, _)| *row).collect();
-    let width = |col: ColIdx| {
-        sizes
-            .columns
-            .iter()
-            .find(|span| span.first <= col && col <= span.last)
-            .map_or(zenkai_types::DEFAULT_COL_WIDTH, |span| span.width)
-    };
+    // Only the rows and columns the cells are in are measured, once each.
+    let cells: Vec<CellPos> = range
+        .positions()
+        .filter(|pos| !wb.input(sheet, *pos).is_empty())
+        .collect();
+    let rows: Vec<RowIdx> = cells
+        .iter()
+        .map(|pos| pos.row)
+        .collect::<std::collections::BTreeSet<RowIdx>>()
+        .into_iter()
+        .collect();
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<std::collections::BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let own_rows: std::collections::HashMap<RowIdx, bool> = rows
+        .iter()
+        .copied()
+        .zip(wb.row_sizes(sheet, &rows).into_iter().map(|size| size.own))
+        .collect();
+    let widths: std::collections::HashMap<ColIdx, f32> = cols
+        .iter()
+        .copied()
+        .zip(
+            wb.column_sizes(sheet, &cols)
+                .into_iter()
+                .map(|size| size.pixels),
+        )
+        .collect();
     // The tallest wrapped cell sets each row, once.
-    let mut lines_per_row: std::collections::BTreeMap<zenkai_types::RowIdx, f32> =
-        Default::default();
-    for pos in range.positions() {
-        if wb.input(sheet, pos).is_empty() || custom_rows.contains(&pos.row) {
+    let mut lines_per_row: std::collections::BTreeMap<RowIdx, f32> = Default::default();
+    for pos in cells {
+        if own_rows[&pos.row] {
             continue;
         }
         let view = wb.cell(sheet, pos);
         if view.kind != zenkai_types::ValueKind::Text {
             continue;
         }
-        let per_line = ((width(pos.col) - 12.0) / AUTOFIT_CHAR_WIDTH).max(1.0);
-        // Breaking at word boundaries wastes part of each line.
-        let lines: f32 = view
-            .text
-            .split('\n')
-            .map(|part| {
-                (part.chars().count() as f32 * 1.3 / per_line)
-                    .ceil()
-                    .max(1.0)
-            })
-            .sum();
+        let lines = wrapped_lines(&view.text, widths[&pos.col]);
         let entry = lines_per_row.entry(pos.row).or_insert(1.0);
-        *entry = entry.max(lines.min(20.0));
+        *entry = entry.max(lines);
     }
-    for (row, lines) in lines_per_row {
-        if lines > 1.0 {
-            wb.set_row_height(sheet, row, lines * 19.0 + 4.0)?;
-        }
-    }
-    Ok(())
+    let grown: Vec<(RowIdx, f32)> = lines_per_row
+        .into_iter()
+        .filter(|(_, lines)| *lines > 1.0)
+        .map(|(row, lines)| (row, height_of_lines(lines)))
+        .collect();
+    wb.set_row_heights(sheet, &grown)
 }
 
 #[cfg(test)]
@@ -5231,6 +5352,20 @@ mod tests {
         grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!(height > 2.0 * 19.0, "{height}");
+    }
+
+    #[test]
+    fn growing_rows_over_ninety_thousand_cells_with_fifty_thousand_sizes_of_their_own_is_linear() {
+        let mut wb = Workbook::new_empty().unwrap();
+        let own: Vec<(RowIdx, f32)> = (0..50_000)
+            .map(|row| (RowIdx::clamped(row * 2), 30.0))
+            .collect();
+        wb.set_row_heights(SHEET, &own).unwrap();
+        let rows: Vec<Vec<String>> = (0..90_000).map(|n| vec![format!("text {n}")]).collect();
+        wb.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("A1:A90000").unwrap()).unwrap();
+        assert!(row_height(&wb, RowIdx::clamped(1)).is_some_and(|height| height > 20.0));
+        assert_eq!(row_height(&wb, RowIdx::clamped(0)), Some(30.0));
     }
 
     #[test]

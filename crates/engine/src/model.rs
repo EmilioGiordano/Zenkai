@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::ops::{Deref, DerefMut};
+use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ironcalc::base::cell_store::CellStore;
@@ -134,39 +134,72 @@ fn extent_of(sheet_data: &CellStore) -> Extent {
     Extent { last, spills }
 }
 
-// Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller.
-pub(crate) fn for_each_within(
+// Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller, until
+// `visit` breaks. `ordered` walks the rows and the cells of each in order, which costs a
+// sort of what is in the way.
+pub(crate) fn walk_within(
     sheet_data: &CellStore,
     area: Range,
-    mut visit: impl FnMut(i32, i32, &Cell),
+    ordered: bool,
+    mut visit: impl FnMut(i32, i32, &Cell) -> ControlFlow<()>,
 ) {
     let rows = row_i32(area.start.row)..=row_i32(area.end.row);
     let cols = col_i32(area.start.col)..=col_i32(area.end.col);
-    let mut in_row = |row: i32| {
+    let mut in_row = |row: i32| -> ControlFlow<()> {
         if usize::from(area.cols()) < sheet_data.row_len(row) {
             for col in cols.clone() {
                 if let Some(cell) = sheet_data.get(row, col) {
-                    visit(row, col, cell);
+                    visit(row, col, cell)?;
                 }
+            }
+        } else if ordered {
+            let mut cells: Vec<(i32, &Cell)> = sheet_data
+                .row_cells(row)
+                .filter(|(col, _)| cols.contains(col))
+                .collect();
+            cells.sort_unstable_by_key(|(col, _)| *col);
+            for (col, cell) in cells {
+                visit(row, col, cell)?;
             }
         } else {
             for (col, cell) in sheet_data
                 .row_cells(row)
                 .filter(|(col, _)| cols.contains(col))
             {
-                visit(row, col, cell);
+                visit(row, col, cell)?;
             }
         }
+        ControlFlow::Continue(())
     };
     if usize::try_from(area.rows()).is_ok_and(|rows| rows < sheet_data.row_count()) {
         for row in rows {
-            in_row(row);
+            if in_row(row).is_break() {
+                return;
+            }
         }
     } else {
-        for row in sheet_data.rows().filter(|row| rows.contains(row)) {
-            in_row(row);
+        let mut present: Vec<i32> = sheet_data.rows().filter(|row| rows.contains(row)).collect();
+        if ordered {
+            present.sort_unstable();
+        }
+        for row in present {
+            if in_row(row).is_break() {
+                return;
+            }
         }
     }
+}
+
+// Visits the cells of `sheet_data` inside `area`, in no particular order.
+pub(crate) fn for_each_within(
+    sheet_data: &CellStore,
+    area: Range,
+    mut visit: impl FnMut(i32, i32, &Cell),
+) {
+    walk_within(sheet_data, area, false, |row, col, cell| {
+        visit(row, col, cell);
+        ControlFlow::Continue(())
+    });
 }
 
 // Cells holding contents (not just a style) inside `area`, in no particular order.

@@ -9,9 +9,39 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- XLOOKUP with a return range of several columns (or rows) spills the matching row (or
+  column), as Excel does, instead of `#VALUE!` ([#334](https://github.com/EmilioGiordano/Zenkai/issues/334)).
+- A spilling formula that uses `@`, such as `=B1:B3+@C1:E1`, keeps the `@` when the file is
+  saved instead of reopening without it.
+- Select Visible Cells Only (Alt+;) keeps hidden rows and columns out of the next copy, so
+  copying `A1:A10` with rows 3 to 5 hidden pastes 7 rows
+  ([#339](https://github.com/EmilioGiordano/Zenkai/issues/339)).
+- Gridlines and Headings follow each sheet's saved view, so a file saved by Excel with them
+  off opens without them, and the View commands Gridlines, Formula Bar and Headings in the
+  command palette turn them on and off, saved back to the file (Formula Bar is remembered by
+  the app, never in a file) ([#335](https://github.com/EmilioGiordano/Zenkai/issues/335)).
+- Row Height… and Column Width… set an exact size for the selected rows or columns, in
+  Excel's units (points and characters), as one undo step; zero hides them, and a selection
+  of every row or column sets the size of the sheet. AutoFit row height and AutoFit column
+  width fit each selected line to its content, from the palette, the row and column header
+  menus (which also gain Hide and Unhide) and, for a row, a double click on the bottom
+  edge of its header
+  ([#338](https://github.com/EmilioGiordano/Zenkai/issues/338)).
+- A sheet's default row height and column width are read from the file, drawn and written
+  back, so a file that sets them keeps them.
+- Column widths follow Excel's own model: a file's `<col width>` draws at Excel's pixels (a
+  column Excel shows as 20 characters is 145 px, not 150) and a width set here is saved as
+  Excel stores it (`20.7109375`).
 - Formula AutoComplete now offers every function Zenkai calculates, such as `TEXTBEFORE`,
   `TEXTAFTER` and `REGEXEXTRACT`, and shows the arguments of the highlighted one
   ([#336](https://github.com/EmilioGiordano/Zenkai/issues/336)).
+
+### Safety
+
+- A damaged `.xlsx` whose cell markup breaks XML rules, such as attributes run together
+  (`r="A1"t="s"`) or a mismatched `</sheetData>`, is treated like any other damaged file
+  instead of opening as if it were whole, which could drop a cell's type or style
+  ([#348](https://github.com/EmilioGiordano/Zenkai/issues/348)).
 
 ## [0.1.2]
 
