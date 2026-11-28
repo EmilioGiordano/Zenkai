@@ -280,13 +280,11 @@ pub fn save_csv_file(
     let walk = Walk::new(pending, sheet_key);
     let own_sheet = request.binding.file_sheet == Some(sheet_key);
     let own_fields = !changed && own_sheet && !unknown;
-    if options.text != TextColumns::Everything {
+    let writes_every_field_as_text = options.text == TextColumns::Everything;
+    if !writes_every_field_as_text {
         options.text = TextColumns::chosen(found.text_columns.iter().copied());
     }
-    let stray_text_format = found
-        .stray_text_columns
-        .iter()
-        .any(|col| !options.text.holds(*col));
+    let stray_text_format = !writes_every_field_as_text && !found.stray_text_columns.is_empty();
     let classified = classify(found, &walk, own_fields, &options, &mut file, cancel)?;
     drop(file);
     let losses = Losses {
