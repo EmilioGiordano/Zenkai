@@ -384,6 +384,7 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
     let sheet = SheetId(0);
     let getting_data = r#"<c r="B1" t="e"><f>BDP(A1)</f><v>#GETTING_DATA</v></c>"#;
     let calc = r#"<c r="C1" t="e" vm="1"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
+    let calc_without_index = r#"<c r="C1" t="e"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
     let date = r#"<c r="D1" t="d"><f>BDT(A1)</f><v>2024-01-31T00:00:00</v></c>"#;
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D2"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{getting_data}{calc}{date}</row><row r="2"><c r="A2"><v>1</v></c></row></sheetData></worksheet>"#
@@ -392,15 +393,27 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("errors.xlsx");
         std::fs::write(&path, build_xlsx(&xml)).unwrap();
-        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        let opened = open_xlsx_with(&path, reader).unwrap();
+        assert_eq!(opened.fallback, None);
+        let mut book = opened.workbook;
         assert_eq!(book.unknown_functions(), &["BDP", "BDQ", "BDT"]);
 
-        // An edit in the same rows rewrites them in place, into the file and its metadata.
         book.set_input(sheet, pos("A2"), "7").unwrap();
         save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
         let saved = read_sheet1_xml(&path);
         assert!(saved.contains(r#"<c r="A2"><v>7</v></c>"#), "{saved}");
-        for expected in [getting_data, calc, date] {
+        let calc_as_saved = match reader {
+            // The streaming reader remembers the file's parts, so the edit rewrites its rows in
+            // place, beside the file's own metadata part: the sheet keeps its missing views.
+            XlsxReader::Fast => {
+                assert!(!saved.contains("<sheetViews>"), "{saved}");
+                calc
+            }
+            // IronCalc's reader remembers no parts to copy, so every save writes the whole
+            // package with IronCalc's metadata part, which the index does not point into.
+            XlsxReader::IronCalc | XlsxReader::Shadow => calc_without_index,
+        };
+        for expected in [getting_data, calc_as_saved, date] {
             assert!(saved.contains(expected), "{expected} in {saved}");
         }
 
@@ -409,11 +422,7 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
         book.add_sheet().unwrap();
         save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
         let saved = read_sheet1_xml(&path);
-        for expected in [
-            getting_data,
-            r#"<c r="C1" t="e"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#,
-            date,
-        ] {
+        for expected in [getting_data, calc_without_index, date] {
             assert!(saved.contains(expected), "{expected} in {saved}");
         }
         assert!(!saved.contains("vm="), "{saved}");
@@ -441,6 +450,7 @@ fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_in
         assert!(saved.contains(dropped), "{saved}");
 
         // The model still holds the index, but the file no longer holds the part it was for.
+        // With the streaming reader this save copies from the file the last one wrote.
         book.set_input(sheet, pos("A1"), "11").unwrap();
         save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
         let saved = read_sheet1_xml(&path);
