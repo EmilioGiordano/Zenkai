@@ -563,11 +563,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column
   keeps it text verbatim and clears any prior `quote_prefix`. `Model::extend_to` omits the
   leading `'` when the target has effective `@`, and `UserModel::paste_from_clipboard` applies
-  the pasted style before `set_user_input` when either side uses `@` (`src/model.rs`,
-  `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`, `paste_from_clipboard`;
-  `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
+  the pasted style before `set_user_input` when either side uses `@`, for literal text only
+  (`ClipboardCell::literal`, the string of a cell without a formula). A formula, number,
+  boolean or error is typed under General first and gets its style after, so a copy or cut
+  of an `@` cell keeps it, as Excel does; the three diffs replay in that order on redo
+  (`src/model.rs`, `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`,
+  `paste_from_clipboard`; `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
   `input_under_text_format_stays_text` and
-  `leading_apostrophe_under_text_format_stays_literal` in `src/test/test_set_user_input.rs`.
+  `leading_apostrophe_under_text_format_stays_literal` in `src/test/test_set_user_input.rs`;
+  the `pasting_*` and `undo_and_redo_of_a_paste_that_sets_the_text_format_first` tests in
+  `src/test/user_model/test_cut_n_paste.rs`.
 - `Model::set_cell_with_string` is public so callers importing known strings (such as CSV
   Text columns) can store them with their style without a per-cell style lookup
   (`src/model.rs`). Stands on its own.
