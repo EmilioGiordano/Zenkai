@@ -3,8 +3,8 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use zenkai_engine::{Engine, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, Contents, SheetId, ValueKind};
+use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
+use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId, ValueKind};
 
 const COPILOT_CELL: &str =
     r#"<c r="B1" t="str"><f>COPILOT(&quot;x&quot;,A1)</f><v>Summary</v></c>"#;
@@ -186,5 +186,195 @@ fn dependent_evaluates_using_cached_unknown_function_number() {
         let book = open_xlsx_with(&path, reader).unwrap().workbook;
         assert_kept_cells(&book);
         assert_eq!(book.cell(sheet, pos("F1")).number, Some(371.0));
+    }
+}
+
+fn spill_value(row: u32, column: u32) -> u32 {
+    row * 100 + column
+}
+
+// A cached spill of BDH two columns wide and nine rows tall at C3, as Excel saves it with the
+// add-in, a cached CSE array of BDS at F3:G4, and a SUM over the spill in J1.
+fn arrays_sheet_xml() -> String {
+    let mut rows = String::new();
+    for row in 1..=11u32 {
+        rows.push_str(&format!(r#"<row r="{row}">"#));
+        if row == 1 {
+            rows.push_str(r#"<c r="A1"><v>7</v></c><c r="J1"><f>SUM(C3:D11)</f><v>0</v></c>"#);
+        }
+        if (3..=11).contains(&row) {
+            for (column, letter) in [(3, 'C'), (4, 'D')] {
+                let value = spill_value(row, column);
+                if (row, column) == (3, 3) {
+                    rows.push_str(&format!(
+                        r#"<c r="C3" cm="1"><f t="array" ref="C3:D11">BDH(A1,&quot;PX_LAST&quot;)</f><v>{value}</v></c>"#
+                    ));
+                } else {
+                    rows.push_str(&format!(r#"<c r="{letter}{row}"><v>{value}</v></c>"#));
+                }
+            }
+        }
+        match row {
+            3 => rows.push_str(
+                r#"<c r="F3" t="str"><f t="array" ref="F3:G4">BDS(A1,&quot;TOP&quot;)</f><v>top</v></c><c r="G3" t="str"><v>b</v></c>"#,
+            ),
+            4 => rows.push_str(r#"<c r="F4" t="str"><v>c</v></c><c r="G4" t="str"><v>d</v></c>"#),
+            _ => {}
+        }
+        rows.push_str("</row>");
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:J11"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews><sheetData>{rows}</sheetData></worksheet>"#
+    )
+}
+
+// Both arrays with every kept value, the spill anchored at `spill` and the CSE array at `cse`.
+fn assert_arrays_at(book: &impl Engine, spill: CellPos, cse: CellPos) {
+    let sheet = SheetId(0);
+    for row in 0..9u32 {
+        for column in 0..2u16 {
+            let at = CellPos::new(
+                spill.row.offset(i64::from(row)),
+                spill.col.offset(i64::from(column)),
+            );
+            let kept = spill_value(row + 3, u32::from(column) + 3);
+            assert_eq!(book.cell(sheet, at).text, kept.to_string(), "{at}");
+        }
+    }
+    for (index, text) in ["top", "b", "c", "d"].into_iter().enumerate() {
+        let at = CellPos::new(
+            cse.row.offset(index as i64 / 2),
+            cse.col.offset(index as i64 % 2),
+        );
+        assert_eq!(book.cell(sheet, at).text, text, "{at}");
+    }
+}
+
+fn open_arrays(reader: XlsxReader) -> (tempfile::TempDir, std::path::PathBuf, Workbook) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arrays.xlsx");
+    std::fs::write(&path, build_xlsx(&arrays_sheet_xml())).unwrap();
+    let book = open_xlsx_with(&path, reader).unwrap().workbook;
+    assert_arrays_at(&book, pos("C3"), pos("F3"));
+    (dir, path, book)
+}
+
+#[test]
+fn cached_arrays_move_whole_when_rows_and_columns_are_inserted_and_save_their_ranges() {
+    let sheet = SheetId(0);
+    let total: u32 = (3..=11)
+        .flat_map(|row| [3, 4].map(|column| spill_value(row, column)))
+        .sum();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let (_dir, path, mut book) = open_arrays(reader);
+        assert_eq!(book.cell(sheet, pos("J1")).text, total.to_string());
+
+        book.insert_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        assert_arrays_at(&book, pos("C4"), pos("F4"));
+        assert_eq!(book.cell(sheet, pos("J2")).text, total.to_string());
+        book.undo().unwrap();
+        assert_arrays_at(&book, pos("C3"), pos("F3"));
+        book.redo().unwrap();
+        assert_arrays_at(&book, pos("C4"), pos("F4"));
+
+        book.insert_columns(sheet, ColIdx::clamped(0), 1).unwrap();
+        assert_arrays_at(&book, pos("D4"), pos("G4"));
+        assert_eq!(book.input(sheet, pos("D4")), "=BDH(B2,\"PX_LAST\")");
+        assert_eq!(book.cell(sheet, pos("K2")).text, total.to_string());
+
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        for expected in [
+            r#"<c r="D4" cm="1"><f t="array" ref="D4:E12">BDH(B2,&quot;PX_LAST&quot;)</f><v>303</v></c>"#,
+            r#"<c r="E12"><v>1104</v></c>"#,
+            r#"<f t="array" ref="G4:H5">BDS(B2,&quot;TOP&quot;)</f><v>top</v></c>"#,
+        ] {
+            assert!(saved.contains(expected), "{expected} in {saved}");
+        }
+        // A CSE array has no cm, as Excel writes it.
+        assert!(
+            saved.contains(r#"<c r="G4" t="str"><f t="array""#),
+            "{saved}"
+        );
+
+        let reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_arrays_at(&reopened, pos("D4"), pos("G4"));
+    }
+}
+
+#[test]
+fn typing_into_a_cached_array_is_refused_but_over_its_anchor_replaces_it_until_undone() {
+    let sheet = SheetId(0);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let (_dir, _path, mut book) = open_arrays(reader);
+        // As Excel: "You can't change part of an array."
+        assert!(book.set_input(sheet, pos("D5"), "1").is_err());
+        assert!(book.set_input(sheet, pos("G4"), "1").is_err());
+        let column = vec![vec!["1".to_string()]; 3];
+        assert!(book.set_inputs(sheet, pos("C10"), &column).is_err());
+        assert_arrays_at(&book, pos("C3"), pos("F3"));
+
+        book.set_input(sheet, pos("C3"), "5").unwrap();
+        assert_eq!(book.cell(sheet, pos("D11")).text, "");
+        assert_eq!(book.cell(sheet, pos("J1")).text, "5");
+        book.undo().unwrap();
+        assert_arrays_at(&book, pos("C3"), pos("F3"));
+        assert_eq!(book.input(sheet, pos("C3")), "=BDH(A1,\"PX_LAST\")");
+        book.redo().unwrap();
+        assert_eq!(book.cell(sheet, pos("C3")).text, "5");
+        assert_eq!(book.cell(sheet, pos("D11")).text, "");
+    }
+}
+
+#[test]
+fn sorting_moves_cells_that_keep_a_cached_value_and_refuses_cached_arrays() {
+    let sheet = SheetId(0);
+    let data: String = [
+        ("3", r#"<c r="B1"><f>BDP(A1)</f><v>30</v></c>"#),
+        ("1", r#"<c r="B2"><f>BDP(A2)</f><v>10</v></c>"#),
+        ("2", r#"<c r="B3"><v>20</v></c>"#),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, (key, cell))| {
+        let row = index + 1;
+        format!(r#"<row r="{row}"><c r="A{row}"><v>{key}</v></c>{cell}</row>"#)
+    })
+    .collect();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B3"/><sheetData>{data}</sheetData></worksheet>"#
+    );
+    let column = |book: &Workbook, letter: &str| {
+        (1..=3)
+            .map(|row| book.cell(sheet, pos(&format!("{letter}{row}"))).text)
+            .collect::<Vec<_>>()
+    };
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sort.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        let range = Range::new(pos("A1"), pos("B3"));
+
+        book.sort(sheet, range, ColIdx::clamped(0), false).unwrap();
+        assert_eq!(column(&book, "A"), ["1", "2", "3"]);
+        assert_eq!(column(&book, "B"), ["10", "20", "30"]);
+        assert_eq!(book.input(sheet, pos("B1")), "=BDP(A1)");
+        assert_eq!(book.input(sheet, pos("B3")), "=BDP(A3)");
+        // Still kept: a new key leaves the value alone.
+        book.set_input(sheet, pos("A1"), "9").unwrap();
+        assert_eq!(book.cell(sheet, pos("B1")).text, "10");
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert_eq!(column(&book, "B"), ["30", "10", "20"]);
+        book.redo().unwrap();
+        assert_eq!(column(&book, "B"), ["10", "20", "30"]);
+    }
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let (_dir, _path, mut book) = open_arrays(reader);
+        let range = Range::new(pos("C3"), pos("D11"));
+        assert!(book.sort(sheet, range, ColIdx::clamped(3), true).is_err());
+        assert_arrays_at(&book, pos("C3"), pos("F3"));
     }
 }
