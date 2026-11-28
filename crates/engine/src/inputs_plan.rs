@@ -2,7 +2,7 @@
 // block the engine would refuse is refused whole. Every step follows the cells that exist
 // or the fields in the block, never the area the widest row spans.
 use ironcalc::base::cell_store::CellStore;
-use ironcalc::base::types::{ArrayKind, Cell};
+use ironcalc::base::types::{ArrayFormulaCell, ArrayKind, Cell};
 use zenkai_types::{CellPos, Range};
 
 use crate::error::EngineError;
@@ -77,8 +77,14 @@ fn splits_an_array() -> EngineError {
     EngineError::Rejected("the block would change part of an array formula".to_string())
 }
 
+fn kept_whole(array: &ArrayFormulaCell) -> bool {
+    array.kind == ArrayKind::Cse || array.v.is_cached()
+}
+
 // Mirrors the engine's own refusal to clear part of a Ctrl+Shift+Enter array: it must lie
-// wholly inside `inside`. With no area, any cell of such an array is a split.
+// wholly inside `inside`. With no area, any cell of such an array is a split. An array that
+// keeps a file's cached value counts too: the block's undo records only the block's cells,
+// and no evaluation would bring back the rest of it.
 fn splits_array(
     sheet_data: &CellStore,
     cell: &Cell,
@@ -95,9 +101,9 @@ fn splits_array(
         })
     };
     match cell {
-        Cell::ArrayFormula(array) if array.kind == ArrayKind::Cse => outside(row, col, array.r),
+        Cell::ArrayFormula(array) if kept_whole(array) => outside(row, col, array.r),
         Cell::SpillCell(spill) => match sheet_data.get(spill.a.0, spill.a.1) {
-            Some(Cell::ArrayFormula(array)) if array.kind == ArrayKind::Cse => {
+            Some(Cell::ArrayFormula(array)) if kept_whole(array) => {
                 outside(spill.a.0, spill.a.1, array.r)
             }
             Some(Cell::ArrayFormula(_)) => false,
