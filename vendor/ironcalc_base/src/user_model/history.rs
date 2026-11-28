@@ -26,8 +26,11 @@ pub(crate) struct ColumnData {
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct RowChange {
     pub(crate) row: i32,
+    // The first entry that names the row, which is the one IronCalc reads.
     pub(crate) old: Option<Row>,
     pub(crate) new: Option<Row>,
+    // The entries after it that name the same row, as they are in both states.
+    pub(crate) duplicates: Vec<Row>,
 }
 
 impl RowChange {
@@ -239,12 +242,10 @@ pub(crate) enum Diff {
         sheet: u32,
         changes: Vec<RowChange>,
     },
-    // What the entries of columns `first` to `last` were and are after many columns are
-    // given a width at once.
+    // The sheet's column entries before and after many columns are given a width, hidden or
+    // shown at once, whole so that undoing restores them exactly.
     SetColumnEntries {
         sheet: u32,
-        first: i32,
-        last: i32,
         old: Vec<Col>,
         new: Vec<Col>,
     },

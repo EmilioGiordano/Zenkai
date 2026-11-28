@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::test::user_model::util::new_empty_user_model;
+use crate::types::{Col, Row};
+use crate::UserModel;
 
 #[test]
 fn many_row_heights_are_one_undo_step() {
@@ -155,4 +157,170 @@ fn bulk_diffs_travel_to_another_model() {
     other.apply_external_diffs(&queue).unwrap();
     assert_eq!(other.get_row_height(0, 3).unwrap(), 62.5);
     assert_eq!(other.get_column_width(0, 3).unwrap(), 180.0);
+}
+
+fn column(min: i32, max: i32, width: f64) -> Col {
+    Col {
+        min,
+        max,
+        width,
+        custom_width: true,
+        hidden: false,
+        style: None,
+    }
+}
+
+fn columns_of(model: &UserModel) -> Vec<Col> {
+    model
+        .get_model()
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cols
+        .clone()
+}
+
+fn rows_of(model: &UserModel) -> Vec<Row> {
+    model
+        .get_model()
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .rows
+        .clone()
+}
+
+fn row(r: i32, height: f64, hidden: bool) -> Row {
+    Row {
+        r,
+        height,
+        custom_format: false,
+        custom_height: true,
+        s: 0,
+        hidden,
+    }
+}
+
+#[test]
+fn an_edit_leaves_overlapping_entries_in_order_and_undo_restores_them_exactly() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().cols = vec![
+        column(1, 20, 15.0),
+        column(5, 10, 20.0),
+        column(30, 40, 12.0),
+    ];
+    let before = columns_of(&model);
+    assert_eq!(model.get_column_width(0, 6).unwrap(), 135.0);
+
+    model.set_column_widths(0, &[(50, 52, 180.0)]).unwrap();
+    assert_eq!(columns_of(&model)[..3], before[..]);
+    assert_eq!(model.get_column_width(0, 6).unwrap(), 135.0);
+
+    model.set_column_widths(0, &[(8, 12, 270.0)]).unwrap();
+    assert_eq!(model.get_column_width(0, 6).unwrap(), 135.0);
+    assert_eq!(model.get_column_width(0, 9).unwrap(), 270.0);
+    assert_eq!(model.get_column_width(0, 15).unwrap(), 135.0);
+
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(columns_of(&model), before);
+}
+
+#[test]
+fn undoing_a_run_inside_a_wide_entry_gives_back_the_one_entry() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().cols = vec![column(1, 20, 15.0)];
+    model.set_column_widths(0, &[(5, 8, 270.0)]).unwrap();
+    assert_eq!(columns_of(&model).len(), 3);
+    model.undo().unwrap();
+    assert_eq!(columns_of(&model), [column(1, 20, 15.0)]);
+}
+
+#[test]
+fn the_first_of_two_entries_for_a_row_is_the_one_that_is_sized_and_undo_restores_both() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+        row(2, 10.0, false),
+        row(3, 10.0, false),
+        row(3, 20.0, false),
+    ];
+    let before = rows_of(&model);
+    assert_eq!(model.get_row_height(0, 3).unwrap(), 15.625);
+    model.set_row_heights(0, &[(3, 62.5)]).unwrap();
+    assert_eq!(model.get_row_height(0, 3).unwrap(), 62.5);
+    let after = rows_of(&model);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[2], before[2]);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model), after);
+}
+
+#[test]
+fn hiding_and_showing_follow_the_first_entry_of_a_row_that_has_two() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().rows =
+        vec![row(3, 10.0, false), row(3, 20.0, true)];
+    let before = rows_of(&model);
+    model.set_rows_hidden_in_bulk(0, 3, 3, true).unwrap();
+    assert!(model.model.is_row_hidden(0, 3).unwrap());
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+    assert!(!model.model.is_row_hidden(0, 3).unwrap());
+
+    model.model.workbook.worksheet_mut(0).unwrap().rows =
+        vec![row(3, 10.0, true), row(3, 20.0, false)];
+    let hidden = rows_of(&model);
+    model.set_rows_hidden_in_bulk(0, 3, 3, false).unwrap();
+    assert!(!model.model.is_row_hidden(0, 3).unwrap());
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), hidden);
+}
+
+#[test]
+fn an_edit_on_a_row_keeps_the_other_rows_where_they_were() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+        row(9, 10.0, false),
+        row(2, 10.0, false),
+        row(5, 10.0, false),
+    ];
+    model.set_row_heights(0, &[(2, 62.5), (7, 62.5)]).unwrap();
+    let order: Vec<i32> = rows_of(&model).iter().map(|row| row.r).collect();
+    assert_eq!(order, [9, 2, 5, 7]);
+}
+
+#[test]
+fn hiding_columns_in_bulk_is_one_undo_step_and_showing_them_leaves_only_what_has_a_say() {
+    let mut model = new_empty_user_model();
+    let styled = Col {
+        min: 3,
+        max: 3,
+        width: 10.0,
+        custom_width: false,
+        hidden: false,
+        style: Some(1),
+    };
+    model.model.workbook.worksheet_mut(0).unwrap().cols = vec![styled.clone()];
+    model.set_columns_hidden_in_bulk(0, 2, 4, true).unwrap();
+    for at in 2..=4 {
+        assert_eq!(model.get_column_width(0, at).unwrap(), 0.0, "{at}");
+    }
+    assert_eq!(model.get_column_width(0, 5).unwrap(), 90.0);
+    model.set_columns_hidden_in_bulk(0, 2, 4, false).unwrap();
+    assert_eq!(columns_of(&model), [styled.clone()]);
+    model.undo().unwrap();
+    assert_eq!(model.get_column_width(0, 2).unwrap(), 0.0);
+    model.undo().unwrap();
+    assert_eq!(columns_of(&model), [styled]);
+}
+
+#[test]
+fn hostile_overlapping_entries_are_resolved_without_visiting_every_column_of_each() {
+    let mut model = new_empty_user_model();
+    model.model.workbook.worksheet_mut(0).unwrap().cols =
+        (0..16_384).map(|_| column(1, 16_383, 15.0)).collect();
+    model.set_column_widths(0, &[(1, 16_384, 180.0)]).unwrap();
+    assert_eq!(model.get_column_width(0, 16_384).unwrap(), 180.0);
 }

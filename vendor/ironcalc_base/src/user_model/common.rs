@@ -2284,25 +2284,42 @@ impl<'a> UserModel<'a> {
         {
             return Err("Can not set a negative or infinite width".to_string());
         }
-        let Some((first, last, old, new)) = self
+        let planned = self
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_column_widths(runs)
-        else {
+            .plan_column_widths(runs);
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Hides or shows the columns `column_start` to `column_end` in one pass and one diff,
+    /// as [UserModel::set_columns_hidden] does for each, without moving the selection.
+    pub fn set_columns_hidden_in_bulk(
+        &mut self,
+        sheet: u32,
+        column_start: i32,
+        column_end: i32,
+        hidden: bool,
+    ) -> Result<(), String> {
+        let planned = self.model.workbook.worksheet(sheet)?.plan_columns_hidden(
+            column_start,
+            column_end,
+            hidden,
+        );
+        self.apply_column_entries(sheet, planned)
+    }
+
+    fn apply_column_entries(
+        &mut self,
+        sheet: u32,
+        planned: Option<Vec<Col>>,
+    ) -> Result<(), String> {
+        let Some(new) = planned else {
             return Ok(());
         };
-        self.model
-            .workbook
-            .worksheet_mut(sheet)?
-            .replace_cols_within(first, last, &new);
-        self.push_diff_list(vec![Diff::SetColumnEntries {
-            sheet,
-            first,
-            last,
-            old,
-            new,
-        }]);
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        self.push_diff_list(vec![Diff::SetColumnEntries { sheet, old, new }]);
         Ok(())
     }
 

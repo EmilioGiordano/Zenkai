@@ -399,17 +399,9 @@ impl<'a> UserModel<'a> {
                         .worksheet_mut(*sheet)?
                         .apply_row_changes(changes, true);
                 }
-                Diff::SetColumnEntries {
-                    sheet,
-                    first,
-                    last,
-                    old,
-                    new: _,
-                } => self
-                    .model
-                    .workbook
-                    .worksheet_mut(*sheet)?
-                    .replace_cols_within(*first, *last, old),
+                Diff::SetColumnEntries { sheet, old, new: _ } => {
+                    self.model.workbook.worksheet_mut(*sheet)?.cols = old.clone()
+                }
                 Diff::SetShowRowColHeaders {
                     sheet,
                     old_value,
@@ -976,17 +968,9 @@ impl<'a> UserModel<'a> {
                         .worksheet_mut(*sheet)?
                         .apply_row_changes(changes, false);
                 }
-                Diff::SetColumnEntries {
-                    sheet,
-                    first,
-                    last,
-                    old: _,
-                    new,
-                } => self
-                    .model
-                    .workbook
-                    .worksheet_mut(*sheet)?
-                    .replace_cols_within(*first, *last, new),
+                Diff::SetColumnEntries { sheet, old: _, new } => {
+                    self.model.workbook.worksheet_mut(*sheet)?.cols = new.clone()
+                }
                 Diff::SetShowRowColHeaders {
                     sheet,
                     old_value: _,
