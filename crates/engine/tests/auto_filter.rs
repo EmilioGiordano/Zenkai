@@ -645,6 +645,18 @@ fn the_filter_follows_inserted_and_deleted_rows_and_columns() {
 }
 
 #[test]
+fn a_filtered_row_shown_by_hand_is_no_longer_filtered_out() {
+    let mut book = filtered_people();
+    book.set_rows_hidden(SHEET, range("A6:A6"), false).unwrap();
+    let view = book.auto_filter(SHEET).unwrap();
+    assert_eq!(view.filtered_out, [(row(3), row(3)), (row(7), row(7))]);
+    assert_eq!((view.found, view.total), (4, 6));
+    book.undo().unwrap();
+    let view = book.auto_filter(SHEET).unwrap();
+    assert_eq!(view.filtered_out, [(row(3), row(3)), (row(6), row(7))]);
+}
+
+#[test]
 fn rows_hidden_by_hand_count_against_the_records_found_and_are_skipped() {
     let mut book = filtered_people();
     book.set_rows_hidden(SHEET, range("A2:A2"), true).unwrap();
