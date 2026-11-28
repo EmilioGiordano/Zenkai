@@ -276,6 +276,7 @@ actions!(
         ClearAllFilters,
         OpenFilterList,
         CloseFilterList,
+        DismissFilterList,
         CancelFilter,
         FilterListUp,
         FilterListDown,

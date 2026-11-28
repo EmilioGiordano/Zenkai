@@ -306,8 +306,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("alt-down", OpenFilterList, GRID),
         bind("escape", CloseFilterList, Some("FilterList")),
         bind("escape", CloseFilterList, Some("FilterList > Input")),
-        bind("alt-up", CloseFilterList, Some("FilterList")),
-        bind("alt-up", CloseFilterList, Some("FilterList > Input")),
+        bind("alt-up", DismissFilterList, Some("FilterList")),
+        bind("alt-up", DismissFilterList, Some("FilterList > Input")),
         bind("escape", CancelFilter, Some("Workspace && Filtering")),
         bind("up", FilterListUp, Some("FilterList")),
         bind("up", FilterListUp, Some("FilterList > Input")),
@@ -574,7 +574,10 @@ mod tests {
             Some(<OpenFilterList as Action>::name_for_type())
         );
         let close = Some(<CloseFilterList as Action>::name_for_type());
-        assert_eq!(bound_to("alt-up", "FilterList"), close);
+        assert_eq!(
+            bound_to("alt-up", "FilterList"),
+            Some(<DismissFilterList as Action>::name_for_type())
+        );
         assert_eq!(bound_to("escape", "FilterList"), close);
         assert_eq!(bound_to("escape", "FilterList > Input"), close);
     }

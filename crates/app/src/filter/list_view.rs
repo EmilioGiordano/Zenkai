@@ -791,6 +791,9 @@ impl Render for FilterListView {
             .rounded_lg()
             .shadow_lg()
             .on_action(cx.listener(|this, _: &CloseFilterList, window, cx| this.escape(window, cx)))
+            .on_action(
+                cx.listener(|_, _: &DismissFilterList, _, cx| cx.emit(FilterListEvent::Close)),
+            )
             .on_action(cx.listener(|this, _: &FilterListUp, window, cx| this.up(window, cx)))
             .on_action(cx.listener(|this, _: &FilterListDown, window, cx| this.down(window, cx)))
             .on_action(
