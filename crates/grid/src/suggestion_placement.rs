@@ -1,4 +1,4 @@
-pub(crate) const WIDTH_REMS: f32 = 20.0;
+const WIDTH_REMS: f32 = 20.0;
 pub(crate) const ROW_REMS: f32 = 1.25;
 pub(crate) const ROW_PADDING_REMS: f32 = 0.5;
 pub(crate) const LIST_PADDING_REMS: f32 = 0.25;

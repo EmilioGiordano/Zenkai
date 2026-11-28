@@ -16,6 +16,7 @@ use crate::formula_refs;
 use crate::layout::Layout;
 use crate::paint::{self, Frame};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
+use crate::suggestion_placement::{self as placement, Rect, Request};
 
 pub const HEADER_HEIGHT: f32 = 22.0;
 const MIN_ROW_HEADER_WIDTH: f32 = 48.0;
@@ -161,14 +162,6 @@ struct EdgeDrag {
 const RESIZE_GRIP: f32 = 4.0;
 const MIN_COLUMN_WIDTH: f32 = 8.0;
 const MIN_ROW_HEIGHT: f32 = 4.0;
-// The AutoComplete list has a fixed size per row, so its height is known when it is placed.
-const SUGGESTION_WIDTH: f32 = 320.0;
-const SUGGESTION_ROW_HEIGHT: f32 = 20.0;
-// Room for two lines of the hint, the most the longest one needs at this width.
-const SUGGESTION_HINT_HEIGHT: f32 = 40.0;
-const SUGGESTION_HINT_GAP: f32 = 4.0;
-// Border and vertical padding of the list.
-const SUGGESTION_FRAME_HEIGHT: f32 = 10.0;
 
 pub struct Grid {
     label: SharedString,
@@ -1281,7 +1274,7 @@ impl Grid {
         true
     }
 
-    fn render_suggestions(&self, cx: &App) -> Option<impl IntoElement> {
+    fn render_suggestions(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
         let suggestions = self.suggestions();
         let editor = self.editor.as_ref()?;
         if suggestions.is_empty() {
@@ -1290,69 +1283,94 @@ impl Grid {
         let right = self.col_right(editor.pos.col)?;
         let bottom = self.row_bottom(editor.pos.row)?;
         let left = right - self.layout.col_width(editor.pos.col);
+        let top = bottom - self.layout.row_height(editor.pos.row);
         let theme = cx.theme();
         let highlighted = self.suggestion.min(suggestions.len() - 1);
         let name = suggestions[highlighted];
         let signature =
             autocomplete::arguments(name).map(|arguments| format!("{name}({arguments})"));
-        let hint_height = if signature.is_some() {
-            SUGGESTION_HINT_HEIGHT + SUGGESTION_HINT_GAP
-        } else {
-            0.0
-        };
-        let height = SUGGESTION_FRAME_HEIGHT
-            + SUGGESTION_ROW_HEIGHT * suggestions.len() as f32
-            + hint_height;
-        let (view_width, view_height) = (
-            f32::from(self.bounds.size.width),
-            f32::from(self.bounds.size.height),
+        let (origin_x, origin_y) = (
+            f32::from(self.bounds.origin.x),
+            f32::from(self.bounds.origin.y),
         );
-        let width = SUGGESTION_WIDTH.min(view_width);
-        let list_left = (left * self.zoom).min(view_width - width);
-        let below = bottom * self.zoom + 2.0;
-        let cell_top = (bottom - self.layout.row_height(editor.pos.row)) * self.zoom;
-        let above = cell_top - 2.0 - height;
-        let list_top = if below + height > view_height && above >= 0.0 {
-            above
-        } else {
-            below
-        };
-        Some(
+        let viewport = window.viewport_size();
+        let placed = placement::place(Request {
+            rem: f32::from(window.rem_size()),
+            cell: Rect {
+                left: origin_x + left * self.zoom,
+                top: origin_y + top * self.zoom,
+                right: origin_x + right * self.zoom,
+                bottom: origin_y + bottom * self.zoom,
+            },
+            view: Rect {
+                left: origin_x,
+                top: origin_y,
+                right: origin_x + f32::from(self.bounds.size.width),
+                bottom: origin_y + f32::from(self.bounds.size.height),
+            },
+            window_width: f32::from(viewport.width),
+            window_height: f32::from(viewport.height),
+            matches: suggestions.len(),
+            hint: signature.is_some(),
+            highlighted,
+            first: 0,
+        });
+        Some(deferred(
             div()
                 .absolute()
-                .left(px(list_left))
-                .top(px(list_top))
-                .w(px(width))
-                .py_1()
+                .left(px(placed.x - origin_x))
+                .top(px(placed.y - origin_y))
+                .w(px(placed.width))
+                .h(px(placed.height))
+                .py(rems(placement::LIST_PADDING_REMS))
                 .bg(theme.popover)
                 .border_1()
                 .border_color(theme.border)
-                .rounded_md()
+                .rounded(rems(placement::RADIUS_REMS))
                 .shadow_md()
                 .text_sm()
+                .line_height(rems(placement::ROW_REMS))
                 .text_color(theme.popover_foreground)
-                .children(suggestions.into_iter().enumerate().map(|(index, name)| {
-                    div()
-                        .h(px(SUGGESTION_ROW_HEIGHT))
-                        .px_2()
-                        .when(index == highlighted, |row| {
-                            row.bg(theme.accent).text_color(theme.accent_foreground)
-                        })
-                        .child(name)
-                }))
+                .children(
+                    suggestions
+                        .into_iter()
+                        .enumerate()
+                        .skip(placed.first)
+                        .take(placed.rows)
+                        .map(|(index, name)| {
+                            div()
+                                .h(rems(placement::ROW_REMS))
+                                .px(rems(placement::ROW_PADDING_REMS))
+                                .line_height(rems(placement::ROW_REMS))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .when(index == highlighted, |row| {
+                                    row.bg(theme.accent).text_color(theme.accent_foreground)
+                                })
+                                .child(name)
+                        }),
+                )
                 .children(signature.map(|signature| {
                     div()
-                        .mt(px(SUGGESTION_HINT_GAP))
-                        .h(px(SUGGESTION_HINT_HEIGHT))
-                        .px_2()
-                        .pt_1()
+                        .mt(rems(placement::HINT_GAP_REMS))
+                        .h(rems(placement::HINT_REMS))
+                        .px(rems(placement::HINT_PADDING_REMS))
+                        .pt(rems(placement::LIST_PADDING_REMS))
                         .border_t_1()
                         .border_color(theme.border)
+                        .overflow_hidden()
                         .text_xs()
+                        .line_height(rems(placement::HINT_LINE_REMS))
                         .text_color(theme.popover_foreground)
-                        .child(signature)
+                        .child(
+                            div()
+                                .w_full()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(signature),
+                        )
                 })),
-        )
+        ))
     }
 
     pub fn merge_at(&self, pos: CellPos) -> Option<Range> {
@@ -1725,7 +1743,7 @@ impl Render for Grid {
                 )
                 .size_full(),
             )
-            .children(self.render_suggestions(cx))
+            .children(self.render_suggestions(window, cx))
     }
 }
 
