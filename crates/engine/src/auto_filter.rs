@@ -962,7 +962,7 @@ mod tests {
         model
     }
 
-    fn kept_rows(model: &Model<'_>) -> &[i32] {
+    fn kept_rows<'a>(model: &'a Model<'_>) -> &'a [i32] {
         &model.workbook.worksheets[0]
             .auto_filter
             .as_ref()
