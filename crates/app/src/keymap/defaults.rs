@@ -406,6 +406,7 @@ mod tests {
     fn every_default_shortcut_parses() {
         let written = include_str!("defaults.rs")
             .lines()
+            .take_while(|line| !line.starts_with("fn macos_defaults"))
             .filter(|line| line.starts_with("        bind("))
             .count();
         assert_eq!(defaults().len(), written + macos_defaults().len());
