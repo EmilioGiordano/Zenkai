@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn the_panel_gives_the_reason_for_each_state_of_a_column() {
-        let (columns, _) = built(&[&["Customer ID", "n"], &["00123", "5"]]);
+        let (columns, _) = built(&[&["Customer ID", "7"], &["00123", "5"]]);
         let flagged = &columns[0];
         let plain = &columns[1];
 
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn the_header_is_read_with_its_letter_name_format_and_reason() {
-        let (columns, _) = built(&[&["Customer ID", "n"], &["00123", "5"]]);
+        let (columns, _) = built(&[&["Customer ID", "7"], &["00123", "5"]]);
         assert_eq!(
             header_label(&columns[0], Format::Text, false, true),
             "Column A, Customer ID, Text, set automatically because starts with 0"
