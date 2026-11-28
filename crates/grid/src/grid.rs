@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
@@ -16,7 +16,7 @@ use crate::fill_handle;
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
 use crate::layout::Layout;
-use crate::paint::{self, Frame};
+use crate::paint::{self, Colors, Frame, HighContrast};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
 
 pub const HEADER_HEIGHT: f32 = 22.0;
@@ -265,6 +265,8 @@ pub struct Grid {
     filter: Option<Arc<FilterBar>>,
     filter_open: Option<ColIdx>,
     filter_hover: Option<ColIdx>,
+    colors: Colors,
+    _theme_watch: [Subscription; 2],
     menu_target: MenuTarget,
 }
 
@@ -332,8 +334,18 @@ impl Grid {
             filter: None,
             filter_open: None,
             filter_hover: None,
+            colors: Colors::from_theme(cx),
+            _theme_watch: [
+                cx.observe_global::<Theme>(Grid::refresh_colors),
+                cx.observe_global::<HighContrast>(Grid::refresh_colors),
+            ],
             menu_target: MenuTarget::default(),
         }
+    }
+
+    fn refresh_colors(&mut self, cx: &mut Context<Self>) {
+        self.colors = Colors::from_theme(cx);
+        cx.notify();
     }
 
     // Set by the right click before the context menu is built, so the menu can match it.
@@ -1551,7 +1563,7 @@ impl Render for Grid {
             fill_target: self.fill_target,
             zoom: self.zoom,
             focused: self.focus.is_focused(window),
-            colors: paint::Colors::from_theme(cx),
+            colors: self.colors,
             row_header: self.row_header(),
             header_height: self.header_height(),
             gridlines: !self.hidden.gridlines,
