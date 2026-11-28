@@ -14,7 +14,7 @@ use crate::column_units;
 use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
-use crate::inputs_plan::plan_inputs;
+use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
     walk_within,
@@ -1364,27 +1364,50 @@ impl Engine for Workbook {
             return Ok(());
         }
         let model = self.model.get_model();
+        let sheet_data = &model
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
+        if holds_cached_array(sheet_data, range) {
+            return Err(rejected(
+                "the range holds an array with saved values that cannot be split".to_string(),
+            ));
+        }
+        // A cell that keeps a cached value moves as it is, with its formula rewritten for its
+        // row like any other, since no input would give the value back.
+        let mut kept = Vec::new();
         let moved = order
             .iter()
             .zip(&rows)
             .map(|(from, to)| {
                 (range.start.col.get()..=range.end.col.get())
                     .map(|col| {
-                        model
-                            .extend_to(
-                                sheet.0,
-                                row_i32(rows[*from]),
-                                i32::from(col) + 1,
-                                row_i32(*to),
-                                i32::from(col) + 1,
-                            )
-                            .map_err(rejected)
+                        let (source_row, column) = (row_i32(rows[*from]), i32::from(col) + 1);
+                        let text = model
+                            .extend_to(sheet.0, source_row, column, row_i32(*to), column)
+                            .map_err(rejected)?;
+                        if let Some(cell) = sheet_data
+                            .get(source_row, column)
+                            .filter(|cell| cell.is_cached_value())
+                        {
+                            kept.push((row_i32(*to), column, text.clone(), cell.clone()));
+                        }
+                        Ok(text)
                     })
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.set_inputs(sheet, range.start, &moved)
-            .inspect(|()| self.model.count_moved_edit())
+        self.as_one_undo_step(|book| {
+            book.set_inputs(sheet, range.start, &moved)?;
+            if kept.is_empty() {
+                return Ok(());
+            }
+            book.model
+                .write_within(sheet, range, |model| model.set_kept_cells(sheet.0, kept))
+                .map_err(rejected)
+        })
+        .inspect(|()| self.model.count_moved_edit())
     }
 
     // Ctrl+Enter: `text` typed at `from` goes into every cell of `range`, formulas
