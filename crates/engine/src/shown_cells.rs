@@ -35,8 +35,18 @@ pub struct FileCell {
     pub number: Option<f64>,
     // The serial number of a number the cell shows as a date.
     pub date: Option<f64>,
+    pub formula: bool,
+    pub text_format: bool,
+    pub quote_prefix: bool,
     // What it shows could not be read, so `text` is not the cell's.
     pub unreadable: bool,
+}
+
+#[derive(Clone, Copy)]
+struct StyleFlags {
+    date: bool,
+    text_format: bool,
+    quote_prefix: bool,
 }
 
 impl FileCell {
@@ -127,7 +137,24 @@ impl Workbook {
             sheet_key,
             changes: self.model.changes_since(seen_change),
         };
-        let mut date_styles: HashMap<i32, bool> = HashMap::new();
+        let has_line_styles = self.model.sheet_has_line_styles(sheet);
+        let mut styles: HashMap<i32, StyleFlags> = HashMap::new();
+        let read_flags = |pos: CellPos| {
+            model
+                .get_style_for_cell(sheet.0, row_i32(pos.row), col_i32(pos.col))
+                .map_or(
+                    StyleFlags {
+                        date: false,
+                        text_format: false,
+                        quote_prefix: false,
+                    },
+                    |style| StyleFlags {
+                        date: is_date_format(&style.num_fmt),
+                        text_format: style.num_fmt == "@",
+                        quote_prefix: style.quote_prefix,
+                    },
+                )
+        };
         for pos in positions {
             let Some(cell) = ws.sheet_data.get(row_i32(pos.row), col_i32(pos.col)) else {
                 continue;
@@ -153,20 +180,23 @@ impl Workbook {
                 }
                 continue;
             }
+            let style_id = cell.get_style();
+            let flags = if style_id == 0 && has_line_styles {
+                read_flags(pos)
+            } else {
+                *styles.entry(style_id).or_insert_with(|| read_flags(pos))
+            };
             let number = stored_number(cell);
-            let date = number.filter(|_| {
-                *date_styles.entry(cell.get_style()).or_insert_with(|| {
-                    model
-                        .get_style_for_cell(sheet.0, row_i32(pos.row), col_i32(pos.col))
-                        .is_ok_and(|style| is_date_format(&style.num_fmt))
-                })
-            });
+            let date = number.filter(|_| flags.date);
             found.cells.push(FileCell {
                 pos,
                 input: (input != text).then_some(input),
                 text,
                 number,
                 date,
+                formula: cell.has_formula(),
+                text_format: flags.text_format,
+                quote_prefix: flags.quote_prefix,
                 unreadable,
             });
         }
@@ -283,6 +313,28 @@ mod tests {
         let file = workbook.file_cells(SheetId(0), 0).unwrap();
         assert_eq!(file.cells[0].date, Some(46_303.0));
         assert_eq!(file.cells[1].date, None);
+    }
+
+    #[test]
+    fn file_cells_report_text_format_quote_prefix_and_formula_independently() {
+        let rows = vec![vec!["'=1+1".to_string(), "=1+1".to_string()]];
+        let mut workbook = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
+        let file = workbook.file_cells(SheetId(0), 0).unwrap();
+        assert!(!file.cells[0].formula);
+        assert!(file.cells[0].text_format);
+        assert!(file.cells[0].quote_prefix);
+        assert!(file.cells[1].formula);
+        assert!(!file.cells[1].text_format);
+        assert!(!file.cells[1].quote_prefix);
+
+        workbook
+            .clear_formats(SheetId(0), Range::single(pos(0, 0)))
+            .unwrap();
+        let file = workbook.file_cells(SheetId(0), 0).unwrap();
+        assert!(!file.cells[0].formula);
+        assert!(!file.cells[0].text_format);
+        assert!(!file.cells[0].quote_prefix);
+        assert_eq!(file.cells[0].text, "=1+1");
     }
 
     #[test]

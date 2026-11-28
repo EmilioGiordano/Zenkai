@@ -477,6 +477,16 @@ fn area(sheet: SheetId, range: Range) -> Area {
     }
 }
 
+// The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
+// formatting that saving back to CSV would lose.
+fn differs_beyond_text_format(style: &Style, default: &Style) -> bool {
+    style.alignment != default.alignment
+        || style.fill != default.fill
+        || style.font != default.font
+        || style.border != default.border
+        || (style.num_fmt != default.num_fmt && style.num_fmt != "@")
+}
+
 impl Workbook {
     // What a command wrote or cleared, for a save over a CSV to know which cells are the
     // user's. Logged before the write: a command that fails leaves a cell marked that was not
@@ -541,7 +551,10 @@ impl Workbook {
             .unwrap_or_default();
         seen.iter()
             .filter(|(style, ..)| *style != 0)
-            .any(|(_, row, col)| style_at(*row, *col).is_none_or(|style| style != default))
+            .any(|(_, row, col)| {
+                style_at(*row, *col)
+                    .is_none_or(|style| differs_beyond_text_format(&style, &default))
+            })
     }
 
     // Fills each line of `rest` as one undo step. A line whose source holds a plain formula
@@ -736,7 +749,10 @@ impl Workbook {
         }
         if let Some(values) = cells
             .iter()
-            .map(|(input, _)| plain(input))
+            .map(|(input, view)| match view.kind {
+                ValueKind::Number => plain(input),
+                _ => None,
+            })
             .collect::<Option<Vec<_>>>()
         {
             return (values.len() >= 2).then(|| Series::Numbers(Trend::fit(&values)));
@@ -766,6 +782,68 @@ impl Workbook {
             saved: SavedSlot::default(),
             opened: Vec::new(),
         })
+    }
+
+    // Columns where `is_text` holds get Excel's Text format `@` on every imported cell so the
+    // choice travels with inserts, deletes, moves, sorts and undo.
+    pub fn from_inputs_with_text(
+        rows: &[Vec<String>],
+        is_text: impl Fn(ColIdx) -> bool,
+    ) -> Result<Workbook, EngineError> {
+        let height = rows.len() as u64;
+        let width = rows.iter().map(Vec::len).max().unwrap_or(0) as u64;
+        if height > u64::from(zenkai_types::MAX_ROWS) || width > u64::from(zenkai_types::MAX_COLS) {
+            return Err(EngineError::Rejected(format!(
+                "{height} rows by {width} columns do not fit in a sheet"
+            )));
+        }
+        rows.iter()
+            .flatten()
+            .try_for_each(|text| check_input(text))?;
+        let mut model =
+            Model::new_empty("Book1", LOCALE, timezone(), LANGUAGE).map_err(rejected)?;
+        let default_style = model.get_style_for_cell(0, 1, 1).map_err(rejected)?;
+        let mut text_style: Option<i32> = None;
+        for (row_index, row) in rows.iter().enumerate() {
+            let row_num = row_index as i32 + 1;
+            for (col_index, field) in row.iter().enumerate() {
+                let col_num = col_index as i32 + 1;
+                let text_col = u16::try_from(col_index)
+                    .ok()
+                    .and_then(ColIdx::new)
+                    .is_some_and(&is_text);
+                if text_col {
+                    let style_index = *text_style.get_or_insert_with(|| {
+                        let mut style = default_style.clone();
+                        style.num_fmt = "@".to_string();
+                        model
+                            .workbook
+                            .styles
+                            .get_style_index(&style)
+                            .unwrap_or_else(|| model.workbook.styles.create_new_style(&style))
+                    });
+                    model
+                        .workbook
+                        .worksheet_mut(0)
+                        .map_err(rejected)?
+                        .set_cell_style(row_num, col_num, style_index)
+                        .map_err(rejected)?;
+                }
+                if !field.is_empty() {
+                    model
+                        .set_user_input(0, row_num, col_num, field.clone())
+                        .map_err(rejected)?;
+                }
+            }
+        }
+        let mut user_model = UserModel::from_model(model);
+        user_model.evaluate();
+        Ok(warmed(
+            user_model,
+            Carried::default(),
+            SavedSlot::default(),
+            Vec::new(),
+        ))
     }
 
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Workbook, EngineError> {
@@ -1396,27 +1474,44 @@ impl Engine for Workbook {
                 })
                 .collect()
         };
-        let date_formats = lines
+        let number_formats = lines
             .iter()
             .enumerate()
-            .filter_map(|(index, series)| match series {
-                Some(Series::Dates { format, .. }) => {
-                    let line = if down {
-                        let col = source.start.col.offset(index as i64);
-                        Range::new(
-                            CellPos::new(rest.start.row, col),
-                            CellPos::new(rest.end.row, col),
-                        )
-                    } else {
-                        let row = source.start.row.offset(index as i64);
-                        Range::new(
-                            CellPos::new(row, rest.start.col),
-                            CellPos::new(row, rest.end.col),
-                        )
-                    };
-                    Some((line, format.clone()))
+            .filter_map(|(index, series)| {
+                let line = if down {
+                    let col = source.start.col.offset(index as i64);
+                    Range::new(
+                        CellPos::new(rest.start.row, col),
+                        CellPos::new(rest.end.row, col),
+                    )
+                } else {
+                    let row = source.start.row.offset(index as i64);
+                    Range::new(
+                        CellPos::new(row, rest.start.col),
+                        CellPos::new(row, rest.end.col),
+                    )
+                };
+                if let Some(Series::Dates { format, .. }) = series {
+                    return Some((line, format.clone()));
                 }
-                _ => None,
+                let text_formatted = if down {
+                    let col = source.start.col.offset(index as i64);
+                    (source.start.row.get()..=source.end.row.get()).all(|row| {
+                        self.cell(sheet, CellPos::new(RowIdx::clamped(i64::from(row)), col))
+                            .style
+                            .num_fmt
+                            == "@"
+                    })
+                } else {
+                    let row = source.start.row.offset(index as i64);
+                    (source.start.col.get()..=source.end.col.get()).all(|col| {
+                        self.cell(sheet, CellPos::new(row, ColIdx::clamped(i64::from(col))))
+                            .style
+                            .num_fmt
+                            == "@"
+                    })
+                };
+                text_formatted.then(|| (line, "@".to_string()))
             })
             .collect::<Vec<_>>();
         let styled = self.range_has_style(sheet, source);
@@ -1424,7 +1519,7 @@ impl Engine for Workbook {
             sheet,
             rest,
             lines_to_fill,
-            &date_formats,
+            &number_formats,
             &[],
             |model, pos| {
                 let (row, col) = (pos.row.get(), pos.col.get());
@@ -3084,5 +3179,34 @@ mod tests {
         assert_eq!(find("Total").scope, None);
         assert_eq!(find("Local").scope, Some(SheetId(0)));
         assert!(find("Total").refers_to.ends_with("$B$2:$B$9"));
+    }
+
+    #[test]
+    fn text_format_and_quote_prefix_do_not_count_as_lost_csv_formatting() {
+        let sheet = SheetId(0);
+        let a1 = CellPos::default();
+        let a2 = CellPos::new(RowIdx::clamped(1), ColIdx::clamped(0));
+        let a3 = CellPos::new(RowIdx::clamped(2), ColIdx::clamped(0));
+        let b1 = CellPos::new(RowIdx::clamped(0), ColIdx::clamped(1));
+        let rows = vec![
+            vec!["'00123".to_string(), "5".to_string()],
+            vec!["'=1+1".to_string(), "6".to_string()],
+        ];
+        let mut book = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
+        assert_eq!(book.cell(sheet, a1).style.num_fmt, "@");
+        assert_eq!(book.cell(sheet, b1).style.num_fmt, "general");
+        assert!(!book.range_has_style(sheet, Range::new(a1, a2)));
+
+        book.fill(sheet, Range::single(a2), true).unwrap();
+        book.extend(sheet, Range::single(a2), Range::new(a2, a3))
+            .unwrap();
+        let copied = book.copy(sheet, Range::single(a1)).unwrap();
+        book.paste(sheet, a3, &copied, false).unwrap();
+        assert_eq!(counts(&book), (0, 0, 0));
+        assert_eq!(book.cell(sheet, a3).style.num_fmt, "@");
+
+        book.apply_style(sheet, Range::single(a1), StyleChange::Bold(true))
+            .unwrap();
+        assert!(book.range_has_style(sheet, Range::single(a1)));
     }
 }
