@@ -174,6 +174,8 @@ const MAX_AUTOFIT_CELLS: usize = 100_000;
 const AUTOFIT_CHAR_WIDTH: f32 = 7.5;
 
 const MAX_REPLACE_CELLS: usize = 100_000;
+// A single copied cell pasted over this many visible cells or fewer keeps its formats.
+const MAX_FORMATTED_FILL: u64 = 5_000;
 const FONT_SIZES: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 
 struct CsvExport {
@@ -2876,7 +2878,8 @@ impl Workspace {
     }
 
     // One value pasted over a selection that holds rows a filter hides fills the visible
-    // rows only, as Excel does.
+    // rows only, as Excel does. A copy made here is pasted cell by cell so its formats come
+    // along; a selection too large for that gets the values only.
     fn fill_filtered_selection(
         &mut self,
         internal: Option<Arc<InternalClip>>,
@@ -2889,14 +2892,32 @@ impl Workspace {
             return;
         };
         let origin = self.grid.read(cx).selection().active;
+        let visible = CopyShape::of(
+            selection,
+            CopyScope::VisibleOnly,
+            self.grid.read(cx).layout(),
+        );
+        let targets: Option<Vec<CellPos>> =
+            (visible.cell_count() <= MAX_FORMATTED_FILL).then(|| {
+                let cols: Vec<ColIdx> = visible.cols().collect();
+                visible
+                    .rows()
+                    .flat_map(|row| cols.iter().map(move |col| CellPos::new(row, *col)))
+                    .collect()
+            });
         self.forget_review_range(sheet, selection, cx);
         let keep = internal.clone();
         self.edit(window, cx, move |wb| match (internal, external) {
-            (Some(clip), _) => {
-                let at = clip.range.start;
-                let input = wb.input(clip.sheet, at);
-                wb.fill_with(sheet, at, &input, selection)
-            }
+            (Some(clip), _) => match targets {
+                Some(targets) => wb.as_one_undo_step(|wb| {
+                    targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
+                }),
+                None => {
+                    let at = clip.shape.first_cell().unwrap_or(clip.range.start);
+                    let input = wb.input(clip.sheet, at);
+                    wb.fill_with(sheet, at, &input, selection)
+                }
+            },
             (None, Some(rows)) => {
                 let value = rows
                     .into_iter()
@@ -2941,8 +2962,46 @@ impl Workspace {
                 )
             }
         };
+        let end = CellPos::new(
+            origin.row.offset(height.saturating_sub(1)),
+            origin.col.offset(width.saturating_sub(1)),
+        );
+        let selection = self.selection(cx);
+        let payload = (
+            u32::try_from(height).unwrap_or(u32::MAX),
+            u16::try_from(width).unwrap_or(u16::MAX),
+        );
+        let route = paste_route(
+            self.filter_view.as_ref(),
+            self.grid.read(cx).layout(),
+            selection,
+            payload,
+            Range::new(origin, end),
+        );
+        if route == PasteRoute::Refuse {
+            self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
+            return;
+        }
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
+        if route == PasteRoute::FillSelection {
+            self.edit(window, cx, move |wb| {
+                let rows = match source {
+                    Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
+                    None => clipboard::values_only(&text),
+                };
+                let value = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|row| row.into_iter().next())
+                    .unwrap_or_default();
+                wb.fill_with(sheet, origin, &value, selection)
+            });
+            self.clipboard_source = keep;
+            self.forget_review_range(sheet, selection, cx);
+            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            return;
+        }
         self.edit(window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
@@ -2951,10 +3010,6 @@ impl Workspace {
             wb.set_inputs(sheet, origin, &rows)
         });
         self.clipboard_source = keep;
-        let end = CellPos::new(
-            origin.row.offset(height.saturating_sub(1)),
-            origin.col.offset(width.saturating_sub(1)),
-        );
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(None, cx);

@@ -42,7 +42,7 @@ pub fn paste_route(
     let Some(view) = view.filter(|view| !view.filtered_out.is_empty()) else {
         return PasteRoute::Plain;
     };
-    if payload == (1, 1) && selection.cell_count() > 1 {
+    if payload == (1, 1) && selection.cell_count() > 1 && selection.intersects(&view.range) {
         PasteRoute::FillSelection
     } else if target.rows() > 1 && hides_rows(view, layout, target) {
         PasteRoute::Refuse
@@ -107,6 +107,11 @@ mod tests {
     #[test]
     fn one_value_over_a_selection_fills_the_visible_rows() {
         assert_eq!(route("A2:A8", (1, 1), "A2"), PasteRoute::FillSelection);
+    }
+
+    #[test]
+    fn one_value_over_a_selection_outside_the_filter_is_a_plain_paste() {
+        assert_eq!(route("D2:D8", (1, 1), "D2"), PasteRoute::Plain);
     }
 
     #[test]
