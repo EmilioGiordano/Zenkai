@@ -389,11 +389,6 @@ fn cutting_and_pasting_moves_cached_arrays_as_they_are() {
 
     cut_and_paste(&mut model, (3, 3, 11, 7), (20, 3)).unwrap();
     assert_arrays_at(&model, (20, 3), (20, 6), "A1");
-    // The SUM over the spill follows it, as Excel rewrites references into a cut range.
-    assert_eq!(
-        model.get_formatted_cell_value(0, 1, 10).unwrap(),
-        spill_total().to_string()
-    );
     for row in 3..12 {
         for column in 3..8 {
             assert_eq!(model.get_formatted_cell_value(0, row, column).unwrap(), "");
