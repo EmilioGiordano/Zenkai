@@ -326,6 +326,15 @@ fn a_row_shown_in_bulk_leaves_the_filter_in_the_same_undo_step() {
 }
 
 #[test]
+fn rows_shown_last_row_first_change_nothing_and_never_panic() {
+    let mut model = filtered_model();
+    model.set_rows_hidden(0, 5, 3, false).unwrap();
+    model.set_rows_hidden_in_bulk(0, 8, 3, false).unwrap();
+    assert!(hidden(&model, 4) && hidden(&model, 7));
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [4, 7]);
+}
+
+#[test]
 fn a_filtered_row_that_becomes_the_header_is_shown() {
     let mut model = filtered_model();
     // Rows 2 and 3 go: row 4 is the header now and row 7 the fifth.

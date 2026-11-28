@@ -2330,7 +2330,8 @@ impl<'a> UserModel<'a> {
         };
         let first = filter.filtered_rows.partition_point(|r| *r < row_start);
         let end = filter.filtered_rows.partition_point(|r| *r <= row_end);
-        if first == end {
+        // A range given last row first holds no row, and finds `end` before `first`.
+        if first >= end {
             return Ok(None);
         }
         // Taking rows out of a sorted list of data rows leaves the filter valid.
