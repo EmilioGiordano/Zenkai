@@ -1,0 +1,268 @@
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+
+use crate::types::{ArrayKind, Cell, FormulaValue, SpillValue};
+use crate::{Model, UserModel};
+
+// A cached dynamic array two columns wide and nine rows tall, anchored at C3.
+const SPILL: (i32, i32) = (3, 3);
+// A cached two by two CSE array, anchored at F3.
+const CSE: (i32, i32) = (3, 6);
+const CSE_TEXTS: [&str; 4] = ["top", "b", "c", "d"];
+
+fn spill_value(row: i32, column: i32) -> f64 {
+    f64::from(row * 100 + column)
+}
+
+// The arrays as a file saved with the add-in gives them: an anchor with the formula, its
+// range and its value, and the other cells holding their values.
+pub(crate) fn cached_arrays() -> UserModel<'static> {
+    let mut seed = Model::new_empty("arrays", "en", "UTC", "en").unwrap();
+    seed.set_user_input(0, 1, 1, "7".to_string()).unwrap();
+    seed.set_user_input(0, SPILL.0, SPILL.1, "=BDH(A1,\"PX_LAST\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, CSE.0, CSE.1, "=BDS(A1,\"TOP\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 10, "=SUM(C3:D11)".to_string())
+        .unwrap();
+    let mut book = seed.workbook;
+    let data = &mut book.worksheets[0].sheet_data;
+    let spill_formula = data.get(SPILL.0, SPILL.1).unwrap().get_formula().unwrap();
+    let cse_formula = data.get(CSE.0, CSE.1).unwrap().get_formula().unwrap();
+    data.insert(
+        SPILL.0,
+        SPILL.1,
+        Cell::new_array_formula(
+            spill_formula,
+            0,
+            (2, 9),
+            ArrayKind::Dynamic,
+            FormulaValue::Number(spill_value(SPILL.0, SPILL.1)),
+        ),
+    );
+    for row in SPILL.0..SPILL.0 + 9 {
+        for column in SPILL.1..SPILL.1 + 2 {
+            if (row, column) != SPILL {
+                let value = SpillValue::Number(spill_value(row, column));
+                data.insert(row, column, Cell::new_spill_cell(0, SPILL, value));
+            }
+        }
+    }
+    data.insert(
+        CSE.0,
+        CSE.1,
+        Cell::new_array_formula(
+            cse_formula,
+            0,
+            (2, 2),
+            ArrayKind::Cse,
+            FormulaValue::Text(CSE_TEXTS[0].to_string()),
+        ),
+    );
+    for (index, (row, column)) in [(3, 7), (4, 6), (4, 7)].into_iter().enumerate() {
+        let value = SpillValue::Text(CSE_TEXTS[index + 1].to_string());
+        data.insert(row, column, Cell::new_spill_cell(0, CSE, value));
+    }
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+    UserModel::from_model(model)
+}
+
+pub(crate) fn cells(model: &UserModel) -> BTreeMap<(i32, i32), Cell> {
+    model.get_model().workbook.worksheets[0]
+        .sheet_data
+        .iter()
+        .map(|(row, column, cell)| ((row, column), cell.clone()))
+        .collect()
+}
+
+fn spill_total() -> f64 {
+    (SPILL.0..SPILL.0 + 9)
+        .flat_map(|row| (SPILL.1..SPILL.1 + 2).map(move |column| spill_value(row, column)))
+        .sum()
+}
+
+fn assert_anchor(model: &UserModel, at: (i32, i32), range: (i32, i32), kind: ArrayKind) {
+    match model.get_model().workbook.worksheets[0]
+        .sheet_data
+        .get(at.0, at.1)
+    {
+        Some(Cell::ArrayFormula(array)) => {
+            assert_eq!(array.r, range);
+            assert_eq!(array.kind, kind);
+            assert!(array.v.is_cached());
+        }
+        other => panic!("no cached anchor at {at:?}: {other:?}"),
+    }
+}
+
+// Both arrays whole at `spill` and `cse`, every cell with its kept value and pointing at its
+// anchor, and the anchors' formulas reading `reference`.
+pub(crate) fn assert_arrays_at(
+    model: &UserModel,
+    spill: (i32, i32),
+    cse: (i32, i32),
+    reference: &str,
+) {
+    let data = &model.get_model().workbook.worksheets[0].sheet_data;
+    assert_anchor(model, spill, (2, 9), ArrayKind::Dynamic);
+    assert_anchor(model, cse, (2, 2), ArrayKind::Cse);
+    for row in 0..9 {
+        for column in 0..2 {
+            let at = (spill.0 + row, spill.1 + column);
+            let kept = spill_value(SPILL.0 + row, SPILL.1 + column);
+            assert_eq!(
+                model.get_formatted_cell_value(0, at.0, at.1).unwrap(),
+                kept.to_string()
+            );
+            if (row, column) != (0, 0) {
+                assert_eq!(
+                    data.get(at.0, at.1).and_then(Cell::spill_anchor),
+                    Some(spill)
+                );
+            }
+        }
+    }
+    for (index, (row, column)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
+        let at = (cse.0 + row, cse.1 + column);
+        assert_eq!(
+            model.get_formatted_cell_value(0, at.0, at.1).unwrap(),
+            CSE_TEXTS[index]
+        );
+        if index > 0 {
+            assert_eq!(data.get(at.0, at.1).and_then(Cell::spill_anchor), Some(cse));
+        }
+    }
+    assert_eq!(
+        model.get_cell_content(0, spill.0, spill.1).unwrap(),
+        format!("=BDH({reference},\"PX_LAST\")")
+    );
+    assert_eq!(
+        model.get_cell_content(0, cse.0, cse.1).unwrap(),
+        format!("=BDS({reference},\"TOP\")")
+    );
+}
+
+// The step moves both arrays whole; undo puts every cell back as it was and redo moves them
+// again. `total_at` is where the SUM over the spill lands, when its range moves with it.
+fn assert_moves_whole(
+    step: impl Fn(&mut UserModel) -> Result<(), String>,
+    spill: (i32, i32),
+    cse: (i32, i32),
+    reference: &str,
+    total_at: Option<(i32, i32)>,
+) {
+    let mut model = cached_arrays();
+    assert_arrays_at(&model, SPILL, CSE, "A1");
+    let before = cells(&model);
+
+    step(&mut model).unwrap();
+    assert_arrays_at(&model, spill, cse, reference);
+    if let Some((row, column)) = total_at {
+        assert_eq!(
+            model.get_formatted_cell_value(0, row, column).unwrap(),
+            spill_total().to_string()
+        );
+    }
+    let after = cells(&model);
+
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    assert_arrays_at(&model, SPILL, CSE, "A1");
+
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn inserting_a_row_above_moves_cached_arrays_whole() {
+    assert_moves_whole(
+        |m| m.insert_rows(0, 1, 1),
+        (4, 3),
+        (4, 6),
+        "A2",
+        Some((2, 10)),
+    );
+}
+
+#[test]
+fn inserting_a_column_to_the_left_moves_cached_arrays_whole() {
+    assert_moves_whole(
+        |m| m.insert_columns(0, 1, 1),
+        (3, 4),
+        (3, 7),
+        "B1",
+        Some((1, 11)),
+    );
+}
+
+#[test]
+fn moving_a_column_over_cached_arrays_moves_them_whole() {
+    // Column B goes past both arrays to H: they shift one column left.
+    assert_moves_whole(
+        |m| m.move_columns_action(0, 2, 1, 6),
+        (3, 2),
+        (3, 5),
+        "A1",
+        None,
+    );
+}
+
+#[test]
+fn deleting_a_row_above_moves_cached_arrays_whole() {
+    assert_moves_whole(
+        |m| m.delete_rows(0, 2, 1),
+        (2, 3),
+        (2, 6),
+        "A1",
+        Some((1, 10)),
+    );
+}
+
+#[test]
+fn moving_rows_over_cached_arrays_moves_them_whole() {
+    // Row 2 goes below both arrays: they shift one row up.
+    assert_moves_whole(
+        |m| m.move_rows_action(0, 2, 1, 10),
+        (2, 3),
+        (2, 6),
+        "A1",
+        None,
+    );
+}
+
+#[test]
+fn a_step_that_would_split_a_cached_array_is_refused() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+    // Through the spill, which cannot be computed again.
+    assert!(model.insert_rows(0, 5, 1).is_err());
+    assert!(model.insert_columns(0, 4, 1).is_err());
+    assert!(model.delete_rows(0, 11, 1).is_err());
+    assert!(model.delete_columns(0, 4, 1).is_err());
+    assert!(model.move_columns_action(0, 4, 1, 1).is_err());
+    assert!(model.move_rows_action(0, 5, 1, 10).is_err());
+    // Through the CSE array, as before.
+    assert!(model.insert_columns(0, 7, 1).is_err());
+    assert_eq!(cells(&model), before);
+}
+
+#[test]
+fn deleting_the_rows_of_cached_arrays_drops_them_and_undo_brings_them_back() {
+    let mut model = cached_arrays();
+    // The SUM over the deleted rows keeps its #REF! after the undo.
+    let in_arrays = |cells: BTreeMap<(i32, i32), Cell>| {
+        cells
+            .into_iter()
+            .filter(|((row, _), _)| *row >= SPILL.0)
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = in_arrays(cells(&model));
+    model.delete_rows(0, 3, 9).unwrap();
+    let data = &model.get_model().workbook.worksheets[0].sheet_data;
+    assert!((3..12).all(|row| (3..8).all(|column| data.get(row, column).is_none())));
+    model.undo().unwrap();
+    assert_eq!(in_arrays(cells(&model)), before);
+    assert_arrays_at(&model, SPILL, CSE, "A1");
+}

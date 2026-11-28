@@ -79,6 +79,16 @@ impl Cell {
         self.formula_value().is_some_and(FormulaValue::is_cached)
     }
 
+    /// Points a formula cell or an array formula anchor at another shared formula, keeping
+    /// its value, style and shape. Any other cell is left as it is.
+    pub(crate) fn set_formula(&mut self, index: i32) {
+        match self {
+            Cell::CellFormula { f, .. } => *f = index,
+            Cell::ArrayFormula(array) => array.f = index,
+            _ => {}
+        }
+    }
+
     /// The spill size of a dynamic array formula anchor.
     pub fn dynamic_range(&self) -> Option<(i32, i32)> {
         match self {

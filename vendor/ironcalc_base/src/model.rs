@@ -2780,6 +2780,25 @@ impl<'a> Model<'a> {
         formula: &str,
         style: i32,
     ) -> Result<i32, String> {
+        let (formula_index, is_dynamic) = self.store_formula(sheet, row, column, formula)?;
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if is_dynamic {
+            worksheet.set_cell_with_dynamic_formula(row, column, formula_index, style, 1, 1)?;
+        } else {
+            worksheet.set_cell_with_formula(row, column, formula_index, style)?;
+        }
+        Ok(formula_index)
+    }
+
+    /// Parses `formula` as written in (`sheet`, `row`, `column`) and adds it to the sheet's
+    /// shared formulas unless it is there already. Returns its index and whether it may spill.
+    pub(crate) fn store_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+    ) -> Result<(i32, bool), String> {
         let worksheet = self.workbook.worksheet_mut(sheet)?;
         let cell_reference = CellReferenceRC {
             sheet: worksheet.get_name(),
@@ -2811,12 +2830,7 @@ impl<'a> Model<'a> {
                 .push((parsed_formula, static_result));
             formula_index = (shared_formulas.len() as i32) - 1;
         }
-        if is_dynamic {
-            worksheet.set_cell_with_dynamic_formula(row, column, formula_index, style, 1, 1)?;
-        } else {
-            worksheet.set_cell_with_formula(row, column, formula_index, style)?;
-        }
-        Ok(formula_index)
+        Ok((formula_index, is_dynamic))
     }
 
     // FIXME

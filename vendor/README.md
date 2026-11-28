@@ -576,6 +576,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the unknown function cached values patch. Test:
   `a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value` in
   `src/unknown_functions.rs`.
+- A cell with a cached value moves as it is when rows or columns are inserted, deleted or
+  moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
+  one block: the anchor keeps its kind, range and value, and the cells of its range are
+  lifted out before the move and put back around the anchor where it lands. A cached
+  dynamic array is kept whole like a CSE array, so a step that would split it is refused.
+  `Model::store_formula` is split out of `set_cell_with_formula` for this
+  (`src/actions.rs`, `src/model.rs`, `src/cell.rs`). Needs the unknown function cached
+  values patch. Tests: `src/test/user_model/test_cached_arrays.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:

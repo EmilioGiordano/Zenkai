@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::cf_types::{CfRule, Cfvo};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::cut_paste::cf_sqref_anchor;
@@ -11,6 +13,24 @@ use crate::language::get_default_language;
 use crate::locale::get_default_locale;
 use crate::model::{CellStructure, Model};
 use crate::types::{ArrayKind, Cell};
+
+// The spill cells of the arrays whose anchor keeps a cached value, by anchor, lifted out of
+// the sheet while its rows or columns move and put back around the anchor where it lands.
+type LiftedSpills = HashMap<(i32, i32), Vec<(i32, i32, Cell)>>;
+
+// Where `line` lands when the `count` lines from `first` move by `delta`.
+fn moved_line(line: i32, first: i32, count: i32, delta: i32) -> i32 {
+    let last = first + count - 1;
+    if (first..=last).contains(&line) {
+        line + delta
+    } else if delta > 0 && line > last && line <= last + delta {
+        line - count
+    } else if delta < 0 && line < first && line >= first + delta {
+        line + count
+    } else {
+        line
+    }
+}
 
 /// Returns the new row after displacement, or `None` if the row was deleted.
 fn displace_cf_row(row: i32, data: &DisplaceData, sheet: u32) -> Option<i32> {
@@ -278,10 +298,7 @@ impl<'a> Model<'a> {
         displace_data: &DisplaceData,
     ) -> Result<(), String> {
         let existing = self.workbook.worksheet(sheet)?.cell(row, column);
-        let cached = existing
-            .and_then(Cell::formula_value)
-            .filter(|v| v.is_cached())
-            .cloned();
+        let cached = existing.is_some_and(Cell::is_cached_value);
         if let Some(f) = existing.and_then(|c| c.get_formula()) {
             let node = &self.parsed_formulas[sheet as usize][f as usize].0.clone();
             let cell_reference = CellReferenceRC {
@@ -301,24 +318,126 @@ impl<'a> Model<'a> {
                 self.locale,
                 self.language,
             );
-            if formula != formula_displaced {
-                self.update_cell_with_formula(sheet, row, column, format!("={formula_displaced}"))?;
-                if let Some(cached_value) = cached {
-                    if let Some(cell) = self
-                        .workbook
-                        .worksheet_mut(sheet)?
-                        .sheet_data
-                        .get_mut(row, column)
-                    {
-                        if let Some(value) = cell.formula_value_mut() {
-                            *value = cached_value;
-                        }
-                    }
+            if formula != formula_displaced && cached {
+                // A cached value cannot be computed again, so only the formula changes: the
+                // cell keeps its value and, for an array, its kind and range.
+                let (index, _) = self.store_formula(sheet, row, column, &formula_displaced)?;
+                if let Some(cell) = self.workbook.worksheet_mut(sheet)?.cell_mut(row, column) {
+                    cell.set_formula(index);
                 }
+            } else if formula != formula_displaced {
+                self.update_cell_with_formula(sheet, row, column, format!("={formula_displaced}"))?;
             };
         }
         Ok(())
     }
+
+    // The range of the array anchored at (`row`, `column`) that must stay whole: a CSE array,
+    // or a dynamic array whose cached value cannot spill again.
+    fn whole_array_range(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<Option<(i32, i32)>, String> {
+        Ok(match self.get_cell_structure(sheet, row, column)? {
+            CellStructure::ArrayFormula { range } => Some(range),
+            CellStructure::DynamicFormula { range } => self
+                .workbook
+                .worksheet(sheet)?
+                .cell(row, column)
+                .is_some_and(Cell::is_cached_value)
+                .then_some(range),
+            _ => None,
+        })
+    }
+
+    // A cell whose cached value cannot be computed again moves as it is. It is lifted with its
+    // formula as written where it stood, and `place_cached_cell` stores that formula again
+    // where it lands, so its references keep pointing at the same cells.
+    fn lift_cached_cell(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<Option<(String, Cell)>, String> {
+        let formula = self.get_cell_formula(sheet, row, column)?;
+        let cell = self
+            .workbook
+            .worksheet_mut(sheet)?
+            .sheet_data
+            .remove(row, column);
+        Ok(formula.zip(cell))
+    }
+
+    fn place_cached_cell(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+        mut cell: Cell,
+    ) -> Result<(), String> {
+        let text = formula.strip_prefix('=').unwrap_or(formula);
+        let (index, _) = self.store_formula(sheet, row, column, text)?;
+        cell.set_formula(index);
+        self.workbook
+            .worksheet_mut(sheet)?
+            .update_cell(row, column, cell)
+    }
+
+    // Only the cells inside the anchor's range are lifted, so they land where the checks that
+    // keep arrays whole made room for them.
+    fn lift_cached_spills(&mut self, sheet: u32) -> Result<LiftedSpills, String> {
+        let data = &mut self.workbook.worksheet_mut(sheet)?.sheet_data;
+        let spills: Vec<(i32, i32, (i32, i32))> = data
+            .iter()
+            .filter_map(|(row, column, cell)| {
+                let (anchor_row, anchor_column) = cell.spill_anchor()?;
+                let (width, height) = match data.get(anchor_row, anchor_column)? {
+                    Cell::ArrayFormula(array) if array.v.is_cached() => array.r,
+                    _ => return None,
+                };
+                let inside = (anchor_row..anchor_row + height).contains(&row)
+                    && (anchor_column..anchor_column + width).contains(&column);
+                inside.then_some((row, column, (anchor_row, anchor_column)))
+            })
+            .collect();
+        let mut lifted = LiftedSpills::new();
+        for (row, column, anchor) in spills {
+            if let Some(cell) = data.remove(row, column) {
+                lifted.entry(anchor).or_default().push((row, column, cell));
+            }
+        }
+        Ok(lifted)
+    }
+
+    // `moved` gives where a cell lands, or None for a deleted one.
+    fn put_back_cached_spills(
+        &mut self,
+        sheet: u32,
+        lifted: LiftedSpills,
+        moved: impl Fn(i32, i32) -> Option<(i32, i32)>,
+    ) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        for ((anchor_row, anchor_column), cells) in lifted {
+            let Some((row, column)) = moved(anchor_row, anchor_column) else {
+                continue;
+            };
+            for (spill_row, spill_column, mut cell) in cells {
+                if let Cell::SpillCell(spill) = &mut cell {
+                    spill.a = (row, column);
+                }
+                worksheet.update_cell(
+                    spill_row - anchor_row + row,
+                    spill_column - anchor_column + column,
+                    cell,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// This function iterates over all cells in the model and shifts their formulas according to the displacement data.
     ///
     /// # Arguments
@@ -488,11 +607,16 @@ impl<'a> Model<'a> {
             Some(c) => c,
             None => return Ok(()),
         };
+        if source_cell.is_cached_value() {
+            // The spill of a cached array was lifted by the caller and goes back around it.
+            if let Some((formula, cell)) =
+                self.lift_cached_cell(sheet, source_row, source_column)?
+            {
+                self.place_cached_cell(sheet, target_row, target_column, &formula, cell)?;
+            }
+            return Ok(());
+        }
         let style = source_cell.get_style();
-        let cached = source_cell
-            .formula_value()
-            .filter(|v| v.is_cached())
-            .cloned();
 
         let mut array = None;
 
@@ -516,7 +640,7 @@ impl<'a> Model<'a> {
                 let r = &anchor.r;
                 // We are moving the anchor of a dynamic formula.
                 // We assume the spill has been taken care of by the caller
-                debug_assert!(cached.is_some() || *r == (1, 1));
+                debug_assert_eq!(*r, (1, 1));
             }
             Cell::ArrayFormula(anchor) => {
                 let r = &anchor.r;
@@ -552,15 +676,6 @@ impl<'a> Model<'a> {
         let worksheet = self.workbook.worksheet_mut(sheet)?;
         // copy style
         worksheet.set_cell_style(target_row, target_column, style)?;
-        if let Some(cached) = cached {
-            let target = worksheet
-                .sheet_data
-                .get_mut(target_row, target_column)
-                .and_then(Cell::formula_value_mut);
-            if let Some(v) = target {
-                *v = cached;
-            }
-        }
 
         // delete source cell content and style
         worksheet.remove_cell(source_row, source_column)?;
@@ -599,12 +714,16 @@ impl<'a> Model<'a> {
                     .to_string(),
             );
         }
+        let lifted = self.lift_cached_spills(sheet)?;
         self.reset_dynamic_array_spills(sheet)?;
         let worksheet = self.workbook.worksheet(sheet)?;
         let all_rows: Vec<i32> = worksheet.sheet_data.rows().collect();
         for row in all_rows {
             self.shift_row_cells(sheet, row, column, column_count, 0)?;
         }
+        self.put_back_cached_spills(sheet, lifted, |r, c| {
+            Some((r, if c >= column { c + column_count } else { c }))
+        })?;
 
         // Update all formulas in the workbook
         let disp = DisplaceData::Column {
@@ -673,6 +792,7 @@ impl<'a> Model<'a> {
             );
         }
 
+        let lifted = self.lift_cached_spills(sheet)?;
         self.reset_dynamic_array_spills(sheet)?;
         // first column being deleted
         let column_start = column;
@@ -695,6 +815,15 @@ impl<'a> Model<'a> {
                 data.remove_row(r);
             }
         }
+        self.put_back_cached_spills(sheet, lifted, |r, c| {
+            if c < column_start {
+                Some((r, c))
+            } else if c <= column_end {
+                None
+            } else {
+                Some((r, c - column_count))
+            }
+        })?;
         // Update all formulas in the workbook
         let disp = DisplaceData::Column {
             sheet,
@@ -780,9 +909,7 @@ impl<'a> Model<'a> {
                 .collect()
         };
         for (r, c) in cell_coords {
-            if let CellStructure::ArrayFormula { range: (_, height) } =
-                self.get_cell_structure(sheet, r, c)?
-            {
+            if let Some((_, height)) = self.whole_array_range(sheet, r, c)? {
                 // The formula spans rows [r, r + height - 1].
                 // Inserting at `row` splits it when the anchor is above `row`
                 // but the spill reaches `row` or beyond.
@@ -810,9 +937,7 @@ impl<'a> Model<'a> {
                 .collect()
         };
         for (r, c) in cell_coords {
-            if let CellStructure::ArrayFormula { range: (width, _) } =
-                self.get_cell_structure(sheet, r, c)?
-            {
+            if let Some((width, _)) = self.whole_array_range(sheet, r, c)? {
                 if c < column && column < c + width {
                     return Ok(false);
                 }
@@ -835,9 +960,7 @@ impl<'a> Model<'a> {
                 .collect()
         };
         for (r, c) in cell_coords {
-            if let CellStructure::ArrayFormula { range: (_, height) } =
-                self.get_cell_structure(sheet, r, c)?
-            {
+            if let Some((_, height)) = self.whole_array_range(sheet, r, c)? {
                 // Formula row span: [r, r + height - 1]
                 let overlaps = r < row_end && r + height > row;
                 let contained = r >= row && r + height <= row_end;
@@ -867,9 +990,7 @@ impl<'a> Model<'a> {
                 .collect()
         };
         for (r, c) in cell_coords {
-            if let CellStructure::ArrayFormula { range: (width, _) } =
-                self.get_cell_structure(sheet, r, c)?
-            {
+            if let Some((width, _)) = self.whole_array_range(sheet, r, c)? {
                 // Formula column span: [c, c + width - 1]
                 let overlaps = c < col_end && c + width > column;
                 let contained = c >= column && c + width <= col_end;
@@ -905,6 +1026,7 @@ impl<'a> Model<'a> {
             );
         }
 
+        let lifted = self.lift_cached_spills(sheet)?;
         self.reset_dynamic_array_spills(sheet)?;
         // Move cells
         let worksheet = &self.workbook.worksheet(sheet)?;
@@ -923,6 +1045,9 @@ impl<'a> Model<'a> {
                 break;
             }
         }
+        self.put_back_cached_spills(sheet, lifted, |r, c| {
+            Some((if r >= row { r + row_count } else { r }, c))
+        })?;
         // In the list of rows styles:
         // * Add all rows above the rows we are inserting unchanged
         // * Shift the ones below
@@ -972,6 +1097,7 @@ impl<'a> Model<'a> {
             return Err("Cannot delete rows because that would break an array formula".to_string());
         }
 
+        let lifted = self.lift_cached_spills(sheet)?;
         self.reset_dynamic_array_spills(sheet)?;
         // Move cells
         let worksheet = &self.workbook.worksheet(sheet)?;
@@ -993,6 +1119,15 @@ impl<'a> Model<'a> {
                 }
             }
         }
+        self.put_back_cached_spills(sheet, lifted, |r, c| {
+            if r < row {
+                Some((r, c))
+            } else if r < row + row_count {
+                None
+            } else {
+                Some((r - row_count, c))
+            }
+        })?;
         // In the list of rows styles:
         // * Add all rows above the rows we are deleting unchanged
         // * Skip all those we are deleting
@@ -1028,14 +1163,20 @@ impl<'a> Model<'a> {
             .worksheet(sheet)?
             .column_cell_references(column)?;
         let mut original_cells = Vec::new();
+        let mut cached_cells = Vec::new();
         for r in &original_refs {
             let cell = self
                 .workbook
                 .worksheet(sheet)?
                 .cell(r.row, column)
                 .ok_or("Expected Cell to exist")?;
+            if cell.is_cached_value() {
+                if let Some(lifted) = self.lift_cached_cell(sheet, r.row, column)? {
+                    cached_cells.push((r.row, lifted));
+                }
+                continue;
+            }
             let style_idx = cell.get_style();
-            let cached = cell.formula_value().filter(|v| v.is_cached()).cloned();
             let formula_or_value =
                 self.get_cell_formula(sheet, r.row, column)?
                     .unwrap_or_else(|| {
@@ -1068,7 +1209,7 @@ impl<'a> Model<'a> {
                     let r = &anchor.r;
                     // We are moving the anchor of a dynamic formula.
                     // We assume the spill has been taken care of by the caller
-                    debug_assert!(cached.is_some() || *r == (1, 1));
+                    debug_assert_eq!(*r, (1, 1));
                 }
                 Cell::ArrayFormula(anchor) => {
                     let r = &anchor.r;
@@ -1078,7 +1219,7 @@ impl<'a> Model<'a> {
                 }
             }
 
-            original_cells.push((r.row, formula_or_value, style_idx, array, cached));
+            original_cells.push((r.row, formula_or_value, style_idx, array));
             let ws = self.workbook.worksheet_mut(sheet)?;
             ws.remove_cell(r.row, column)?;
         }
@@ -1115,23 +1256,18 @@ impl<'a> Model<'a> {
                     .set_column_width_and_style(c + 1, w, h, s)?;
             }
         }
-        for (r, value, style_idx, array, cached) in original_cells {
+        for (r, value, style_idx, array) in original_cells {
             if let Some(a) = array {
                 self.set_user_array_formula(sheet, r, target_column, a.0, a.1, &value)?;
             } else {
                 self.set_user_input(sheet, r, target_column, value)?;
             }
-            let worksheet = self.workbook.worksheet_mut(sheet)?;
-            worksheet.set_cell_style(r, target_column, style_idx)?;
-            if let Some(cached) = cached {
-                let target = worksheet
-                    .sheet_data
-                    .get_mut(r, target_column)
-                    .and_then(Cell::formula_value_mut);
-                if let Some(v) = target {
-                    *v = cached;
-                }
-            }
+            self.workbook
+                .worksheet_mut(sheet)?
+                .set_cell_style(r, target_column, style_idx)?;
+        }
+        for (r, (formula, cell)) in cached_cells {
+            self.place_cached_cell(sheet, r, target_column, &formula, cell)?;
         }
         self.workbook
             .worksheet_mut(sheet)?
@@ -1151,14 +1287,20 @@ impl<'a> Model<'a> {
         let target_row = row + delta;
         let original_cols = self.get_columns_for_row(sheet, row, false)?;
         let mut original_cells = Vec::new();
+        let mut cached_cells = Vec::new();
         for c in &original_cols {
             let cell = self
                 .workbook
                 .worksheet(sheet)?
                 .cell(row, *c)
                 .ok_or("Expected Cell to exist")?;
+            if cell.is_cached_value() {
+                if let Some(lifted) = self.lift_cached_cell(sheet, row, *c)? {
+                    cached_cells.push((*c, lifted));
+                }
+                continue;
+            }
             let style_idx = cell.get_style();
-            let cached = cell.formula_value().filter(|v| v.is_cached()).cloned();
             let formula_or_value = self.get_cell_formula(sheet, row, *c)?.unwrap_or_else(|| {
                 cell.get_localized_text(&self.workbook.shared_strings, self.locale, self.language)
             });
@@ -1184,7 +1326,7 @@ impl<'a> Model<'a> {
                     let r = &anchor.r;
                     // We are moving the anchor of a dynamic formula.
                     // We assume the spill has been taken care of by the caller
-                    debug_assert!(cached.is_some() || *r == (1, 1));
+                    debug_assert_eq!(*r, (1, 1));
                 }
                 Cell::ArrayFormula(anchor) => {
                     let r = &anchor.r;
@@ -1193,7 +1335,7 @@ impl<'a> Model<'a> {
                     array = Some(*r);
                 }
             }
-            original_cells.push((*c, formula_or_value, style_idx, array, cached));
+            original_cells.push((*c, formula_or_value, style_idx, array));
             let ws = self.workbook.worksheet_mut(sheet)?;
             ws.remove_cell(row, *c)?;
         }
@@ -1212,7 +1354,7 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        for (c, value, style_idx, array, cached) in original_cells {
+        for (c, value, style_idx, array) in original_cells {
             if let Some(array_range) = array {
                 self.set_user_array_formula(
                     sheet,
@@ -1225,17 +1367,12 @@ impl<'a> Model<'a> {
             } else {
                 self.set_user_input(sheet, target_row, c, value)?;
             }
-            let worksheet = self.workbook.worksheet_mut(sheet)?;
-            worksheet.set_cell_style(target_row, c, style_idx)?;
-            if let Some(cached) = cached {
-                let target = worksheet
-                    .sheet_data
-                    .get_mut(target_row, c)
-                    .and_then(Cell::formula_value_mut);
-                if let Some(v) = target {
-                    *v = cached;
-                }
-            }
+            self.workbook
+                .worksheet_mut(sheet)?
+                .set_cell_style(target_row, c, style_idx)?;
+        }
+        for (c, (formula, cell)) in cached_cells {
+            self.place_cached_cell(sheet, target_row, c, &formula, cell)?;
         }
         let worksheet = &mut self.workbook.worksheet_mut(sheet)?;
         let mut new_rows = Vec::new();
@@ -1312,26 +1449,16 @@ impl<'a> Model<'a> {
         };
 
         for (r, c) in cell_coords {
-            match self.get_cell_structure(sheet, r, c)? {
-                CellStructure::ArrayFormula { range } => {
-                    let (width, _) = range;
-                    let array_start_col = c;
-                    let array_end_col = c + width - 1;
-
-                    if !interval_is_safe(array_start_col, array_end_col) {
-                        return Ok(false);
-                    }
+            let span = match self.get_cell_structure(sheet, r, c)? {
+                CellStructure::SpillArray { anchor, range } => Some((anchor.1, range.0)),
+                _ => self
+                    .whole_array_range(sheet, r, c)?
+                    .map(|(width, _)| (c, width)),
+            };
+            if let Some((array_start_col, width)) = span {
+                if !interval_is_safe(array_start_col, array_start_col + width - 1) {
+                    return Ok(false);
                 }
-                CellStructure::SpillArray { anchor, range } => {
-                    let (width, _) = range;
-                    let (_, array_start_col) = anchor;
-                    let array_end_col = array_start_col + width - 1;
-
-                    if !interval_is_safe(array_start_col, array_end_col) {
-                        return Ok(false);
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -1391,26 +1518,16 @@ impl<'a> Model<'a> {
         };
 
         for (r, c) in cell_coords {
-            match self.get_cell_structure(sheet, r, c)? {
-                CellStructure::ArrayFormula { range } => {
-                    let (_, height) = range;
-                    let array_start_row = r;
-                    let array_end_row = r + height - 1;
-
-                    if !interval_is_safe(array_start_row, array_end_row) {
-                        return Ok(false);
-                    }
+            let span = match self.get_cell_structure(sheet, r, c)? {
+                CellStructure::SpillArray { anchor, range } => Some((anchor.0, range.1)),
+                _ => self
+                    .whole_array_range(sheet, r, c)?
+                    .map(|(_, height)| (r, height)),
+            };
+            if let Some((array_start_row, height)) = span {
+                if !interval_is_safe(array_start_row, array_start_row + height - 1) {
+                    return Ok(false);
                 }
-                CellStructure::SpillArray { anchor, range } => {
-                    let (_, height) = range;
-                    let (array_start_row, _) = anchor;
-                    let array_end_row = array_start_row + height - 1;
-
-                    if !interval_is_safe(array_start_row, array_end_row) {
-                        return Ok(false);
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -1456,6 +1573,7 @@ impl<'a> Model<'a> {
                 "Cannot move columns because that would split an array formula".to_string(),
             );
         }
+        let lifted = self.lift_cached_spills(sheet)?;
         self.reset_dynamic_array_spills(sheet)?;
 
         // Move columns in the correct order
@@ -1468,6 +1586,9 @@ impl<'a> Model<'a> {
                 self.move_column_unchecked(sheet, col, delta)?;
             }
         }
+        self.put_back_cached_spills(sheet, lifted, |r, c| {
+            Some((r, moved_line(c, column, column_count, delta)))
+        })?;
 
         Ok(())
     }
@@ -1499,6 +1620,7 @@ impl<'a> Model<'a> {
         if !self.can_move_rows_action(sheet, row, row_count, delta)? {
             return Err("Cannot move rows because that would split an array formula".to_string());
         }
+        let lifted = self.lift_cached_spills(sheet)?;
         self.reset_dynamic_array_spills(sheet)?;
 
         // Move rows in the correct order
@@ -1511,6 +1633,9 @@ impl<'a> Model<'a> {
                 self.move_row_unchecked(sheet, r, delta)?;
             }
         }
+        self.put_back_cached_spills(sheet, lifted, |r, c| {
+            Some((moved_line(r, row, row_count, delta), c))
+        })?;
         Ok(())
     }
 }
