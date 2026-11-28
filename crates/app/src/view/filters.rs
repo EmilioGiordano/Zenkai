@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use zenkai_engine::{Engine, Workbook};
@@ -9,6 +9,7 @@ use zenkai_types::{CellPos, ColIdx, FilterView, SheetId, WorkbookId};
 
 use super::{Document, Severity, Workspace};
 use crate::document;
+use crate::filter::apply::{Ended, JobOutcome};
 use crate::filter::list_state::Outcome;
 use crate::filter::list_view::{FilterListEvent, FilterListView};
 use crate::filter::texts::{button_label, column_name};
@@ -17,11 +18,6 @@ use crate::job_pill::LongJob;
 use crate::palette::FilterCommands;
 use crate::region;
 
-const PENDING: u8 = 0;
-const APPLIED: u8 = 1;
-const SKIPPED: u8 = 2;
-const UNDONE: u8 = 3;
-const FAILED: u8 = 4;
 const MAX_LABELLED_COLUMNS: u16 = 1_000;
 
 // A filter being applied in the background. The engine cannot stop a write half way, so a
@@ -30,7 +26,7 @@ const MAX_LABELLED_COLUMNS: u16 = 1_000;
 pub(super) struct FilterJob {
     document: WorkbookId,
     cancel: Arc<AtomicBool>,
-    outcome: Arc<AtomicU8>,
+    outcome: Arc<JobOutcome>,
     canceled_by_edit: bool,
 }
 
@@ -273,28 +269,28 @@ impl Workspace {
             self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let outcome = Arc::new(AtomicU8::new(PENDING));
+        let outcome = Arc::new(JobOutcome::default());
         let (job_cancel, job_outcome) = (cancel.clone(), outcome.clone());
         let queued = self.edit_document(id, window, cx, move |wb| {
             if job_cancel.load(Ordering::SeqCst) {
-                job_outcome.store(SKIPPED, Ordering::SeqCst);
+                job_outcome.set(Ended::Skipped);
                 return Ok(());
             }
             let ended = match wb.set_column_filter(sheet, col, shown) {
                 Err(error) => {
                     tracing::warn!(%error, "a filter could not be applied");
-                    FAILED
+                    Ended::Failed
                 }
                 Ok(()) if job_cancel.load(Ordering::SeqCst) => match wb.undo() {
-                    Ok(()) => UNDONE,
+                    Ok(()) => Ended::Undone,
                     Err(error) => {
                         tracing::warn!(%error, "a canceled filter could not be taken back");
-                        APPLIED
+                        Ended::Applied
                     }
                 },
-                Ok(()) => APPLIED,
+                Ok(()) => Ended::Applied,
             };
-            job_outcome.store(ended, Ordering::SeqCst);
+            job_outcome.set(ended);
             Ok(())
         });
         if queued {
@@ -330,8 +326,8 @@ impl Workspace {
         let Some(job) = self.filter_job.as_ref().filter(|job| job.document == id) else {
             return;
         };
-        let ended = job.outcome.load(Ordering::SeqCst);
-        if ended == PENDING && self.documents.get(id).is_some() {
+        let ended = job.outcome.get();
+        if ended == Ended::Pending && self.documents.get(id).is_some() {
             return;
         }
         let Some(job) = self.filter_job.take() else {
@@ -339,8 +335,8 @@ impl Workspace {
         };
         self.end_long_job(LongJob::Filtering, cx);
         match ended {
-            FAILED => self.notify(Severity::Warning, t!("filter.apply_failed"), cx),
-            SKIPPED | UNDONE if job.canceled_by_edit => {
+            Ended::Failed => self.notify(Severity::Warning, t!("filter.apply_failed"), cx),
+            Ended::Skipped | Ended::Undone if job.canceled_by_edit => {
                 self.notify(Severity::Info, t!("filter.canceled_by_edit"), cx)
             }
             _ => {}
