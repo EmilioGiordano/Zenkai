@@ -18,6 +18,7 @@ use crate::entry::{FileSeen, display_name};
 use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
+use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -54,6 +55,19 @@ pub struct Document {
     pub dirty: bool,
     pub sheet: SheetId,
     pub sheets: Vec<SheetInfo>,
+    // What the last Unhide commands did, so undoing one goes back to the sheet it left.
+    unhidden: Vec<UnhideOrigin>,
+    // The tabs the strip draws and their ids, rebuilt only when the sheets change.
+    strip: Vec<StripTab>,
+    strip_ids: Vec<SheetId>,
+    visible_count: usize,
+    can_hide: bool,
+    has_hidden: bool,
+    // The name of the hidden sheet the strip stopped showing when a visible one appeared, for
+    // one notice.
+    left_hidden: Option<String>,
+    // Bumped whenever the sheet list changes, which closes what a dialog chose from the old one.
+    sheets_version: u64,
     // What the document's file holds that this workbook may not, for the open notice and a
     // restored session.
     pub unsupported: Vec<Unsupported>,
@@ -165,6 +179,12 @@ impl Document {
         unsupported: Vec<Unsupported>,
     ) -> Document {
         let sheets = workbook.sheets();
+        let sheet = sheet_tabs::first_shown(&sheets);
+        let strip = sheet_tabs::strip(&sheets);
+        let strip_ids = strip.iter().map(|tab| tab.id).collect();
+        let visible_count = sheet_tabs::visible_count(&sheets);
+        let can_hide = sheet_tabs::can_hide_with(visible_count, &sheets, sheet);
+        let has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
         let csv = path
             .as_deref()
             .filter(|path| files::opens_as_itself(path))
@@ -181,8 +201,16 @@ impl Document {
             pending_save: PendingSave::None,
             path,
             dirty: false,
-            sheet: SheetId(0),
+            sheet,
             sheets,
+            unhidden: Vec::new(),
+            strip,
+            strip_ids,
+            visible_count,
+            can_hide,
+            has_hidden,
+            left_hidden: None,
+            sheets_version: 0,
             unsupported,
             restored: false,
             read_only: false,
@@ -343,6 +371,7 @@ impl Document {
             return None;
         }
         let shared = self.begin_read()?;
+        self.select_in_engine();
         self.file_job = job;
         if job == FileJob::Autosaving {
             self.autosave_cancel = Arc::new(AtomicBool::new(false));
@@ -551,15 +580,89 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some(sheets) = self.workbook().map(|workbook| workbook.sheets()) else {
+        let Some((sheets, last_change)) = self
+            .workbook()
+            .map(|workbook| (workbook.sheets(), workbook.last_sheet_change()))
+        else {
             self.sheets_stale = true;
             return;
         };
         self.sheets_stale = false;
-        self.sheets = sheets;
-        let last = u32::try_from(self.sheets.len().saturating_sub(1)).unwrap_or(0);
-        if self.sheet.0 > last {
-            self.sheet = SheetId(last);
+        let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
+        let before = self.sheet;
+        self.sheet = sheet_tabs::settled_active(
+            &self.sheets,
+            &sheets,
+            SheetId(self.sheet.0.min(last)),
+            last_change,
+            &self.unhidden,
+        );
+        let changed = self.sheets != sheets;
+        if changed {
+            let strip = sheet_tabs::strip(&sheets);
+            self.left_hidden = sheet_tabs::hidden_sheet_left(&self.strip, &sheets, &strip);
+            self.strip_ids = strip.iter().map(|tab| tab.id).collect();
+            self.strip = strip;
+            self.visible_count = sheet_tabs::visible_count(&sheets);
+            self.can_hide = sheet_tabs::can_hide_with(self.visible_count, &sheets, self.sheet);
+            self.has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
+            self.sheets = sheets;
+            self.sheets_version += 1;
+        }
+        if changed || self.sheet != before {
+            self.select_in_engine();
+        }
+    }
+
+    // What a save writes as the active tab is the sheet the user is on; best effort, as a
+    // busy workbook is written next time.
+    pub fn select_in_engine(&self) {
+        if let Some(mut workbook) = self.workbook_mut() {
+            workbook.select_sheet(self.sheet);
+        }
+    }
+
+    pub fn strip(&self) -> &[StripTab] {
+        &self.strip
+    }
+
+    pub fn strip_ids(&self) -> &[SheetId] {
+        &self.strip_ids
+    }
+
+    pub fn take_left_hidden(&mut self) -> Option<String> {
+        self.left_hidden.take()
+    }
+
+    pub fn has_hidden_sheets(&self) -> bool {
+        self.has_hidden
+    }
+
+    pub fn can_hide(&self) -> bool {
+        self.can_hide
+    }
+
+    pub fn sheets_version(&self) -> u64 {
+        self.sheets_version
+    }
+
+    // Whether the strip lists the sheet, so it can be the active one.
+    pub fn is_shown(&self, sheet: SheetId) -> bool {
+        self.strip_ids.binary_search(&sheet).is_ok()
+    }
+
+    pub fn note_unhide(&mut self, sheets: Vec<SheetId>) {
+        let origin = UnhideOrigin {
+            sheets,
+            active_before: self.sheet,
+        };
+        sheet_tabs::remember(&mut self.unhidden, origin);
+    }
+
+    // The sheet after an edit that named one: it may be a sheet the strip does not list.
+    pub fn keep_sheet_shown(&mut self) {
+        if let Some(nearest) = sheet_tabs::nearest(&self.strip_ids, self.sheet) {
+            self.sheet = nearest;
         }
     }
 
@@ -1946,5 +2049,147 @@ mod tests {
             unknown_functions_notice(&names(&["A", "B", "C", "D", "E", "F", "G"])).unwrap(),
             "This workbook uses functions Zenkai does not know: A, B, C, D, E, .... Their last saved values are kept and not recalculated."
         );
+    }
+
+    fn three_sheets() -> Document {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook.add_sheet().unwrap();
+        workbook.add_sheet().unwrap();
+        Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new())
+    }
+
+    fn hide(document: &mut Document, sheet: u32) {
+        document
+            .workbook_mut()
+            .unwrap()
+            .hide_sheet(SheetId(sheet))
+            .unwrap();
+        document.sync_sheets();
+    }
+
+    #[test]
+    fn hiding_the_active_sheet_activates_the_next_visible_one_and_undo_brings_it_back() {
+        let mut document = three_sheets();
+        document.sheet = SheetId(1);
+        hide(&mut document, 1);
+        assert_eq!(document.sheet, SheetId(2));
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn hiding_the_last_sheet_of_the_strip_activates_the_one_on_its_left() {
+        let mut document = three_sheets();
+        document.sheet = SheetId(2);
+        hide(&mut document, 2);
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn unhiding_activates_the_leftmost_sheet_and_undoing_goes_back_to_where_it_was() {
+        let mut document = three_sheets();
+        hide(&mut document, 1);
+        hide(&mut document, 2);
+        assert_eq!(document.sheet, SheetId(0));
+        document.note_unhide(vec![SheetId(1), SheetId(2)]);
+        document
+            .workbook_mut()
+            .unwrap()
+            .unhide_sheets(&[SheetId(1), SheetId(2)])
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(0));
+    }
+
+    #[test]
+    fn a_new_document_opens_on_its_first_visible_sheet() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook.add_sheet().unwrap();
+        workbook.hide_sheet(SheetId(0)).unwrap();
+        let document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn the_strip_and_the_version_follow_the_sheet_list_only() {
+        let mut document = three_sheets();
+        assert_eq!(document.strip().len(), 3);
+        assert!(document.is_shown(SheetId(1)));
+        assert!(!document.has_hidden_sheets());
+        let version = document.sheets_version();
+        document.sync_sheets();
+        assert_eq!(document.sheets_version(), version);
+        hide(&mut document, 1);
+        assert_eq!(document.sheets_version(), version + 1);
+        assert!(!document.is_shown(SheetId(1)));
+        assert!(document.is_shown(SheetId(2)));
+        assert!(document.has_hidden_sheets());
+        let tabs: Vec<_> = document.strip().iter().map(|tab| tab.id).collect();
+        assert_eq!(tabs, [SheetId(0), SheetId(2)]);
+    }
+
+    #[test]
+    fn a_color_changes_the_sheet_list_and_so_the_version() {
+        let mut document = three_sheets();
+        let version = document.sheets_version();
+        document
+            .workbook_mut()
+            .unwrap()
+            .set_sheet_color(SheetId(0), Some(zenkai_types::Rgb(0x00B050)))
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheets_version(), version + 1);
+        assert_eq!(document.strip()[0].color, Some(zenkai_types::Rgb(0x00B050)));
+    }
+
+    #[test]
+    fn strip_ids_stays_in_sync_with_strip() {
+        let mut document = three_sheets();
+        assert_eq!(document.strip_ids(), [SheetId(0), SheetId(1), SheetId(2)]);
+        assert_eq!(document.visible_count, 3);
+        assert!(document.can_hide());
+        hide(&mut document, 1);
+        assert_eq!(document.strip_ids(), [SheetId(0), SheetId(2)]);
+        assert_eq!(document.visible_count, 2);
+        assert!(document.can_hide());
+        hide(&mut document, 2);
+        assert_eq!(document.strip_ids(), [SheetId(0)]);
+        assert_eq!(document.visible_count, 1);
+        assert!(!document.can_hide());
+    }
+
+    #[test]
+    fn a_batch_with_an_undo_followed_by_a_hide_uses_command_cause() {
+        let mut document = three_sheets();
+        hide(&mut document, 1);
+        assert_eq!(document.sheet, SheetId(0));
+        document.note_unhide(vec![SheetId(1)]);
+        document
+            .workbook_mut()
+            .unwrap()
+            .unhide_sheets(&[SheetId(1)])
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+
+        // A cell edit undone in the same batch as hiding Sheet2 must not make sync_sheets
+        // treat the hide as an undo of the earlier unhide.
+        document
+            .workbook_mut()
+            .unwrap()
+            .set_input(SheetId(1), CellPos::default(), "10")
+            .unwrap();
+        document.sync_sheets();
+        {
+            let mut wb = document.workbook_mut().unwrap();
+            wb.undo().unwrap();
+            wb.hide_sheet(SheetId(1)).unwrap();
+        }
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(2));
     }
 }

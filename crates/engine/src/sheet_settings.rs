@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write};
 
-use ironcalc::base::types::DefaultSizes;
+use ironcalc::base::types::{Color, DefaultSizes};
 use roxmltree::Node;
 
 use crate::carried_moves::{LostKind, MoveTaken, Moves, Restored, Taken};
@@ -230,6 +230,9 @@ impl Indexed {
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct SheetSettings {
     pub properties: String,
+    // The sheet's tab color as the model held it when the file was read, by `color_key`: a
+    // save keeps the file's own tabColor element for as long as the model still says that.
+    pub tab_color_read: String,
     pub view: String,
     pub format: Option<String>,
     pub print: String,
@@ -240,7 +243,21 @@ pub struct SheetSettings {
 
 impl SheetSettings {
     pub fn is_empty(&self) -> bool {
-        *self == SheetSettings::default()
+        let written = SheetSettings {
+            tab_color_read: String::new(),
+            ..self.clone()
+        };
+        written == SheetSettings::default()
+    }
+
+    // `color` is what the model holds now; a color that differs from what was read is
+    // written from it, else the file's element stays.
+    pub(crate) fn with_tab_color(mut self, color: &Color) -> SheetSettings {
+        let element_missing = *color != Color::None && !self.properties.contains("<tabColor");
+        if element_missing || color_key(color) != self.tab_color_read {
+            self.properties = properties_with_tab_color(&self.properties, color);
+        }
+        self
     }
 
     // The width, as stored, that Excel gives a column with no <col>: defaultColWidth, else
@@ -353,6 +370,7 @@ impl SheetSettings {
     pub(crate) fn left_in(&self, remains: Remains) -> SheetSettings {
         SheetSettings {
             properties: self.properties.clone(),
+            tab_color_read: self.tab_color_read.clone(),
             view: self.view.clone(),
             format: self.format.clone(),
             print: self.print.clone(),
@@ -361,6 +379,67 @@ impl SheetSettings {
             elements: self.elements.left_in(remains),
         }
     }
+}
+
+// What a sheet writes for its tab color, with sheets that have no settings of their own
+// getting some only when they have a color.
+pub(crate) fn tab_colored(settings: Option<SheetSettings>, color: &Color) -> Option<SheetSettings> {
+    let settings = settings.unwrap_or_default().with_tab_color(color);
+    (!settings.is_empty()).then_some(settings)
+}
+
+pub(crate) fn color_key(color: &Color) -> String {
+    match color {
+        Color::None => String::new(),
+        Color::Rgb(hex) => hex.to_ascii_uppercase(),
+        Color::Theme(index, tint) => format!("theme:{index}:{tint}"),
+    }
+}
+
+fn tab_color_element(color: &Color) -> String {
+    match color {
+        Color::None => String::new(),
+        Color::Rgb(hex) => hex
+            .strip_prefix('#')
+            .filter(|digits| digits.len() == 6)
+            .and_then(|digits| valid(Value::Hex, digits))
+            .map(|digits| format!("<tabColor rgb=\"FF{}\"/>", digits.to_ascii_uppercase()))
+            .unwrap_or_default(),
+        Color::Theme(index, tint) => {
+            let theme = u32::try_from(*index)
+                .ok()
+                .and_then(|index| valid(Value::Int(0, 11), &index.to_string()));
+            let tint = valid(Value::Real(-1.0, 1.0), &tint.to_string());
+            match (theme, tint) {
+                (Some(theme), Some(tint)) => {
+                    format!("<tabColor theme=\"{theme}\" tint=\"{tint}\"/>")
+                }
+                (Some(theme), None) => format!("<tabColor theme=\"{theme}\"/>"),
+                (None, _) => String::new(),
+            }
+        }
+    }
+}
+
+// `properties` is `<sheetPr>` with the elements `properties()` rebuilt, or empty; every
+// one is self-closing and tabColor comes first, as CT_SheetPr orders them.
+fn properties_with_tab_color(properties: &str, color: &Color) -> String {
+    let inner = properties
+        .strip_prefix("<sheetPr>")
+        .and_then(|rest| rest.strip_suffix("</sheetPr>"))
+        .unwrap_or_default();
+    let others = match inner.find("<tabColor") {
+        Some(start) => match inner[start..].find("/>") {
+            Some(length) => format!("{}{}", &inner[..start], &inner[start + length + 2..]),
+            None => inner[..start].to_string(),
+        },
+        None => inner.to_string(),
+    };
+    let element = tab_color_element(color);
+    if element.is_empty() && others.is_empty() {
+        return String::new();
+    }
+    format!("<sheetPr>{element}{others}</sheetPr>")
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -1204,6 +1283,63 @@ mod tests {
         assert_eq!(attribute(tag, "r"), Some("4"));
         assert_eq!(attribute(tag, "customHeight"), Some("1"));
         assert_eq!(attribute(tag, "Height"), None);
+    }
+
+    #[test]
+    fn with_tab_color_keeps_the_file_element_when_the_color_matches_what_was_read() {
+        let themed = SheetSettings {
+            properties: r#"<sheetPr><tabColor theme="4" tint="0.4"/></sheetPr>"#.to_string(),
+            tab_color_read: color_key(&Color::Theme(4, 0.4)),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            themed
+                .clone()
+                .with_tab_color(&Color::Theme(4, 0.4))
+                .properties,
+            r#"<sheetPr><tabColor theme="4" tint="0.4"/></sheetPr>"#
+        );
+        assert_eq!(
+            themed
+                .clone()
+                .with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+        assert_eq!(themed.with_tab_color(&Color::None).properties, "");
+    }
+
+    #[test]
+    fn with_tab_color_keeps_an_unmodeled_color_until_a_color_is_chosen() {
+        let auto = SheetSettings {
+            properties: r#"<sheetPr><tabColor auto="1"/></sheetPr>"#.to_string(),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            auto.clone().with_tab_color(&Color::None).properties,
+            r#"<sheetPr><tabColor auto="1"/></sheetPr>"#
+        );
+        assert_eq!(
+            auto.with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+    }
+
+    #[test]
+    fn a_colour_whose_element_was_not_carried_is_written_from_the_model() {
+        let unread = SheetSettings {
+            tab_color_read: color_key(&Color::Rgb("#00B050".to_string())),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            unread
+                .clone()
+                .with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+        assert_eq!(unread.with_tab_color(&Color::None).properties, "");
     }
 
     fn with_format(format: &str) -> SheetSettings {
