@@ -100,6 +100,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
   `test_phonetic_runs_are_not_part_of_the_text` in `src/import/shared_strings.rs`,
   `test_phonetic_runs_are_not_part_of_inline_text` in `tests/test.rs`.
+- The xlsx export writes `FormulaValue::Cached` formula cells with their formula, cached
+  `<v>` and `t` attribute unchanged, and model comparison compares cached formula values
+  by their inner value (`src/export/worksheets.rs`, `src/compare.rs`). Needs the unknown
+  function cached values patch in `ironcalc_base`. Test:
+  `cached_unknown_function_values_export_with_their_formula_and_type` in
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -541,6 +547,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of `ironcalc` uses it (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `array_formulas_keep_every_intersection` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- Formula cells whose formula calls a function IronCalc does not know keep their cached
+  value from an opened file (`FormulaValue::Cached(Box<CachedValue>)`, preserving the
+  32-byte `Cell` size) and are never recalculated on open or after later edits, while
+  dependents read the kept value; replacing a cell evaluates normally and undoing restores
+  the kept value and not-recalculable state; `Model::unknown_functions` and
+  `UserModel::unknown_functions` report the deduplicated, uppercase, sorted names found on
+  open; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
+  lowercasing it (`src/unknown_functions.rs`, `src/types.rs`, `src/cell.rs`,
+  `src/cell_store.rs`, `src/model.rs`, `src/incremental.rs`, `src/criteria_ranges.rs`,
+  `src/actions.rs`, `src/new_empty.rs`, `src/open_budget.rs`,
+  `src/expressions/parser/stringify.rs`, `src/user_model/common.rs`). Needs the `CellStore`,
+  incremental recalculation, criteria ranges and `from_reader_with_history` patches. Tests
+  in `src/unknown_functions.rs`.
 
 Zenkai-only, not for upstream:
 

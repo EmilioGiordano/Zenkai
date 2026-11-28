@@ -195,6 +195,7 @@ pub trait Engine: Send {
     fn merged(&self, sheet: SheetId) -> Vec<Range>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
+    fn unknown_functions(&self) -> &[String];
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos>;
@@ -1105,9 +1106,9 @@ impl Engine for Workbook {
                 SpillValue::Number(v) => Contents::Number(v),
                 _ => Contents::NonNumeric,
             },
-            Some(cell) => match cell.formula_value() {
-                Some(FormulaValue::Number(v)) => Contents::Number(*v),
-                _ => Contents::NonNumeric,
+            Some(cell) => match cell.formula_value().and_then(FormulaValue::number) {
+                Some(v) => Contents::Number(v),
+                None => Contents::NonNumeric,
             },
         })
     }
@@ -2328,6 +2329,10 @@ impl Engine for Workbook {
                 refers_to,
             })
             .collect()
+    }
+
+    fn unknown_functions(&self) -> &[String] {
+        self.model.unknown_functions()
     }
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
