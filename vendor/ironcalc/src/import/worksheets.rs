@@ -1239,6 +1239,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         views,
         conditional_formatting,
         auto_filter: load_auto_filter(ws),
+        default_sizes: Default::default(),
     };
     worksheet.mark_filtered_rows();
     Ok((worksheet, sheet_view.is_selected))

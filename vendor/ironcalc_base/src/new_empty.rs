@@ -82,6 +82,7 @@ impl<'a> Model<'a> {
             views,
             conditional_formatting: vec![],
             auto_filter: None,
+            default_sizes: Default::default(),
         }
     }
 

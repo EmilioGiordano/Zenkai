@@ -106,6 +106,11 @@ impl PendingRecalculation {
                         self.add_row(model, *sheet, *row);
                     }
                 }
+                Diff::SetRowEntries { sheet, changes } => {
+                    for change in changes.iter().filter(|change| change.changes_visibility()) {
+                        self.add_row(model, *sheet, change.row);
+                    }
+                }
                 Diff::CellClearFormatting { .. }
                 | Diff::SetCellStyle { .. }
                 | Diff::FillStyle { .. }
@@ -121,6 +126,8 @@ impl PendingRecalculation {
                 | Diff::SetFrozenColumnsCount { .. }
                 | Diff::SetSheetColor { .. }
                 | Diff::SetShowGridLines { .. }
+                | Diff::SetDefaultSizes { .. }
+                | Diff::SetColumnEntries { .. }
                 | Diff::SetShowRowColHeaders { .. }
                 | Diff::SetTheme { .. }
                 | Diff::SetWorkbookName { .. }

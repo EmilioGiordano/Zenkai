@@ -203,6 +203,18 @@ pub struct Worksheet {
     pub conditional_formatting: Vec<ConditionalFormatting>,
     /// The sheet's AutoFilter, if it has one
     pub auto_filter: Option<AutoFilter>,
+    /// The sizes rows and columns take when they have no entry of their own.
+    pub default_sizes: DefaultSizes,
+}
+
+/// What `sheetFormatPr` sets for the rows and columns of a sheet that have no entry.
+/// `None` leaves the size to the file or the application.
+#[derive(Encode, Decode, Debug, PartialEq, Clone, Copy, Default)]
+pub struct DefaultSizes {
+    /// Row height in points.
+    pub row_height: Option<f64>,
+    /// Column width in the unit of [Col::width].
+    pub column_width: Option<f64>,
 }
 
 /// A sheet's AutoFilter: the area it covers, its header row first, the criteria of its

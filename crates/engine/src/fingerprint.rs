@@ -357,6 +357,8 @@ pub(crate) fn sheet_print(
         show_row_col_headers,
         conditional_formatting,
         auto_filter,
+        // Part of the settings the sheet writes, which `Carried::written` merges in.
+        default_sizes: _,
     } = sheet;
     let formulas = formula_hashes(formulas)?;
     let (shares, ()) = over_rows(

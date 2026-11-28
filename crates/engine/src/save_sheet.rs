@@ -16,8 +16,6 @@ use crate::sheet_elements::Place;
 use crate::sheet_settings::{Outline, SheetSettings, attribute};
 
 const MAX_ROW: i32 = 1_048_576;
-// Excel's tallest row, in points.
-const MAX_HEIGHT: f64 = 409.5;
 // Rows stream through in pieces about this large; a piece always ends at a tag end, so
 // a row start tag is never split.
 const PIECE_BYTES: usize = 64 * 1024;
@@ -62,7 +60,7 @@ pub(crate) fn prepare(sheet: &mut Worksheet, settings: Option<&SheetSettings>) -
 
 pub(crate) fn written_height(height: f64) -> f64 {
     if height.is_finite() {
-        height.clamp(0.0, MAX_HEIGHT)
+        height.clamp(0.0, zenkai_types::MAX_ROW_POINTS)
     } else {
         15.0
     }

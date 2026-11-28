@@ -17,7 +17,7 @@ pub use actions::*;
 pub use filter_button::FilterBar;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
-    Selection, SheetView, ViewState, step, typed_preview,
+    MenuTarget, Selection, SheetView, ViewState, step, typed_preview,
 };
 pub use layout::Layout;
 pub use paint::{
