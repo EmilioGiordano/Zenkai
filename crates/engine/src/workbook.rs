@@ -506,7 +506,7 @@ fn area(sheet: SheetId, range: Range) -> Area {
 }
 
 fn tiled_extent(target_len: u32, source_len: u32) -> u32 {
-    if target_len >= source_len && target_len % source_len == 0 {
+    if target_len >= source_len && target_len.is_multiple_of(source_len) {
         target_len
     } else {
         source_len
