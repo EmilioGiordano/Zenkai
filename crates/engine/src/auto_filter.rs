@@ -147,7 +147,7 @@ fn shown(model: &Model, sheet: SheetId, row: i32, column: i32) -> Shown {
 
 // Which of a filter's criteria a test of its rows reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Read {
+enum CriteriaRead {
     All,
     // Every column but this offset, as the column's own list shows.
     AllBut(i32),
@@ -163,13 +163,13 @@ struct RowCriteria<'a> {
 }
 
 impl<'a> RowCriteria<'a> {
-    fn of(filter: &'a AutoFilter, read: Read) -> RowCriteria<'a> {
+    fn of(filter: &'a AutoFilter, read: CriteriaRead) -> RowCriteria<'a> {
         let mut criteria = RowCriteria {
             values: Vec::new(),
             kept_rows: &[],
         };
         for column in &filter.columns {
-            if read == Read::AllBut(column.column) {
+            if read == CriteriaRead::AllBut(column.column) {
                 continue;
             }
             match &column.criteria {
@@ -179,7 +179,7 @@ impl<'a> RowCriteria<'a> {
                     values.iter().map(|v| v.to_lowercase()).collect(),
                     *blank,
                 )),
-                FilterCriteria::Kept(_) if read != Read::Values => {
+                FilterCriteria::Kept(_) if read != CriteriaRead::Values => {
                     criteria.kept_rows = &filter.kept_rows;
                 }
                 FilterCriteria::Kept(_) => {}
@@ -213,7 +213,7 @@ pub(crate) fn narrow_kept_rows(model: &mut Model) {
             continue;
         }
         let sheet = SheetId(sheet);
-        let values = RowCriteria::of(filter, Read::Values);
+        let values = RowCriteria::of(filter, CriteriaRead::Values);
         let kept: Vec<i32> = filter
             .kept_rows
             .iter()
@@ -342,7 +342,7 @@ impl Workbook {
         }
         let model = self.model.get_model();
         let hidden = hidden_rows(model, sheet)?;
-        let tests = RowCriteria::of(&filter, Read::All);
+        let tests = RowCriteria::of(&filter, CriteriaRead::All);
         let mut changes = Vec::new();
         let mut filtered_rows = Vec::new();
         for row in filter.data_rows() {
@@ -533,7 +533,7 @@ impl Workbook {
             });
         }
         let model = self.model.get_model();
-        let others = RowCriteria::of(filter, Read::AllBut(offset));
+        let others = RowCriteria::of(filter, CriteriaRead::AllBut(offset));
         let search = search.to_lowercase();
         let column = filter.first_column + offset;
         let mut items: BTreeMap<ItemOrder, (String, u32)> = BTreeMap::new();
