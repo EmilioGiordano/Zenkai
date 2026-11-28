@@ -98,6 +98,29 @@ impl AutoFilter {
             && rows.windows(2).all(|w| w[0] < w[1])
     }
 
+    /// Whether both have the same frame, whatever rows they list.
+    pub(crate) fn has_frame_of(&self, other: &AutoFilter) -> bool {
+        // Destructured whole, so a field added later must be placed here.
+        let AutoFilter {
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            columns,
+            filtered_rows: _,
+            kept_rows: _,
+            sort_state,
+            extensions,
+        } = self;
+        *first_row == other.first_row
+            && *first_column == other.first_column
+            && *last_row == other.last_row
+            && *last_column == other.last_column
+            && *columns == other.columns
+            && *sort_state == other.sort_state
+            && *extensions == other.extensions
+    }
+
     /// The filter without its lists of rows.
     pub(crate) fn frame(&self) -> AutoFilter {
         AutoFilter {
@@ -173,6 +196,58 @@ impl AutoFilter {
             filter.kept_rows.clone_from(&self.kept_rows);
         }
         Some(filter)
+    }
+}
+
+/// What a step of the history stores of each side of a sheet's filter without its lists of
+/// rows: nothing when the step changes only the lists, the frame being the one the sheet's
+/// filter holds on both sides.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub(crate) enum FilterFrames {
+    Same,
+    Changed {
+        old_value: Option<Box<AutoFilter>>,
+        new_value: Option<Box<AutoFilter>>,
+    },
+}
+
+impl FilterFrames {
+    pub(crate) fn between(old: Option<&AutoFilter>, new: Option<&AutoFilter>) -> FilterFrames {
+        match (old, new) {
+            (Some(old), Some(new)) if old.has_frame_of(new) => FilterFrames::Same,
+            _ => FilterFrames::Changed {
+                old_value: old.map(|filter| Box::new(filter.frame())),
+                new_value: new.map(|filter| Box::new(filter.frame())),
+            },
+        }
+    }
+
+    /// The frame before the step, `current` being the filter after it.
+    pub(crate) fn before<'a>(&'a self, current: Option<&'a AutoFilter>) -> Option<&'a AutoFilter> {
+        match self {
+            FilterFrames::Same => current,
+            FilterFrames::Changed { old_value, .. } => old_value.as_deref(),
+        }
+    }
+
+    /// The frame after the step, `current` being the filter before it.
+    pub(crate) fn after<'a>(&'a self, current: Option<&'a AutoFilter>) -> Option<&'a AutoFilter> {
+        match self {
+            FilterFrames::Same => current,
+            FilterFrames::Changed { new_value, .. } => new_value.as_deref(),
+        }
+    }
+
+    pub(crate) fn are_valid(&self) -> bool {
+        match self {
+            FilterFrames::Same => true,
+            FilterFrames::Changed {
+                old_value,
+                new_value,
+            } => [old_value, new_value]
+                .into_iter()
+                .all(|filter| filter.as_deref().is_none_or(AutoFilter::is_valid)),
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::auto_filter::{FlippedRows, LineMove};
+use crate::auto_filter::{FilterFrames, FlippedRows, LineMove};
 use crate::test::util::new_empty_model;
 use crate::types::{AutoFilter, FilterColumn, FilterCriteria, SortCondition, SortState};
 use crate::UserModel;
@@ -257,6 +257,20 @@ fn a_step_stores_the_rows_it_changes_and_replays_both_lists_exactly() {
     let flipped = FlippedRows::between(Some(&before), Some(&after));
     assert_eq!(flipped.filtered, [7, 8, 9]);
     assert_eq!(flipped.kept, [4]);
+    // Only the lists change, so the step stores no criteria.
+    assert_eq!(
+        FilterFrames::between(Some(&before), Some(&after)),
+        FilterFrames::Same
+    );
+    let mut unsorted = after.clone();
+    unsorted.sort_state = None;
+    assert_eq!(
+        FilterFrames::between(Some(&after), Some(&unsorted)),
+        FilterFrames::Changed {
+            old_value: Some(Box::new(after.frame())),
+            new_value: Some(Box::new(unsorted.frame())),
+        }
+    );
     assert_eq!(
         flipped.applied(Some(&after.frame()), Some(&before)),
         Some(after.clone())

@@ -411,13 +411,12 @@ impl<'a> UserModel<'a> {
                 }
                 Diff::SetAutoFilter {
                     sheet,
-                    old_value,
-                    new_value: _,
+                    frames,
                     flipped,
                 } => {
                     needs_evaluation = true;
                     let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
-                    let filter = flipped.applied(old_value.as_deref(), current);
+                    let filter = flipped.applied(frames.before(current), current);
                     self.model.set_auto_filter(*sheet, filter)?;
                 }
                 Diff::FlipRowsHidden {
@@ -1002,13 +1001,12 @@ impl<'a> UserModel<'a> {
                 }
                 Diff::SetAutoFilter {
                     sheet,
-                    old_value: _,
-                    new_value,
+                    frames,
                     flipped,
                 } => {
                     needs_evaluation = true;
                     let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
-                    let filter = flipped.applied(new_value.as_deref(), current);
+                    let filter = flipped.applied(frames.after(current), current);
                     self.model.set_auto_filter(*sheet, filter)?;
                 }
                 Diff::FlipRowsHidden {

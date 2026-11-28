@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use bitcode::{Decode, Encode};
 
 use crate::{
-    auto_filter::FlippedRows,
+    auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
     expressions::types::Area,
     types::{
@@ -255,11 +255,10 @@ pub(crate) enum Diff {
         new_value: bool,
     },
     // Each side without its lists of rows, which `flipped` gives as changes, so a step
-    // never stores every hidden row twice.
+    // never stores every hidden row twice, nor the criteria when only the rows change.
     SetAutoFilter {
         sheet: u32,
-        old_value: Option<Box<AutoFilter>>,
-        new_value: Option<Box<AutoFilter>>,
+        frames: FilterFrames,
         flipped: FlippedRows,
     },
     // The rows whose hidden flag the step flips. `created` lists those of them that had no
@@ -390,23 +389,17 @@ impl Diff {
     ) -> Diff {
         Diff::SetAutoFilter {
             sheet,
-            old_value: old.map(|filter| Box::new(filter.frame())),
-            new_value: new.map(|filter| Box::new(filter.frame())),
+            frames: FilterFrames::between(old, new),
             flipped: FlippedRows::between(old, new),
         }
     }
 
     /// Whether every AutoFilter the diff holds is valid.
     pub(crate) fn filters_are_valid(&self) -> bool {
-        let valid =
-            |filter: &Option<Box<AutoFilter>>| filter.as_deref().is_none_or(AutoFilter::is_valid);
         match self {
             Diff::SetAutoFilter {
-                old_value,
-                new_value,
-                flipped,
-                ..
-            } => valid(old_value) && valid(new_value) && flipped.is_valid(),
+                frames, flipped, ..
+            } => frames.are_valid() && flipped.is_valid(),
             Diff::DeleteSheet { old_data, .. } => old_data
                 .auto_filter
                 .as_ref()
