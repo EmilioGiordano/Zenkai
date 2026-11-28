@@ -640,8 +640,11 @@ pub fn token_at(text: &str, caret: usize) -> Option<(usize, &str)> {
 /// Functions starting with `prefix`, ignoring case; an exact name alone is not offered.
 pub fn suggestions(prefix: &str) -> Vec<&'static str> {
     let upper = prefix.to_ascii_uppercase();
-    let found: Vec<&'static str> = function_names()
-        .filter(|name| name.starts_with(&upper))
+    let first = FUNCTIONS.partition_point(|(name, _)| *name < upper.as_str());
+    let found: Vec<&'static str> = FUNCTIONS[first..]
+        .iter()
+        .map(|(name, _)| *name)
+        .take_while(|name| name.starts_with(&upper))
         .take(MAX_SHOWN)
         .collect();
     if found == [upper.as_str()] {
