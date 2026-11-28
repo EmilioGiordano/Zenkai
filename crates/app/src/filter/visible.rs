@@ -8,8 +8,14 @@ pub enum PasteRoute {
     Plain,
     // One value over a selection fills the visible rows only.
     FillSelection,
-    // Several rows would land in the rows the filter hides, as Excel refuses.
+    // The paste would land in rows the filter hides, as Excel refuses.
     Refuse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteAction {
+    Copy,
+    Cut,
 }
 
 // The runs of data rows the filter hides, which edits, copies and totals leave out.
@@ -38,13 +44,18 @@ pub fn paste_route(
     selection: Range,
     payload: (u32, u16),
     target: Range,
+    action: PasteAction,
 ) -> PasteRoute {
     let Some(view) = view.filter(|view| !view.filtered_out.is_empty()) else {
         return PasteRoute::Plain;
     };
-    if payload == (1, 1) && selection.cell_count() > 1 && selection.intersects(&view.range) {
+    if action == PasteAction::Copy
+        && payload == (1, 1)
+        && selection.cell_count() > 1
+        && selection.intersects(&view.range)
+    {
         PasteRoute::FillSelection
-    } else if target.rows() > 1 && hides_rows(view, layout, target) {
+    } else if hides_rows(view, layout, target) {
         PasteRoute::Refuse
     } else {
         PasteRoute::Plain
@@ -55,7 +66,7 @@ pub fn paste_route(
 mod tests {
     use zenkai_types::{ColumnCriteria, FilterView, Range, RowIdx, ShownValues};
 
-    use super::{PasteRoute, filtered_out, paste_route};
+    use super::{PasteAction, PasteRoute, filtered_out, paste_route};
     use crate::visible_cells::layout_hiding;
 
     fn range(text: &str) -> Range {
@@ -78,6 +89,15 @@ mod tests {
     }
 
     fn route(selection: &str, payload: (u32, u16), target: &str) -> PasteRoute {
+        route_with(selection, payload, target, PasteAction::Copy)
+    }
+
+    fn route_with(
+        selection: &str,
+        payload: (u32, u16),
+        target: &str,
+        action: PasteAction,
+    ) -> PasteRoute {
         let layout = layout_hiding(&[2, 3, 4], &[]);
         paste_route(
             Some(&filtered()),
@@ -85,6 +105,7 @@ mod tests {
             range(selection),
             payload,
             range(target),
+            action,
         )
     }
 
@@ -94,14 +115,24 @@ mod tests {
         let mut view = filtered();
         view.filtered_out.clear();
         let target = range("A2:A6");
-        assert_eq!(
-            paste_route(Some(&view), &layout, range("A2"), (5, 1), target),
-            PasteRoute::Plain
+        let without_hidden = paste_route(
+            Some(&view),
+            &layout,
+            range("A2"),
+            (5, 1),
+            target,
+            PasteAction::Copy,
         );
-        assert_eq!(
-            paste_route(None, &layout, range("A2"), (5, 1), target),
-            PasteRoute::Plain
+        assert_eq!(without_hidden, PasteRoute::Plain);
+        let without_filter = paste_route(
+            None,
+            &layout,
+            range("A2"),
+            (5, 1),
+            target,
+            PasteAction::Copy,
         );
+        assert_eq!(without_filter, PasteRoute::Plain);
     }
 
     #[test]
@@ -131,8 +162,23 @@ mod tests {
     }
 
     #[test]
-    fn one_row_of_several_columns_is_allowed_anywhere() {
+    fn one_row_on_a_visible_row_is_allowed_and_on_a_filtered_row_is_refused() {
         assert_eq!(route("A6", (1, 2), "A6:B6"), PasteRoute::Plain);
+        assert_eq!(route("A1", (1, 2), "A1:B1"), PasteRoute::Plain);
+        assert_eq!(route("A3", (1, 1), "A3"), PasteRoute::Refuse);
+        assert_eq!(route("A3", (1, 2), "A3:B3"), PasteRoute::Refuse);
+        assert_eq!(
+            route_with("A3", (1, 1), "A3", PasteAction::Cut),
+            PasteRoute::Refuse
+        );
+        assert_eq!(
+            route_with("A2:A5", (1, 1), "A3", PasteAction::Cut),
+            PasteRoute::Refuse
+        );
+        assert_eq!(
+            route_with("A2", (1, 1), "A2", PasteAction::Cut),
+            PasteRoute::Plain
+        );
     }
 
     #[test]

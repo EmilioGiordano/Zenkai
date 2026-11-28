@@ -76,7 +76,7 @@ use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
 use crate::filter::texts::records_found;
-use crate::filter::visible::{PasteRoute, filtered_out, paste_route};
+use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
 use crate::find::{self, FindBar, FindResults};
 use crate::format_dialog::{self, FormatDialog};
 use crate::go_to::{self, GoToError};
@@ -2857,25 +2857,31 @@ impl Workspace {
             origin.col.offset(i64::from(width.saturating_sub(1))),
         );
         let selection = self.selection(cx);
+        let cut = internal.as_ref().is_some_and(|clip| clip.cut);
+        let action = if cut {
+            PasteAction::Cut
+        } else {
+            PasteAction::Copy
+        };
         let route = paste_route(
             self.filter_view(),
             self.grid.read(cx).layout(),
             selection,
             (height, width),
             Range::new(origin, end),
+            action,
         );
-        let cut = internal.as_ref().is_some_and(|clip| clip.cut);
         match route {
             PasteRoute::Refuse => {
                 self.clipboard_source = internal;
                 self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
                 return;
             }
-            PasteRoute::FillSelection if !cut => {
+            PasteRoute::FillSelection => {
                 self.fill_filtered_selection(internal, external, selection, window, cx);
                 return;
             }
-            PasteRoute::FillSelection | PasteRoute::Plain => {}
+            PasteRoute::Plain => {}
         }
         if let Some(rows) = external {
             self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));
@@ -3000,6 +3006,7 @@ impl Workspace {
             selection,
             payload,
             Range::new(origin, end),
+            PasteAction::Copy,
         );
         if route == PasteRoute::Refuse {
             self.notify(Severity::Warning, t!("filter.paste_refused"), cx);

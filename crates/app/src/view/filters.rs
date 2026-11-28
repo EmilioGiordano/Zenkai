@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_grid::FilterBar;
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, ColIdx, FilterView, SheetId, WorkbookId};
@@ -20,9 +20,8 @@ use crate::region;
 
 const MAX_LABELLED_COLUMNS: u16 = 1_000;
 
-// A filter being applied in the background. The engine cannot stop a write half way, so a
-// cancel takes effect before it starts, or takes it back right after: the rows are left as
-// they were either way.
+// A filter being applied in the background: a cancel stops the row scan before anything is
+// written, or takes the write back if it arrived while writing.
 pub(super) struct FilterJob {
     document: WorkbookId,
     cancel: Arc<AtomicBool>,
@@ -285,7 +284,8 @@ impl Workspace {
                 job_outcome.set(Ended::Skipped);
                 return Ok(());
             }
-            let ended = match wb.set_column_filter(sheet, col, shown) {
+            let ended = match wb.set_column_filter_cancellable(sheet, col, shown, &job_cancel) {
+                Err(EngineError::Cancelled) => Ended::Skipped,
                 Err(error) => {
                     tracing::warn!(%error, "a filter could not be applied");
                     Ended::Failed
