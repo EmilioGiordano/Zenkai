@@ -14,6 +14,7 @@ use crate::filter::list_view::{FilterListEvent, FilterListView};
 use crate::filter::texts::{button_label, column_name};
 use crate::filter::toggle_range::toggle_range;
 use crate::job_pill::LongJob;
+use crate::palette::FilterCommands;
 use crate::region;
 
 const PENDING: u8 = 0;
@@ -343,6 +344,20 @@ impl Workspace {
                 self.notify(Severity::Info, t!("filter.canceled_by_edit"), cx)
             }
             _ => {}
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn filter_commands(&self, cx: &App) -> FilterCommands {
+        let grid = self.grid.read(cx);
+        let on_header = grid
+            .filter()
+            .is_some_and(|bar| bar.is_header_cell(grid.selection().active));
+        FilterCommands {
+            clear_all: self.filter_view().is_some_and(FilterView::is_filtering),
+            open_list: on_header && self.filter_job.is_none(),
+            cancel: self.filter_job.is_some(),
         }
     }
 }
