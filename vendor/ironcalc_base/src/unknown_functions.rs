@@ -1,7 +1,7 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
-    expressions::parser::Node,
+    expressions::parser::{NamedVariable, Node},
     functions::Function,
     language::get_default_language,
     model::{Model, ParsedDefinedName},
@@ -13,22 +13,39 @@ pub(crate) enum UnknownFunctionOpen {
     Preserve,
 }
 
+type NameKey = (Option<u32>, String);
+type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
+
 enum Step<'n> {
     Visit(&'n Node),
     PushBound(&'n str),
     PopBound(usize),
 }
 
-fn is_defined_lambda(
-    name: &str,
-    sheet: u32,
-    parsed_defined_names: &HashMap<(Option<u32>, String), ParsedDefinedName>,
-) -> bool {
+// What a formula or a LAMBDA name's body calls: the functions IronCalc does not know, and the
+// LAMBDA names, whose own bodies are walked once each instead of inside every caller.
+#[derive(Default)]
+struct Calls {
+    unknown: Vec<String>,
+    lambdas: Vec<NameKey>,
+}
+
+// The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
+// the evaluation resolves it.
+fn lambda_key(name: &str, sheet: u32, names: &ParsedNames) -> Option<NameKey> {
     let lower = name.to_lowercase();
+    let scoped = (Some(sheet), lower);
+    let key = if names.contains_key(&scoped) {
+        scoped
+    } else {
+        (None, scoped.1)
+    };
+    is_lambda(names, &key).then_some(key)
+}
+
+fn is_lambda(names: &ParsedNames, key: &NameKey) -> bool {
     matches!(
-        parsed_defined_names
-            .get(&(Some(sheet), lower.clone()))
-            .or_else(|| parsed_defined_names.get(&(None, lower))),
+        names.get(key),
         Some(ParsedDefinedName::LambdaDefinition(..))
     )
 }
@@ -43,13 +60,9 @@ fn normalize_unknown_name(name: &str) -> String {
         .to_string()
 }
 
-fn unknown_functions_in_node(
-    root: &Node,
-    sheet: u32,
-    parsed_defined_names: &HashMap<(Option<u32>, String), ParsedDefinedName>,
-) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut bound: Vec<&str> = Vec::new();
+fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNames) -> Calls {
+    let mut calls = Calls::default();
+    let mut bound: Vec<&str> = params.iter().map(|param| param.name.as_str()).collect();
     let mut stack = vec![Step::Visit(root)];
     while let Some(step) = stack.pop() {
         match step {
@@ -58,8 +71,11 @@ fn unknown_functions_in_node(
             Step::Visit(node) => match node {
                 Node::NamedFunctionKind { name, args, id } => {
                     let is_bound = id.is_some() || bound.iter().any(|b| *b == name.as_str());
-                    if !is_bound && !is_defined_lambda(name, sheet, parsed_defined_names) {
-                        found.push(normalize_unknown_name(name));
+                    if !is_bound {
+                        match lambda_key(name, sheet, names) {
+                            Some(key) => calls.lambdas.push(key),
+                            None => calls.unknown.push(normalize_unknown_name(name)),
+                        }
                     }
                     for arg in args.iter().rev() {
                         stack.push(Step::Visit(arg));
@@ -67,7 +83,9 @@ fn unknown_functions_in_node(
                 }
                 // Recognized, but the stub only ever gives #N/IMPL!, so the file's value is kept.
                 Node::FunctionKind { kind, args } if kind.is_stub() => {
-                    found.push(kind.to_localized_name(get_default_language()));
+                    calls
+                        .unknown
+                        .push(kind.to_localized_name(get_default_language()));
                     for arg in args.iter().rev() {
                         stack.push(Step::Visit(arg));
                     }
@@ -138,6 +156,12 @@ fn unknown_functions_in_node(
                 | Node::SpillRangeOperator { child } => {
                     stack.push(Step::Visit(child));
                 }
+                Node::DefinedNameKind((name, scope, _)) => {
+                    let key = (*scope, name.to_lowercase());
+                    if is_lambda(names, &key) {
+                        calls.lambdas.push(key);
+                    }
+                }
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
                 | Node::StringKind(_)
@@ -146,7 +170,6 @@ fn unknown_functions_in_node(
                 | Node::WrongReferenceKind { .. }
                 | Node::WrongRangeKind { .. }
                 | Node::ArrayKind(_)
-                | Node::DefinedNameKind(_)
                 | Node::TableNameKind(_)
                 | Node::NamedVariableKind { .. }
                 | Node::ErrorKind(_)
@@ -155,12 +178,86 @@ fn unknown_functions_in_node(
             },
         }
     }
-    found
+    calls
+}
+
+// The LAMBDA names a sheet's formulas reach through any chain of calls, each body walked once,
+// and those among them that reach a function IronCalc does not know.
+struct LambdaReach {
+    calls: HashMap<NameKey, Calls>,
+    tainted: HashSet<NameKey>,
+}
+
+impl LambdaReach {
+    fn of<'k>(roots: impl Iterator<Item = &'k NameKey>, sheet: u32, names: &ParsedNames) -> Self {
+        let mut calls: HashMap<NameKey, Calls> = HashMap::new();
+        let mut pending: Vec<NameKey> = roots.cloned().collect();
+        while let Some(key) = pending.pop() {
+            if calls.contains_key(&key) {
+                continue;
+            }
+            let Some(ParsedDefinedName::LambdaDefinition(params, body)) = names.get(&key) else {
+                continue;
+            };
+            let found = calls_in(body, params, sheet, names);
+            pending.extend(
+                found
+                    .lambdas
+                    .iter()
+                    .filter(|callee| !calls.contains_key(*callee))
+                    .cloned(),
+            );
+            calls.insert(key, found);
+        }
+        let mut tainted = HashSet::new();
+        {
+            let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
+            for (key, found) in &calls {
+                for callee in &found.lambdas {
+                    callers.entry(callee).or_default().push(key);
+                }
+            }
+            let mut pending: Vec<&NameKey> = calls
+                .iter()
+                .filter(|(_, found)| !found.unknown.is_empty())
+                .map(|(key, _)| key)
+                .collect();
+            while let Some(key) = pending.pop() {
+                if tainted.insert(key.clone()) {
+                    pending.extend(callers.get(key).into_iter().flatten().copied());
+                }
+            }
+        }
+        LambdaReach { calls, tainted }
+    }
+
+    fn reaches_unknown(&self, calls: &Calls) -> bool {
+        !calls.unknown.is_empty() || calls.lambdas.iter().any(|key| self.tainted.contains(key))
+    }
+
+    fn unknown_reached_from<'k>(
+        &self,
+        roots: impl Iterator<Item = &'k NameKey>,
+        reported: &mut BTreeSet<String>,
+    ) {
+        let mut seen: HashSet<&NameKey> = HashSet::new();
+        let mut pending: Vec<&NameKey> = roots.collect();
+        while let Some(key) = pending.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some(found) = self.calls.get(key) {
+                reported.extend(found.unknown.iter().cloned());
+                pending.extend(found.lambdas.iter());
+            }
+        }
+    }
 }
 
 impl Model<'_> {
     pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
         let mut reported = BTreeSet::new();
+        let names = &self.parsed_defined_names;
         for (sheet_index, (worksheet, parsed)) in self
             .workbook
             .worksheets
@@ -171,26 +268,27 @@ impl Model<'_> {
             if parsed.is_empty() {
                 continue;
             }
-            let per_formula: Vec<Vec<String>> = parsed
+            let sheet = sheet_index as u32;
+            let per_formula: Vec<Calls> = parsed
                 .iter()
-                .map(|(node, _)| {
-                    unknown_functions_in_node(node, sheet_index as u32, &self.parsed_defined_names)
-                })
+                .map(|(node, _)| calls_in(node, &[], sheet, names))
                 .collect();
-            if per_formula.iter().all(Vec::is_empty) {
+            let reach = LambdaReach::of(per_formula.iter().flat_map(|c| &c.lambdas), sheet, names);
+            if !per_formula.iter().any(|calls| reach.reaches_unknown(calls)) {
                 continue;
             }
+            let mut kept_roots: HashSet<&NameKey> = HashSet::new();
             for (_, _, cell) in worksheet.sheet_data.iter_mut() {
                 let Some(formula_index) = cell.get_formula() else {
                     continue;
                 };
-                let Some(names) = usize::try_from(formula_index)
+                let Some(calls) = usize::try_from(formula_index)
                     .ok()
                     .and_then(|idx| per_formula.get(idx))
                 else {
                     continue;
                 };
-                if names.is_empty() {
+                if !reach.reaches_unknown(calls) {
                     continue;
                 }
                 let kept = match open {
@@ -200,9 +298,11 @@ impl Model<'_> {
                     UnknownFunctionOpen::Preserve => cell.is_cached_value(),
                 };
                 if kept {
-                    reported.extend(names.iter().cloned());
+                    reported.extend(calls.unknown.iter().cloned());
+                    kept_roots.extend(calls.lambdas.iter());
                 }
             }
+            reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);
         }
         self.unknown_functions = reported.into_iter().collect();
     }
@@ -452,6 +552,41 @@ mod tests {
             .unwrap()
             .cell(row, column)
             .is_some_and(Cell::is_cached_value)
+    }
+
+    #[test]
+    fn a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value() {
+        let book = book_with_cached(
+            &[
+                ("MyFn", "=LAMBDA(x,BDP(x))"),
+                ("Outer", "=LAMBDA(x,MyFn(x)+1)"),
+                ("Fact", "=LAMBDA(n,IF(n<=1,1,n*Fact(n-1)))"),
+                ("Ping", "=LAMBDA(n,IF(n>0,Pong(n-1),BDQ(n)))"),
+                ("Pong", "=LAMBDA(n,Ping(n))"),
+            ],
+            &[
+                (1, 1, "=MyFn(1)", FormulaValue::Number(42.0)),
+                (2, 1, "=Outer(1)", FormulaValue::Number(43.0)),
+                (3, 1, "=Fact(A10)", FormulaValue::Number(1.0)),
+                (4, 1, "=MAP(A10,MyFn)", FormulaValue::Number(44.0)),
+                (5, 1, "=Ping(1)", FormulaValue::Number(5.0)),
+            ],
+        );
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        assert_eq!(model.unknown_functions(), &["BDP", "BDQ"]);
+        model.evaluate_opened().unwrap();
+
+        assert!(is_cached(&model, 1, 1));
+        assert!(is_cached(&model, 2, 1));
+        assert!(is_cached(&model, 4, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "42");
+        assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "43");
+        assert_eq!(model.get_formatted_cell_value(0, 4, 1).unwrap(), "44");
+        // A recursive LAMBDA that only calls known functions is evaluated as before.
+        assert!(!is_cached(&model, 3, 1));
+        // Names that call each other in a loop are walked once each, and reach BDQ.
+        assert!(is_cached(&model, 5, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 5, 1).unwrap(), "5");
     }
 
     #[test]
