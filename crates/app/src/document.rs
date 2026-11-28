@@ -7,7 +7,8 @@ use zenkai_i18n::t;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
-    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Stamp, Unsupported, Workbook,
+    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, SheetChangeCause, Stamp,
+    Unsupported, Workbook,
 };
 use zenkai_grid::{GridCell, ViewState};
 use zenkai_types::{CellPos, Contents, LoggedChange, Range, SheetId, SheetInfo, WorkbookId};
@@ -57,11 +58,9 @@ pub struct Document {
     pub sheets: Vec<SheetInfo>,
     // What the last Unhide commands did, so undoing one goes back to the sheet it left.
     unhidden: Vec<UnhideOrigin>,
-    // The workbook's undo count when the sheets were last read, so a sheet that goes away
-    // with an undo is told apart from a Hide.
-    seen_undos: u64,
-    // The tabs the strip draws, rebuilt only when the sheets change.
+    // The tabs the strip draws and their ids, rebuilt only when the sheets change.
     strip: Vec<StripTab>,
+    strip_ids: Vec<SheetId>,
     has_hidden: bool,
     // The name of the hidden sheet the strip stopped showing when a visible one appeared, for
     // one notice.
@@ -167,6 +166,7 @@ impl Document {
         let sheets = workbook.sheets();
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
+        let strip_ids = strip.iter().map(|tab| tab.id).collect();
         let has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
         let csv = path
             .as_deref()
@@ -187,8 +187,8 @@ impl Document {
             sheet,
             sheets,
             unhidden: Vec::new(),
-            seen_undos: 0,
             strip,
+            strip_ids,
             has_hidden,
             left_hidden: None,
             sheets_version: 0,
@@ -561,21 +561,19 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some((sheets, undos)) = self
+        let Some((sheets, last_change)) = self
             .workbook()
-            .map(|workbook| (workbook.sheets(), workbook.undo_count()))
+            .map(|workbook| (workbook.sheets(), workbook.last_sheet_change()))
         else {
             self.sheets_stale = true;
             return;
         };
         self.sheets_stale = false;
         let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
-        let cause = if undos == self.seen_undos {
-            Cause::Command
-        } else {
-            Cause::Undo
+        let cause = match last_change {
+            SheetChangeCause::Command => Cause::Command,
+            SheetChangeCause::Undo => Cause::Undo,
         };
-        self.seen_undos = undos;
         let before = self.sheet;
         self.sheet = sheet_tabs::settled_active(
             &self.sheets,
@@ -588,6 +586,7 @@ impl Document {
         if changed {
             let strip = sheet_tabs::strip(&sheets);
             self.left_hidden = sheet_tabs::hidden_sheet_left(&self.strip, &sheets, &strip);
+            self.strip_ids = strip.iter().map(|tab| tab.id).collect();
             self.strip = strip;
             self.has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
             self.sheets = sheets;
@@ -610,6 +609,10 @@ impl Document {
         &self.strip
     }
 
+    pub fn strip_ids(&self) -> &[SheetId] {
+        &self.strip_ids
+    }
+
     pub fn take_left_hidden(&mut self) -> Option<String> {
         self.left_hidden.take()
     }
@@ -624,9 +627,7 @@ impl Document {
 
     // Whether the strip lists the sheet, so it can be the active one.
     pub fn is_shown(&self, sheet: SheetId) -> bool {
-        self.strip
-            .binary_search_by_key(&sheet, |tab| tab.id)
-            .is_ok()
+        self.strip_ids.binary_search(&sheet).is_ok()
     }
 
     pub fn note_unhide(&mut self, sheets: Vec<SheetId>) {
@@ -639,8 +640,7 @@ impl Document {
 
     // The sheet after an edit that named one: it may be a sheet the strip does not list.
     pub fn keep_sheet_shown(&mut self) {
-        let shown: Vec<SheetId> = self.strip.iter().map(|tab| tab.id).collect();
-        if let Some(nearest) = sheet_tabs::nearest(&shown, self.sheet) {
+        if let Some(nearest) = sheet_tabs::nearest(&self.strip_ids, self.sheet) {
             self.sheet = nearest;
         }
     }
@@ -2104,5 +2104,44 @@ mod tests {
         document.sync_sheets();
         assert_eq!(document.sheets_version(), version + 1);
         assert_eq!(document.strip()[0].color, Some(zenkai_types::Rgb(0x00B050)));
+    }
+
+    #[test]
+    fn strip_ids_stays_in_sync_with_strip() {
+        let mut document = three_sheets();
+        assert_eq!(document.strip_ids(), [SheetId(0), SheetId(1), SheetId(2)]);
+        hide(&mut document, 1);
+        assert_eq!(document.strip_ids(), [SheetId(0), SheetId(2)]);
+    }
+
+    #[test]
+    fn a_batch_with_an_undo_followed_by_a_hide_uses_command_cause() {
+        let mut document = three_sheets();
+        hide(&mut document, 1);
+        assert_eq!(document.sheet, SheetId(0));
+        document.note_unhide(vec![SheetId(1)]);
+        document
+            .workbook_mut()
+            .unwrap()
+            .unhide_sheets(&[SheetId(1)])
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+
+        // A cell edit undone in the same batch as hiding Sheet2 must not make sync_sheets
+        // treat the hide as an undo of the earlier unhide.
+        document
+            .workbook_mut()
+            .unwrap()
+            .set_input(SheetId(1), CellPos::default(), "10")
+            .unwrap();
+        document.sync_sheets();
+        {
+            let mut wb = document.workbook_mut().unwrap();
+            wb.undo().unwrap();
+            wb.hide_sheet(SheetId(1)).unwrap();
+        }
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(2));
     }
 }

@@ -1,4 +1,5 @@
 use gpui_kit::SharedString;
+use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{Rgb, SheetId, SheetInfo, SheetVisibility};
 
@@ -136,6 +137,59 @@ pub(crate) fn can_hide(sheets: &[SheetInfo], id: SheetId) -> bool {
             .any(|sheet| sheet.id == id && sheet.visibility == SheetVisibility::Visible)
 }
 
+pub(crate) fn sheet_hidden_notice(sheets: &[SheetInfo], sheet: SheetId) -> String {
+    let name = sheets
+        .iter()
+        .find(|info| info.id == sheet)
+        .map(|info| info.name.as_str())
+        .unwrap_or_default();
+    t!("notice.sheet_hidden", name = name)
+}
+
+// Resolves the target by name inside the queued edit so an in-flight delete or reorder
+// cannot color a different sheet that took over the old position; skips if the name is gone.
+pub(crate) fn set_color_by_name(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    name: &str,
+    color: Option<Rgb>,
+) -> Result<(), EngineError> {
+    let sheets = wb.sheets();
+    let target = sheets
+        .get(sheet.0 as usize)
+        .filter(|info| info.name == name)
+        .or_else(|| sheets.iter().find(|info| info.name == name))
+        .map(|info| info.id);
+    match target {
+        Some(id) => wb.set_sheet_color(id, color),
+        None => Ok(()),
+    }
+}
+
+// Resolves each chosen hidden sheet by name inside the queued edit and skips any whose
+// name is gone or that is no longer hidden.
+pub(crate) fn unhide_by_name(
+    wb: &mut Workbook,
+    targets: &[(SheetId, String)],
+) -> Result<(), EngineError> {
+    let sheets = wb.sheets();
+    let resolved: Vec<SheetId> = targets
+        .iter()
+        .filter_map(|(id, name)| {
+            sheets
+                .get(id.0 as usize)
+                .filter(|info| info.name == *name)
+                .or_else(|| sheets.iter().find(|info| info.name == *name))
+                .filter(|info| info.visibility == SheetVisibility::Hidden)
+                .map(|info| info.id)
+        })
+        .collect();
+    if resolved.is_empty() {
+        return Ok(());
+    }
+    wb.unhide_sheets(&resolved)
+}
+
 // Very hidden sheets never count: Excel only lists them through macros.
 pub(crate) fn hidden(sheets: &[SheetInfo]) -> Vec<SheetId> {
     sheets
@@ -228,11 +282,13 @@ pub(crate) fn settled_active(
 
 #[cfg(test)]
 mod tests {
+    use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{Rgb, SheetId, SheetInfo, SheetVisibility};
 
     use super::{
         Cause, UnhideOrigin, can_hide, first_shown, hidden, hidden_sheet_left, move_target,
-        neighbour, nothing_visible, only_visible, remember, settled_active, shown, strip,
+        neighbour, nothing_visible, only_visible, remember, set_color_by_name, settled_active,
+        sheet_hidden_notice, shown, strip, unhide_by_name,
     };
 
     const V: SheetVisibility = SheetVisibility::Visible;
@@ -528,5 +584,58 @@ mod tests {
         }
         assert_eq!(origins.len(), 32);
         assert_eq!(origins[0].sheets, ids(&[8]));
+    }
+
+    #[test]
+    fn hidden_sheet_notice_names_the_sheet_and_unhide_command() {
+        let sheets = book(&[("Summary", V), ("Lookups", H)]);
+        let notice = sheet_hidden_notice(&sheets, SheetId(1));
+        assert!(notice.contains("Lookups"), "{notice}");
+        assert!(notice.contains("Unhide sheet"), "{notice}");
+    }
+
+    #[test]
+    fn set_color_by_name_follows_a_shifted_sheet_and_skips_a_deleted_or_renamed_one() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.add_sheet().unwrap();
+        wb.add_sheet().unwrap();
+        let target_name = wb.sheets()[2].name.clone();
+        // Deleting sheet 0 shifts what was sheet 2 to index 1.
+        wb.delete_sheet(SheetId(0)).unwrap();
+        let green = Rgb(0x00_B0_50);
+        set_color_by_name(&mut wb, SheetId(2), &target_name, Some(green)).unwrap();
+        assert_eq!(wb.sheets()[0].color, None);
+        assert_eq!(wb.sheets()[1].color, Some(green));
+
+        // After renaming, the old name matches nothing and touches no sheet.
+        wb.rename_sheet(SheetId(1), "Renamed").unwrap();
+        let red = Rgb(0xFF_00_00);
+        set_color_by_name(&mut wb, SheetId(1), &target_name, Some(red)).unwrap();
+        assert_eq!(wb.sheets()[0].color, None);
+        assert_eq!(wb.sheets()[1].color, Some(green));
+    }
+
+    #[test]
+    fn unhide_by_name_follows_shifted_sheets_and_skips_missing_or_visible_ones() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.add_sheet().unwrap();
+        wb.add_sheet().unwrap();
+        let s1 = wb.sheets()[1].name.clone();
+        let s2 = wb.sheets()[2].name.clone();
+        wb.hide_sheet(SheetId(2)).unwrap();
+        // Moving sheet 2 to index 1 shifts it from its old positional id.
+        wb.move_sheet(SheetId(2), 1).unwrap();
+        unhide_by_name(
+            &mut wb,
+            &[
+                (SheetId(2), s2.clone()),
+                (SheetId(1), s1),
+                (SheetId(0), "Gone".to_string()),
+            ],
+        )
+        .unwrap();
+        let after = wb.sheets();
+        assert_eq!(after[1].name, s2);
+        assert_eq!(after[1].visibility, SheetVisibility::Visible);
     }
 }

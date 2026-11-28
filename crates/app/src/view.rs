@@ -685,10 +685,22 @@ impl Workspace {
         if document.sheets_stale() {
             let sheet_before = document.sheet;
             document.sync_sheets();
+            let sheets_version = document.sheets_version();
+            let left_hidden = document.take_left_hidden();
             if document.sheets_stale() {
                 self.wait_for_workbook(id, cx);
-            } else if shown && self.active_sheet() != Some(sheet_before) {
-                self.load_sheet_view(cx);
+            } else {
+                self.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                if let Some(name) = left_hidden {
+                    self.notify(
+                        Severity::Info,
+                        t!("notice.hidden_sheet_left", name = name),
+                        cx,
+                    );
+                }
+                if shown && self.active_sheet() != Some(sheet_before) {
+                    self.load_sheet_view(cx);
+                }
             }
             cx.notify();
         }
@@ -3073,7 +3085,6 @@ impl Workspace {
         let entity = cx.entity().downgrade();
         let active = self.documents.active();
         let strip: &[StripTab] = active.map_or(&[][..], |document| document.strip());
-        let strip_ids: Vec<SheetId> = strip.iter().map(|tab| tab.id).collect();
         let (can_hide, can_unhide) = active.map_or((false, false), |document| {
             (
                 sheet_tabs::can_hide(&document.sheets, document.sheet),
@@ -3124,10 +3135,15 @@ impl Workspace {
                                     .unwrap_or(0),
                             )
                             .on_click(move |index, window, cx| {
-                                let Some(sheet) = strip_ids.get(*index).copied() else {
-                                    return;
-                                };
+                                let index = *index;
                                 if let Err(error) = entity.update(cx, |this, cx| {
+                                    let Some(sheet) =
+                                        this.documents.active().and_then(|document| {
+                                            document.strip_ids().get(index).copied()
+                                        })
+                                    else {
+                                        return;
+                                    };
                                     // A second click on the active tab within the double-click time renames it.
                                     let now = Instant::now();
                                     let double = this.last_tab_click.is_some_and(|(at, tab)| {

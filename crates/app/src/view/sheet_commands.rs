@@ -30,8 +30,7 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        let strip: Vec<_> = document.strip().iter().map(|tab| tab.id).collect();
-        if let Some(next) = sheet_tabs::neighbour(&strip, document.sheet, forward) {
+        if let Some(next) = sheet_tabs::neighbour(document.strip_ids(), document.sheet, forward) {
             self.switch_sheet(next, window, cx);
         }
     }
@@ -51,7 +50,8 @@ impl Workspace {
             return true;
         }
         if !document.is_shown(sheet) {
-            self.notify(Severity::Info, t!("notice.sheet_hidden"), cx);
+            let notice = sheet_tabs::sheet_hidden_notice(&document.sheets, sheet);
+            self.notify(Severity::Info, notice, cx);
             return false;
         }
         self.switch_sheet(sheet, window, cx);
