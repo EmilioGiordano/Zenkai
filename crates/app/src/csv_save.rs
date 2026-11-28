@@ -1,17 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenkai_engine::{EngineError, FileCell, FileCells, FormatEdits, ShownCells, Workbook};
 use zenkai_formats::{
-    FinalNewline, TextColumns, at_risk_among, date_serial, iso_date, neutralize, number_text,
-    stored_number_text,
+    FinalNewline, TextColumns, date_serial, iso_date, neutralize, number_text, stored_number_text,
 };
 use zenkai_i18n::t;
-use zenkai_types::{
-    CellPos, ColIdx, LoggedChange, MAX_COLS, MAX_ROWS, RowIdx, SheetChange, SheetId,
-};
+use zenkai_types::{CellPos, ColIdx, LoggedChange, MAX_ROWS, RowIdx, SheetChange, SheetId};
 
 use crate::csv_export_size::ExportSize;
 use crate::csv_io::{self, AsRead, BaselineRead, Layout, Shape};
@@ -97,29 +94,42 @@ struct Classified {
     formulas: FormulaCells,
 }
 
-// With a log that cannot be followed there is no telling which column is which, so the choice is
-// the one a fresh open of the file as it is now would make.
-fn detected_text_columns(shown: &ShownCells) -> TextColumns {
-    let fields = shown
-        .cells
-        .iter()
-        .map(|(pos, text)| (pos.row.get() as usize, pos.col, text.as_str()));
-    TextColumns::chosen(at_risk_among(fields).iter().map(|risk| risk.column))
-}
-
-// The columns that hold the fields the Text columns of the file held, after columns were
-// inserted or deleted, so the stored choice names the same data.
-fn moved_text_columns(read_as_text: &TextColumns, walk: &Walk) -> TextColumns {
-    TextColumns::chosen((0..MAX_COLS).filter_map(ColIdx::new).filter(|column| {
-        walk.file_column(*column)
-            .is_some_and(|origin| read_as_text.holds(origin))
+// Columns whose data cells all carry Excel's Text format `@`. A single-row or header-only
+// column uses row 0; empty columns are never Text.
+fn text_columns_of(cells: &[FileCell]) -> TextColumns {
+    struct Column {
+        row_zero_text: bool,
+        has_data: bool,
+        all_data_text: bool,
+    }
+    let mut columns: BTreeMap<ColIdx, Column> = BTreeMap::new();
+    for cell in cells {
+        let entry = columns.entry(cell.pos.col).or_insert(Column {
+            row_zero_text: false,
+            has_data: false,
+            all_data_text: true,
+        });
+        if cell.pos.row.get() == 0 {
+            entry.row_zero_text = cell.text_format;
+        } else {
+            entry.has_data = true;
+            entry.all_data_text &= cell.text_format;
+        }
+    }
+    TextColumns::chosen(columns.into_iter().filter_map(|(col, state)| {
+        let is_text = if state.has_data {
+            state.all_data_text
+        } else {
+            state.row_zero_text
+        };
+        is_text.then_some(col)
     }))
 }
 
-// A cell nobody wrote since the file was read takes the text of its own field, wherever the
-// rows and columns inserted or deleted since have put it; every other cell takes what it shows.
-// With a log that cannot be trusted every cell takes what it shows. Needs no lock: the sheet
-// was read already.
+// Cells formatted as Text (`@`) or quote-prefixed are written directly as their stored text.
+// Any other cell nobody wrote since the file was read takes the text of its own field, wherever
+// the rows and columns inserted or deleted since have put it; every other cell takes what it shows.
+// Needs no lock: the sheet was read already.
 fn classify(
     found: FileCells,
     walk: &Walk,
@@ -155,6 +165,22 @@ fn classify(
         if checked.is_multiple_of(CANCEL_CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
+        let spilled_value = !spilled.is_empty()
+            && spilled
+                .binary_search_by_key(&(cell.pos.row, cell.pos.col), |(child, _)| {
+                    (child.row, child.col)
+                })
+                .is_ok();
+        if (cell.text_format || cell.quote_prefix) && !cell.formula && !spilled_value {
+            if cell.unreadable {
+                return Err(EngineError::Rejected(t!(
+                    "csv.unreadable_cell",
+                    cell = cell.pos
+                )));
+            }
+            out.push((cell.pos, cell.text));
+            continue;
+        }
         if let Some(text) = own_field(cell.pos) {
             if anchors.contains(&cell.pos) {
                 matched.insert(cell.pos);
@@ -168,21 +194,15 @@ fn classify(
                 cell = cell.pos
             )));
         }
-        let formula = cell.input().starts_with('=');
-        if formula {
+        if cell.formula {
             formulas = FormulaCells::Written;
         }
-        let spilled_value = !spilled.is_empty()
-            && spilled
-                .binary_search_by_key(&(cell.pos.row, cell.pos.col), |(child, _)| {
-                    (child.row, child.col)
-                })
-                .is_ok();
         let FileCell {
             pos,
             text,
             number,
             date,
+            formula,
             ..
         } = cell;
         let text = match number {
@@ -284,15 +304,10 @@ pub fn save_csv_file(
     let walk = Walk::new(pending, sheet_key);
     let own_sheet = request.binding.file_sheet == Some(sheet_key);
     let own_fields = !unknown && !changed && own_sheet;
-    let keeps_columns = options.text != TextColumns::Everything;
-    let classified = classify(found, &walk, own_fields, &options, &mut file, cancel)?;
-    if keeps_columns {
-        if !own_fields {
-            options.text = detected_text_columns(&classified.shown);
-        } else if walk.moves_columns() {
-            options.text = moved_text_columns(&options.text, &walk);
-        }
+    if options.text != TextColumns::Everything {
+        options.text = text_columns_of(&found.cells);
     }
+    let classified = classify(found, &walk, own_fields, &options, &mut file, cancel)?;
     drop(file);
     let losses = Losses {
         sheets: request.sheets > 1,
@@ -943,7 +958,7 @@ pub(crate) mod tests {
     #[test]
     fn a_log_that_could_not_keep_every_change_makes_the_save_write_cells_as_they_show() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut load) = opened_csv(dir.path(), "many.csv", b"a\n007\n");
+        let (path, mut load) = opened_csv(dir.path(), "many.csv", b"a\n1.50\n");
         let csv = load.csv.take().unwrap();
         for _ in 0..600 {
             load.workbook
@@ -964,7 +979,7 @@ pub(crate) mod tests {
         asked.binding.accepted.moved_cells = true;
         let outcome = save_csv_file(&shared, &asked, &AtomicBool::new(false)).unwrap();
         assert!(matches!(outcome, CsvSave::Written(..)));
-        assert_eq!(std::fs::read(&path).unwrap(), b"a\n7\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\n1.5\n");
     }
 
     #[test]
@@ -1215,7 +1230,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pasted_range_is_written_as_shown_and_what_is_outside_it_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut load) = opened_csv(dir.path(), "paste.csv", b"n\n007\n008\n009\n");
+        let (path, mut load) = opened_csv(dir.path(), "paste.csv", b"n\n1.50\n2.50\n3.50\n");
         let csv = load.csv.take().unwrap();
         let copied = load
             .workbook
@@ -1226,13 +1241,13 @@ pub(crate) mod tests {
             .unwrap();
         let (saved, bytes) = save(&path, load.workbook, &csv);
         assert!(matches!(saved, CsvSave::Written(..)));
-        assert_eq!(bytes, b"n\n007\n008\n8\n");
+        assert_eq!(bytes, b"n\n1.50\n2.50\n2.5\n");
     }
 
     #[test]
     fn once_another_sheet_was_saved_over_the_file_the_first_has_none_of_its_fields() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut load) = opened_csv(dir.path(), "two.csv", b"a\n007\n");
+        let (path, mut load) = opened_csv(dir.path(), "two.csv", b"a\n1.50\n");
         let csv = load.csv.take().unwrap();
         let other = load.workbook.add_sheet().unwrap();
         load.workbook.set_input(other, at(0, 0), "bee").unwrap();
@@ -1261,7 +1276,7 @@ pub(crate) mod tests {
         asked.guard = Some(FileSeen::of(&path));
         let outcome = save_csv_file(&shared, &asked, &AtomicBool::new(false)).unwrap();
         assert!(matches!(outcome, CsvSave::Written(..)));
-        assert_eq!(std::fs::read(&path).unwrap(), b"alpha\n7\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"alpha\n1.5\n");
     }
 
     #[test]
