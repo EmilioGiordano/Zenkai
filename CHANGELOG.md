@@ -32,6 +32,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Column widths follow Excel's own model: a file's `<col width>` draws at Excel's pixels (a
   column Excel shows as 20 characters is 145 px, not 150) and a width set here is saved as
   Excel stores it (`20.7109375`).
+- Formula AutoComplete now offers every function Zenkai calculates, such as `TEXTBEFORE`,
+  `TEXTAFTER` and `REGEXEXTRACT`, and shows the arguments of the highlighted one
+  ([#336](https://github.com/EmilioGiordano/Zenkai/issues/336)).
 
 ### Safety
 

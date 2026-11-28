@@ -11,8 +11,10 @@ mod layout;
 mod paint;
 mod paint_failure;
 mod scrollbar;
+mod suggestion_placement;
 
 pub use actions::*;
+pub use autocomplete::function_names as autocomplete_function_names;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
     MenuTarget, Selection, SheetView, ViewState, step, typed_preview,
