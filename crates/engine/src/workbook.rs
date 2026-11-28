@@ -2001,9 +2001,19 @@ impl Engine for Workbook {
         at: ColIdx,
         count: u16,
     ) -> Result<(), EngineError> {
-        self.model
-            .delete_columns(sheet.0, col_i32(at), i32::from(count))
-            .map_err(rejected)?;
+        let delete = |book: &mut Workbook| {
+            book.model
+                .delete_columns(sheet.0, col_i32(at), i32::from(count))
+                .map_err(rejected)
+        };
+        if self.deletes_criteria(sheet, at, count)? {
+            self.as_one_undo_step(|book| {
+                delete(book)?;
+                book.reapply_filter(sheet)
+            })?;
+        } else {
+            delete(self)?;
+        }
         self.log_lines(
             sheet,
             LineOp {

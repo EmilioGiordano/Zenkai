@@ -597,6 +597,10 @@ fn the_filter_follows_inserted_and_deleted_rows_and_columns() {
     let view = book.auto_filter(SHEET).unwrap();
     assert_eq!(view.range, range("B3:B8"));
     assert!(view.criteria.is_empty());
+    // The rows the deleted criteria hid show, as nothing could show them again.
+    assert!(hidden_rows(&book).is_empty());
+    assert!(view.filtered_out.is_empty());
+    assert_eq!(view.found, view.total);
 
     for _ in 0..4 {
         book.undo().unwrap();
@@ -618,6 +622,25 @@ fn rows_hidden_by_hand_count_against_the_records_found_and_are_skipped() {
         .map(|number| book.input(SHEET, CellPos::new(row(number), col('B'))))
         .collect();
     assert_eq!(qty, ["1", "2", "", "", "5", "6"]);
+}
+
+#[test]
+fn deleting_a_column_with_criteria_applies_the_criteria_left_in_one_undo_step() {
+    let mut book = people();
+    book.set_column_filter(SHEET, col('A'), shown(&["x", "y"], false))
+        .unwrap();
+    book.set_column_filter(SHEET, col('B'), shown(&["1", "2", "3"], false))
+        .unwrap();
+    assert_eq!(hidden_rows(&book), [5, 6, 7]);
+    book.delete_columns(SHEET, col('B'), 1).unwrap();
+    assert_eq!(hidden_rows(&book), [5, 7]);
+    let view = book.auto_filter(SHEET).unwrap();
+    assert_eq!(view.filtered_out, [(row(5), row(5)), (row(7), row(7))]);
+    book.undo().unwrap();
+    assert_eq!(hidden_rows(&book), [5, 6, 7]);
+    assert_eq!(book.input(SHEET, pos("B2")), "1");
+    book.redo().unwrap();
+    assert_eq!(hidden_rows(&book), [5, 7]);
 }
 
 #[test]

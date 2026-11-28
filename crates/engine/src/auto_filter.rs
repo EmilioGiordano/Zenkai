@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
-use ironcalc::base::Model;
 use ironcalc::base::cell::CellValue;
 use ironcalc::base::types::{
     AutoFilter, CellType, FilterColumn, FilterCriteria, SortCondition, SortState, Worksheet,
 };
+use ironcalc::base::{Model, UserModel};
 use zenkai_types::{
     CellPos, ColIdx, ColumnCriteria, FilterItem, FilterList, FilterView, MAX_FILTER_ITEMS, Range,
     RowIdx, SheetId, ShownValues,
@@ -232,6 +232,17 @@ fn criteria_view(criteria: &FilterCriteria) -> Option<ColumnCriteria> {
     }
 }
 
+fn put_filter(
+    model: &mut UserModel<'static>,
+    sheet: SheetId,
+    filter: Option<AutoFilter>,
+    rows: &[(i32, bool)],
+) -> Result<(), String> {
+    model
+        .set_auto_filter(sheet.0, filter)
+        .and_then(|()| model.set_scattered_rows_hidden(sheet.0, rows))
+}
+
 // Sorted rows as runs of consecutive rows.
 fn runs(rows: impl IntoIterator<Item = i32>) -> Vec<(i32, i32)> {
     let mut runs: Vec<(i32, i32)> = Vec::new();
@@ -265,9 +276,7 @@ impl Workbook {
     ) -> Result<(), EngineError> {
         let written = self.model.edit_keeping_cells(|model| {
             model.begin_edit_group()?;
-            let written = model
-                .set_auto_filter(sheet.0, filter)
-                .and_then(|()| model.set_scattered_rows_hidden(sheet.0, rows));
+            let written = put_filter(model, sheet, filter, rows);
             let ended = model.end_edit_group();
             written.and(ended)
         });
@@ -278,7 +287,51 @@ impl Workbook {
 
     // Hides the data rows `filter`'s criteria reject and shows the others the filter hid,
     // leaving rows hidden by hand hidden, and lists the rows it hides in the filter.
-    fn refilter(&mut self, sheet: SheetId, mut filter: AutoFilter) -> Result<(), EngineError> {
+    fn refilter(&mut self, sheet: SheetId, filter: AutoFilter) -> Result<(), EngineError> {
+        let (filter, changes) = self.refiltered(sheet, filter)?;
+        self.write_filter(sheet, Some(filter), &changes)
+    }
+
+    // Whether deleting `count` columns from `at` deletes a column of the filter holding
+    // criteria.
+    pub(crate) fn deletes_criteria(
+        &self,
+        sheet: SheetId,
+        at: ColIdx,
+        count: u16,
+    ) -> Result<bool, EngineError> {
+        let Some(filter) = self.sheet_filter(sheet)? else {
+            return Ok(false);
+        };
+        let first = col_i32(at);
+        let deleted = first..first + i32::from(count);
+        Ok(filter.columns.iter().any(|column| {
+            column.criteria != FilterCriteria::None
+                && deleted.contains(&(filter.first_column + column.column))
+        }))
+    }
+
+    // Applies the criteria the filter has left, as Excel does once a column holding some
+    // is deleted. Runs inside the undo step of the deletion, which the caller opened.
+    pub(crate) fn reapply_filter(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        let Some(filter) = self.sheet_filter(sheet)?.cloned() else {
+            return Ok(());
+        };
+        if !filter.has_criteria() {
+            return Ok(());
+        }
+        let (filter, changes) = self.refiltered(sheet, filter)?;
+        self.model
+            .edit_keeping_cells(|model| put_filter(model, sheet, Some(filter), &changes))
+            .map_err(model_error)
+            .inspect(|()| self.model.count_style_edit())
+    }
+
+    fn refiltered(
+        &self,
+        sheet: SheetId,
+        mut filter: AutoFilter,
+    ) -> Result<(AutoFilter, Vec<(i32, bool)>), EngineError> {
         if !filter.has_kept_rules() {
             filter.kept_rows.clear();
         }
@@ -300,7 +353,7 @@ impl Workbook {
             }
         }
         filter.filtered_rows = filtered_rows;
-        self.write_filter(sheet, Some(filter), &changes)
+        Ok((filter, changes))
     }
 
     // The rows of `range` an edit over it skips: in a filter that hides rows, as in Excel,
