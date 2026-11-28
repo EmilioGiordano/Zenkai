@@ -192,6 +192,11 @@ pub fn escape(tooltip_visible: bool, stop: Stop, search_empty: bool) -> Escape {
     }
 }
 
+// Space presses the focused button or menu item; in Search it types, in the list it checks.
+pub fn activates_with_space(stop: Stop) -> bool {
+    matches!(stop, Stop::Menu | Stop::Ok | Stop::Cancel | Stop::Retry)
+}
+
 // Search and the list own typing: a printable key on the list moves focus to Search.
 pub fn types_into_search(stop: Stop) -> bool {
     stop == Stop::List
@@ -202,8 +207,8 @@ mod tests {
     use zenkai_types::{FilterItem, FilterList};
 
     use super::{
-        Controls, Enter, Escape, ListKey, ListMove, MenuItem, Stop, enter, escape, list_move,
-        next_stop, types_into_search,
+        Controls, Enter, Escape, ListKey, ListMove, MenuItem, Stop, activates_with_space, enter,
+        escape, list_move, next_stop, types_into_search,
     };
     use crate::filter::list_state::ListState;
 
@@ -325,6 +330,21 @@ mod tests {
         assert_eq!(escape(false, Stop::Search, true), Escape::Close);
         assert_eq!(escape(false, Stop::List, false), Escape::Close);
         assert_eq!(escape(false, Stop::Menu, true), Escape::Close);
+    }
+
+    #[test]
+    fn space_presses_buttons_and_menu_items_but_types_in_search() {
+        for stop in [Stop::Menu, Stop::Ok, Stop::Cancel, Stop::Retry] {
+            assert!(activates_with_space(stop), "{stop:?}");
+        }
+        assert!(!activates_with_space(Stop::Search));
+        assert!(!activates_with_space(Stop::List));
+    }
+
+    #[test]
+    fn a_page_key_moves_by_the_rows_shown() {
+        assert_eq!(list_move(0, 40, ListKey::PageDown, 4), ListMove::To(4));
+        assert_eq!(list_move(10, 40, ListKey::PageUp, 4), ListMove::To(6));
     }
 
     #[test]

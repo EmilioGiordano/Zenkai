@@ -318,6 +318,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("pageup", FilterListPageUp, Some("FilterRows")),
         bind("pagedown", FilterListPageDown, Some("FilterRows")),
         bind("space", FilterListToggle, Some("FilterRows")),
+        bind("space", FilterListConfirm, Some("FilterButtons")),
         bind("enter", FilterListConfirm, Some("FilterList")),
         bind("enter", FilterListConfirm, Some("FilterList > Input")),
         bind("tab", FilterListNextStop, Some("FilterList")),
@@ -644,6 +645,10 @@ mod tests {
         assert_eq!(
             bound_to("space", "FilterRows"),
             Some(<FilterListToggle as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("space", "FilterButtons"),
+            Some(<FilterListConfirm as Action>::name_for_type())
         );
         assert_eq!(
             bound_to("home", "FilterRows"),

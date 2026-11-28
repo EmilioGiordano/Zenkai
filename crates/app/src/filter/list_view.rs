@@ -15,8 +15,8 @@ use zenkai_i18n::t;
 use zenkai_types::{ColIdx, FilterList};
 
 use super::keys::{
-    Controls, Enter, Escape, ListKey, ListMove, MenuItem, Stop, enter, escape, list_move,
-    next_stop, types_into_search,
+    Controls, Enter, Escape, ListKey, ListMove, MenuItem, Stop, activates_with_space, enter,
+    escape, list_move, next_stop, types_into_search,
 };
 use super::list_state::{CheckState, ListState, Outcome, Phase};
 use super::placement::{
@@ -56,6 +56,8 @@ pub struct FilterListView {
     refocus: bool,
     hover_row: Option<usize>,
     tooltip_dismissed: Option<usize>,
+    // How many rows the list shows at the moment, which a page key moves by.
+    page_rows: usize,
     // Where the popover was last drawn, after it was snapped into the window.
     popover_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
@@ -96,6 +98,7 @@ impl FilterListView {
             refocus: true,
             hover_row: None,
             tooltip_dismissed: None,
+            page_rows: FULL_ROWS,
             popover_bounds: Rc::new(Cell::new(None)),
             _subscriptions: vec![typed],
         };
@@ -212,7 +215,7 @@ impl FilterListView {
             }
             Stop::List => {
                 let len = self.state.rows().len() + 1;
-                match list_move(self.cursor, len, ListKey::Up, FULL_ROWS) {
+                match list_move(self.cursor, len, ListKey::Up, self.page_rows) {
                     ListMove::To(at) => self.move_cursor(at, cx),
                     ListMove::LeaveUp if controls.search => self.set_stop(Stop::Search, window, cx),
                     ListMove::LeaveUp => {
@@ -240,7 +243,7 @@ impl FilterListView {
 
     fn list_key(&mut self, key: ListKey, cx: &mut Context<Self>) {
         let len = self.state.rows().len() + 1;
-        if let ListMove::To(at) = list_move(self.cursor, len, key, FULL_ROWS) {
+        if let ListMove::To(at) = list_move(self.cursor, len, key, self.page_rows) {
             self.move_cursor(at, cx);
         }
     }
@@ -748,10 +751,14 @@ impl Render for FilterListView {
             f32::from(window.viewport_size().height),
             scale,
         );
+        self.page_rows = placed.rows;
         let mut context = KeyContext::default();
         context.add("FilterList");
         if self.stop == Stop::List {
             context.add("FilterRows");
+        }
+        if activates_with_space(self.stop) {
+            context.add("FilterButtons");
         }
         let (popover, popover_foreground, border, muted) = {
             let theme = cx.theme();
