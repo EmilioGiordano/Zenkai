@@ -410,6 +410,30 @@ pub(crate) fn sheet_print(
     })
 }
 
+// A sheet's AutoFilter range, which workbook.xml names in `_xlnm._FilterDatabase`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FilterArea {
+    first_row: i32,
+    first_column: i32,
+    last_row: i32,
+    last_column: i32,
+}
+
+// By sheet position.
+pub(crate) fn filter_areas(book: &Workbook) -> Vec<Option<FilterArea>> {
+    book.worksheets
+        .iter()
+        .map(|sheet| {
+            sheet.auto_filter.as_ref().map(|filter| FilterArea {
+                first_row: filter.first_row,
+                first_column: filter.first_column,
+                last_row: filter.last_row,
+                last_column: filter.last_column,
+            })
+        })
+        .collect()
+}
+
 // What the parts shared by every sheet depend on: the sheet list, the names and the rest
 // of the workbook a save writes outside the sheets. The styles are compared apart
 // (`style_growth`): a patch save appends to them. The shared strings are
@@ -429,20 +453,11 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
         theme,
     } = book;
     let mut hasher = DefaultHasher::new();
-    // workbook.xml names each AutoFilter's range in `_xlnm._FilterDatabase`.
+    // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
+    // save writes those names into the part it copies.
     let sheets: Vec<_> = worksheets
         .iter()
-        .map(|sheet| {
-            let filter = sheet.auto_filter.as_ref().map(|filter| {
-                (
-                    filter.first_row,
-                    filter.first_column,
-                    filter.last_row,
-                    filter.last_column,
-                )
-            });
-            (&sheet.name, sheet.sheet_id, &sheet.state, filter)
-        })
+        .map(|sheet| (&sheet.name, sheet.sheet_id, &sheet.state))
         .collect();
     let tables: BTreeMap<_, _> = tables.iter().collect();
     hash_debug(&mut hasher, &(&sheets, defined_names, &tables, name))?;

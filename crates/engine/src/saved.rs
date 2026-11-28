@@ -7,7 +7,9 @@ use ironcalc::base::types::Workbook;
 use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
-use crate::fingerprint::{ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, sheet_print};
+use crate::fingerprint::{
+    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, sheet_print,
+};
 use crate::held::Held;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
@@ -94,6 +96,8 @@ pub(crate) struct Contents {
     pub(crate) strings: Strings,
     pub(crate) styles: StylesBase,
     pub(crate) book: u64,
+    // The filter ranges the workbook part names, by sheet position.
+    pub(crate) filters: Vec<Option<FilterArea>>,
     pub(crate) sheets: Vec<SheetPrint>,
     // The sheet the file opens on. A save that copies the workbook part keeps it.
     pub(crate) selected: usize,
@@ -284,6 +288,7 @@ pub(crate) fn opened(
                 strings,
                 styles,
                 book,
+                filters: filter_areas(data.book),
                 sheets,
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,
