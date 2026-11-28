@@ -1396,6 +1396,14 @@ impl Grid {
         true
     }
 
+    // A drag in progress keeps receiving moves while it crosses the popover.
+    fn pointer_busy(&self) -> bool {
+        self.dragging
+            || self.edge_drag.is_some()
+            || self.fill_target.is_some()
+            || self.scroll_drag.is_some()
+    }
+
     fn render_suggestions(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
         let suggestions = self.suggestions();
         let editor = self.editor.as_ref()?;
@@ -1407,6 +1415,7 @@ impl Grid {
         let left = right - self.layout.col_width(editor.pos.col);
         let top = bottom - self.layout.row_height(editor.pos.row);
         let theme = cx.theme();
+        let pointer_busy = self.pointer_busy();
         let highlighted = self.suggestion.highlighted.min(suggestions.len() - 1);
         let name = suggestions[highlighted];
         let signature =
@@ -1455,9 +1464,14 @@ impl Grid {
                 .line_height(rems(placement::ROW_REMS))
                 .text_color(theme.popover_foreground)
                 .cursor_default()
+                .when(!pointer_busy, |popover| {
+                    popover
+                        .occlude()
+                        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .children(
                     suggestions
                         .into_iter()
