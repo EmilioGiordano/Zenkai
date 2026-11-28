@@ -206,8 +206,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   columns moves the filter, its rows and its sort, in a diff of its own after the move's so
   undo and redo restore it exactly; a filtered row the move leaves the filter no longer
   lists (the new header, or every row once the last criterion or the filter goes) is shown
-  in the same step. A row shown by hand leaves the filter's list. Deleting a sheet and
-  undoing brings its filter back (`src/auto_filter.rs`, `src/types.rs`, `src/model.rs`,
+  in the same step. A row shown by hand, one at a time or through `set_rows_hidden_in_bulk`,
+  leaves the filter's list in the same step. Deleting a sheet and undoing brings its filter
+  back (`src/auto_filter.rs`, `src/types.rs`, `src/model.rs`,
   `src/user_model/common.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`).
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
   is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history

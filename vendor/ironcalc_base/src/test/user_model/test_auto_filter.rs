@@ -295,6 +295,23 @@ fn a_row_shown_by_hand_leaves_the_filter_and_undo_puts_it_back() {
 }
 
 #[test]
+fn a_row_shown_in_bulk_leaves_the_filter_in_the_same_undo_step() {
+    let mut model = filtered_model();
+    model.set_rows_hidden_in_bulk(0, 3, 5, false).unwrap();
+    assert!(!hidden(&model, 4));
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [7]);
+    model.undo().unwrap();
+    assert!(hidden(&model, 4));
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [4, 7]);
+    model.redo().unwrap();
+    assert!(!hidden(&model, 4));
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [7]);
+
+    model.set_rows_hidden_in_bulk(0, 8, 9, true).unwrap();
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [7]);
+}
+
+#[test]
 fn a_filtered_row_that_becomes_the_header_is_shown() {
     let mut model = filtered_model();
     // Rows 2 and 3 go: row 4 is the header now and row 7 the fifth.

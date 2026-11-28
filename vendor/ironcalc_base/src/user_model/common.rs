@@ -1739,18 +1739,8 @@ impl<'a> UserModel<'a> {
             });
             self.model.set_row_hidden(sheet, row, hidden)?;
         }
-        // A row shown by hand is no longer one the filter hides.
         if !hidden {
-            if let Some(filter) = &self.model.workbook.worksheet(sheet)?.auto_filter {
-                let first = filter.filtered_rows.partition_point(|r| *r < row_start);
-                let end = filter.filtered_rows.partition_point(|r| *r <= row_end);
-                if first < end {
-                    let mut shown = filter.clone();
-                    shown.filtered_rows.drain(first..end);
-                    diff_list.push(Diff::auto_filter_set(sheet, Some(filter), Some(&shown)));
-                    self.model.set_auto_filter(sheet, Some(shown))?;
-                }
-            }
+            diff_list.extend(self.unfilter_rows(sheet, row_start, row_end)?);
         }
         // Select the next visible row if needed
         if hidden {
@@ -2302,7 +2292,7 @@ impl<'a> UserModel<'a> {
             .workbook
             .worksheet(sheet)?
             .plan_row_heights(heights);
-        self.apply_row_changes(sheet, changes)
+        self.apply_row_changes(sheet, changes, None)
     }
 
     /// Hides or shows the rows `row_start` to `row_end` in one pass and one diff. Hiding
@@ -2319,18 +2309,54 @@ impl<'a> UserModel<'a> {
             .workbook
             .worksheet(sheet)?
             .plan_rows_hidden(row_start, row_end, hidden);
-        self.apply_row_changes(sheet, changes)
+        let unfiltered = if hidden {
+            None
+        } else {
+            self.unfilter_rows(sheet, row_start, row_end)?
+        };
+        self.apply_row_changes(sheet, changes, unfiltered)
+    }
+
+    // A row shown by hand is no longer one the filter hides: takes the rows `row_start` to
+    // `row_end` out of the sheet's filter, and gives the diff of that when there was any.
+    fn unfilter_rows(
+        &mut self,
+        sheet: u32,
+        row_start: i32,
+        row_end: i32,
+    ) -> Result<Option<Diff>, String> {
+        let Some(filter) = &self.model.workbook.worksheet(sheet)?.auto_filter else {
+            return Ok(None);
+        };
+        let first = filter.filtered_rows.partition_point(|r| *r < row_start);
+        let end = filter.filtered_rows.partition_point(|r| *r <= row_end);
+        if first == end {
+            return Ok(None);
+        }
+        let mut shown = filter.clone();
+        shown.filtered_rows.drain(first..end);
+        let diff = Diff::auto_filter_set(sheet, Some(filter), Some(&shown));
+        self.model.set_auto_filter(sheet, Some(shown))?;
+        Ok(Some(diff))
     }
 
     // An edit that changes nothing still pushes its diff: like the per-line setters, every
     // call that succeeds is one undo step, which callers counting undo steps depend on.
-    fn apply_row_changes(&mut self, sheet: u32, changes: Vec<RowChange>) -> Result<(), String> {
+    // `unfiltered` is the diff that took the rows shown out of the filter, in the same step.
+    fn apply_row_changes(
+        &mut self,
+        sheet: u32,
+        changes: Vec<RowChange>,
+        unfiltered: Option<Diff>,
+    ) -> Result<(), String> {
         let visibility = changes.iter().any(RowChange::changes_visibility);
         self.model
             .workbook
             .worksheet_mut(sheet)?
             .apply_row_changes(&changes, false);
-        self.push_diff_list(vec![Diff::SetRowEntries { sheet, changes }]);
+        let mut diff_list = vec![Diff::SetRowEntries { sheet, changes }];
+        diff_list.extend(unfiltered);
+        self.push_diff_list(diff_list);
         if visibility {
             self.evaluate_if_not_paused();
         }
