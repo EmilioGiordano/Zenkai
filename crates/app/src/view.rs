@@ -1255,7 +1255,8 @@ impl Workspace {
                 };
                 let pos = *pos;
                 self.grid.update(cx, |grid, cx| {
-                    grid.begin_edit(pos, text, EditMode::Edit, cx)
+                    let caret = text.len();
+                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx)
                 });
             }
             GridEvent::Commit { pos, text } => {
