@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use zenkai_i18n::t;
 use zenkai_types::{ColIdx, ColumnCriteria, FilterView};
 
@@ -8,6 +10,20 @@ pub fn column_name(header: &str, col: ColIdx) -> String {
         t!("filter.unnamed_column", letters = col.letters())
     } else {
         header.to_string()
+    }
+}
+
+pub fn has_line_break(text: &str) -> bool {
+    text.contains(['\n', '\r'])
+}
+
+// A list row shows one line: a value with line breaks shows them as spaces, and its tooltip
+// shows the value as it is.
+pub fn one_line(text: &str) -> Cow<'_, str> {
+    if has_line_break(text) {
+        Cow::Owned(text.replace("\r\n", " ").replace(['\n', '\r'], " "))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -59,7 +75,7 @@ pub fn records_found(view: &FilterView) -> Option<String> {
 mod tests {
     use zenkai_types::{ColIdx, ColumnCriteria, FilterView, Range, ShownValues};
 
-    use super::{button_label, column_name, records_found};
+    use super::{button_label, column_name, has_line_break, one_line, records_found};
 
     fn view(criteria: Vec<(ColIdx, ColumnCriteria)>, found: u32, total: u32) -> FilterView {
         FilterView {
@@ -83,6 +99,22 @@ mod tests {
     fn an_empty_header_names_the_column_by_its_letters() {
         assert_eq!(column_name("Region", ColIdx::clamped(1)), "Region");
         assert_eq!(column_name("  ", ColIdx::clamped(27)), "Column AB");
+    }
+
+    #[test]
+    fn a_value_with_line_breaks_shows_them_as_spaces_in_its_row() {
+        assert_eq!(one_line("North"), "North");
+        assert_eq!(one_line("North\nWest"), "North West");
+        assert_eq!(one_line("North\r\nWest"), "North West");
+        assert_eq!(one_line("a\rb\n"), "a b ");
+        assert!(!one_line("a\r\nb").contains(['\n', '\r']));
+    }
+
+    #[test]
+    fn only_a_value_with_a_line_break_has_one() {
+        assert!(has_line_break("a\nb"));
+        assert!(has_line_break("a\rb"));
+        assert!(!has_line_break("a b"));
     }
 
     #[test]

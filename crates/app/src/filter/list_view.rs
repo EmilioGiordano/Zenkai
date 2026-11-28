@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,11 +22,14 @@ use super::list_state::{CheckState, ListState, Outcome, Phase};
 use super::placement::{
     self, FULL_ROWS, LIST_TOP, ROW_HEIGHT, Side, TipSide, WIDTH, is_cut_off, tooltip_side,
 };
+use super::texts::{has_line_break, one_line};
 use crate::actions::*;
 use crate::focus_ring::{focus_ring, inset_focus_ring};
 use crate::interface_scale;
 
 const SPINNER_AFTER: Duration = Duration::from_millis(150);
+// A search is read once typing pauses this long, so each key does not scan the column.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
 const MENU_ROW: f32 = 28.0;
 
 pub enum FilterListEvent {
@@ -142,10 +145,19 @@ impl FilterListView {
         }
         self.state.set_search(&text);
         self.begin_loading(cx);
-        cx.emit(FilterListEvent::Search {
-            text,
-            request: self.request,
-        });
+        let request = self.request;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let update = this.update(cx, |this, cx| {
+                if this.request == request {
+                    cx.emit(FilterListEvent::Search { text, request });
+                }
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "filter list closed before its search");
+            }
+        })
+        .detach();
     }
 
     // A result for an older request than the one on screen is dropped.
@@ -313,7 +325,8 @@ impl FilterListView {
             .or((self.stop == Stop::List).then_some(self.cursor))?;
         let text = &self.state.rows().get(row.checked_sub(1)?)?.text;
         let scale = interface_scale::shown(cx).factor();
-        let cut_off = is_cut_off(self.shaped_width(text, window, cx), scale);
+        let cut_off = has_line_break(text)
+            || is_cut_off(self.shaped_width(&one_line(text), window, cx), scale);
         (cut_off && self.tooltip_dismissed != Some(row)).then_some(row)
     }
 
@@ -398,7 +411,7 @@ impl FilterListView {
             None if self.state.searching() => t!("filter.select_all_results").into(),
             None => t!("filter.select_all").into(),
             Some(row) if row.blank => t!("filter.blanks").into(),
-            Some(row) => row.text.clone().into(),
+            Some(row) => one_line(&row.text).into_owned().into(),
         }
     }
 
@@ -441,10 +454,14 @@ impl FilterListView {
                     .hover(move |row| row.bg(hover))
                     .when(focused, |row| row.shadow(ring_rows.clone()))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let before = this.hover_row;
                         if *hovered {
                             this.hover_row = Some(index);
                         } else if this.hover_row == Some(index) {
                             this.hover_row = None;
+                        }
+                        if this.hover_row != before {
+                            this.tooltip_dismissed = None;
                         }
                         cx.notify();
                     }))
@@ -674,13 +691,14 @@ impl FilterListView {
 
     fn footer_button(
         &self,
-        id: &'static str,
-        label: SharedString,
-        primary: bool,
-        enabled: bool,
-        focused: bool,
+        button: FooterButton,
+        controls: &Controls,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let label = button.label();
+        let enabled = button.enabled(controls);
+        let focused = self.stop == button.stop();
+        let primary = button == FooterButton::Ok;
         let (ring, face, text, border) = {
             let theme = cx.theme();
             if primary {
@@ -700,7 +718,7 @@ impl FilterListView {
             }
         };
         div()
-            .id(id)
+            .id(button.id())
             .role(Role::Button)
             .aria_label(label.clone())
             .flex()
@@ -729,6 +747,42 @@ impl FilterListView {
             }))
             .child(label)
             .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FooterButton {
+    Ok,
+    Cancel,
+}
+
+impl FooterButton {
+    fn id(self) -> &'static str {
+        match self {
+            FooterButton::Ok => "filter-ok",
+            FooterButton::Cancel => "filter-cancel",
+        }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            FooterButton::Ok => t!("filter.ok").into(),
+            FooterButton::Cancel => t!("button.cancel").into(),
+        }
+    }
+
+    fn stop(self) -> Stop {
+        match self {
+            FooterButton::Ok => Stop::Ok,
+            FooterButton::Cancel => Stop::Cancel,
+        }
+    }
+
+    fn enabled(self, controls: &Controls) -> bool {
+        match self {
+            FooterButton::Ok => controls.ok,
+            FooterButton::Cancel => true,
+        }
     }
 }
 
@@ -792,22 +846,8 @@ impl Render for FilterListView {
         );
         let search = self.render_search(&controls, cx);
         let body = self.render_body(scale, placed.rows, cx);
-        let ok = self.footer_button(
-            "filter-ok",
-            t!("filter.ok").into(),
-            true,
-            controls.ok,
-            self.stop == Stop::Ok,
-            cx,
-        );
-        let cancel = self.footer_button(
-            "filter-cancel",
-            t!("button.cancel").into(),
-            false,
-            true,
-            self.stop == Stop::Cancel,
-            cx,
-        );
+        let ok = self.footer_button(FooterButton::Ok, &controls, cx);
+        let cancel = self.footer_button(FooterButton::Cancel, &controls, cx);
         let separator_a = self.separator(cx);
         let separator_b = self.separator(cx);
         let drawn_at = self.popover_bounds.clone();
@@ -920,18 +960,20 @@ impl Render for FilterListView {
                 size(px(WIDTH * scale), px(placed.height(scale))),
             )
         });
+        let viewport = window.viewport_size();
         let tip = self.visible_tooltip(window, cx).and_then(|row| {
             let text = self.state.rows().get(row.checked_sub(1)?)?.text.clone();
             let scrolled = f32::from(self.scroll.offset().y);
             let top =
                 f32::from(drawn.top()) + (LIST_TOP + row as f32 * ROW_HEIGHT) * scale + scrolled;
-            let (side, at) = match tooltip_side(f32::from(drawn.left()), scale) {
+            let room_left = f32::from(drawn.left());
+            let room_right = f32::from(viewport.width - drawn.right());
+            let (side, at) = match tooltip_side(room_left, room_right) {
                 TipSide::Left => (Anchor::TopRight, point(drawn.left() - px(4.0), px(top))),
                 TipSide::Right => (Anchor::TopLeft, point(drawn.right() + px(4.0), px(top))),
             };
             Some((text, side, at))
         });
-        let viewport = window.viewport_size();
         let backdrop = div()
             .occlude()
             .w(viewport.width)

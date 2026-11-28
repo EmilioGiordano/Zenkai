@@ -4,10 +4,9 @@ pub const ROW_HEIGHT: f32 = 24.0;
 pub const FULL_ROWS: usize = 9;
 pub const SHORT_ROWS: usize = 4;
 pub const WIDTH: f32 = 264.0;
-// What a row leaves for its text: the width less the list's margins and border, the row's
-// padding, the check box and the gap after it.
-pub const TEXT_AREA: f32 = WIDTH - 16.0 - 2.0 - 20.0 - 14.0 - 8.0;
-const TOOLTIP_WIDTH: f32 = 360.0;
+// What a row spends outside its text, in pixels that stay the same at every interface scale:
+// the list's margins and border, the row's padding, the check box and the gap after it.
+const ROW_FIXED: f32 = 16.0 + 2.0 + 20.0 + 14.0 + 8.0;
 // Everything but the list rows: three menu items, rules, search, the note line and the
 // buttons, with the popover's padding and border.
 const CHROME: f32 = 4.0 + 56.0 + 9.0 + 28.0 + 9.0 + 40.0 + 2.0 + 20.0 + 36.0 + 4.0 + 2.0;
@@ -18,7 +17,7 @@ const WINDOW_MARGIN: f32 = 4.0;
 
 // A value is cut off with an ellipsis when its shaped text is wider than the row leaves room for.
 pub fn is_cut_off(text_width: f32, scale: f32) -> bool {
-    text_width > TEXT_AREA * scale
+    text_width > WIDTH * scale - ROW_FIXED
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,13 +26,13 @@ pub enum TipSide {
     Right,
 }
 
-// The long-value tooltip hangs beside the popover, on the left unless the window has no room
-// there for it.
-pub fn tooltip_side(popover_left: f32, scale: f32) -> TipSide {
-    if popover_left >= (TOOLTIP_WIDTH + 8.0) * scale {
-        TipSide::Left
-    } else {
+// The long-value tooltip hangs beside the popover, on the side of it with more room in the
+// window; the left on a tie.
+pub fn tooltip_side(room_left: f32, room_right: f32) -> TipSide {
+    if room_right > room_left {
         TipSide::Right
+    } else {
+        TipSide::Left
     }
 }
 
@@ -101,14 +100,21 @@ mod tests {
     fn a_value_is_cut_off_only_when_its_text_is_wider_than_the_row_leaves() {
         assert!(!is_cut_off(200.0, 1.0));
         assert!(is_cut_off(210.0, 1.0));
-        assert!(!is_cut_off(250.0, 1.25));
     }
 
     #[test]
-    fn the_tooltip_goes_left_when_there_is_room_and_right_when_not() {
-        assert_eq!(tooltip_side(500.0, 1.0), TipSide::Left);
-        assert_eq!(tooltip_side(100.0, 1.0), TipSide::Right);
-        assert_eq!(tooltip_side(400.0, 1.5), TipSide::Right);
+    fn the_text_area_grows_with_the_interface_scale_by_the_width_alone() {
+        assert!(!is_cut_off(270.0, 1.25));
+        assert!(is_cut_off(271.0, 1.25));
+        assert!(!is_cut_off(138.0, 0.75));
+        assert!(is_cut_off(139.0, 0.75));
+    }
+
+    #[test]
+    fn the_tooltip_goes_to_the_side_with_more_room() {
+        assert_eq!(tooltip_side(500.0, 100.0), TipSide::Left);
+        assert_eq!(tooltip_side(100.0, 500.0), TipSide::Right);
+        assert_eq!(tooltip_side(300.0, 300.0), TipSide::Left);
     }
 
     #[test]
