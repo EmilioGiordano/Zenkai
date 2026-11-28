@@ -543,13 +543,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - Moving string cells (inserting or deleting rows or columns, `move_columns_action`,
   `move_rows_action`) keeps them strings, and `extend_to` gives a string cell with the quote
-  prefix style as `'text`, so sorting, filling and the fill handle keep it a string too. They
-  read the text back through `set_user_input`, so a text cell holding `00123` became the
-  number 123 and one holding `=1+1` became a formula (`src/actions.rs`, `move_cell`,
-  `move_column_unchecked`, `move_row_unchecked`; `src/model.rs`, `extend_to`). Stands on its
-  own. Tests: `test_moving_a_text_cell_keeps_it_text`,
-  `test_moving_columns_and_rows_keeps_text_cells_text` and
-  `test_extending_a_text_cell_gives_text_to_type_again` in `src/test/test_actions.rs`.
+  prefix style — or any string cell whose text `set_user_input` would retype, such as after
+  Clear Formats drops the quote prefix — as `'text`, so sorting, filling and the fill handle
+  keep it a string too. They read the text back through `set_user_input`, so a text cell
+  holding `00123` became the number 123 and one holding `=1+1` became a formula
+  (`src/actions.rs`, `move_cell`, `move_column_unchecked`, `move_row_unchecked`;
+  `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
+  `test_moving_a_text_cell_keeps_it_text`,
+  `test_moving_columns_and_rows_keeps_text_cells_text`,
+  `test_extending_a_text_cell_gives_text_to_type_again` and
+  `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
+  `src/test/test_actions.rs`.
+- `Model::set_user_input` stores non-empty input as a string when the cell's effective
+  number format (cell style, else row style, else column style) is `@`, as Excel does, so
+  typing `0008`, `08/10/2026` or `=1+1` into a Text-formatted cell, row or column keeps it
+  text (`src/model.rs`, `set_user_input`; `src/styles.rs`, `style_is_text_format`). Stands
+  on its own. Test: `input_under_text_format_stays_text` in
+  `src/test/test_set_user_input.rs`.
 
 Zenkai-only, not for upstream:
 

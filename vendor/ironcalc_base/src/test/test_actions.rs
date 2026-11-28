@@ -958,3 +958,41 @@ fn test_extending_a_text_cell_gives_text_to_type_again() {
         crate::types::Cell::SharedString { .. }
     ));
 }
+
+#[test]
+fn test_extending_a_string_cell_without_quote_prefix_keeps_it_text() {
+    let mut model = new_empty_model();
+    model._set("A1", "'00123");
+    model._set("A2", "'=1+1");
+    model._set("A3", "'TRUE");
+    model._set("A4", "'#N/A");
+    for row in 1..=4 {
+        model
+            .workbook
+            .worksheet_mut(0)
+            .unwrap()
+            .set_cell_style(row, 1, 0)
+            .unwrap();
+    }
+    model.evaluate();
+
+    for (from, to) in [(1, 5), (2, 6), (3, 7), (4, 8)] {
+        let typed = model.extend_to(0, from, 1, to, 1).unwrap();
+        model.set_user_input(0, to, 1, typed).unwrap();
+    }
+    model.evaluate();
+
+    for (cell_ref, expected) in [
+        ("A5", "00123"),
+        ("A6", "=1+1"),
+        ("A7", "TRUE"),
+        ("A8", "#N/A"),
+    ] {
+        assert_eq!(model._get_text(cell_ref), expected);
+        assert!(!model._has_formula(cell_ref));
+        assert!(matches!(
+            model._get_cell(cell_ref),
+            crate::types::Cell::SharedString { .. }
+        ));
+    }
+}

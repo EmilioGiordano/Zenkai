@@ -2005,11 +2005,7 @@ impl<'a> Model<'a> {
                     // The result is typed into the target, where "00123" would become a number
                     // and "=1+1" a formula even after Clear Formats drops the quote prefix.
                     let quoted = matches!(cell, Cell::SharedString { .. })
-                        && (self
-                            .workbook
-                            .styles
-                            .get_style(cell.get_style())?
-                            .quote_prefix
+                        && (self.workbook.styles.style_is_quote_prefix(cell.get_style())
                             || self.text_would_retype(&text));
                     if quoted {
                         format!("'{text}")
@@ -2514,6 +2510,10 @@ impl<'a> Model<'a> {
                     .styles
                     .get_style_without_quote_prefix(style_index)?;
             }
+            if self.workbook.styles.style_is_text_format(new_style_index) {
+                self.set_cell_with_string(sheet, row, column, &value, new_style_index)?;
+                return Ok(());
+            }
             if let Some(formula) = self.formula_without_prefix(&value) {
                 let formula_index =
                     self.set_cell_with_formula(sheet, row, column, formula, new_style_index)?;
@@ -2527,8 +2527,9 @@ impl<'a> Model<'a> {
                 )?;
             } else {
                 //  We try to parse as number
+                let (currencies, currencies_len) = self.currencies();
                 if let Ok((v, number_format)) =
-                    parse_formatted_number(&value, &self.currencies(), self.locale)
+                    parse_formatted_number(&value, &currencies[..currencies_len], self.locale)
                 {
                     if let Some(num_fmt) = number_format {
                         // Should not apply the format in the following cases:
@@ -2572,13 +2573,13 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    fn currencies(&self) -> Vec<&str> {
-        let mut currencies = vec!["$", "€"];
+    fn currencies(&self) -> ([&str; 3], usize) {
         let currency = self.locale.currency.symbol.as_str();
-        if !currencies.contains(&currency) {
-            currencies.push(currency);
+        if currency == "$" || currency == "€" {
+            (["$", "€", ""], 2)
+        } else {
+            (["$", "€", currency], 3)
         }
-        currencies
     }
 
     // Whether `set_user_input` would store `value` as something other than that exact string.
@@ -2586,11 +2587,17 @@ impl<'a> Model<'a> {
         if value.is_empty() {
             return false;
         }
-        value.starts_with('\'')
+        if value.starts_with('\'')
             || self.formula_without_prefix(value).is_some()
-            || parse_formatted_number(value, &self.currencies(), self.locale).is_ok()
-            || value.to_lowercase().parse::<bool>().is_ok()
-            || get_error_by_name(&value.to_uppercase(), self.language).is_some()
+            || value.eq_ignore_ascii_case("true")
+            || value.eq_ignore_ascii_case("false")
+            || (value.starts_with('#')
+                && get_error_by_name(&value.to_uppercase(), self.language).is_some())
+        {
+            return true;
+        }
+        let (currencies, len) = self.currencies();
+        parse_formatted_number(value, &currencies[..len], self.locale).is_ok()
     }
 
     // The number format a formula inherits from the cells it reads.

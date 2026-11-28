@@ -475,8 +475,27 @@ impl Styles {
     }
 
     pub(crate) fn style_is_quote_prefix(&self, index: i32) -> bool {
-        let cell_xf = &self.cell_xfs[index as usize];
-        cell_xf.quote_prefix
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.cell_xfs.get(i))
+            .is_some_and(|xf| xf.quote_prefix)
+    }
+
+    pub(crate) fn style_is_text_format(&self, index: i32) -> bool {
+        let Some(xf) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.cell_xfs.get(i))
+        else {
+            return false;
+        };
+        if let Some(num_fmt) = self
+            .num_fmts
+            .iter()
+            .find(|nf| nf.num_fmt_id == xf.num_fmt_id)
+        {
+            return num_fmt.format_code == "@";
+        }
+        xf.num_fmt_id == 49
     }
 
     pub(crate) fn get_style(&self, index: i32) -> Result<Style, String> {
