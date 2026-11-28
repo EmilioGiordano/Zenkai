@@ -743,7 +743,10 @@ impl Workbook {
             return self.clear_filtered_columns(sheet, range, skipped);
         }
         let runs = crate::auto_filter::rows_around(range, skipped);
+        // The contents go first: their clear refuses part of an array before it writes
+        // anything, so a refusal leaves no step behind.
         self.as_one_undo_step(|book| {
+            book.clear(sheet, range)?;
             for (first, last) in &runs {
                 let run = Range::new(
                     CellPos::new(*first, range.start.col),
@@ -751,7 +754,7 @@ impl Workbook {
                 );
                 book.clear_formats(sheet, run)?;
             }
-            book.clear(sheet, range)
+            Ok(())
         })
     }
 
