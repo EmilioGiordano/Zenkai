@@ -39,12 +39,15 @@ mod notices;
 mod pdfs;
 mod save_flow;
 mod settings_gate;
+mod sheet_commands;
 mod size_dialog;
 mod space_panel;
+mod tab_color;
 mod text_actions;
 mod text_save;
 mod text_watch;
 mod texts;
+mod unhide;
 #[cfg(windows)]
 mod update_cards;
 mod updates;
@@ -94,14 +97,17 @@ use crate::refresh::{CellsRefresh, MissedRefreshes};
 use crate::region;
 use crate::selection_menu;
 use crate::session::{SaveOrder, Session};
+use crate::sheet_tabs::{self, StripTab};
 use crate::sidebar_item::human_size;
 use crate::space_appearance::SpaceAppearance;
 use crate::spaces::Neighbour;
 use crate::stale_view::StaleRequest;
 use crate::start_view;
 use crate::stats::{self, SelectionStats, StatsJob};
+use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
+use crate::unhide_dialog::UnhideDialog;
 use crate::visible_cells::{CopyScope, CopyShape, VisibleMark};
 use zenkai_agent::status_summary::{StatusSummary, SummaryItem};
 
@@ -225,6 +231,10 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     recent_saves: Arc<AtomicU64>,
     format_dialog: Option<FormatDialog>,
+    tab_color: Option<TabColorCard>,
+    unhide: Option<UnhideDialog>,
+    // A dialog closed without a window at hand, so the next frame gives the grid focus back.
+    refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
@@ -455,6 +465,9 @@ impl Workspace {
             recent: Vec::new(),
             recent_saves: Arc::new(AtomicU64::new(0)),
             format_dialog: None,
+            tab_color: None,
+            unhide: None,
+            refocus_grid: false,
             size_dialog: None,
             generate: None,
             colors,
@@ -677,10 +690,22 @@ impl Workspace {
         if document.sheets_stale() {
             let sheet_before = document.sheet;
             document.sync_sheets();
+            let sheets_version = document.sheets_version();
+            let left_hidden = document.take_left_hidden();
             if document.sheets_stale() {
                 self.wait_for_workbook(id, cx);
-            } else if shown && self.active_sheet() != Some(sheet_before) {
-                self.load_sheet_view(cx);
+            } else {
+                self.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                if let Some(name) = left_hidden {
+                    self.notify(
+                        Severity::Info,
+                        t!("notice.hidden_sheet_left", name = name),
+                        cx,
+                    );
+                }
+                if shown && self.active_sheet() != Some(sheet_before) {
+                    self.load_sheet_view(cx);
+                }
             }
             cx.notify();
         }
@@ -1431,11 +1456,14 @@ impl Workspace {
                     return;
                 }
                 let lossy_changed = lossy_state(document) != lossy_before;
+                let sheets_version = document.sheets_version();
+                let left_hidden = document.take_left_hidden();
                 document.revalidate_review();
                 if let Some(target) = pending_sheet
                     && errors.is_empty()
                 {
                     document.sheet = target;
+                    document.keep_sheet_shown();
                 }
                 let sheet_changed =
                     document.sheet != sheet_before || document.sheets.len() != sheets_before;
@@ -1443,6 +1471,14 @@ impl Workspace {
                     this.wait_for_workbook(id, cx);
                 }
                 this.last_recalc = Some(started.elapsed());
+                this.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                if let Some(name) = left_hidden {
+                    this.notify(
+                        Severity::Info,
+                        t!("notice.hidden_sheet_left", name = name),
+                        cx,
+                    );
+                }
                 if let Some(error) = errors.first() {
                     this.notify(Severity::Error, error.to_string(), cx);
                 }
@@ -2882,10 +2918,12 @@ impl Workspace {
         let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if sheet.0 as usize >= document.sheets.len() || sheet == document.sheet {
+        if sheet == document.sheet || !document.is_shown(sheet) {
             return;
         }
         document.sheet = sheet;
+        self.tab_color = None;
+        self.unhide = None;
         self.reset_grid(window, cx);
     }
 
@@ -3058,21 +3096,33 @@ impl Workspace {
         let theme = cx.theme();
         let entity = cx.entity().downgrade();
         let active = self.documents.active();
-        let sheets = active.map_or(&[][..], |document| document.sheets.as_slice());
-        let tabs = sheets.iter().map(|sheet| {
+        let strip: &[StripTab] = active.map_or(&[][..], |document| document.strip());
+        let (can_hide, can_unhide) = active.map_or((false, false), |document| {
+            (document.can_hide(), document.has_hidden_sheets())
+        });
+        let bar_edge = theme.muted_foreground;
+        let tabs = strip.iter().map(|shown| {
             let entity = entity.clone();
-            let id = sheet.id;
+            let id = shown.id;
             // Excel activates a tab on right click, so its menu acts on that sheet.
-            Tab::new().label(sheet.name.clone()).on_mouse_down(
-                MouseButton::Right,
-                move |_, window, cx| {
+            let tab = Tab::new()
+                .label(shown.label.clone())
+                .aria_label(shown.description.clone())
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     if let Err(error) =
                         entity.update(cx, |this, cx| this.switch_sheet(id, window, cx))
                     {
                         tracing::debug!(%error, "workspace dropped");
                     }
-                },
-            )
+                })
+                .when_some(shown.tooltip.clone(), |tab, tooltip| {
+                    tab.italic()
+                        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                });
+            match shown.color {
+                Some(color) => tab.child(color_bar(color, bar_edge)),
+                None => tab,
+            }
         });
         h_flex()
             .h(rem_px(32.0))
@@ -3086,10 +3136,23 @@ impl Workspace {
                     .child(
                         TabBar::new("sheets")
                             .children(tabs)
-                            .selected_index(active.map_or(0, |document| document.sheet.0 as usize))
+                            .selected_index(
+                                active
+                                    .and_then(|document| {
+                                        strip.iter().position(|tab| tab.id == document.sheet)
+                                    })
+                                    .unwrap_or(0),
+                            )
                             .on_click(move |index, window, cx| {
-                                let sheet = SheetId(u32::try_from(*index).unwrap_or(0));
+                                let index = *index;
                                 if let Err(error) = entity.update(cx, |this, cx| {
+                                    let Some(sheet) =
+                                        this.documents.active().and_then(|document| {
+                                            document.strip_ids().get(index).copied()
+                                        })
+                                    else {
+                                        return;
+                                    };
                                     // A second click on the active tab within the double-click time renames it.
                                     let now = Instant::now();
                                     let double = this.last_tab_click.is_some_and(|(at, tab)| {
@@ -3109,7 +3172,7 @@ impl Workspace {
                     )
                     .context_menu({
                         let grid_focus = self.grid.focus_handle(cx);
-                        move |menu, _, _| sheet_menu(menu, grid_focus.clone())
+                        move |menu, _, _| sheet_menu(menu, grid_focus.clone(), can_hide, can_unhide)
                     }),
             )
             .child(
@@ -3771,6 +3834,10 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.last_sheet"), cx);
             return;
         }
+        if self.deleting_last_visible_sheet() {
+            self.notify(Severity::Warning, t!("notice.last_visible_sheet"), cx);
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3816,13 +3883,7 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        let last = u32::try_from(document.sheets.len().saturating_sub(1)).unwrap_or(0);
-        let target = if left {
-            sheet.0.checked_sub(1)
-        } else {
-            (sheet.0 < last).then_some(sheet.0 + 1)
-        };
-        let Some(target) = target else {
+        let Some(target) = sheet_tabs::move_target(&document.sheets, sheet, left) else {
             return;
         };
         if self.edit(window, cx, move |wb| wb.move_sheet(sheet, target))
@@ -4216,9 +4277,15 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         interface_scale::apply(window, cx);
+        if std::mem::take(&mut self.refocus_grid) {
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
         let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
+        let root = Self::with_tab_color_actions(root, cx);
+        let root = Self::with_unhide_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
@@ -4582,16 +4649,21 @@ impl Render for Workspace {
                     this.forward_to_notes(cx, |view, cx| view.zoom_reset(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &NextSheet, window, cx| {
-                if let Some(sheet) = this.active_sheet() {
-                    this.switch_sheet(SheetId(sheet.0 + 1), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousSheet, window, cx| {
-                if let Some(sheet) = this.active_sheet() {
-                    this.switch_sheet(SheetId(sheet.0.saturating_sub(1)), window, cx);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &NextSheet, window, cx| this.step_sheet(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousSheet, window, cx| {
+                    this.step_sheet(false, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &TabColor, window, cx| this.open_tab_color(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &HideSheet, window, cx| this.hide_sheet(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &UnhideSheet, window, cx| this.open_unhide(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewSheet, window, cx| this.add_sheet(window, cx)))
             .on_action(cx.listener(|this, _: &InsertChart, _, cx| this.insert_chart(cx)))
             .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_replace(window, cx)))
@@ -4903,6 +4975,8 @@ impl Render for Workspace {
             .children(self.render_messages(cx))
             .children(self.render_csv_preview(cx))
             .children(self.render_format_dialog(cx))
+            .children(self.render_tab_color(window, cx))
+            .children(self.render_unhide(window, cx))
             .children(self.render_size_dialog(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
@@ -4952,7 +5026,12 @@ fn file_label(path: &Path) -> String {
 }
 
 // Excel's sheet tab menu; it acts on the active sheet.
-fn sheet_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
+fn sheet_menu(
+    menu: PopupMenu,
+    grid_focus: FocusHandle,
+    can_hide: bool,
+    can_unhide: bool,
+) -> PopupMenu {
     menu.action_context(grid_focus)
         .menu(t!("menu.insert_sheet"), Box::new(NewSheet))
         .menu(t!("menu.rename"), Box::new(RenameSheet))
@@ -4961,6 +5040,25 @@ fn sheet_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
         .separator()
         .menu(t!("menu.move_left"), Box::new(MoveSheetLeft))
         .menu(t!("menu.move_right"), Box::new(MoveSheetRight))
+        .separator()
+        .menu(t!("menu.tab_color"), Box::new(TabColor))
+        .separator()
+        .menu_with_disabled(t!("menu.hide"), Box::new(HideSheet), !can_hide)
+        .menu_with_disabled(t!("menu.unhide"), Box::new(UnhideSheet), !can_unhide)
+}
+
+// A 4px bar along the bottom edge of the tab under a 1px line, so a color equal to the
+// tab's own background still shows. The label never sits on the color.
+fn color_bar(color: Rgb, edge: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(5.0))
+        .bg(Hsla::from(rgb(color.0)))
+        .border_t_1()
+        .border_color(edge)
 }
 
 fn rgb_of(color: Hsla) -> Rgb {

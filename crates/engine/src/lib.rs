@@ -31,6 +31,7 @@ mod shown_cells;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
+mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
 mod workbook;
@@ -50,7 +51,7 @@ pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
-pub use workbook::{Copied, Engine, Workbook, format_preview};
+pub use workbook::{Copied, Engine, SheetChangeCause, Workbook, format_preview};
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
     sheet_names_of,
