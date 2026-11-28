@@ -113,6 +113,7 @@ impl PendingRecalculation {
                 | Diff::SetFrozenRowsCount { .. }
                 | Diff::SetFrozenColumnsCount { .. }
                 | Diff::SetSheetColor { .. }
+                | Diff::SetSheetState { .. }
                 | Diff::SetShowGridLines { .. }
                 | Diff::SetDefaultSizes { .. }
                 | Diff::SetColumnEntries { .. }
@@ -134,7 +135,6 @@ impl PendingRecalculation {
                 | Diff::DeleteSheet { .. }
                 | Diff::RenameSheet { .. }
                 | Diff::MoveSheet { .. }
-                | Diff::SetSheetState { .. }
                 | Diff::CreateDefinedName { .. }
                 | Diff::DeleteDefinedName { .. }
                 | Diff::UpdateDefinedName { .. }
