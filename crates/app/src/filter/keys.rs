@@ -1,6 +1,6 @@
 use super::list_state::{ListState, Phase};
 
-// The five Tab stops of the list; Retry takes the list's place when the read failed.
+// The Tab stops of the list; Retry takes the list's place when the read failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Menu,
