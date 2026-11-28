@@ -34,6 +34,7 @@ mod test_named_styles;
 mod test_on_area_selection;
 mod test_on_expand_selected_range;
 mod test_on_paste_styles;
+mod test_paint_format;
 mod test_paste_csv;
 mod test_recursive;
 mod test_rename_sheet;

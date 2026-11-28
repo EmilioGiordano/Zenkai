@@ -340,4 +340,82 @@ impl Worksheet {
         }
         self.cols_with_slots(first, last, &slots)
     }
+
+    /// The entries of the sheet's columns after columns `first` to `last` take `styles`
+    /// (one per column, `None` or `Some(0)` clearing the column style), keeping widths and
+    /// hidden flags untouched. `None` when nothing changes.
+    pub(crate) fn plan_column_styles(
+        &self,
+        first: i32,
+        last: i32,
+        styles: &[Option<i32>],
+    ) -> Option<Vec<Col>> {
+        let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+        if first > last {
+            return None;
+        }
+        let mut slots = self.column_slots(first, last);
+        for (offset, (slot, desired)) in slots.iter_mut().zip(styles).enumerate() {
+            let at = first + offset as i32;
+            let style = desired.filter(|&s| s != 0);
+            let existing = slot.take();
+            *slot = match (existing, style) {
+                (Some(col), style) if col.style.unwrap_or(0) == style.unwrap_or(0) => Some(col),
+                (Some(mut col), style) => {
+                    col.style = style;
+                    (col.style.is_some() || col.hidden || !col.has_default_width()).then_some(col)
+                }
+                (None, Some(s)) => Some(Col {
+                    min: at,
+                    max: at,
+                    width: constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR,
+                    custom_width: false,
+                    hidden: false,
+                    style: Some(s),
+                }),
+                (None, None) => None,
+            };
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    /// The changes that give each listed row its row style (`Some(s)` sets `custom_format`
+    /// and `s`; `None` clears them), keeping heights and hidden flags untouched.
+    pub(crate) fn plan_row_styles(&self, styles: &[(i32, Option<i32>)]) -> Vec<RowChange> {
+        let index = RowIndex::of(&self.rows);
+        let default_height = constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR;
+        let mut changes: Vec<RowChange> = styles
+            .iter()
+            .filter(|(row, _)| (1..=LAST_ROW).contains(row))
+            .filter_map(|(row, style)| {
+                let existing = index.first.get(row).map(|entry| (*entry).clone());
+                let new = match (existing, style) {
+                    (Some(mut entry), Some(s)) => {
+                        entry.custom_format = true;
+                        entry.s = *s;
+                        Some(entry)
+                    }
+                    (None, Some(s)) => Some(Row {
+                        r: *row,
+                        height: default_height,
+                        custom_format: true,
+                        custom_height: false,
+                        s: *s,
+                        hidden: false,
+                    }),
+                    (Some(mut entry), None) => {
+                        entry.custom_format = false;
+                        entry.s = 0;
+                        let is_default =
+                            !entry.custom_height && !entry.hidden && entry.height == default_height;
+                        (!is_default).then_some(entry)
+                    }
+                    (None, None) => None,
+                };
+                index.change(*row, new)
+            })
+            .collect();
+        changes.sort_by_key(|change| change.row);
+        changes
+    }
 }

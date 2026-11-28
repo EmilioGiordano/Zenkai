@@ -101,6 +101,7 @@ impl PendingRecalculation {
                 Diff::CellClearFormatting { .. }
                 | Diff::SetCellStyle { .. }
                 | Diff::FillStyle { .. }
+                | Diff::PaintFormat { .. }
                 | Diff::ApplyNamedStyle { .. }
                 | Diff::SetColumnWidth { .. }
                 | Diff::SetColumnHidden { .. }

@@ -1,0 +1,240 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::{
+    constants::{LAST_COLUMN, LAST_ROW},
+    expressions::types::Area,
+    test::user_model::util::new_empty_user_model,
+    types::Color,
+    PAST_SHEET_EDGE,
+};
+
+fn area(sheet: u32, row: i32, column: i32, width: i32, height: i32) -> Area {
+    Area {
+        sheet,
+        row,
+        column,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn paint_format_tiles_2x2_onto_4x4_in_one_undo_step_and_keeps_values() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 1, 2, 1, 1), "font.i", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 2, 1, 1, 1), "fill.bg_color", "#FF0000")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 2, 2, 1, 1), "num_fmt", "0.00%")
+        .unwrap();
+    model.set_user_input(0, 4, 4, "42").unwrap();
+    model.set_user_input(0, 5, 5, "=D4*2").unwrap();
+    let old_d4_style = model.get_cell_style(0, 4, 4).unwrap();
+
+    let src = [
+        [
+            model.get_cell_style(0, 1, 1).unwrap(),
+            model.get_cell_style(0, 1, 2).unwrap(),
+        ],
+        [
+            model.get_cell_style(0, 2, 1).unwrap(),
+            model.get_cell_style(0, 2, 2).unwrap(),
+        ],
+    ];
+
+    let painted = model
+        .paint_format(&area(0, 1, 1, 2, 2), &area(0, 4, 4, 4, 4))
+        .unwrap();
+    assert_eq!(painted, area(0, 4, 4, 4, 4));
+    assert_eq!(model.get_formatted_cell_value(0, 4, 4).unwrap(), "42");
+    assert_eq!(model.get_cell_content(0, 5, 5).unwrap(), "=D4*2");
+    for dr in 0..4 {
+        for dc in 0..4 {
+            assert_eq!(
+                model.get_cell_style(0, 4 + dr, 4 + dc).unwrap(),
+                src[(dr % 2) as usize][(dc % 2) as usize],
+                "({dr}, {dc})"
+            );
+        }
+    }
+
+    model.undo().unwrap();
+    assert_eq!(model.get_cell_style(0, 4, 4).unwrap(), old_d4_style);
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(4, 5)
+        .is_none());
+
+    model.redo().unwrap();
+    assert_eq!(model.get_cell_style(0, 4, 4).unwrap(), src[0][0]);
+    assert_eq!(model.get_cell_style(0, 7, 7).unwrap(), src[1][1]);
+}
+
+#[test]
+fn paint_format_replaces_target_style_with_unformatted_source() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 2, "keep").unwrap();
+    model
+        .update_range_style(&area(0, 1, 2, 1, 1), "fill.bg_color", "#00FF00")
+        .unwrap();
+    assert_ne!(
+        model.get_cell_style(0, 1, 2).unwrap().fill.color,
+        Color::None
+    );
+
+    model
+        .paint_format(&area(0, 1, 1, 1, 1), &area(0, 1, 2, 1, 1))
+        .unwrap();
+    assert_eq!(
+        model.get_cell_style(0, 1, 2).unwrap().fill.color,
+        Color::None
+    );
+    assert_eq!(model.get_formatted_cell_value(0, 1, 2).unwrap(), "keep");
+}
+
+#[test]
+fn paint_format_snapshots_source_when_ranges_overlap() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 1, 2, 1, 1), "font.i", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 2, 1, 1, 1), "font.u", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 2, 2, 1, 1), "font.strike", "true")
+        .unwrap();
+    let expected = [
+        [
+            model.get_cell_style(0, 1, 1).unwrap(),
+            model.get_cell_style(0, 1, 2).unwrap(),
+        ],
+        [
+            model.get_cell_style(0, 2, 1).unwrap(),
+            model.get_cell_style(0, 2, 2).unwrap(),
+        ],
+    ];
+
+    model
+        .paint_format(&area(0, 1, 1, 2, 2), &area(0, 2, 2, 2, 2))
+        .unwrap();
+    for dr in 0..2 {
+        for dc in 0..2 {
+            assert_eq!(
+                model.get_cell_style(0, 2 + dr, 2 + dc).unwrap(),
+                expected[dr as usize][dc as usize]
+            );
+        }
+    }
+}
+
+#[test]
+fn paint_format_that_changes_nothing_records_no_undo_step() {
+    let mut model = new_empty_user_model();
+    model
+        .paint_format(&area(0, 1, 1, 2, 2), &area(0, 4, 4, 4, 4))
+        .unwrap();
+    assert!(!model.can_undo());
+
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model.set_user_input(0, 1, 1, "x").unwrap();
+    let undo_before = model.can_undo();
+    assert!(undo_before);
+    model
+        .paint_format(&area(0, 1, 1, 1, 1), &area(0, 1, 1, 1, 1))
+        .unwrap();
+    // Undoing once reverts the user input, not a no-op paint.
+    model.undo().unwrap();
+    assert_eq!(model.get_cell_content(0, 1, 1).unwrap(), "");
+}
+
+#[test]
+fn paint_format_refuses_block_past_sheet_edge_without_mutating() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 2, 1, LAST_ROW), "font.b", "true")
+        .unwrap();
+    let err = model
+        .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 5, 4, 1, 1))
+        .unwrap_err();
+    assert_eq!(err, PAST_SHEET_EDGE);
+    assert!(!model.get_cell_style(0, 5, 4).unwrap().font.b);
+}
+
+#[test]
+fn paint_format_handles_whole_columns_and_whole_rows_with_line_styles() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 2, 1, LAST_ROW), "font.b", "true")
+        .unwrap();
+    model.set_columns_width(0, 4, 4, 180.0).unwrap();
+    let width_before = model.get_column_width(0, 4).unwrap();
+
+    let painted = model
+        .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 1, 4, 4, LAST_ROW))
+        .unwrap();
+    assert_eq!(painted, area(0, 1, 4, 4, LAST_ROW));
+    assert!(model.get_cell_style(0, 1, 4).unwrap().font.b);
+    assert!(model.get_cell_style(0, LAST_ROW, 7).unwrap().font.b);
+    assert_eq!(model.get_column_width(0, 4).unwrap(), width_before);
+    // Stored as column style, not 1M empty cells.
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .sheet_data
+        .is_empty());
+
+    model.undo().unwrap();
+    assert!(!model.get_cell_style(0, 1, 4).unwrap().font.b);
+    assert_eq!(model.get_column_width(0, 4).unwrap(), width_before);
+
+    // Whole row 2 onto whole rows 4:6.
+    model
+        .update_range_style(&area(0, 2, 1, LAST_COLUMN, 1), "font.i", "true")
+        .unwrap();
+    let painted_rows = model
+        .paint_format(
+            &area(0, 2, 1, LAST_COLUMN, 1),
+            &area(0, 4, 1, LAST_COLUMN, 3),
+        )
+        .unwrap();
+    assert_eq!(painted_rows, area(0, 4, 1, LAST_COLUMN, 3));
+    assert!(model.get_cell_style(0, 4, 1).unwrap().font.i);
+    assert!(model.get_cell_style(0, 6, LAST_COLUMN).unwrap().font.i);
+    model.undo().unwrap();
+    assert!(!model.get_cell_style(0, 4, 1).unwrap().font.i);
+}
+
+#[test]
+fn paint_format_survives_history_serialization() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .paint_format(&area(0, 1, 1, 1, 1), &area(0, 2, 2, 2, 2))
+        .unwrap();
+    let bytes = model.to_bytes_with_history().unwrap();
+    let mut restored = crate::UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+    assert!(restored.get_cell_style(0, 2, 2).unwrap().font.b);
+    restored.undo().unwrap();
+    assert!(!restored.get_cell_style(0, 2, 2).unwrap().font.b);
+    restored.redo().unwrap();
+    assert!(restored.get_cell_style(0, 2, 2).unwrap().font.b);
+}

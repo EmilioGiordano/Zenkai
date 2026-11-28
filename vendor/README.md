@@ -542,6 +542,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `array_formulas_keep_every_intersection` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
+- `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing blocks past the sheet edge (`PAST_SHEET_EDGE`), recording no undo step when nothing changes, snapshotting the source before writing when ranges overlap, and using row and column styles (`plan_column_styles`, `plan_row_styles`) for whole-row, whole-column and whole-sheet ranges (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -22,6 +22,15 @@ pub(crate) struct ColumnData {
     pub(crate) data: HashMap<i32, Cell>,
 }
 
+// A cell's own style index before and after a format paint; `None` means no cell entry.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct CellStyleChange {
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    pub(crate) old: Option<i32>,
+    pub(crate) new: Option<i32>,
+}
+
 // A row's entry before and after an edit that changes many rows; `None` is no entry.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct RowChange {
@@ -359,6 +368,17 @@ pub(crate) enum Diff {
         style_index: i32,
         old_styles: Vec<Option<i32>>,
     },
+    PaintFormat {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        old_cols: Option<Vec<Col>>,
+        new_cols: Option<Vec<Col>>,
+        row_changes: Vec<RowChange>,
+        cell_changes: Vec<CellStyleChange>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -480,6 +500,21 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             } => cells
                 .areas
                 .push(cell_area(*sheet, *row, *column, *width, *height)),
+            Diff::PaintFormat {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                cell_changes,
+                ..
+            } => {
+                if !cell_changes.is_empty() {
+                    cells
+                        .areas
+                        .push(cell_area(*sheet, *row, *column, *width, *height));
+                }
+            }
             Diff::InsertRows { sheet, .. }
             | Diff::DeleteRows { sheet, .. }
             | Diff::InsertColumns { sheet, .. }
