@@ -2453,6 +2453,12 @@ impl<'a> Model<'a> {
             CellStructure::SpillArray { .. } => {
                 return Err("Cannot write in a cell that is part of an array formula".to_string());
             }
+            CellStructure::SpillDynamic { anchor, .. }
+                if self.is_cached_anchor(sheet, anchor.0, anchor.1)? =>
+            {
+                // A cached array cannot spill again, so it stays whole, like a CSE array.
+                return Err("Cannot write in a cell that is part of an array formula".to_string());
+            }
             CellStructure::SpillDynamic { anchor, range } => {
                 // It is part of a dynamic array formula, but it is not the anchor.
                 // We can write in it but we need to clear the spill and reset the anchor
@@ -3439,7 +3445,54 @@ impl<'a> Model<'a> {
         self.arrays_inside(range, range)
     }
 
+    pub(crate) fn is_cached_anchor(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<bool, String> {
+        Ok(self
+            .workbook
+            .worksheet(sheet)?
+            .cell(row, column)
+            .is_some_and(Cell::is_cached_value))
+    }
+
+    // Every array with a cached value anchored in `area` whose range reaches past it, as that
+    // range: clearing or replacing the anchor clears all of it, and no evaluation brings it
+    // back.
+    pub(crate) fn cached_arrays_reaching_out(&self, area: &Area) -> Result<Vec<Area>, String> {
+        let data = &self.workbook.worksheet(area.sheet)?.sheet_data;
+        let mut arrays = Vec::new();
+        for row in area.row..area.row + area.height {
+            if !data.has_row(row) {
+                continue;
+            }
+            for (column, cell) in data.row_cells(row) {
+                let Cell::ArrayFormula(array) = cell else {
+                    continue;
+                };
+                let (width, height) = array.r;
+                let anchored_inside = column >= area.column && column < area.column + area.width;
+                let reaches_out = column + width > area.column + area.width
+                    || row + height > area.row + area.height;
+                if anchored_inside && reaches_out && array.v.is_cached() {
+                    arrays.push(Area {
+                        sheet: area.sheet,
+                        row,
+                        column,
+                        width,
+                        height,
+                    });
+                }
+            }
+        }
+        Ok(arrays)
+    }
+
     // Returns true if every array formula with a cell in `area` lies wholly inside `bounds`.
+    // A cached dynamic array counts as well when a cell other than its anchor is in `area`:
+    // clearing its anchor clears it whole, but part of it cannot be cleared.
     pub(crate) fn arrays_inside(&self, area: &Area, bounds: &Area) -> Result<bool, String> {
         let sheet = area.sheet;
         for row in area.row..area.row + area.height {
@@ -3453,7 +3506,13 @@ impl<'a> Model<'a> {
                             return Ok(false);
                         }
                     }
+                    CellStructure::SpillDynamic { anchor, .. }
+                        if !self.is_cached_anchor(sheet, anchor.0, anchor.1)? => {}
                     CellStructure::SpillArray {
+                        anchor: a,
+                        range: r,
+                    }
+                    | CellStructure::SpillDynamic {
                         anchor: a,
                         range: r,
                     } => {

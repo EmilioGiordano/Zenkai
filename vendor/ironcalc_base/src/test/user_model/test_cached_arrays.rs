@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::expressions::types::Area;
 use crate::types::{ArrayKind, Cell, FormulaValue, SpillValue};
 use crate::{Model, UserModel};
 
@@ -264,5 +265,95 @@ fn deleting_the_rows_of_cached_arrays_drops_them_and_undo_brings_them_back() {
     assert!((3..12).all(|row| (3..8).all(|column| data.get(row, column).is_none())));
     model.undo().unwrap();
     assert_eq!(in_arrays(cells(&model)), before);
+    assert_arrays_at(&model, SPILL, CSE, "A1");
+}
+
+fn one_cell(row: i32, column: i32) -> Area {
+    Area {
+        sheet: 0,
+        row,
+        column,
+        width: 1,
+        height: 1,
+    }
+}
+
+#[test]
+fn a_cell_of_a_cached_array_other_than_its_anchor_cannot_be_changed() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+    // As Excel: "You can't change part of an array."
+    for (row, column) in [(3, 4), (5, 3), (11, 4), (3, 7), (4, 6)] {
+        assert!(model.set_user_input(0, row, column, "1").is_err());
+        assert!(model.range_clear_contents(&one_cell(row, column)).is_err());
+        assert!(model.range_clear_all(&one_cell(row, column)).is_err());
+    }
+    // A CSE array is entered and changed whole, so its anchor alone is refused too.
+    assert!(model.set_user_input(0, CSE.0, CSE.1, "1").is_err());
+    assert_eq!(cells(&model), before);
+}
+
+// The edit at the spill's anchor replaces the whole array; undo brings back the anchor with
+// its cached value and every cell of the array, and redo replaces it again.
+fn assert_anchor_edit_replaces_the_array(edit: impl Fn(&mut UserModel) -> Result<(), String>) {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+
+    edit(&mut model).unwrap();
+    let data = &model.get_model().workbook.worksheets[0].sheet_data;
+    for row in SPILL.0..SPILL.0 + 9 {
+        for column in SPILL.1..SPILL.1 + 2 {
+            if (row, column) != SPILL {
+                assert!(data.get(row, column).is_none(), "{row},{column}");
+            }
+        }
+    }
+    let after = cells(&model);
+
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    assert_arrays_at(&model, SPILL, CSE, "A1");
+    assert_eq!(
+        model.get_formatted_cell_value(0, 1, 10).unwrap(),
+        spill_total().to_string()
+    );
+
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn typing_over_the_anchor_of_a_cached_spill_replaces_the_whole_array() {
+    assert_anchor_edit_replaces_the_array(|m| m.set_user_input(0, SPILL.0, SPILL.1, "5"));
+    let mut model = cached_arrays();
+    model.set_user_input(0, SPILL.0, SPILL.1, "5").unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 10).unwrap(), "5");
+}
+
+#[test]
+fn clearing_the_anchor_of_a_cached_spill_clears_the_whole_array() {
+    assert_anchor_edit_replaces_the_array(|m| m.range_clear_contents(&one_cell(SPILL.0, SPILL.1)));
+    assert_anchor_edit_replaces_the_array(|m| m.range_clear_all(&one_cell(SPILL.0, SPILL.1)));
+    assert_anchor_edit_replaces_the_array(|m| {
+        let bounds = one_cell(SPILL.0, SPILL.1);
+        m.range_clear_contents_of_areas(&bounds, &[bounds])
+    });
+}
+
+#[test]
+fn clearing_a_whole_cached_cse_array_is_undone_exactly() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+    let area = Area {
+        sheet: 0,
+        row: CSE.0,
+        column: CSE.1,
+        width: 2,
+        height: 2,
+    };
+    model.range_clear_contents(&area).unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, CSE.0, CSE.1).unwrap(), "");
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
     assert_arrays_at(&model, SPILL, CSE, "A1");
 }

@@ -342,12 +342,9 @@ impl<'a> Model<'a> {
     ) -> Result<Option<(i32, i32)>, String> {
         Ok(match self.get_cell_structure(sheet, row, column)? {
             CellStructure::ArrayFormula { range } => Some(range),
-            CellStructure::DynamicFormula { range } => self
-                .workbook
-                .worksheet(sheet)?
-                .cell(row, column)
-                .is_some_and(Cell::is_cached_value)
-                .then_some(range),
+            CellStructure::DynamicFormula { range } => {
+                self.is_cached_anchor(sheet, row, column)?.then_some(range)
+            }
             _ => None,
         })
     }

@@ -584,6 +584,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `Model::store_formula` is split out of `set_cell_with_formula` for this
   (`src/actions.rs`, `src/model.rs`, `src/cell.rs`). Needs the unknown function cached
   values patch. Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
+  its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
+  The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
+  cell of the array, since no evaluation brings them back
+  (`Model::cached_arrays_reaching_out` and `arrays_inside` in `src/model.rs`,
+  `UserModel::cached_array_restores` in `src/user_model/common.rs`,
+  `src/user_model/clipboard.rs`, `src/actions.rs`). Needs the cached array moves above.
+  Tests: `src/test/user_model/test_cached_arrays.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:

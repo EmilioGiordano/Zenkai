@@ -718,16 +718,23 @@ impl<'a> UserModel<'a> {
             }),
             old_value => old_value,
         };
+        let mut diff_list = self.cached_array_restores(&Area {
+            sheet,
+            row,
+            column,
+            width: 1,
+            height: 1,
+        })?;
         self.model
             .set_user_input(sheet, row, column, value.to_string())?;
 
-        let mut diff_list = vec![Diff::SetCellValue {
+        diff_list.push(Diff::SetCellValue {
             sheet,
             row,
             column,
             new_value: value.to_string(),
             old_value: Box::new(old_value),
-        }];
+        });
         let style = self.model.get_style_for_cell(sheet, row, column)?;
 
         let line_count = value.split('\n').count() as f64;
@@ -982,6 +989,32 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // Undo steps that put back the whole of each cached array an edit of `area` clears past
+    // it, since no evaluation brings it back. They go before the edit's own steps, so that
+    // the edit is undone first.
+    pub(crate) fn cached_array_restores(&self, area: &Area) -> Result<Vec<Diff>, String> {
+        let worksheet = self.model.workbook.worksheet(area.sheet)?;
+        Ok(self
+            .model
+            .cached_arrays_reaching_out(area)?
+            .into_iter()
+            .map(|array| Diff::RangeClearContents {
+                sheet: array.sheet,
+                row: array.row,
+                column: array.column,
+                width: array.width,
+                height: array.height,
+                old_value: (array.row..array.row + array.height)
+                    .map(|row| {
+                        (array.column..array.column + array.width)
+                            .map(|column| worksheet.cell(row, column).cloned())
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
     /// Removes cells contents and style
     ///
     /// See also:
@@ -1009,8 +1042,9 @@ impl<'a> UserModel<'a> {
             old_value.push(data_row);
             old_style.push(style_row);
         }
+        let mut diff_list = self.cached_array_restores(range)?;
         self.model.range_clear_all(range)?;
-        let diff_list = vec![Diff::RangeClearAll {
+        diff_list.push(Diff::RangeClearAll {
             sheet,
             row: range.row,
             column: range.column,
@@ -1018,7 +1052,7 @@ impl<'a> UserModel<'a> {
             height: range.height,
             old_value,
             old_style,
-        }];
+        });
 
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
@@ -1046,15 +1080,16 @@ impl<'a> UserModel<'a> {
             }
             old_value.push(data_row);
         }
+        let mut diff_list = self.cached_array_restores(range)?;
         self.model.range_clear_contents(range)?;
-        let diff_list = vec![Diff::RangeClearContents {
+        diff_list.push(Diff::RangeClearContents {
             sheet,
             row: range.row,
             column: range.column,
             width: range.width,
             height: range.height,
             old_value,
-        }];
+        });
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1090,6 +1125,9 @@ impl<'a> UserModel<'a> {
         // Every old value is read before anything is cleared: clearing a dynamic formula
         // also clears its spill, which may lie in a later area.
         let mut diff_list = Vec::with_capacity(areas.len());
+        for area in areas {
+            diff_list.extend(self.cached_array_restores(area)?);
+        }
         for area in areas {
             let worksheet = self.model.workbook.worksheet(area.sheet)?;
             let old_value = (area.row..area.row + area.height)

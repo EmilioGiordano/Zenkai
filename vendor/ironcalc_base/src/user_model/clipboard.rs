@@ -194,6 +194,7 @@ impl<'a> UserModel<'a> {
                 seen_cells.insert((target_row, target_column));
             }
         }
+        diff_list.extend(self.cached_array_restores(target_area)?);
         // clear the whole area (this resets array formulas)
         self.model.range_clear_contents(target_area)?;
         // Cells of the area the clipboard has nothing for are cleared without a diff.
@@ -459,12 +460,12 @@ impl<'a> UserModel<'a> {
             }
         }
 
+        let mut diff_list = self.cached_array_restores(&paste_area)?;
         self.model.range_clear_contents(&paste_area)?;
         // Cells of the area a short record has nothing for are cleared without a diff.
         self.pending_recalculation.add_area(&paste_area);
 
         // Second pass: write values and build diff list.
-        let mut diff_list = Vec::new();
         let mut row = area.row;
         let mut last_column = area.column;
         for row_data in &records {
