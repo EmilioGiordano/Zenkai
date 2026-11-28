@@ -430,6 +430,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undo step, storing the style index once and each cell's old one (8 bytes) instead of a
   full style per cell (new `Diff::FillStyle`). Stands on its own (`src/user_model/fill_style.rs`).
   Tests: `src/test/user_model/test_fill_style.rs`.
+- `UserModel::fill_style_index` does the same with a style index the caller read earlier, so a
+  format a later edit cleared can be put back, and refuses an index the workbook's styles lack;
+  `fill_style` now reads its source's index and calls it. Needs the `fill_style` patch above
+  (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
+  and `fill_style_index_rejects_a_style_the_workbook_lacks` in
+  `src/test/user_model/test_fill_style.rs`.
 - `UserModel::is_evaluation_paused` says whether evaluation is paused, by a pause or an open
   edit group, so a caller that pauses it for a batch of edits can leave it as it found it.
   Stands on its own (`src/user_model/common.rs`). Test: `evaluation_is_paused_by_a_pause_or_a_group`
