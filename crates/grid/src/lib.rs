@@ -11,6 +11,7 @@ mod layout;
 mod paint;
 mod paint_failure;
 mod scrollbar;
+mod suggestion_placement;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
