@@ -34,6 +34,8 @@ pub enum EngineError {
     Rejected(String),
     #[error("the operation was cancelled; nothing was written")]
     Cancelled,
+    #[error("the painted format would extend past the edge of the sheet")]
+    PastSheetEdge,
 }
 
 impl EngineError {
