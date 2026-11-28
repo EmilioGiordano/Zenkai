@@ -2,7 +2,6 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::Rgb;
 
@@ -15,16 +14,19 @@ use crate::document::Document;
 use crate::focus_ring::focus_ring;
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
+use crate::sheet_tabs;
 use crate::tab_color_card::{
-    Caption, Focus, LABEL_GAP, LABEL_HEIGHT, Move, REGION_PADDING, SECTION_GAP, SWATCH_GAP,
-    SWATCH_SIZE, TINT_GAP, TabColorCard, scrolled_to, top_of,
+    Caption, CardFocus, Focus, LABEL_GAP, LABEL_HEIGHT, Move, REGION_PADDING, SCROLL_GUTTER,
+    SECTION_GAP, SWATCH_GAP, SWATCH_SIZE, TINT_GAP, TabColorCard, card_width, region_scrolls,
+    scrolled_to, top_of,
 };
 use crate::tab_colors::{COLUMNS, SWATCHES, Swatch, THEME_ROWS, glyph_color, hex};
 
-const CARD_WIDTH: f32 = 300.0;
 const CARD_TOP: f32 = 96.0;
 const CARD_BOTTOM_MARGIN: f32 = 16.0;
 const NONE_ROW_HEIGHT: f32 = 28.0;
+// Everything in the card outside the swatch region: title, caption, No color, hint, padding, gaps.
+const CARD_CHROME_HEIGHT: f32 = 172.0;
 const CHECK: &str = "✓";
 
 fn paint(color: Rgb) -> Hsla {
@@ -42,20 +44,26 @@ impl Workspace {
         };
         let (sheet, generation) = (document.sheet, document.generation());
         let sheets_version = document.sheets_version();
-        let color = document
+        let (sheet_name, color) = document
             .sheets
             .iter()
             .find(|info| info.id == sheet)
-            .and_then(|info| info.color);
+            .map_or_else(
+                || (SharedString::default(), None),
+                |info| (info.name.clone().into(), info.color),
+            );
         let swatch_focus = (0..SWATCHES).map(|_| cx.focus_handle()).collect();
         let card = TabColorCard::new(
             sheet,
+            sheet_name,
             generation,
             sheets_version,
             color,
-            cx.focus_handle(),
-            swatch_focus,
-            cx.focus_handle(),
+            CardFocus {
+                card: cx.focus_handle(),
+                swatches: swatch_focus,
+                none: cx.focus_handle(),
+            },
         );
         self.unhide = None;
         if let Some(handle) = card.grid_handle() {
@@ -82,7 +90,7 @@ impl Workspace {
 
     fn reveal_focused_swatch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(card) = &self.tab_color
-            && let Focus::Swatch(swatch) = card.focus
+            && let Focus::Swatch(swatch) = card.state.focus
         {
             reveal(card, swatch, window);
             cx.notify();
@@ -100,6 +108,7 @@ impl Workspace {
             return;
         };
         let (sheet, generation, version) = (card.sheet, card.generation, card.sheets_version);
+        let sheet_name = card.sheet_name.to_string();
         let unchanged = self.documents.active().is_some_and(|document: &Document| {
             document.generation() == generation
                 && document.sheet == sheet
@@ -107,7 +116,9 @@ impl Workspace {
         });
         self.close_tab_color(window, cx);
         if unchanged {
-            self.edit(window, cx, move |wb| wb.set_sheet_color(sheet, color));
+            self.edit(window, cx, move |wb| {
+                sheet_tabs::set_color_by_name(wb, sheet, &sheet_name, color)
+            });
         }
     }
 
@@ -115,7 +126,7 @@ impl Workspace {
         let Some(card) = &self.tab_color else {
             return;
         };
-        let color = match card.focus {
+        let color = match card.state.focus {
             Focus::Swatch(swatch) => Some(swatch.rgb()),
             Focus::NoColor => None,
         };
@@ -131,14 +142,11 @@ impl Workspace {
         let Some(card) = self.tab_color.as_mut() else {
             return;
         };
-        let (focus, back) = crate::tab_color_card::moved(card.focus, card.back, key);
-        card.focus = focus;
-        card.back = back;
-        card.moved = true;
-        card.hovered = None;
+        card.state.move_focus(key);
+        let focus = card.state.focus;
         let handle = match focus {
             Focus::Swatch(swatch) => card.handle_of(swatch).cloned(),
-            Focus::NoColor => Some(card.none_focus.clone()),
+            Focus::NoColor => Some(card.focus.none.clone()),
         };
         if let Focus::Swatch(swatch) = focus {
             reveal(card, swatch, window);
@@ -154,18 +162,14 @@ impl Workspace {
         let Some(card) = self.tab_color.as_mut() else {
             return;
         };
-        let handle = match card.focus {
-            Focus::NoColor => {
-                let swatch = card.back;
-                card.focus = Focus::Swatch(swatch);
-                card.handle_of(swatch).cloned()
-            }
-            Focus::Swatch(swatch) => {
-                card.back = swatch;
-                card.focus = Focus::NoColor;
-                Some(card.none_focus.clone())
-            }
+        card.state.cycle_focus();
+        let handle = match card.state.focus {
+            Focus::Swatch(swatch) => card.handle_of(swatch).cloned(),
+            Focus::NoColor => Some(card.focus.none.clone()),
         };
+        if let Focus::Swatch(swatch) = card.state.focus {
+            reveal(card, swatch, window);
+        }
         if let Some(handle) = handle {
             window.focus(&handle, cx);
         }
@@ -210,9 +214,9 @@ impl Workspace {
             return;
         };
         if hovered {
-            card.hovered = Some(swatch);
-        } else if card.hovered == Some(swatch) {
-            card.hovered = None;
+            card.state.hovered = Some(swatch);
+        } else if card.state.hovered == Some(swatch) {
+            card.state.hovered = None;
         }
         cx.notify();
     }
@@ -226,7 +230,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let color = swatch.rgb();
-        let marked = card.marked() == Some(swatch);
+        let marked = card.state.marked() == Some(swatch);
         let focused = card
             .handle_of(swatch)
             .is_some_and(|handle| handle.is_focused(window));
@@ -234,7 +238,7 @@ impl Workspace {
             div()
                 .id(("tab-swatch", swatch.index()))
                 .role(Role::Button)
-                .aria_label(swatch.name())
+                .aria_label(card.state.name_of(swatch))
                 .w(rem_px(SWATCH_SIZE))
                 .h(rem_px(SWATCH_SIZE))
                 .flex_none()
@@ -289,6 +293,7 @@ impl Workspace {
     fn render_swatch_region(
         &self,
         card: &TabColorCard,
+        scrolls: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -310,6 +315,7 @@ impl Workspace {
             .overflow_y_scroll()
             .min_h_0()
             .p(rem_px(REGION_PADDING))
+            .when(scrolls, |el| el.pr(rem_px(REGION_PADDING + SCROLL_GUTTER)))
             .child(label(t!("tab_color.theme")))
             .child(spacer(LABEL_GAP));
         let thumb = cx.theme().muted_foreground;
@@ -322,12 +328,7 @@ impl Workspace {
             let cells = (0..COLUMNS).map(move |col| Swatch::Theme { row, col });
             region = region.child(self.render_swatch_row(card, cells, window, cx));
         }
-        region
-            .child(scroll_thumb::overlay(
-                &card.scroll,
-                "tab-color-scrollbar",
-                thumb,
-            ))
+        let region = region
             .child(spacer(SECTION_GAP))
             .child(label(t!("tab_color.standard")))
             .child(spacer(LABEL_GAP))
@@ -336,6 +337,16 @@ impl Workspace {
                 (0..COLUMNS).map(|col| Swatch::Standard { col }),
                 window,
                 cx,
+            ));
+        v_flex()
+            .relative()
+            .min_h_0()
+            .overflow_hidden()
+            .child(region)
+            .child(scroll_thumb::overlay(
+                &card.scroll,
+                "tab-color-scrollbar",
+                thumb,
             ))
     }
 
@@ -345,19 +356,25 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         let card = self.tab_color.as_ref()?;
-        let region = self.render_swatch_region(card, window, cx);
-        let theme = cx.theme();
-        let caption = match card.caption() {
-            Caption::Swatch(swatch) => swatch.name(),
-            Caption::Outside(color) => t!("tab_color.current", hex = hex(color)),
-            Caption::Blank => String::new(),
-        };
-        let none_focused = card.none_focus.is_focused(window);
+        let unit = f32::from(rem_px(1.0).to_pixels(window.rem_size()));
         let cap = window.viewport_size().height
             - rem_px(CARD_TOP + CARD_BOTTOM_MARGIN).to_pixels(window.rem_size());
+        let cap_units = f32::from(cap) / unit;
+        let scrolls =
+            region_scrolls(cap_units, CARD_CHROME_HEIGHT) || card.scroll.max_offset().y > px(0.0);
+        let region = self.render_swatch_region(card, scrolls, window, cx);
+        let theme = cx.theme();
+        let caption = match card.state.caption() {
+            Caption::Swatch(swatch) => card.state.name_of(swatch),
+            Caption::Outside(color) => {
+                SharedString::from(t!("tab_color.current", hex = hex(color)))
+            }
+            Caption::Blank => SharedString::default(),
+        };
+        let none_focused = card.focus.none.is_focused(window);
         let none_row = h_flex()
             .id("tab-color-none")
-            .track_focus(&card.none_focus)
+            .track_focus(&card.focus.none)
             .role(Role::Button)
             .aria_label(t!("tab_color.none"))
             .h(rem_px(NONE_ROW_HEIGHT))
@@ -374,13 +391,17 @@ impl Workspace {
             .child(
                 div()
                     .w(rem_px(SWATCH_SIZE * 0.8))
-                    .child(if card.no_color_marked() { CHECK } else { "" }),
+                    .child(if card.state.no_color_marked() {
+                        CHECK
+                    } else {
+                        ""
+                    }),
             )
             .child(div().text_sm().child(t!("tab_color.none")));
         let panel = v_flex()
             .id("tab-color-card")
             .key_context("TabColorCard")
-            .track_focus(&card.card_focus)
+            .track_focus(&card.focus.card)
             .role(Role::Dialog)
             .aria_label(t!("tab_color.title"))
             .occlude()
@@ -390,7 +411,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_tab_color_focus(window, cx)
             }))
-            .w(rem_px(CARD_WIDTH))
+            .w(rem_px(card_width(scrolls)))
             .max_h(cap)
             .p_4()
             .gap_3()

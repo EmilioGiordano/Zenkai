@@ -1,8 +1,10 @@
-use gpui_kit::{FocusHandle, ScrollHandle};
+use gpui_kit::{FocusHandle, ScrollHandle, SharedString};
 use zenkai_types::{Rgb, SheetId};
 
 use crate::tab_colors::{COLUMNS, Swatch, THEME_ROWS};
 
+pub(crate) const CARD_WIDTH: f32 = 300.0;
+pub(crate) const SCROLL_GUTTER: f32 = 12.0;
 pub(crate) const SWATCH_SIZE: f32 = 20.0;
 pub(crate) const SWATCH_GAP: f32 = 6.0;
 // The first theme row sits apart from its tints.
@@ -127,55 +129,56 @@ pub(crate) fn scrolled_to(offset: f32, view: f32, top: f32, bottom: f32) -> f32 
     }
 }
 
-pub(crate) struct TabColorCard {
-    // The card acts on the sheet it opened on and the document that held it.
-    pub(crate) sheet: SheetId,
-    pub(crate) generation: u64,
-    pub(crate) sheets_version: u64,
+pub(crate) fn region_height() -> f32 {
+    top_of(Swatch::Standard { col: 0 }) + SWATCH_SIZE + REGION_PADDING
+}
+
+pub(crate) fn region_scrolls(cap: f32, chrome: f32) -> bool {
+    cap < chrome + region_height()
+}
+
+pub(crate) fn card_width(scrolls: bool) -> f32 {
+    if scrolls {
+        CARD_WIDTH + SCROLL_GUTTER
+    } else {
+        CARD_WIDTH
+    }
+}
+
+pub(crate) struct CardState {
     // What the file says; a color outside the palette is only named, never marked.
     pub(crate) file_color: Option<Rgb>,
+    marked: Option<Swatch>,
+    names: Vec<SharedString>,
     pub(crate) focus: Focus,
     pub(crate) back: Swatch,
     pub(crate) hovered: Option<Swatch>,
     // Whether the arrows moved focus yet, which decides what the caption names.
     pub(crate) moved: bool,
-    pub(crate) card_focus: FocusHandle,
-    pub(crate) swatch_focus: Vec<FocusHandle>,
-    pub(crate) none_focus: FocusHandle,
-    pub(crate) scroll: ScrollHandle,
 }
 
-impl TabColorCard {
-    pub(crate) fn new(
-        sheet: SheetId,
-        generation: u64,
-        sheets_version: u64,
-        file_color: Option<Rgb>,
-        card_focus: FocusHandle,
-        swatch_focus: Vec<FocusHandle>,
-        none_focus: FocusHandle,
-    ) -> TabColorCard {
-        let start = file_color.and_then(Swatch::of).unwrap_or(Swatch::FIRST);
-        TabColorCard {
-            sheet,
-            generation,
-            sheets_version,
+impl CardState {
+    pub(crate) fn new(file_color: Option<Rgb>) -> CardState {
+        let marked = file_color.and_then(Swatch::of);
+        let start = marked.unwrap_or(Swatch::FIRST);
+        let names = Swatch::all()
+            .map(|swatch| SharedString::from(swatch.name()))
+            .collect();
+        CardState {
             file_color,
+            marked,
+            names,
             focus: Focus::Swatch(start),
             back: start,
             hovered: None,
             moved: false,
-            card_focus,
-            swatch_focus,
-            none_focus,
-            scroll: ScrollHandle::new(),
         }
     }
 
     // The swatch that carries the check; none for a sheet without color (No color carries it)
     // or with one the palette does not hold.
     pub(crate) fn marked(&self) -> Option<Swatch> {
-        self.file_color.and_then(Swatch::of)
+        self.marked
     }
 
     pub(crate) fn no_color_marked(&self) -> bool {
@@ -184,7 +187,11 @@ impl TabColorCard {
 
     // A color outside the palette is named in the caption.
     pub(crate) fn outside_palette(&self) -> Option<Rgb> {
-        self.file_color.filter(|color| Swatch::of(*color).is_none())
+        self.file_color.filter(|_| self.marked.is_none())
+    }
+
+    pub(crate) fn name_of(&self, swatch: Swatch) -> SharedString {
+        self.names.get(swatch.index()).cloned().unwrap_or_default()
     }
 
     // The hovered swatch, else a color the palette lacks until the arrows move, else the
@@ -204,14 +211,71 @@ impl TabColorCard {
         }
     }
 
+    pub(crate) fn move_focus(&mut self, key: Move) {
+        let (focus, back) = moved(self.focus, self.back, key);
+        self.focus = focus;
+        self.back = back;
+        self.moved = true;
+        self.hovered = None;
+    }
+
+    pub(crate) fn cycle_focus(&mut self) {
+        match self.focus {
+            Focus::NoColor => self.focus = Focus::Swatch(self.back),
+            Focus::Swatch(swatch) => {
+                self.back = swatch;
+                self.focus = Focus::NoColor;
+            }
+        }
+        self.hovered = None;
+    }
+}
+
+pub(crate) struct CardFocus {
+    pub(crate) card: FocusHandle,
+    pub(crate) swatches: Vec<FocusHandle>,
+    pub(crate) none: FocusHandle,
+}
+
+pub(crate) struct TabColorCard {
+    // The card acts on the sheet it opened on and the document that held it.
+    pub(crate) sheet: SheetId,
+    pub(crate) sheet_name: SharedString,
+    pub(crate) generation: u64,
+    pub(crate) sheets_version: u64,
+    pub(crate) state: CardState,
+    pub(crate) focus: CardFocus,
+    pub(crate) scroll: ScrollHandle,
+}
+
+impl TabColorCard {
+    pub(crate) fn new(
+        sheet: SheetId,
+        sheet_name: SharedString,
+        generation: u64,
+        sheets_version: u64,
+        file_color: Option<Rgb>,
+        focus: CardFocus,
+    ) -> TabColorCard {
+        TabColorCard {
+            sheet,
+            sheet_name,
+            generation,
+            sheets_version,
+            state: CardState::new(file_color),
+            focus,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
     pub(crate) fn handle_of(&self, swatch: Swatch) -> Option<&FocusHandle> {
-        self.swatch_focus.get(swatch.index())
+        self.focus.swatches.get(swatch.index())
     }
 
     pub(crate) fn grid_handle(&self) -> Option<&FocusHandle> {
-        match self.focus {
+        match self.state.focus {
             Focus::Swatch(swatch) => self.handle_of(swatch),
-            Focus::NoColor => self.handle_of(self.back),
+            Focus::NoColor => self.handle_of(self.state.back),
         }
     }
 }
@@ -219,10 +283,12 @@ impl TabColorCard {
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMNS, Focus, LABEL_GAP, LABEL_HEIGHT, Move, REGION_PADDING, SWATCH_SIZE, moved,
-        scrolled_to, top_of,
+        CARD_WIDTH, COLUMNS, Caption, CardState, Focus, LABEL_GAP, LABEL_HEIGHT, Move,
+        REGION_PADDING, SCROLL_GUTTER, SWATCH_SIZE, card_width, moved, region_height,
+        region_scrolls, scrolled_to, top_of,
     };
     use crate::tab_colors::Swatch;
+    use zenkai_types::Rgb;
 
     const FIRST: Swatch = Swatch::FIRST;
 
@@ -306,5 +372,56 @@ mod tests {
             standard,
             top_of(theme(5, 0)) + SWATCH_SIZE + 12.0 + LABEL_HEIGHT + LABEL_GAP
         );
+    }
+
+    #[test]
+    fn card_state_precomputes_all_swatch_names_and_the_marked_swatch() {
+        let green = Swatch::Standard { col: 5 };
+        let state = CardState::new(Some(green.rgb()));
+        assert_eq!(state.marked(), Some(green));
+        assert_eq!(state.outside_palette(), None);
+        assert_eq!(state.focus, Focus::Swatch(green));
+        for swatch in Swatch::all() {
+            assert_eq!(state.name_of(swatch).as_ref(), swatch.name());
+        }
+
+        let custom = Rgb(0x12_34_56);
+        let outside = CardState::new(Some(custom));
+        assert_eq!(outside.marked(), None);
+        assert_eq!(outside.outside_palette(), Some(custom));
+        assert_eq!(outside.caption(), Caption::Outside(custom));
+    }
+
+    #[test]
+    fn cycling_focus_switches_between_the_grid_and_no_color_and_clears_hover() {
+        let mut state = CardState::new(None);
+        state.move_focus(Move::Right);
+        let on = theme(0, 1);
+        assert_eq!(state.focus, Focus::Swatch(on));
+        state.hovered = Some(Swatch::Standard { col: 2 });
+        assert_eq!(
+            state.caption(),
+            Caption::Swatch(Swatch::Standard { col: 2 })
+        );
+
+        state.cycle_focus();
+        assert_eq!(state.focus, Focus::NoColor);
+        assert_eq!(state.hovered, None);
+        assert_eq!(state.caption(), Caption::Blank);
+
+        state.hovered = Some(Swatch::Standard { col: 3 });
+        state.cycle_focus();
+        assert_eq!(state.focus, Focus::Swatch(on));
+        assert_eq!(state.hovered, None);
+        assert_eq!(state.caption(), Caption::Swatch(on));
+    }
+
+    #[test]
+    fn the_card_widens_only_when_the_swatch_region_scrolls() {
+        let content = region_height();
+        assert!(!region_scrolls(content + 200.0, 172.0));
+        assert!(region_scrolls(content + 100.0, 172.0));
+        assert_eq!(card_width(false), CARD_WIDTH);
+        assert_eq!(card_width(true), CARD_WIDTH + SCROLL_GUTTER);
     }
 }
