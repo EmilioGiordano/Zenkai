@@ -56,32 +56,15 @@ fn field_at(rows: &mut [Vec<String>], pos: CellPos) -> Option<&mut String> {
     rows.get_mut(row)?.get_mut(usize::from(pos.col.get()))
 }
 
-fn field_at_ref(rows: &[Vec<String>], pos: CellPos) -> Option<&str> {
-    let row = usize::try_from(pos.row.get()).ok()?;
-    rows.get(row)?
-        .get(usize::from(pos.col.get()))
-        .map(String::as_str)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FileMatch {
-    OtherFile,
-    // Same file on disk, but the edit log cannot be followed; only a cell whose text still
-    // equals the file's field at the same position comes from it.
-    Untracked,
-    // Same file with a complete edit log; untouched cells take their own field directly.
-    Tracked,
-}
-
 fn take_own_field(
     file: &mut [Vec<String>],
     walk: &Walk,
-    file_match: FileMatch,
+    own_fields: bool,
     moved_lines: bool,
     pos: CellPos,
     is_formula: bool,
 ) -> Option<String> {
-    if file_match != FileMatch::Tracked {
+    if !own_fields {
         return None;
     }
     let origin = walk.file_position(pos)?;
@@ -131,12 +114,12 @@ struct Classified {
 
 // Cells nobody wrote since the file was read take the text of their own field, wherever the rows
 // and columns inserted or deleted since have put it; every other cell takes what it shows, with
-// formula results and Text or quote-prefixed strings from elsewhere neutralized.
+// formula results neutralized.
 // Needs no lock: the sheet was read already.
 fn classify(
     found: FileCells,
     walk: &Walk,
-    file_match: FileMatch,
+    own_fields: bool,
     options: &CsvOptions,
     file: &mut [Vec<String>],
     cancel: &AtomicBool,
@@ -160,7 +143,7 @@ fn classify(
             return Err(EngineError::Cancelled);
         }
         if let Some(text) =
-            take_own_field(file, walk, file_match, moved_lines, cell.pos, cell.formula)
+            take_own_field(file, walk, own_fields, moved_lines, cell.pos, cell.formula)
         {
             if anchors.contains(&cell.pos) {
                 matched.insert(cell.pos);
@@ -189,8 +172,6 @@ fn classify(
             number,
             date,
             formula,
-            text_format,
-            quote_prefix,
             ..
         } = cell;
         let text = match number {
@@ -198,22 +179,6 @@ fn classify(
             // The result of a formula is not what the user typed, so a text one is made safe
             // for another program.
             None if formula || spilled_value => neutralize(&text).into_owned(),
-            // A Text or quote-prefixed string is written verbatim only when it equals the file's
-            // own field at that position; anything from elsewhere is neutralized.
-            None if text_format || quote_prefix => {
-                let from_file = match file_match {
-                    FileMatch::OtherFile => false,
-                    FileMatch::Tracked => walk
-                        .file_cell(pos)
-                        .is_some_and(|at| field_at_ref(file, at) == Some(text.as_str())),
-                    FileMatch::Untracked => field_at_ref(file, pos) == Some(text.as_str()),
-                };
-                if from_file {
-                    text
-                } else {
-                    neutralize(&text).into_owned()
-                }
-            }
             None => text,
         };
         out.push((pos, text));
@@ -227,7 +192,7 @@ fn classify(
         match take_own_field(
             file,
             walk,
-            file_match,
+            own_fields,
             moved_lines,
             *pos,
             input.starts_with('='),
@@ -314,24 +279,23 @@ pub fn save_csv_file(
         .any(|logged| logged.change == SheetChange::Unknown);
     let walk = Walk::new(pending, sheet_key);
     let own_sheet = request.binding.file_sheet == Some(sheet_key);
-    let file_match = if changed || !own_sheet {
-        FileMatch::OtherFile
-    } else if unknown {
-        FileMatch::Untracked
-    } else {
-        FileMatch::Tracked
-    };
-    let own_fields = file_match == FileMatch::Tracked;
+    let own_fields = !changed && own_sheet && !unknown;
     if options.text != TextColumns::Everything {
         options.text = TextColumns::chosen(found.text_columns.iter().copied());
     }
-    let classified = classify(found, &walk, file_match, &options, &mut file, cancel)?;
+    let stray_text_format = found
+        .stray_text_columns
+        .iter()
+        .any(|col| !options.text.holds(*col));
+    let classified = classify(found, &walk, own_fields, &options, &mut file, cancel)?;
     drop(file);
     let losses = Losses {
         sheets: request.sheets > 1,
         formulas: classified.formulas == FormulaCells::Written,
         number_formats: request.binding.introduced.number_formats || edits.numbers > known.numbers,
-        formatting: request.binding.introduced.formatting || edits.other > known.other,
+        formatting: request.binding.introduced.formatting
+            || edits.other > known.other
+            || stray_text_format,
         moved_cells: request.binding.introduced.moved_cells || edits.moved > known.moved || unknown,
     };
     if losses.beyond(request.binding.accepted).any() {

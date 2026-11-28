@@ -288,22 +288,6 @@ impl Walk {
         Some(CellPos::new(RowIdx::new(row)?, col))
     }
 
-    // The position in the file a cell of the sheet corresponds to after row and column moves,
-    // whatever was written in it.
-    pub fn file_cell(&self, pos: CellPos) -> Option<CellPos> {
-        let (mut row, mut col) = (pos.row.get(), u32::from(pos.col.get()));
-        for layer in self.layers.iter().rev() {
-            if let Layer::Lines(op) = layer {
-                match op.axis {
-                    LineAxis::Row => row = origin(*op, row)?,
-                    LineAxis::Column => col = origin(*op, col)?,
-                }
-            }
-        }
-        let col = ColIdx::new(u16::try_from(col).ok()?)?;
-        Some(CellPos::new(RowIdx::new(row)?, col))
-    }
-
     // The row of the file a row of the sheet comes from, whatever was written in it.
     pub fn file_row(&self, row: RowIdx) -> Option<RowIdx> {
         let mut row = row.get();
@@ -510,9 +494,6 @@ mod tests {
         assert_eq!(walk.file_position(at(5, 3)), Some(at(3, 3)));
         assert_eq!(walk.file_position(at(9, 0)), None);
         assert_eq!(walk.file_position(at(4, 0)), None);
-        assert_eq!(walk.file_cell(at(9, 0)), Some(at(7, 0)));
-        assert_eq!(walk.file_cell(at(4, 0)), Some(at(2, 0)));
-        assert_eq!(walk.file_cell(at(1, 0)), None);
         assert!(Walk::new([lines(2, LineAxis::Row, LineChange::Insert, 0, 1)], 1).is_untouched());
     }
 

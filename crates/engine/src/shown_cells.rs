@@ -3,7 +3,7 @@ use zenkai_types::{CellPos, ColIdx, LoggedChange, MAX_COLS, Range, SheetId};
 
 use crate::column_units;
 use crate::error::EngineError;
-use crate::model::{FormatEdits, content_cells_within, position};
+use crate::model::{FormatEdits, content_cells_within, for_each_within, position};
 use crate::workbook::{Engine, Workbook, col_i32, is_date_format, row_i32};
 
 pub(crate) const UNREADABLE_CELL: &str = "#ERROR";
@@ -35,8 +35,6 @@ pub struct FileCell {
     // The serial number of a number the cell shows as a date.
     pub date: Option<f64>,
     pub formula: bool,
-    pub text_format: bool,
-    pub quote_prefix: bool,
     // What it shows could not be read, so `text` is not the cell's.
     pub unreadable: bool,
 }
@@ -45,7 +43,6 @@ pub struct FileCell {
 struct StyleFlags {
     date: bool,
     text_format: bool,
-    quote_prefix: bool,
 }
 
 impl FileCell {
@@ -67,6 +64,8 @@ pub struct FileCells {
     pub spilled: Vec<(CellPos, CellPos)>,
     // Columns whose column style is `@`, sorted.
     pub text_columns: Vec<ColIdx>,
+    // Columns outside `text_columns` holding a cell whose own style is `@`, sorted.
+    pub stray_text_columns: Vec<ColIdx>,
     pub edits: FormatEdits,
     // The identity of the sheet, which its changes are logged under.
     pub sheet_key: u32,
@@ -126,9 +125,6 @@ impl Workbook {
             .workbook
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?;
-        let mut positions =
-            content_cells_within(&ws.sheet_data, Range::new(CellPos::default(), used));
-        positions.sort_unstable_by_key(|pos| (pos.row, pos.col));
         let styles = &model.workbook.styles;
         let mut flags_cache: Vec<Option<StyleFlags>> = vec![None; styles.cell_xfs.len()];
         let mut flags_of = |style_id: i32| -> StyleFlags {
@@ -141,21 +137,18 @@ impl Workbook {
             let Some(xf) = styles.cell_xfs.get(index) else {
                 return StyleFlags::default();
             };
-            let num_fmt = if xf.num_fmt_id < 0 {
-                "general".to_string()
-            } else {
-                ironcalc::base::number_format::get_num_fmt(xf.num_fmt_id, &styles.num_fmts)
-            };
+            let num_fmt =
+                ironcalc::base::number_format::get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts);
             let flags = StyleFlags {
-                date: is_date_format(&num_fmt),
+                date: is_date_format(num_fmt),
                 text_format: num_fmt == "@",
-                quote_prefix: xf.quote_prefix,
             };
             if let Some(slot) = flags_cache.get_mut(index) {
                 *slot = Some(flags);
             }
             flags
         };
+        const COL_WORDS: usize = (MAX_COLS as usize).div_ceil(64);
         let max_col = i32::from(MAX_COLS);
         let col_entries = ws.cols.iter().filter(|col| col.min <= max_col).map(|col| {
             let is_text = col
@@ -163,23 +156,56 @@ impl Workbook {
                 .is_some_and(|style_id| flags_of(style_id).text_format);
             (col.min.max(1), col.max.min(max_col), is_text)
         });
+        let mut is_text_col = [0u64; COL_WORDS];
         let mut text_columns = Vec::new();
         for (first, last, is_text) in column_units::first_wins(col_entries) {
             if is_text {
                 for col in first..=last {
                     if let Some(idx) = u16::try_from(col - 1).ok().and_then(ColIdx::new) {
+                        let slot = usize::from(idx.get());
+                        if let Some(word) = is_text_col.get_mut(slot / 64) {
+                            *word |= 1u64 << (slot % 64);
+                        }
                         text_columns.push(idx);
                     }
                 }
             }
         }
         text_columns.sort_unstable();
+        let mut positions = Vec::new();
+        let mut stray_text_columns = Vec::new();
+        let mut seen_stray = [0u64; COL_WORDS];
+        for_each_within(
+            &ws.sheet_data,
+            Range::new(CellPos::default(), used),
+            |row, col, cell| {
+                let pos = position(row, col);
+                let slot = usize::from(pos.col.get());
+                let (word, bit) = (slot / 64, 1u64 << (slot % 64));
+                let in_text_col = is_text_col.get(word).is_some_and(|w| w & bit != 0);
+                if !in_text_col
+                    && seen_stray.get(word).is_some_and(|w| w & bit == 0)
+                    && flags_of(cell.get_style()).text_format
+                {
+                    if let Some(entry) = seen_stray.get_mut(word) {
+                        *entry |= bit;
+                    }
+                    stray_text_columns.push(pos.col);
+                }
+                if !matches!(cell, Cell::EmptyCell { .. }) {
+                    positions.push(pos);
+                }
+            },
+        );
+        positions.sort_unstable_by_key(|pos| (pos.row, pos.col));
+        stray_text_columns.sort_unstable();
         let mut found = FileCells {
             end: CellPos::default(),
             cells: Vec::new(),
             silent: Vec::new(),
             spilled: Vec::new(),
             text_columns,
+            stray_text_columns,
             edits: self.model.format_edits(),
             sheet_key,
             changes: self.model.changes_since(seen_change),
@@ -219,8 +245,6 @@ impl Workbook {
                 number,
                 date,
                 formula: cell.has_formula(),
-                text_format: flags.text_format,
-                quote_prefix: flags.quote_prefix,
                 unreadable,
             });
         }
@@ -340,17 +364,29 @@ mod tests {
     }
 
     #[test]
-    fn file_cells_report_text_format_quote_prefix_and_formula_independently() {
-        let rows = vec![vec!["'=1+1".to_string(), "=1+1".to_string()]];
+    fn file_cells_report_text_columns_stray_text_cells_and_formulas() {
+        let rows = vec![vec!["=1+1".to_string(), "=1+1".to_string()]];
         let mut workbook = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
         let file = workbook.file_cells(SheetId(0), 0).unwrap();
         assert_eq!(file.text_columns, vec![ColIdx::clamped(0)]);
+        assert!(file.stray_text_columns.is_empty());
         assert!(!file.cells[0].formula);
-        assert!(file.cells[0].text_format);
-        assert!(file.cells[0].quote_prefix);
+        assert_eq!(file.cells[0].text, "=1+1");
         assert!(file.cells[1].formula);
-        assert!(!file.cells[1].text_format);
-        assert!(!file.cells[1].quote_prefix);
+
+        let copied = workbook.copy(SheetId(0), Range::single(pos(0, 0))).unwrap();
+        workbook
+            .paste(SheetId(0), pos(0, 2), &copied, false)
+            .unwrap();
+        let file = workbook.file_cells(SheetId(0), 0).unwrap();
+        assert_eq!(file.text_columns, vec![ColIdx::clamped(0)]);
+        assert_eq!(file.stray_text_columns, vec![ColIdx::clamped(2)]);
+
+        workbook
+            .clear_formats(SheetId(0), Range::single(pos(0, 2)))
+            .unwrap();
+        let file = workbook.file_cells(SheetId(0), 0).unwrap();
+        assert!(file.stray_text_columns.is_empty());
 
         workbook
             .clear_formats(SheetId(0), Range::single(pos(0, 0)))
@@ -358,8 +394,6 @@ mod tests {
         let file = workbook.file_cells(SheetId(0), 0).unwrap();
         assert_eq!(file.text_columns, vec![ColIdx::clamped(0)]);
         assert!(!file.cells[0].formula);
-        assert!(!file.cells[0].text_format);
-        assert!(!file.cells[0].quote_prefix);
         assert_eq!(file.cells[0].text, "=1+1");
     }
 
