@@ -2111,13 +2111,15 @@ impl Engine for Workbook {
         Ok(xlsx.into_inner())
     }
 
+    // Each filter command is an inherent method of the same name in `auto_filter`, which a
+    // call through `Workbook::` finds before the trait's.
     fn auto_filter(&self, sheet: SheetId) -> Option<FilterView> {
-        self.filter_view(sheet)
+        Workbook::auto_filter(self, sheet)
     }
 
     // On: `range` gets the buttons, its first row the header. Off: every row it hid shows.
     fn toggle_auto_filter(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.toggle_filter(sheet, range)
+        Workbook::toggle_auto_filter(self, sheet, range)
     }
 
     fn filter_values(
@@ -2126,7 +2128,7 @@ impl Engine for Workbook {
         col: ColIdx,
         search: &str,
     ) -> Result<FilterList, EngineError> {
-        self.filter_list(sheet, col, search)
+        Workbook::filter_values(self, sheet, col, search)
     }
 
     // `None` removes the column's criteria.
@@ -2136,11 +2138,11 @@ impl Engine for Workbook {
         col: ColIdx,
         shown: Option<ShownValues>,
     ) -> Result<(), EngineError> {
-        self.set_column_criteria(sheet, col, shown)
+        Workbook::set_column_filter(self, sheet, col, shown)
     }
 
     fn clear_filters(&mut self, sheet: SheetId) -> Result<(), EngineError> {
-        self.clear_criteria(sheet)
+        Workbook::clear_filters(self, sheet)
     }
 
     fn sort_filter(
@@ -2149,7 +2151,7 @@ impl Engine for Workbook {
         col: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
-        self.sort_visible_rows(sheet, col, descending)
+        Workbook::sort_filter(self, sheet, col, descending)
     }
 }
 

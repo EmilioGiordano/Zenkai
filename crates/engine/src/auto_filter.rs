@@ -280,7 +280,7 @@ impl Workbook {
         Ok(())
     }
 
-    pub(crate) fn filter_view(&self, sheet: SheetId) -> Option<FilterView> {
+    pub(crate) fn auto_filter(&self, sheet: SheetId) -> Option<FilterView> {
         let filter = self.sheet_filter(sheet).ok()??;
         let hidden = hidden_rows(self.model.get_model(), sheet).ok()?;
         let data_rows = filter.data_rows();
@@ -320,7 +320,7 @@ impl Workbook {
     }
 
     // Turning the filter off shows every row it hid; turning it on hides nothing.
-    pub(crate) fn toggle_filter(
+    pub(crate) fn toggle_auto_filter(
         &mut self,
         sheet: SheetId,
         range: Range,
@@ -356,7 +356,7 @@ impl Workbook {
         Ok(column - filter.first_column)
     }
 
-    pub(crate) fn set_column_criteria(
+    pub(crate) fn set_column_filter(
         &mut self,
         sheet: SheetId,
         col: ColIdx,
@@ -390,7 +390,7 @@ impl Workbook {
     }
 
     // Excel's Clear: every criterion goes, the buttons stay.
-    pub(crate) fn clear_criteria(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+    pub(crate) fn clear_filters(&mut self, sheet: SheetId) -> Result<(), EngineError> {
         let mut filter = self.existing_filter(sheet)?.clone();
         for column in &mut filter.columns {
             column.criteria = FilterCriteria::None;
@@ -403,7 +403,7 @@ impl Workbook {
     // columns' criteria let through, those containing `search` (ignoring case) only. Only
     // the first MAX_FILTER_ITEMS in Excel's order are kept, so the memory stays bounded
     // however many values the column holds.
-    pub(crate) fn filter_list(
+    pub(crate) fn filter_values(
         &self,
         sheet: SheetId,
         col: ColIdx,
@@ -496,7 +496,7 @@ impl Workbook {
 
     // Excel sorts only the visible data rows of a filter; the rows it hides stay where they
     // are. The sort is remembered in the filter, as Excel does for Reapply.
-    pub(crate) fn sort_visible_rows(
+    pub(crate) fn sort_filter(
         &mut self,
         sheet: SheetId,
         col: ColIdx,
