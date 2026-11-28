@@ -19,6 +19,11 @@ const MAX_SORT_CONDITIONS: usize = 64;
 // read from: the declarations of the namespaces they use, which a file may declare once on
 // the sheet. A rule Excel writes uses one or two (`x14`, `xr`), under 80 bytes each.
 const DECLARATIONS_ALLOWANCE: usize = 4096;
+// A rebuilt fragment looks up the namespace of every element and attribute it holds. The
+// namespaces Excel writes take under 80 bytes and a rule uses one or two, so a fragment
+// using a longer namespace or more of them is refused rather than looked up at that cost.
+const MAX_NAMESPACE_BYTES: usize = 256;
+const MAX_FRAGMENT_NAMESPACES: usize = 64;
 
 // What reading a sheet's `<autoFilter>` kept: the filter, and whether some of it could not
 // be read (a range outside the sheet, a column or a rule that does not fit) and is lost
@@ -248,9 +253,17 @@ struct Prefixes<'a> {
 impl<'a> Prefixes<'a> {
     // The prefix the file gives `namespace` at `node` when no other namespace took it, so
     // the fragment is no longer than in the file, else the first free `n` and a number.
-    fn index(&mut self, namespace: &'a str, node: Node<'a, '_>) -> usize {
+    // `None` for a namespace past MAX_NAMESPACE_BYTES or MAX_FRAGMENT_NAMESPACES, checked
+    // before the namespace is hashed.
+    fn index(&mut self, namespace: &'a str, node: Node<'a, '_>) -> Option<usize> {
+        if namespace.len() > MAX_NAMESPACE_BYTES {
+            return None;
+        }
         if let Some(index) = self.by_namespace.get(namespace) {
-            return *index;
+            return Some(*index);
+        }
+        if self.bound.len() == MAX_FRAGMENT_NAMESPACES {
+            return None;
         }
         let prefix = match node.lookup_prefix(namespace).filter(|prefix| {
             !self.taken.contains(*prefix) && !prefix.to_ascii_lowercase().starts_with("xml")
@@ -271,13 +284,19 @@ impl<'a> Prefixes<'a> {
         self.taken.insert(prefix.clone());
         self.by_namespace.insert(namespace, index);
         self.bound.push((namespace, prefix));
-        index
+        Some(index)
     }
 
-    fn push_prefix(&mut self, namespace: &'a str, node: Node<'a, '_>, out: &mut String) {
-        let index = self.index(namespace, node);
+    fn push_prefix(
+        &mut self,
+        namespace: &'a str,
+        node: Node<'a, '_>,
+        out: &mut String,
+    ) -> Option<()> {
+        let index = self.index(namespace, node)?;
         out.push_str(&self.bound[index].1);
         out.push(':');
+        Some(())
     }
 
     // `None` for an element of no namespace, which needs a default namespace other than
@@ -285,29 +304,31 @@ impl<'a> Prefixes<'a> {
     fn element(&mut self, node: Node<'a, '_>, out: &mut String) -> Option<()> {
         let namespace = node.tag_name().namespace()?;
         if namespace != MAIN {
-            self.push_prefix(namespace, node, out);
+            self.push_prefix(namespace, node, out)?;
         }
         out.push_str(node.tag_name().name());
         Some(())
     }
 
-    fn attributes(&mut self, node: Node<'a, '_>, out: &mut String) {
+    fn attributes(&mut self, node: Node<'a, '_>, out: &mut String) -> Option<()> {
         for attribute in node.attributes() {
             out.push(' ');
             match attribute.namespace() {
                 None => {}
                 Some(XML_NAMESPACE) => out.push_str("xml:"),
-                Some(uri) => self.push_prefix(uri, node, out),
+                Some(uri) => self.push_prefix(uri, node, out)?,
             }
             out.push_str(attribute.name());
             out.push_str("=\"");
             escape_markup(attribute.value(), out);
             out.push('"');
         }
+        Some(())
     }
 
-    // The namespaces the subtree of `root` uses, each declared once on it.
-    fn declarations(&mut self, root: Node<'a, '_>, out: &mut String) {
+    // The namespaces the subtree of `root` uses, each declared once on it. `None` at the
+    // first namespace refused, before the rest of the subtree is read.
+    fn declarations(&mut self, root: Node<'a, '_>, out: &mut String) -> Option<()> {
         let mut used: BTreeSet<usize> = BTreeSet::new();
         for node in root.descendants().filter(|n| n.is_element()) {
             let element = node.tag_name().namespace().filter(|uri| *uri != MAIN);
@@ -316,7 +337,7 @@ impl<'a> Prefixes<'a> {
                 .filter_map(|a| a.namespace())
                 .filter(|uri| *uri != XML_NAMESPACE);
             for uri in element.into_iter().chain(attributes) {
-                used.insert(self.index(uri, node));
+                used.insert(self.index(uri, node)?);
             }
         }
         for index in used {
@@ -339,8 +360,8 @@ enum Visit<'a, 'input> {
 // The fragment as it reads, rebuilt from the parsed elements, never copied as text, for a
 // place where the main namespace is the default one. Every other namespace gets one
 // prefix, declared on each root that uses it, so the fragment means the same in the file
-// written. `None` past `limit` bytes, or when an element has no namespace. Walks with its
-// own stack, however deep.
+// written. `None` past `limit` bytes, when an element has no namespace, or when a
+// namespace is too long or one too many. Walks with its own stack, however deep.
 fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
     let mut xml = String::new();
     let mut prefixes = Prefixes::default();
@@ -358,9 +379,9 @@ fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
                 xml.push('<');
                 prefixes.element(n, &mut xml)?;
                 if root {
-                    prefixes.declarations(n, &mut xml);
+                    prefixes.declarations(n, &mut xml)?;
                 }
-                prefixes.attributes(n, &mut xml);
+                prefixes.attributes(n, &mut xml)?;
                 if n.children().any(|c| c.is_element() || c.is_text()) {
                     xml.push('>');
                     pending.push(Visit::Close(n));
@@ -383,6 +404,7 @@ fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
         if xml.len() > limit {
             return None;
         }
+        Some(())
     }
     Some(xml)
 }
@@ -576,16 +598,19 @@ mod tests {
 
     #[test]
     fn a_rule_that_would_grow_past_its_bytes_is_dropped() {
-        // Declared once on the sheet, a namespace written on every element would make a
+        // Declared once on the sheet, a namespace declared again on every root would make a
         // small rule huge.
-        let uri = "u".repeat(DECLARATIONS_ALLOWANCE);
+        let uri = "u".repeat(MAX_NAMESPACE_BYTES);
+        let roots = DECLARATIONS_ALLOWANCE / MAX_NAMESPACE_BYTES + 1;
         let xml = format!(
             concat!(
                 r#"<worksheet xmlns="{}" xmlns:y="{}"><sheetData/><autoFilter ref="A1:B2">"#,
                 r#"<filterColumn colId="0"><top10/></filterColumn>"#,
-                r#"<filterColumn colId="1"><y:a/><y:b/></filterColumn></autoFilter></worksheet>"#
+                r#"<filterColumn colId="1">{}</filterColumn></autoFilter></worksheet>"#
             ),
-            MAIN, uri
+            MAIN,
+            uri,
+            "<y:a/>".repeat(roots)
         );
         let document = roxmltree::Document::parse(&xml).unwrap();
         let loaded = read_auto_filter(document.root_element());
@@ -630,6 +655,50 @@ mod tests {
         assert_eq!(
             filter.sort_state.unwrap().extensions,
             r#"<extLst><ext uri="{B}"/></extLst>"#
+        );
+    }
+
+    fn column_rule(declarations: &str, rule: &str) -> (Option<FilterCriteria>, bool) {
+        let xml = format!(
+            concat!(
+                r#"<worksheet xmlns="{}"{}><sheetData/><autoFilter ref="A1:B2">"#,
+                r#"<filterColumn colId="0">{}</filterColumn></autoFilter></worksheet>"#
+            ),
+            MAIN, declarations, rule
+        );
+        let document = roxmltree::Document::parse(&xml).unwrap();
+        let loaded = read_auto_filter(document.root_element());
+        let filter = loaded.filter.unwrap();
+        let criteria = filter.columns.first().map(|column| column.criteria.clone());
+        (criteria, loaded.damaged)
+    }
+
+    #[test]
+    fn a_rule_in_a_namespace_longer_than_any_file_uses_is_dropped_without_reading_it() {
+        // Looked up for every element, a namespace of a MiB over 100,000 elements took
+        // hours to hash.
+        let huge = format!(r#" xmlns:y="{}""#, "u".repeat(1 << 20));
+        let rule = format!("<y:a>{}</y:a>", "<y:b/>".repeat(100_000));
+        assert_eq!(column_rule(&huge, &rule), (None, true));
+        let longest = format!(r#" xmlns:y="{}""#, "u".repeat(MAX_NAMESPACE_BYTES));
+        let (kept, damaged) = column_rule(&longest, "<y:a/>");
+        assert!(kept.is_some() && !damaged);
+        let longer = format!(r#" xmlns:y="{}""#, "u".repeat(MAX_NAMESPACE_BYTES + 1));
+        assert_eq!(column_rule(&longer, "<y:a/>"), (None, true));
+    }
+
+    #[test]
+    fn a_rule_using_more_namespaces_than_any_file_does_is_dropped() {
+        let rule = |count: usize| -> String {
+            (0..count)
+                .map(|i| format!(r#"<p{i}:a xmlns:p{i}="urn:{i}"/>"#))
+                .collect()
+        };
+        let (kept, damaged) = column_rule("", &rule(MAX_FRAGMENT_NAMESPACES));
+        assert!(kept.is_some() && !damaged);
+        assert_eq!(
+            column_rule("", &rule(MAX_FRAGMENT_NAMESPACES + 1)),
+            (None, true)
         );
     }
 
