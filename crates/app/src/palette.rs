@@ -10,7 +10,14 @@ use crate::actions::*;
 pub struct Entry {
     pub label: &'static str,
     pub action: Box<dyn Action>,
-    pub toggle: Option<Toggle>,
+    pub availability: Availability,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Always,
+    Toggle(Toggle),
+    FormatPainterActive,
 }
 
 // The View commands that show or hide part of the screen; the palette checks the ones shown.
@@ -28,6 +35,7 @@ pub struct Toggles {
     pub gridlines: Option<bool>,
     pub headings: Option<bool>,
     pub formula_bar: bool,
+    pub format_painter_active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +59,14 @@ impl Toggles {
             },
         }
     }
+
+    pub fn enabled(self, availability: Availability) -> bool {
+        match availability {
+            Availability::Always => true,
+            Availability::Toggle(toggle) => self.row(toggle).enabled,
+            Availability::FormatPainterActive => self.format_painter_active,
+        }
+    }
 }
 
 impl Toggle {
@@ -72,13 +88,20 @@ fn item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         label,
         action: Box::new(action),
-        toggle: None,
+        availability: Availability::Always,
     }
 }
 
 fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entry {
     Entry {
-        toggle: Some(toggle),
+        availability: Availability::Toggle(toggle),
+        ..item(label, action)
+    }
+}
+
+fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::FormatPainterActive,
         ..item(label, action)
     }
 }
@@ -121,15 +144,17 @@ pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGro
 
 fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
     let command = CommandItem::new().label(entry.label);
-    let command = match entry.toggle {
-        Some(toggle) => {
+    let enabled = toggles.enabled(entry.availability);
+    let command = match entry.availability {
+        Availability::Toggle(toggle) => {
             let row = toggles.row(toggle);
             command
                 .keywords(toggle.keywords().split(',').map(str::trim))
                 .checked(row.checked)
-                .disabled(!row.enabled)
+                .disabled(!enabled)
         }
-        None => command,
+        Availability::FormatPainterActive => command.disabled(!enabled),
+        Availability::Always => command,
     };
     command.action(entry.action)
 }
@@ -195,6 +220,9 @@ pub fn table() -> Vec<Group> {
         group(
             t!("palette.group.format"),
             [
+                item(t!("palette.format_painter"), FormatPainter),
+                item(t!("palette.format_painter_lock"), LockFormatPainter),
+                painter_active_item(t!("palette.paint_format"), PaintFormat),
                 item(t!("palette.bold"), ToggleBold),
                 item(t!("palette.italic"), ToggleItalic),
                 item(t!("palette.underline"), ToggleUnderline),
@@ -413,13 +441,17 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Toggle, Toggles, table};
-    use crate::actions::{ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings};
+    use super::{Availability, Toggle, Toggles, table};
+    use crate::actions::{
+        FormatPainter, LockFormatPainter, PaintFormat, ToggleFormulaBar, ToggleFormulas,
+        ToggleGridlines, ToggleHeadings,
+    };
 
     const SHOWN: Toggles = Toggles {
         gridlines: Some(true),
         headings: Some(true),
         formula_bar: true,
+        format_painter_active: false,
     };
 
     #[test]
@@ -428,6 +460,7 @@ mod tests {
             gridlines: Some(false),
             headings: Some(true),
             formula_bar: false,
+            format_painter_active: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
         assert!(mixed.row(Toggle::Headings).checked);
@@ -444,6 +477,7 @@ mod tests {
             gridlines: None,
             headings: None,
             formula_bar: false,
+            format_painter_active: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
             let row = none.row(toggle);
@@ -536,5 +570,40 @@ mod tests {
             assert!(model.default_keys(command).is_empty(), "{name}");
             assert!(command.home().is_some(), "{name} can be bound in Settings");
         }
+    }
+
+    #[test]
+    fn format_painter_commands_are_in_format_group_and_paint_format_tracks_active_state() {
+        let groups = table();
+        let format = groups
+            .iter()
+            .find(|group| group.label == t!("palette.group.format"))
+            .unwrap();
+        let find = |action: &dyn Action| {
+            format
+                .entries
+                .iter()
+                .find(|entry| entry.action.name() == action.name())
+        };
+        let painter = find(&FormatPainter).unwrap();
+        let lock = find(&LockFormatPainter).unwrap();
+        let paint = find(&PaintFormat).unwrap();
+
+        assert_eq!(painter.availability, Availability::Always);
+        assert_eq!(lock.availability, Availability::Always);
+        assert_eq!(paint.availability, Availability::FormatPainterActive);
+
+        let off = Toggles {
+            format_painter_active: false,
+            ..SHOWN
+        };
+        let on = Toggles {
+            format_painter_active: true,
+            ..SHOWN
+        };
+        assert!(!off.enabled(paint.availability));
+        assert!(on.enabled(paint.availability));
+        assert!(off.enabled(painter.availability));
+        assert!(off.enabled(lock.availability));
     }
 }

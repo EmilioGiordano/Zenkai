@@ -90,6 +90,10 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-x", Cut, CONTEXT),
         bind("ctrl-v", Paste, CONTEXT),
         bind("ctrl-shift-v", PasteValues, CONTEXT),
+        bind("ctrl-shift-c", FormatPainter, GRID),
+        bind("ctrl-alt-shift-c", LockFormatPainter, GRID),
+        bind("ctrl-shift-v", PaintFormat, Some("Grid && FormatPainter")),
+        bind("enter", PaintFormat, Some("Grid && FormatPainter")),
         bind("ctrl-shift-v", CycleMarkdownView, Some("MarkdownDocument")),
         bind("f5", ReloadMarkdown, Some("MarkdownDocument")),
         bind("alt-k", KeepMarkdownChanges, Some("MarkdownDocument")),
@@ -554,5 +558,60 @@ mod tests {
         for (key, action) in cases {
             assert!(matches(key, action), "Ctrl+{key} does not reach {action}");
         }
+    }
+
+    #[test]
+    fn format_painter_bindings_and_contexts_follow_precedence() {
+        let bindings = defaults();
+        let action_in = |chord: &str, context: &str| {
+            bindings
+                .iter()
+                .find(|binding| binding.chord.as_str() == chord && binding.context == Some(context))
+                .map(|binding| binding.action.name())
+        };
+        assert_eq!(
+            action_in("ctrl-shift-v", "Workspace"),
+            Some(<PasteValues as Action>::name_for_type())
+        );
+        assert_eq!(
+            action_in("ctrl-shift-v", "Grid && FormatPainter"),
+            Some(<PaintFormat as Action>::name_for_type())
+        );
+        assert_eq!(
+            action_in("enter", "Grid && FormatPainter"),
+            Some(<PaintFormat as Action>::name_for_type())
+        );
+        assert_eq!(
+            action_in("ctrl-shift-c", "Grid"),
+            Some(<FormatPainter as Action>::name_for_type())
+        );
+        assert_eq!(
+            action_in("ctrl-alt-shift-c", "Grid"),
+            Some(<LockFormatPainter as Action>::name_for_type())
+        );
+
+        let confirm_pos = bindings
+            .iter()
+            .position(|binding| {
+                binding.chord.as_str() == "enter"
+                    && binding.context == Some("Grid")
+                    && binding.action.name() == <ConfirmDown as Action>::name_for_type()
+            })
+            .unwrap();
+        let paint_enter_pos = bindings
+            .iter()
+            .position(|binding| {
+                binding.chord.as_str() == "enter"
+                    && binding.context == Some("Grid && FormatPainter")
+                    && binding.action.name() == <PaintFormat as Action>::name_for_type()
+            })
+            .unwrap();
+        assert!(paint_enter_pos > confirm_pos);
+
+        let first_paint = bindings
+            .iter()
+            .find(|binding| binding.action.name() == <PaintFormat as Action>::name_for_type())
+            .unwrap();
+        assert_eq!(first_paint.chord.as_str(), "ctrl-shift-v");
     }
 }
