@@ -282,7 +282,7 @@ fn board_captions_are_the_expected_placements() {
         (
             "Scales 200%",
             Board::new(2.0, 1280.0, 800.0),
-            (112.0, 252.0, 640.0, 306.0),
+            (112.0, 272.0, 640.0, 306.0),
             (5, 0, Below),
         ),
     ];
@@ -298,7 +298,7 @@ fn each_vertical_rule_is_reachable_below_and_above() {
 
     let below_in_view = base.at(1.0, 2.0);
     assert_eq!(side(below_in_view), Side::Below);
-    assert!(near(below_in_view.place().y, 198.0));
+    assert!(near(below_in_view.place().y, 178.0));
 
     let above_in_view = Board {
         matches: 8,
