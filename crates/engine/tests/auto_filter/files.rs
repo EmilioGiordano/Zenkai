@@ -338,22 +338,35 @@ fn dropped_by_a_save(book: &Workbook, dir: &Path) -> Vec<Unsupported> {
     snapshot.dropped().to_vec()
 }
 
-#[test]
-fn a_filter_the_readers_drop_part_of_is_reported_and_lost_only_with_its_sheet() {
-    let damaged = r#"<autoFilter ref="A1:C6"><filterColumn colId="9"/></autoFilter>"#;
-    let bytes = xlsx(&excel_sheet(damaged));
+fn open_damaged(dir: &Path, filter: &str, reader: XlsxReader) -> Workbook {
+    let bytes = xlsx(&excel_sheet(filter));
     assert_eq!(
         scan_unsupported(&bytes).unwrap(),
         [Unsupported::DamagedFilter]
     );
+    let path = dir.join("damaged.xlsx");
+    std::fs::write(&path, &bytes).unwrap();
+    let opened = open_xlsx_with(&path, reader).unwrap();
+    assert_eq!(opened.unsupported, [Unsupported::DamagedFilter]);
+    opened.workbook
+}
+
+// BY_NAME with a column outside its range, which the readers drop. The list on Name still
+// hides rows 3 and 5, so E1's cached SUBTOTAL stays right and nothing makes a save rewrite
+// the sheet.
+const DAMAGED_BY_NAME: &str = concat!(
+    r#"<autoFilter ref="A1:C6"><filterColumn colId="0"><filters><filter val="x"/></filters>"#,
+    r#"</filterColumn><filterColumn colId="9"/></autoFilter>"#
+);
+
+#[test]
+fn a_filter_the_readers_drop_part_of_is_reported_and_lost_only_with_its_sheet() {
     let dir = tempfile::tempdir().unwrap();
     for reader in READERS {
-        let path = dir.path().join("damaged.xlsx");
-        std::fs::write(&path, &bytes).unwrap();
-        let opened = open_xlsx_with(&path, reader).unwrap();
-        assert_eq!(opened.unsupported, [Unsupported::DamagedFilter]);
-        let mut book = opened.workbook;
+        let mut book = open_damaged(dir.path(), DAMAGED_BY_NAME, reader);
         assert_eq!(book.auto_filter(SHEET).unwrap().range, range("A1:C6"));
+        assert_eq!(hidden_rows(&book), [3, 5, 9]);
+        assert_eq!(book.cell(SHEET, pos("E1")).text, "90");
         // Only the streaming reader keeps the file's parts for a save to copy.
         let untouched = dropped_by_a_save(&book, dir.path());
         if reader == XlsxReader::Fast {
@@ -361,8 +374,26 @@ fn a_filter_the_readers_drop_part_of_is_reported_and_lost_only_with_its_sheet() 
         } else {
             assert_eq!(untouched, [Unsupported::DamagedFilter]);
         }
-        book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
+        book.set_column_filter(SHEET, col('A'), shown(&["x", "y"], false))
             .unwrap();
+        assert_eq!(
+            dropped_by_a_save(&book, dir.path()),
+            [Unsupported::DamagedFilter]
+        );
+    }
+}
+
+// Without its only column the filter has no criteria and hides nothing, so rows 3 and 5
+// count as hidden by hand, which SUBTOTAL(9) adds. E1's cached 90 is stale, and a sheet
+// whose stored values are stale is written again by any save, losing the rest of the filter.
+#[test]
+fn a_filter_left_without_criteria_is_lost_by_the_save_its_stale_total_forces() {
+    let damaged = r#"<autoFilter ref="A1:C6"><filterColumn colId="9"/></autoFilter>"#;
+    let dir = tempfile::tempdir().unwrap();
+    for reader in READERS {
+        let book = open_damaged(dir.path(), damaged, reader);
+        assert!(!book.auto_filter(SHEET).unwrap().is_filtering());
+        assert_eq!(book.cell(SHEET, pos("E1")).text, "150");
         assert_eq!(
             dropped_by_a_save(&book, dir.path()),
             [Unsupported::DamagedFilter]
