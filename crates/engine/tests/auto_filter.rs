@@ -584,14 +584,23 @@ fn clear_all_over_whole_columns_or_rows_skips_the_rows_a_filter_hides() {
         .unwrap();
     book.clear_all(SHEET, range("B1:B1048576")).unwrap();
     assert_eq!(column_texts(&book, 'B'), ["", "2", "", "", "5", "6"]);
-    assert!(!book.cell(SHEET, pos("B2")).style.bold);
-    assert!(book.cell(SHEET, pos("B3")).style.bold);
-    assert!(!book.cell(SHEET, pos("B4")).style.bold);
-    assert!(book.cell(SHEET, pos("B6")).style.bold);
-    assert!(book.cell(SHEET, pos("B7")).style.bold);
+    let bold = |book: &Workbook, a1: &str| book.cell(SHEET, pos(a1)).style.bold;
+    // Rows 3, 6 and 7 are hidden; the rows shown below the data lose the column's bold too.
+    for (a1, kept) in [
+        ("B2", false),
+        ("B3", true),
+        ("B4", false),
+        ("B6", true),
+        ("B7", true),
+        ("B8", false),
+        ("B1048576", false),
+    ] {
+        assert_eq!(bold(&book, a1), kept, "{a1}");
+    }
     book.undo().unwrap();
     assert_eq!(column_texts(&book, 'B'), ["1", "2", "3", "4", "5", "6"]);
-    assert!(book.cell(SHEET, pos("B2")).style.bold);
+    assert!(bold(&book, "B2"));
+    assert!(bold(&book, "B8"));
 
     let mut book = filtered_people();
     book.apply_style(SHEET, range("A2:XFD3"), StyleChange::Bold(true))
@@ -605,6 +614,57 @@ fn clear_all_over_whole_columns_or_rows_skips_the_rows_a_filter_hides() {
     book.undo().unwrap();
     assert_eq!(column_texts(&book, 'B'), ["1", "2", "3", "4", "5", "6"]);
     assert!(book.cell(SHEET, pos("Z2")).style.bold);
+}
+
+// Styled before the filter hid any row, the empty cells of column C show its bold only
+// through the column's style, which Clear All removes.
+#[test]
+fn clear_all_over_whole_columns_keeps_the_column_style_on_the_rows_a_filter_hides() {
+    let mut book = people();
+    book.apply_style(SHEET, range("C1:C1048576"), StyleChange::Bold(true))
+        .unwrap();
+    book.set_column_filter(SHEET, col('A'), shown(&["x", "z"], false))
+        .unwrap();
+    assert_eq!(hidden_rows(&book), [3, 6, 7]);
+    book.clear_all(SHEET, range("C1:C1048576")).unwrap();
+    let bold = |book: &Workbook, a1: &str| book.cell(SHEET, pos(a1)).style.bold;
+    for (a1, kept) in [
+        ("C2", false),
+        ("C3", true),
+        ("C5", false),
+        ("C6", true),
+        ("C7", true),
+        ("C8", false),
+    ] {
+        assert_eq!(bold(&book, a1), kept, "{a1}");
+    }
+    book.undo().unwrap();
+    for a1 in ["C2", "C3", "C7", "C8"] {
+        assert!(bold(&book, a1), "{a1}");
+    }
+    book.redo().unwrap();
+    assert!(bold(&book, "C3"));
+    assert!(!bold(&book, "C8"));
+}
+
+// The sheet's used area here holds more cells than one format edit may touch one by one.
+#[test]
+fn clear_all_over_the_whole_sheet_skips_the_rows_a_filter_hides() {
+    let mut book = filtered_people();
+    book.apply_style(SHEET, range("B1:B1048576"), StyleChange::Bold(true))
+        .unwrap();
+    book.set_input(SHEET, pos("XFD100"), "far").unwrap();
+    book.clear_all(SHEET, range("A1:XFD1048576")).unwrap();
+    assert_eq!(column_texts(&book, 'A'), ["", "y", "", "", "Y", ""]);
+    assert_eq!(column_texts(&book, 'B'), ["", "2", "", "", "5", "6"]);
+    assert_eq!(book.input(SHEET, pos("XFD100")), "");
+    assert!(!book.cell(SHEET, pos("B2")).style.bold);
+    assert!(book.cell(SHEET, pos("B3")).style.bold);
+    assert!(!book.cell(SHEET, pos("B8")).style.bold);
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, pos("XFD100")), "far");
+    assert_eq!(column_texts(&book, 'A'), ["x", "y", "x", "z", "Y", ""]);
+    assert!(book.cell(SHEET, pos("B8")).style.bold);
 }
 
 #[test]

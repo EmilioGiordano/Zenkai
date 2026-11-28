@@ -39,7 +39,7 @@ const MAX_FILL_CELLS: u64 = 1_000_000;
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;
 const STYLE_HISTORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
-const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
+pub(crate) const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
 pub(crate) const LANGUAGE: &str = "en";
 // Stored heights are in points, which give Excel's pixels; widths are in `column_units`.
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
@@ -511,7 +511,7 @@ fn paste_run(
     model.paste_csv_string(&area, &tsv).map_err(rejected)
 }
 
-fn area(sheet: SheetId, range: Range) -> Area {
+pub(crate) fn area(sheet: SheetId, range: Range) -> Area {
     Area {
         sheet: sheet.0,
         row: row_i32(range.start.row),
@@ -732,31 +732,22 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // `range` is whole rows or whole columns.
     fn clear_filtered_lines(
         &mut self,
         sheet: SheetId,
         range: Range,
         skipped: &HashSet<u32>,
     ) -> Result<(), EngineError> {
-        let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
-        let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
-        let target = if whole_rows && !whole_cols {
-            range
-        } else {
-            let Some(used) = range.clip_to(self.used_end(sheet)) else {
-                return Ok(());
-            };
-            let Some(used) = self.style_target(sheet, used)? else {
-                return Ok(());
-            };
-            used
-        };
-        let runs = crate::auto_filter::rows_around(target, skipped);
+        if range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST {
+            return self.clear_filtered_columns(sheet, range, skipped);
+        }
+        let runs = crate::auto_filter::rows_around(range, skipped);
         self.as_one_undo_step(|book| {
             for (first, last) in &runs {
                 let run = Range::new(
-                    CellPos::new(*first, target.start.col),
-                    CellPos::new(*last, target.end.col),
+                    CellPos::new(*first, range.start.col),
+                    CellPos::new(*last, range.end.col),
                 );
                 book.clear_formats(sheet, run)?;
             }

@@ -9,6 +9,7 @@ mod edit_profile;
 mod error;
 mod extended_rules;
 mod file;
+mod filtered_clear;
 mod fingerprint;
 mod held;
 mod hibernation;
