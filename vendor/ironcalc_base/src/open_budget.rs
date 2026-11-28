@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::types::{CachedValue, Cell, FormulaValue, SpillValue, Workbook};
+use crate::types::{CachedValue, Cell, ErrorValue, FormulaValue, SpillValue, Workbook};
 use crate::Model;
 
 // Streaming-route costs, fitted on 2026-10-14 to `measure_open --app` (release, allocator
@@ -299,14 +299,20 @@ pub fn cell_text_bytes(cell: &Cell) -> u64 {
     len as u64
 }
 
-// A file sets an error's message and, through the sheet name, its origin as long as a text.
+// A file sets an error's message, the value it keeps and, through the sheet name, its origin
+// as long as a text.
+fn error_text_len(error: &ErrorValue) -> usize {
+    let stored = error.stored.as_ref().map_or(0, |stored| stored.text.len());
+    error.o.len() + error.m.len() + stored
+}
+
 fn formula_text_len(value: &FormulaValue) -> usize {
     match value {
         FormulaValue::Text(text) => text.len(),
-        FormulaValue::Error(error) => error.o.len() + error.m.len(),
+        FormulaValue::Error(error) => error_text_len(error),
         FormulaValue::Cached(cached) => match &**cached {
             CachedValue::Text(text) => text.len(),
-            CachedValue::Error(error) => error.o.len() + error.m.len(),
+            CachedValue::Error(error) => error_text_len(error),
             CachedValue::Boolean(_) | CachedValue::Number(_) => 0,
         },
         FormulaValue::Unevaluated | FormulaValue::Boolean(_) | FormulaValue::Number(_) => 0,

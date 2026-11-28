@@ -1381,7 +1381,7 @@ impl<'a> Model<'a> {
         error: &ErrorValue,
         cell_reference: CellReferenceIndex,
     ) -> CalcResult {
-        let ErrorValue { ei, o, m } = error;
+        let ErrorValue { ei, o, m, .. } = error;
         if let Some(cell_reference) = self.parse_reference(o) {
             CalcResult::new_error(ei.clone(), cell_reference, m.clone())
         } else {

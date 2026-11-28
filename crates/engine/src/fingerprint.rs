@@ -155,6 +155,7 @@ fn hash_formula_value(hasher: &mut DefaultHasher, value: &FormulaValue) {
             std::mem::discriminant(&error.ei).hash(hasher);
             error.o.hash(hasher);
             error.m.hash(hasher);
+            error.stored.hash(hasher);
         }
         FormulaValue::Cached(cached) => {
             std::mem::discriminant(&**cached).hash(hasher);
@@ -166,6 +167,7 @@ fn hash_formula_value(hasher: &mut DefaultHasher, value: &FormulaValue) {
                     std::mem::discriminant(&error.ei).hash(hasher);
                     error.o.hash(hasher);
                     error.m.hash(hasher);
+                    error.stored.hash(hasher);
                 }
             }
         }
