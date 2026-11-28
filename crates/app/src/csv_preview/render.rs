@@ -286,7 +286,7 @@ impl CsvPreview {
                 button
                     .focus_ring(false)
                     .tab_stop(false)
-                    .accessibility_label("")
+                    .accessibility_label(if enabled { "" } else { name })
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| by_click(this, window, cx))),
             )

@@ -387,7 +387,9 @@ impl CsvPreview {
     }
 
     // Tab wraps round inside the dialog; focus never lands on the window behind it.
-    fn cycle_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn cycle_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Tab inside the same block after a wheel scroll reveals the focus again.
+        self.shown_block = None;
         if forward {
             window.focus_next(cx);
             if !self.focus.contains_focused(window, cx) {
@@ -403,6 +405,7 @@ impl CsvPreview {
                 }
             }
         }
+        cx.notify();
     }
 
     // The sizes the strip lays its columns out at, kept while the interface scale is the same.
