@@ -14,6 +14,9 @@ use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, styl
 
 const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
+pub const WORKBOOK_PART: &str = "xl/workbook.xml";
+// The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
+const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
 
 // The file on disk a save copies its unchanged parts from, read under the same caps as
 // an open.
@@ -40,16 +43,105 @@ fn unreadable(error: impl ToString) -> ReadError {
     ReadError::Unreadable(error.to_string())
 }
 
-fn without_ranges(text: &str, mut ranges: Vec<Range<usize>>) -> Vec<u8> {
-    ranges.sort_by_key(|range| range.start);
+// `text` with each range replaced by its text; the ranges never overlap.
+fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
+    edits.sort_by_key(|(range, _)| range.start);
     let mut kept = Vec::with_capacity(text.len());
     let mut from = 0;
-    for range in ranges {
+    for (range, replacement) in edits {
         kept.extend_from_slice(&text.as_bytes()[from..range.start]);
+        kept.extend_from_slice(replacement.as_bytes());
         from = range.end;
     }
     kept.extend_from_slice(&text.as_bytes()[from..]);
     kept
+}
+
+fn without_ranges(text: &str, ranges: Vec<Range<usize>>) -> Vec<u8> {
+    spliced(
+        text,
+        ranges
+            .into_iter()
+            .map(|range| (range, String::new()))
+            .collect(),
+    )
+}
+
+// The prefix of an element's name in its start tag, `x` in `<x:workbook ...>`.
+fn tag_prefix(start_tag: &str) -> Option<&str> {
+    let name = start_tag
+        .trim_start_matches('<')
+        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        .next()?;
+    name.split_once(':').map(|(prefix, _)| prefix)
+}
+
+// The workbook part with the `_xlnm._FilterDatabase` names scoped to the sheets at the
+// positions `replaced` taken out and `names`, whole <definedName> elements of the main
+// namespace written without a prefix, put in. A part that does not parse is refused.
+fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<u8>, ReadError> {
+    let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+    let root = document.root_element();
+    let qualified = |name: &str| match tag_prefix(&text[root.range()]) {
+        Some(prefix) => format!("{prefix}:{name}"),
+        None => name.to_string(),
+    };
+    let names = names
+        .replace("<definedName ", &format!("<{} ", qualified("definedName")))
+        .replace(
+            "</definedName>",
+            &format!("</{}>", qualified("definedName")),
+        );
+    let container = |inner: &str| {
+        let element = qualified("definedNames");
+        format!("<{element}>{inner}</{element}>")
+    };
+    let defined = root
+        .children()
+        .find(|node| node.has_tag_name("definedNames"));
+    let mut edits: Vec<(Range<usize>, String)> = defined
+        .iter()
+        .flat_map(|node| node.children())
+        .filter(|node| {
+            node.has_tag_name("definedName")
+                && node
+                    .attribute("name")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(FILTER_DATABASE))
+                && node
+                    .attribute("localSheetId")
+                    .and_then(|id| id.trim().parse::<usize>().ok())
+                    .is_some_and(|id| replaced.contains(&id))
+        })
+        .map(|node| (node.range(), String::new()))
+        .collect();
+    if names.is_empty() {
+        return Ok(spliced(text, edits));
+    }
+    match defined {
+        // Its own end tag is the last one inside it; a self-closing one has none.
+        Some(node) => match text[node.range()].rfind("</") {
+            Some(end) => {
+                let at = node.range().start + end;
+                edits.push((at..at, names));
+            }
+            None => edits.push((node.range(), container(&names))),
+        },
+        // CT_Workbook puts definedNames right after these.
+        None => {
+            let before = root
+                .children()
+                .rev()
+                .find(|node| {
+                    ["sheets", "functionGroups", "externalReferences"]
+                        .iter()
+                        .any(|name| node.has_tag_name(*name))
+                })
+                .ok_or_else(|| unreadable("the workbook part lists no sheets"))?;
+            let at = before.range().end;
+            edits.push((at..at, container(&names)));
+        }
+    }
+    Ok(spliced(text, edits))
 }
 
 impl BasePackage {
@@ -132,6 +224,17 @@ impl BasePackage {
             ],
             dropped: parts,
         }))
+    }
+
+    // The workbook part with the filter names of the sheets at the positions `replaced`
+    // replaced by `names`, so a save follows a moved filter and copies the rest of the part.
+    pub fn workbook_with_filter_names(
+        &mut self,
+        replaced: &[usize],
+        names: &str,
+    ) -> Result<Vec<u8>, ReadError> {
+        let text = self.read_text(WORKBOOK_PART)?;
+        with_filter_names(&text, replaced, names)
     }
 
     // The shared strings part with `appended`, whole <si> elements, before </sst>. The
@@ -292,5 +395,78 @@ mod tests {
             .read_to_string(&mut body)
             .unwrap();
         assert_eq!(body, "raw");
+    }
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const NAME_0: &str = r#"<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">A!$A$2:$B$7</definedName>"#;
+
+    fn filter_names(workbook: &str, replaced: &[usize], names: &str) -> String {
+        String::from_utf8(with_filter_names(workbook, replaced, names).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_filter_names_of_the_replaced_sheets_are_swapped_and_the_rest_kept() {
+        let workbook = format!(
+            concat!(
+                r#"<workbook xmlns="{}"><sheets><sheet name="A"/><sheet name="B"/></sheets>"#,
+                r#"<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" "#,
+                r#"hidden="1">A!$A$1:$B$6</definedName><definedName name="Total">A!$C$1</definedName>"#,
+                r#"<definedName name="_XLNM._FilterDatabase" localSheetId=" 1 ">B!$A$1</definedName>"#,
+                r#"</definedNames><calcPr/></workbook>"#
+            ),
+            MAIN
+        );
+        assert_eq!(
+            filter_names(&workbook, &[0, 1], NAME_0),
+            format!(
+                concat!(
+                    r#"<workbook xmlns="{}"><sheets><sheet name="A"/><sheet name="B"/></sheets>"#,
+                    r#"<definedNames><definedName name="Total">A!$C$1</definedName>{}"#,
+                    r#"</definedNames><calcPr/></workbook>"#
+                ),
+                MAIN, NAME_0
+            )
+        );
+        assert_eq!(filter_names(&workbook, &[2], ""), workbook);
+    }
+
+    #[test]
+    fn filter_names_get_a_list_where_the_workbook_has_none_and_take_its_prefix() {
+        let bare = format!(r#"<workbook xmlns="{MAIN}"><sheets/><calcPr/></workbook>"#);
+        assert_eq!(
+            filter_names(&bare, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames>{NAME_0}</definedNames><calcPr/></workbook>"#
+            )
+        );
+        let closed = format!(r#"<workbook xmlns="{MAIN}"><sheets/><definedNames/></workbook>"#);
+        assert_eq!(
+            filter_names(&closed, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames>{NAME_0}</definedNames></workbook>"#
+            )
+        );
+        let prefixed = format!(r#"<x:workbook xmlns:x="{MAIN}"><x:sheets/></x:workbook>"#);
+        let written = filter_names(&prefixed, &[0], NAME_0);
+        assert!(
+            written.contains(r#"<x:definedNames><x:definedName name="_xlnm._FilterDatabase""#),
+            "{written}"
+        );
+        assert!(
+            written.ends_with("</x:definedName></x:definedNames></x:workbook>"),
+            "{written}"
+        );
+        assert!(roxmltree::Document::parse(&written).is_ok());
+        assert!(with_filter_names("<workbook><definedNames>", &[0], NAME_0).is_err());
+        let no_sheets = format!(r#"<workbook xmlns="{MAIN}"/>"#);
+        assert!(with_filter_names(&no_sheets, &[0], NAME_0).is_err());
+    }
+
+    #[test]
+    fn the_package_gives_its_workbook_part_with_the_filter_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let workbook = format!(r#"<workbook xmlns="{MAIN}"><sheets/></workbook>"#);
+        let mut base = package(dir.path(), &[(WORKBOOK_PART, workbook.as_bytes())]);
+        let written = base.workbook_with_filter_names(&[0], NAME_0).unwrap();
+        assert!(String::from_utf8(written).unwrap().contains(NAME_0));
     }
 }
