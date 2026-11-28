@@ -35,7 +35,7 @@ fn bind(keys: &'static str, action: impl Action, context: Option<&'static str>) 
 }
 
 pub fn defaults() -> Vec<Binding> {
-    [
+    let defaults = [
         bind("up", MoveUp, GRID),
         bind("down", MoveDown, GRID),
         bind("left", MoveLeft, GRID),
@@ -300,8 +300,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("tab", FocusNextControl, Some("GenerateDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GenerateDialog")),
         bind("ctrl-j", ToggleAgentChat, CONTEXT),
-        bind("ctrl-shift-l", FocusAgentChat, CONTEXT),
         bind("ctrl-alt-j", FocusAgentChat, CONTEXT),
+        bind("ctrl-shift-l", FocusAgentChat, CONTEXT),
         bind("ctrl-shift-l", ToggleAutoFilter, GRID),
         bind("alt-down", OpenFilterList, GRID),
         bind("escape", CloseFilterList, Some("FilterList")),
@@ -380,9 +380,9 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-alt-r", RestartToApplyLanguage, Some("SettingsWindow")),
     ]
     .into_iter()
-    .flatten()
-    .chain(macos_defaults())
-    .collect()
+    .flatten();
+    // Tooltips and the palette show an action's first chord, so the macOS one goes first.
+    macos_defaults().into_iter().chain(defaults).collect()
 }
 
 // Excel for Mac turns the filter on and off with Cmd+Shift+F.
@@ -564,6 +564,29 @@ mod tests {
         assert_eq!(
             bound_to("ctrl-alt-j", "Workspace"),
             Some(<FocusAgentChat as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_first_chord_shown_for_the_chat_and_the_filter_is_the_one_to_press_here() {
+        let first = |action: &str| {
+            defaults()
+                .into_iter()
+                .find(|binding| binding.action.name() == action)
+                .map(|binding| binding.chord.as_str().to_string())
+        };
+        assert_eq!(
+            first(<FocusAgentChat as Action>::name_for_type()).as_deref(),
+            Some("ctrl-alt-j")
+        );
+        let filter = if cfg!(target_os = "macos") {
+            "cmd-shift-f"
+        } else {
+            "ctrl-shift-l"
+        };
+        assert_eq!(
+            first(<ToggleAutoFilter as Action>::name_for_type()).as_deref(),
+            Some(filter)
         );
     }
 
