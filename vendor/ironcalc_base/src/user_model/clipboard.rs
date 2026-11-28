@@ -260,8 +260,13 @@ impl<'a> UserModel<'a> {
         // Cells of the area the clipboard has nothing for are cleared without a diff.
         self.pending_recalculation.add_area(target_area);
         for (target_row, target_column, formula, cell, old_value) in kept {
-            let new_value =
-                self.place_kept_cell(sheet, target_row, target_column, formula.as_deref(), cell)?;
+            let new_value = self.model.place_cached_cell(
+                sheet,
+                target_row,
+                target_column,
+                formula.as_deref(),
+                cell,
+            )?;
             diff_list.push(Diff::SetCell {
                 sheet,
                 row: target_row,

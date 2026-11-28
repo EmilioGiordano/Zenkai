@@ -367,20 +367,24 @@ impl<'a> Model<'a> {
         Ok(formula.zip(cell))
     }
 
-    fn place_cached_cell(
+    // Returns the cell as written; a spill cell has no `formula` of its own.
+    pub(crate) fn place_cached_cell(
         &mut self,
         sheet: u32,
         row: i32,
         column: i32,
-        formula: &str,
+        formula: Option<&str>,
         mut cell: Cell,
-    ) -> Result<(), String> {
-        let text = formula.strip_prefix('=').unwrap_or(formula);
-        let (index, _) = self.store_formula(sheet, row, column, text)?;
-        cell.set_formula(index);
+    ) -> Result<Cell, String> {
+        if let Some(formula) = formula {
+            let text = formula.strip_prefix('=').unwrap_or(formula);
+            let (index, _) = self.store_formula(sheet, row, column, text)?;
+            cell.set_formula(index);
+        }
         self.workbook
             .worksheet_mut(sheet)?
-            .update_cell(row, column, cell)
+            .update_cell(row, column, cell.clone())?;
+        Ok(cell)
     }
 
     // Only the cells inside the anchor's range are lifted, so they land where the checks that
@@ -609,7 +613,7 @@ impl<'a> Model<'a> {
             if let Some((formula, cell)) =
                 self.lift_cached_cell(sheet, source_row, source_column)?
             {
-                self.place_cached_cell(sheet, target_row, target_column, &formula, cell)?;
+                self.place_cached_cell(sheet, target_row, target_column, Some(&formula), cell)?;
             }
             return Ok(());
         }
@@ -1264,7 +1268,7 @@ impl<'a> Model<'a> {
                 .set_cell_style(r, target_column, style_idx)?;
         }
         for (r, (formula, cell)) in cached_cells {
-            self.place_cached_cell(sheet, r, target_column, &formula, cell)?;
+            self.place_cached_cell(sheet, r, target_column, Some(&formula), cell)?;
         }
         self.workbook
             .worksheet_mut(sheet)?
@@ -1369,7 +1373,7 @@ impl<'a> Model<'a> {
                 .set_cell_style(target_row, c, style_idx)?;
         }
         for (c, (formula, cell)) in cached_cells {
-            self.place_cached_cell(sheet, target_row, c, &formula, cell)?;
+            self.place_cached_cell(sheet, target_row, c, Some(&formula), cell)?;
         }
         let worksheet = &mut self.workbook.worksheet_mut(sheet)?;
         let mut new_rows = Vec::new();
