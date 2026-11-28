@@ -182,7 +182,7 @@ mod tests {
         );
     }
 
-    // The longest target a zero note names, and the largest limit a message prints.
+    // The longest target a zero note names; a column message prints at most 255, a row one 409,5.
     const LONGEST_TARGET: &str = "1048575:1048576";
     const SLOT_KEYS: [&str; 17] = [
         "linesize.hint",
@@ -210,9 +210,14 @@ mod tests {
             let catalog = embedded_catalog(language).unwrap();
             for key in SLOT_KEYS {
                 let template = catalog.get(key).unwrap();
+                let max = if key.starts_with("linesize.column.") {
+                    "255"
+                } else {
+                    "409,5"
+                };
                 let text = template
                     .replace("{target}", LONGEST_TARGET)
-                    .replace("{max}", "409,5");
+                    .replace("{max}", max);
                 let characters = text.chars().count();
                 assert!(
                     characters <= LINE_BUDGET * SLOT_LINES,
