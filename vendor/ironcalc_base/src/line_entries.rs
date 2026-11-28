@@ -340,9 +340,8 @@ impl Worksheet {
         }
         self.cols_with_slots(first, last, &slots)
     }
-    /// The style index each of the columns `first` to `last` takes from the first entry that
-    /// names it, 0 where none does or it has none: what a cell of the column shows when
-    /// neither the cell nor its row has a style. Index 0 is column `first`.
+
+    /// Index 0 is column `first`.
     pub fn column_styles(&self, first: i32, last: i32) -> Result<Vec<i32>, String> {
         if first < 1 || last > LAST_COLUMN || first > last {
             return Err(format!("Invalid column range {first}:{last}"));
@@ -354,9 +353,6 @@ impl Worksheet {
             .collect())
     }
 
-    /// The entries of the sheet's columns after the columns `first` to `last` lose their
-    /// style. A column keeps its width and whether it is hidden; the entry of one left with
-    /// nothing to say is dropped. `None` when nothing changes.
     pub(crate) fn plan_column_styles_cleared(&self, first: i32, last: i32) -> Option<Vec<Col>> {
         let (first, last) = (first.max(1), last.min(LAST_COLUMN));
         if first > last {
@@ -372,8 +368,6 @@ impl Worksheet {
         self.cols_with_slots(first, last, &slots)
     }
 
-    /// The changes that take the style off each listed row that has one, keeping its height
-    /// and whether it is hidden.
     pub(crate) fn plan_row_styles_cleared(&self, rows: &[i32]) -> Vec<RowChange> {
         let index = RowIndex::of(&self.rows);
         let mut rows = rows.to_vec();
