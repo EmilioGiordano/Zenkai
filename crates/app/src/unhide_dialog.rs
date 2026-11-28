@@ -1,9 +1,27 @@
-use gpui_kit::{FocusHandle, ScrollHandle};
-use zenkai_types::SheetId;
+use gpui_kit::{FocusHandle, SharedString, UniformListScrollHandle};
+use zenkai_types::{SheetId, SheetInfo, SheetVisibility};
 
 pub(crate) const ROW_HEIGHT: f32 = 28.0;
 pub(crate) const VISIBLE_ROWS: usize = 7;
 pub(crate) const MIN_VISIBLE_ROWS: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HiddenSheet {
+    pub(crate) id: SheetId,
+    pub(crate) name: SharedString,
+}
+
+// Resolved once on open so rendering never walks the workbook's sheet list per row.
+pub(crate) fn hidden_sheets(sheets: &[SheetInfo]) -> Vec<HiddenSheet> {
+    sheets
+        .iter()
+        .filter(|sheet| sheet.visibility == SheetVisibility::Hidden)
+        .map(|sheet| HiddenSheet {
+            id: sheet.id,
+            name: sheet.name.clone().into(),
+        })
+        .collect()
+}
 
 // The rows of the list, which rows are selected and where focus is, the way a Windows list
 // box with extended selection keeps them.
@@ -135,31 +153,37 @@ pub(crate) fn rows_shown(rows: usize, room: f32) -> usize {
         .max(1)
 }
 
+pub(crate) fn chosen_from(sheets: &[HiddenSheet], selection: &Selection) -> Vec<HiddenSheet> {
+    selection
+        .selected_rows()
+        .into_iter()
+        .filter_map(|row| sheets.get(row).cloned())
+        .collect()
+}
+
 pub(crate) struct UnhideDialog {
     pub(crate) generation: u64,
     pub(crate) sheets_version: u64,
-    pub(crate) sheets: Vec<SheetId>,
+    pub(crate) sheets: Vec<HiddenSheet>,
     pub(crate) selection: Selection,
     pub(crate) dialog_focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
     pub(crate) ok_focus: FocusHandle,
-    pub(crate) scroll: ScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
 }
 
 impl UnhideDialog {
-    pub(crate) fn chosen(&self) -> Vec<SheetId> {
-        self.selection
-            .selected_rows()
-            .into_iter()
-            .filter_map(|row| self.sheets.get(row).copied())
-            .collect()
+    pub(crate) fn chosen(&self) -> Vec<HiddenSheet> {
+        chosen_from(&self.sheets, &self.selection)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Selection, rows_shown};
+    use zenkai_types::{SheetId, SheetInfo, SheetVisibility};
+
+    use super::{HiddenSheet, Selection, chosen_from, hidden_sheets, rows_shown};
 
     fn rows(selection: &Selection) -> Vec<usize> {
         selection.selected_rows()
@@ -267,5 +291,52 @@ mod tests {
         assert_eq!(rows_shown(10, 5.0 * 28.0), 5);
         assert_eq!(rows_shown(10, 20.0), 3);
         assert_eq!(rows_shown(2, 20.0), 2);
+    }
+
+    #[test]
+    fn hidden_sheets_keeps_id_and_name_for_hidden_rows_only() {
+        let sheets = vec![
+            SheetInfo {
+                id: SheetId(0),
+                name: "Summary".to_string(),
+                visibility: SheetVisibility::Visible,
+                color: None,
+            },
+            SheetInfo {
+                id: SheetId(1),
+                name: "Lookups".to_string(),
+                visibility: SheetVisibility::Hidden,
+                color: None,
+            },
+            SheetInfo {
+                id: SheetId(2),
+                name: "Archive".to_string(),
+                visibility: SheetVisibility::VeryHidden,
+                color: None,
+            },
+            SheetInfo {
+                id: SheetId(3),
+                name: "Notes".to_string(),
+                visibility: SheetVisibility::Hidden,
+                color: None,
+            },
+        ];
+        let list = hidden_sheets(&sheets);
+        assert_eq!(
+            list,
+            vec![
+                HiddenSheet {
+                    id: SheetId(1),
+                    name: "Lookups".into(),
+                },
+                HiddenSheet {
+                    id: SheetId(3),
+                    name: "Notes".into(),
+                },
+            ]
+        );
+        let mut selection = Selection::new(list.len());
+        selection.select_all();
+        assert_eq!(chosen_from(&list, &selection), list);
     }
 }

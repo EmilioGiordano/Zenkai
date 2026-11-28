@@ -1,9 +1,10 @@
+use std::ops::Range;
+
 use gpui_kit::base::{Disableable, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_engine::Engine;
 use zenkai_i18n::t;
 
 use super::{Severity, Workspace};
@@ -16,7 +17,7 @@ use crate::focus_ring::{focus_ring, inset_focus_ring};
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 use crate::sheet_tabs;
-use crate::unhide_dialog::{ROW_HEIGHT, Selection, UnhideDialog, rows_shown};
+use crate::unhide_dialog::{ROW_HEIGHT, Selection, UnhideDialog, hidden_sheets, rows_shown};
 
 const DIALOG_WIDTH: f32 = 400.0;
 const DIALOG_TOP: f32 = 96.0;
@@ -53,6 +54,10 @@ fn dialog_button(
         });
     if let Some(handle) = focus {
         wrapper = wrapper.track_focus(handle);
+    } else {
+        wrapper = wrapper.a11y_synthetic_children(|builder| {
+            builder.parent_node().set_disabled();
+        });
     }
     let mut button = Button::new((id, 1usize))
         .label(label)
@@ -70,7 +75,7 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        let sheets = sheet_tabs::hidden(&document.sheets);
+        let sheets = hidden_sheets(&document.sheets);
         if sheets.is_empty() {
             self.notify(Severity::Info, t!("notice.no_hidden_sheets"), cx);
             return;
@@ -84,7 +89,7 @@ impl Workspace {
             list_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             ok_focus: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
         };
         self.tab_color = None;
         window.focus(&dialog.list_focus, cx);
@@ -117,10 +122,19 @@ impl Workspace {
         if !unchanged {
             return;
         }
-        if let Some(document) = self.documents.active_mut() {
-            document.note_unhide(chosen.clone());
+        if let Some(document) = self.documents.active_mut()
+            && !document.has_pending()
+        {
+            let ids = chosen.iter().map(|sheet| sheet.id).collect();
+            document.note_unhide(ids);
         }
-        self.edit(window, cx, move |wb| wb.unhide_sheets(&chosen));
+        let targets: Vec<(zenkai_types::SheetId, String)> = chosen
+            .into_iter()
+            .map(|sheet| (sheet.id, sheet.name.to_string()))
+            .collect();
+        self.edit(window, cx, move |wb| {
+            sheet_tabs::unhide_by_name(wb, &targets)
+        });
     }
 
     fn change_unhide_selection(
@@ -132,7 +146,9 @@ impl Workspace {
             return;
         };
         change(&mut dialog.selection);
-        dialog.scroll.scroll_to_item(dialog.selection.focus());
+        dialog
+            .scroll
+            .scroll_to_item(dialog.selection.focus(), ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -227,58 +243,53 @@ impl Workspace {
 
     fn render_unhide_rows(
         &self,
-        dialog: &UnhideDialog,
+        range: Range<usize>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let Some(document) = self.documents.active() else {
+        let Some(dialog) = self.unhide.as_ref() else {
             return Vec::new();
         };
         let theme = cx.theme();
         let list_focused = dialog.list_focus.is_focused(window);
-        dialog
-            .sheets
-            .iter()
-            .enumerate()
-            .map(|(row, id)| {
-                let name = document
-                    .sheets
-                    .iter()
-                    .find(|sheet| sheet.id == *id)
-                    .map(|sheet| sheet.name.clone())
-                    .unwrap_or_default();
+        range
+            .filter_map(|row| {
+                let sheet = dialog.sheets.get(row)?;
                 let selected = dialog.selection.is_selected(row);
                 let focused = list_focused && dialog.selection.focus() == row;
-                h_flex()
-                    .id(("unhide-row", row))
-                    .role(Role::ListBoxOption)
-                    .aria_label(name.clone())
-                    .aria_selected(selected)
-                    .h(rem_px(ROW_HEIGHT))
-                    .flex_none()
-                    .px_2()
-                    .gap_2()
-                    .items_center()
-                    .when(selected, |el| el.bg(theme.list_active))
-                    .when(focused, |el| el.shadow(inset_focus_ring(theme)))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.click_unhide_row(row, event, window, cx)
-                    }))
-                    .child(
-                        div()
-                            .w(rem_px(16.0))
-                            .child(if selected { CHECK } else { "" }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_sm()
-                            .child(name),
-                    )
+                Some(
+                    h_flex()
+                        .id(("unhide-row", row))
+                        .role(Role::ListBoxOption)
+                        .aria_label(sheet.name.clone())
+                        .aria_selected(selected)
+                        .h(rem_px(ROW_HEIGHT))
+                        .w_full()
+                        .flex_none()
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .when(selected, |el| el.bg(theme.list_active))
+                        .when(focused, |el| el.shadow(inset_focus_ring(theme)))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.click_unhide_row(row, event, window, cx)
+                        }))
+                        .child(
+                            div()
+                                .w(rem_px(16.0))
+                                .child(if selected { CHECK } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_sm()
+                                .child(sheet.name.clone()),
+                        ),
+                )
             })
             .collect()
     }
@@ -289,35 +300,44 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         let dialog = self.unhide.as_ref()?;
-        let rows = self.render_unhide_rows(dialog, window, cx);
         let theme = cx.theme();
         let unit = f32::from(rem_px(1.0).to_pixels(window.rem_size()));
         let room = f32::from(window.viewport_size().height) / unit
             - DIALOG_TOP
             - DIALOG_BOTTOM_MARGIN
             - CHROME_HEIGHT;
-        let shown = rows_shown(rows.len(), room);
-        let chosen = dialog.selection.count();
         let total = dialog.selection.rows();
+        let shown = rows_shown(total, room);
+        let chosen = dialog.selection.count();
         let count = if chosen == 1 {
             t!("unhide.count_one", n = chosen, m = total)
         } else {
             t!("unhide.count_other", n = chosen, m = total)
         };
-        let list = v_flex()
-            .id("unhide-list")
+        let list = div()
+            .id("unhide-list-box")
             .key_context("UnhideList")
             .track_focus(&dialog.list_focus)
             .role(Role::ListBox)
             .aria_label(t!("unhide.label"))
-            .track_scroll(&dialog.scroll)
-            .overflow_y_scroll()
+            .relative()
             .h(rem_px(ROW_HEIGHT * shown as f32 + 2.0))
             .flex_none()
             .border_1()
             .border_color(theme.muted_foreground)
             .rounded_md()
-            .children(rows)
+            .overflow_hidden()
+            .child(
+                uniform_list(
+                    "unhide-list",
+                    total,
+                    cx.processor(|this, range: Range<usize>, window, cx| {
+                        this.render_unhide_rows(range, window, cx)
+                    }),
+                )
+                .track_scroll(&dialog.scroll)
+                .size_full(),
+            )
             .child(scroll_thumb::overlay(
                 &dialog.scroll,
                 "unhide-scrollbar",
