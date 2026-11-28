@@ -109,6 +109,7 @@ impl PendingRecalculation {
                 | Diff::SetSheetColor { .. }
                 | Diff::SetSheetState { .. }
                 | Diff::SetShowGridLines { .. }
+                | Diff::SetShowRowColHeaders { .. }
                 | Diff::SetTheme { .. }
                 | Diff::SetWorkbookName { .. }
                 | Diff::CreateNamedStyle { .. }

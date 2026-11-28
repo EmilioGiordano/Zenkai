@@ -16,6 +16,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Select Visible Cells Only (Alt+;) keeps hidden rows and columns out of the next copy, so
   copying `A1:A10` with rows 3 to 5 hidden pastes 7 rows
   ([#339](https://github.com/EmilioGiordano/Zenkai/issues/339)).
+- Gridlines and Headings follow each sheet's saved view, so a file saved by Excel with them
+  off opens without them, and the View commands Gridlines, Formula Bar and Headings in the
+  command palette turn them on and off, saved back to the file (Formula Bar is remembered by
+  the app, never in a file) ([#335](https://github.com/EmilioGiordano/Zenkai/issues/335)).
 - The sheet tab menu has Tab color, Hide and Unhide. A tab color is a bar along the bottom
   of the tab, chosen from the Office theme and standard colors or cleared with No color,
   and it is saved in the file. Hide takes the active sheet out of the tab strip, and Unhide
@@ -24,6 +28,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#337](https://github.com/EmilioGiordano/Zenkai/issues/337)).
 - A file whose sheets are all hidden opens showing its first hidden sheet, with a notice,
   and saves without changing any sheet state.
+
+### Safety
+
+- A damaged `.xlsx` whose cell markup breaks XML rules, such as attributes run together
+  (`r="A1"t="s"`) or a mismatched `</sheetData>`, is treated like any other damaged file
+  instead of opening as if it were whole, which could drop a cell's type or style
+  ([#348](https://github.com/EmilioGiordano/Zenkai/issues/348)).
 
 ## [0.1.2]
 
