@@ -672,4 +672,13 @@ mod tests {
             assert!(command.home().is_some(), "{name} can be bound in Settings");
         }
     }
+
+    #[test]
+    fn clear_all_filters_has_no_default_shortcut_because_excel_has_none() {
+        let model = crate::keymap::Model::build();
+        let name = ClearAllFilters.name();
+        let command = model.command(name).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some(), "it can be bound in Settings");
+    }
 }
