@@ -27,8 +27,20 @@ pub(crate) fn cached_arrays() -> UserModel<'static> {
         .unwrap();
     seed.set_user_input(0, 1, 10, "=SUM(C3:D11)".to_string())
         .unwrap();
+    seed.set_user_input(0, 1, 8, "=BDP(A1)".to_string())
+        .unwrap();
     let mut book = seed.workbook;
     let data = &mut book.worksheets[0].sheet_data;
+    let single_formula = data.get(1, 8).unwrap().get_formula().unwrap();
+    data.insert(
+        1,
+        8,
+        Cell::CellFormula {
+            f: single_formula,
+            s: 0,
+            v: FormulaValue::Number(9.0),
+        },
+    );
     let spill_formula = data.get(SPILL.0, SPILL.1).unwrap().get_formula().unwrap();
     let cse_formula = data.get(CSE.0, CSE.1).unwrap().get_formula().unwrap();
     data.insert(
@@ -356,4 +368,80 @@ fn clearing_a_whole_cached_cse_array_is_undone_exactly() {
     model.undo().unwrap();
     assert_eq!(cells(&model), before);
     assert_arrays_at(&model, SPILL, CSE, "A1");
+}
+
+fn cut_and_paste(
+    model: &mut UserModel,
+    source: (i32, i32, i32, i32),
+    at: (i32, i32),
+) -> Result<(), String> {
+    model.set_selected_cell(source.0, source.1)?;
+    model.set_selected_range(source.0, source.1, source.2, source.3)?;
+    let cut = model.copy_to_clipboard()?;
+    model.set_selected_cell(at.0, at.1)?;
+    model.paste_from_clipboard(0, source, &cut.data, true)
+}
+
+#[test]
+fn cutting_and_pasting_moves_cached_arrays_as_they_are() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+
+    cut_and_paste(&mut model, (3, 3, 11, 7), (20, 3)).unwrap();
+    assert_arrays_at(&model, (20, 3), (20, 6), "A1");
+    // The SUM over the spill follows it, as Excel rewrites references into a cut range.
+    assert_eq!(
+        model.get_formatted_cell_value(0, 1, 10).unwrap(),
+        spill_total().to_string()
+    );
+    for row in 3..12 {
+        for column in 3..8 {
+            assert_eq!(model.get_formatted_cell_value(0, row, column).unwrap(), "");
+        }
+    }
+    let after = cells(&model);
+
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn cutting_and_pasting_a_cached_cell_keeps_its_value_and_copying_it_evaluates_it() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+
+    cut_and_paste(&mut model, (1, 8, 1, 8), (2, 8)).unwrap();
+    let data = &model.get_model().workbook.worksheets[0].sheet_data;
+    assert!(data.get(2, 8).is_some_and(Cell::is_cached_value));
+    assert_eq!(model.get_formatted_cell_value(0, 2, 8).unwrap(), "9");
+    assert_eq!(model.get_cell_content(0, 2, 8).unwrap(), "=BDP(A1)");
+    assert_eq!(model.get_formatted_cell_value(0, 1, 8).unwrap(), "");
+    let after = cells(&model);
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+
+    // A copy is a new formula, evaluated as Excel does without the add-in.
+    model.set_selected_cell(2, 8).unwrap();
+    let copy = model.copy_to_clipboard().unwrap();
+    model.set_selected_cell(5, 9).unwrap();
+    model
+        .paste_from_clipboard(0, (2, 8, 2, 8), &copy.data, false)
+        .unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 5, 9).unwrap(), "#NAME?");
+    assert_eq!(model.get_formatted_cell_value(0, 2, 8).unwrap(), "9");
+}
+
+#[test]
+fn a_cut_that_splits_a_cached_array_or_lands_on_it_is_refused() {
+    let mut model = cached_arrays();
+    let before = cells(&model);
+    // Part of the spill, the anchor without its spill, and the CSE array onto itself.
+    assert!(cut_and_paste(&mut model, (5, 3, 6, 4), (20, 3)).is_err());
+    assert!(cut_and_paste(&mut model, (3, 3, 11, 3), (20, 3)).is_err());
+    assert!(cut_and_paste(&mut model, (3, 6, 4, 7), (4, 6)).is_err());
+    assert_eq!(cells(&model), before);
 }

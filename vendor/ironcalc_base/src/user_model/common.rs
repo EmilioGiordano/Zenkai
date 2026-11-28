@@ -1015,6 +1015,58 @@ impl<'a> UserModel<'a> {
             .collect())
     }
 
+    // Writes `cell` at (`row`, `column`) as it is, with `formula`, as written there, stored
+    // again for it so that its references read as before, and returns what it wrote.
+    pub(crate) fn place_kept_cell(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: Option<&str>,
+        mut cell: Cell,
+    ) -> Result<Cell, String> {
+        if let Some(formula) = formula {
+            let text = formula.strip_prefix('=').unwrap_or(formula);
+            let (index, _) = self.model.store_formula(sheet, row, column, text)?;
+            cell.set_formula(index);
+        }
+        self.model
+            .workbook
+            .worksheet_mut(sheet)?
+            .update_cell(row, column, cell.clone())?;
+        Ok(cell)
+    }
+
+    /// Writes each cell as it is, in place of what (`row`, `column`) of `sheet` holds, with
+    /// its formula given as written there, as one undo step. It is for a cell that keeps a
+    /// cached value, which no input would give back, moved by a caller such as a sort.
+    pub fn set_kept_cells(
+        &mut self,
+        sheet: u32,
+        cells: Vec<(i32, i32, String, Cell)>,
+    ) -> Result<(), String> {
+        let mut diff_list = Vec::with_capacity(cells.len());
+        for (row, column, formula, cell) in cells {
+            let old_value = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .cell(row, column)
+                .cloned();
+            let new_value = self.place_kept_cell(sheet, row, column, Some(&formula), cell)?;
+            diff_list.push(Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new_value),
+                old_value: Box::new(old_value),
+            });
+        }
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
     /// Removes cells contents and style
     ///
     /// See also:

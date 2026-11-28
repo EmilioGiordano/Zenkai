@@ -592,6 +592,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UserModel::cached_array_restores` in `src/user_model/common.rs`,
   `src/user_model/clipboard.rs`, `src/actions.rs`). Needs the cached array moves above.
   Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A cut and paste moves a cell that keeps a cached value, and the cells of a cached array,
+  as they are, with formulas rewritten for where they land; a cut that would split a cached
+  array or drop it onto its own cells is refused. A copy stays a new formula that is
+  evaluated. `Diff::SetCell` records a cell written as it is, and
+  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
+  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
+  `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
+  Tests: `src/test/user_model/test_cached_arrays.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:

@@ -3458,10 +3458,8 @@ impl<'a> Model<'a> {
             .is_some_and(Cell::is_cached_value))
     }
 
-    // Every array with a cached value anchored in `area` whose range reaches past it, as that
-    // range: clearing or replacing the anchor clears all of it, and no evaluation brings it
-    // back.
-    pub(crate) fn cached_arrays_reaching_out(&self, area: &Area) -> Result<Vec<Area>, String> {
+    // Every array of more than one cell with a cached value anchored in `area`, as its range.
+    pub(crate) fn cached_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
         let data = &self.workbook.worksheet(area.sheet)?.sheet_data;
         let mut arrays = Vec::new();
         for row in area.row..area.row + area.height {
@@ -3474,9 +3472,7 @@ impl<'a> Model<'a> {
                 };
                 let (width, height) = array.r;
                 let anchored_inside = column >= area.column && column < area.column + area.width;
-                let reaches_out = column + width > area.column + area.width
-                    || row + height > area.row + area.height;
-                if anchored_inside && reaches_out && array.v.is_cached() {
+                if anchored_inside && (width, height) != (1, 1) && array.v.is_cached() {
                     arrays.push(Area {
                         sheet: area.sheet,
                         row,
@@ -3488,6 +3484,19 @@ impl<'a> Model<'a> {
             }
         }
         Ok(arrays)
+    }
+
+    // The cached arrays anchored in `area` whose range reaches past it: clearing or replacing
+    // the anchor clears all of it, and no evaluation brings it back.
+    pub(crate) fn cached_arrays_reaching_out(&self, area: &Area) -> Result<Vec<Area>, String> {
+        Ok(self
+            .cached_arrays_in(area)?
+            .into_iter()
+            .filter(|array| {
+                array.column + array.width > area.column + area.width
+                    || array.row + array.height > area.row + area.height
+            })
+            .collect())
     }
 
     // Returns true if every array formula with a cell in `area` lies wholly inside `bounds`.
