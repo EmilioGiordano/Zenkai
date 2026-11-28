@@ -439,6 +439,8 @@ impl NumberFormat {
 }
 
 pub const DEFAULT_COL_WIDTH: f32 = 64.0;
+// Excel's tallest row, in points.
+pub const MAX_ROW_POINTS: f64 = 409.5;
 pub const DEFAULT_ROW_HEIGHT: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

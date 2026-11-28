@@ -76,7 +76,10 @@ const SHEET_FORMAT: &[(&str, Value)] = &[
         "defaultColWidth",
         Value::Real(0.0, column_units::MAX_STORED_WIDTH),
     ),
-    ("defaultRowHeight", Value::Real(0.0, 409.5)),
+    (
+        "defaultRowHeight",
+        Value::Real(0.0, zenkai_types::MAX_ROW_POINTS),
+    ),
     ("customHeight", Value::Bool),
     ("zeroHeight", Value::Bool),
     ("thickTop", Value::Bool),

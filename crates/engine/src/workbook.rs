@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
@@ -15,7 +16,7 @@ use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::inputs_plan::plan_inputs;
 use crate::model::{
-    CachedModel, HistoryStep, content_cells_up_to, content_cells_within, for_each_within,
+    CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
 };
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
@@ -24,8 +25,9 @@ use crate::sheet_settings::{Carried, SheetSettings};
 use crate::shown_cells::UNREADABLE_CELL;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, HAlign, LineAxis, LineChange, LineOp, LineSize, Range, Rgb, RowIdx, SheetChange,
-    SheetId, SheetInfo, SheetSizes, SheetVisibility, StyleChange, VAlign, ValueKind,
+    DefinedName, HAlign, LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb,
+    RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, StyleChange, VAlign,
+    ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -40,8 +42,6 @@ pub(crate) const LANGUAGE: &str = "en";
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
 // IronCalc's setter takes its own pixels: the stored width times this factor.
 const COLUMN_WIDTH_FACTOR: f64 = 9.0;
-// Excel's tallest row.
-const MAX_POINTS: f64 = 409.5;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's last date, 9999-12-31.
@@ -170,9 +170,10 @@ pub trait Engine: Send {
         sheet: SheetId,
         runs: &[(ColIdx, ColIdx, f32)],
     ) -> Result<(), EngineError>;
-    // What one column or row measures, without reading the sizes of the whole sheet.
-    fn column_size(&self, sheet: SheetId, col: ColIdx) -> LineSize;
-    fn row_size(&self, sheet: SheetId, row: RowIdx) -> LineSize;
+    // What the listed columns or rows measure, in the order given, without reading the
+    // sizes of the whole sheet.
+    fn column_sizes(&self, sheet: SheetId, cols: &[ColIdx]) -> Vec<LineSize>;
+    fn row_sizes(&self, sheet: SheetId, rows: &[RowIdx]) -> Vec<LineSize>;
     // The size of every column or row of the sheet that has no entry of its own, as Excel
     // sets it for a whole-sheet selection. The pixels must be above zero. Rows that carry a
     // stored automatic height take it too, as Excel's rows do; rows and columns with a size
@@ -328,7 +329,7 @@ fn row_pixels(points: f64) -> f32 {
     if !points.is_finite() || points <= 0.0 {
         return 0.0;
     }
-    (points.min(MAX_POINTS) * PIXELS_PER_POINT).round() as f32
+    (points.min(MAX_ROW_POINTS) * PIXELS_PER_POINT).round() as f32
 }
 
 // IronCalc's row height for `pixels`: Excel's tallest row is 409.5 points, and what is not
@@ -339,8 +340,10 @@ fn height_of(pixels: f32) -> f64 {
     } else {
         0.0
     };
-    (pixels / PIXELS_PER_POINT).clamp(0.0, MAX_POINTS) * ROW_HEIGHT_FACTOR
+    (pixels / PIXELS_PER_POINT).clamp(0.0, MAX_ROW_POINTS) * ROW_HEIGHT_FACTOR
 }
+
+const MAX_COL_NUMBER: i32 = zenkai_types::MAX_COLS as i32;
 
 // IronCalc's own entries (a whole-column style) carry its default width without customWidth
 // and draw at the sheet's width; any other stored width is the file's. `None` is no size
@@ -355,9 +358,9 @@ fn own_width(col: &ironcalc::base::types::Col) -> Option<f32> {
     }
 }
 
-// A default of zero would hide every line, which a sheet default never does.
+// A default that rounds to no pixel would hide every line, which a sheet default never does.
 fn visible_pixels(pixels: f32) -> Result<f64, EngineError> {
-    if pixels.is_finite() && pixels > 0.0 {
+    if pixels.is_finite() && pixels.round() >= 1.0 {
         Ok(f64::from(pixels))
     } else {
         Err(rejected(format!("{pixels} is not a size a line can have")))
@@ -375,12 +378,14 @@ impl Workbook {
             .default_sizes
             .column_width
             .or_else(|| settings.and_then(SheetSettings::file_column_width))
-            .map(column_units::pixels_of);
+            .map(column_units::pixels_of)
+            .filter(|pixels| *pixels > 0.0);
         let row = ws
             .default_sizes
             .row_height
             .or_else(|| settings.and_then(SheetSettings::file_row_height))
-            .map(row_pixels);
+            .map(row_pixels)
+            .filter(|pixels| *pixels > 0.0);
         (column, row)
     }
 
@@ -1822,7 +1827,7 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         self.model
             .edit_keeping_cells(|model| {
-                model.set_columns_hidden(
+                model.set_columns_hidden_in_bulk(
                     sheet.0,
                     col_i32(range.start.col),
                     col_i32(range.end.col),
@@ -1862,7 +1867,7 @@ impl Engine for Workbook {
             .cols
             .iter()
             .filter(|c| c.min <= i32::from(zenkai_types::MAX_COLS))
-            .map(|c| (c.min.max(1), c.max, own_width(c)));
+            .map(|c| (c.min.max(1), c.max.min(MAX_COL_NUMBER), own_width(c)));
         let mut columns: Vec<ColumnSpan> = column_units::first_wins(entries)
             .into_iter()
             .filter_map(|(first, last, width)| {
@@ -1931,19 +1936,32 @@ impl Engine for Workbook {
     fn set_default_column_width(&mut self, sheet: SheetId, pixels: f32) -> Result<(), EngineError> {
         let pixels = visible_pixels(pixels)?;
         let width = column_units::stored_width(pixels);
-        let styled: Vec<(ColIdx, ColIdx, f32)> = self
+        let ws = self
             .model
             .get_model()
             .workbook
             .worksheet(sheet.0)
-            .map_err(rejected)?
+            .map_err(rejected)?;
+        // Where entries overlap the first decides, and one pushed past the sheet by an
+        // insert names no column of it.
+        let entries = ws
             .cols
             .iter()
-            .filter(|col| !col.hidden && col.has_default_width())
+            .filter(|col| col.min <= MAX_COL_NUMBER)
             .map(|col| {
                 (
-                    ColIdx::clamped(i64::from(col.min) - 1),
-                    ColIdx::clamped(i64::from(col.max) - 1),
+                    col.min.max(1),
+                    col.max.min(MAX_COL_NUMBER),
+                    !col.hidden && col.has_default_width(),
+                )
+            });
+        let styled: Vec<(ColIdx, ColIdx, f32)> = column_units::first_wins(entries)
+            .into_iter()
+            .filter(|(_, _, reset)| *reset)
+            .map(|(first, last, _)| {
+                (
+                    ColIdx::clamped(i64::from(first) - 1),
+                    ColIdx::clamped(i64::from(last) - 1),
                     pixels as f32,
                 )
             })
@@ -1955,7 +1973,7 @@ impl Engine for Workbook {
     }
 
     fn set_default_row_height(&mut self, sheet: SheetId, pixels: f32) -> Result<(), EngineError> {
-        let points = (visible_pixels(pixels)? / PIXELS_PER_POINT).clamp(0.0, MAX_POINTS);
+        let points = (visible_pixels(pixels)? / PIXELS_PER_POINT).clamp(0.0, MAX_ROW_POINTS);
         let automatic: Vec<i32> = self
             .model
             .get_model()
@@ -1986,6 +2004,9 @@ impl Engine for Workbook {
         sheet: SheetId,
         heights: &[(RowIdx, f32)],
     ) -> Result<(), EngineError> {
+        if heights.is_empty() {
+            return Ok(());
+        }
         let heights: Vec<(i32, f64)> = heights
             .iter()
             .map(|(row, pixels)| (row_i32(*row), height_of(*pixels)))
@@ -2001,6 +2022,9 @@ impl Engine for Workbook {
         sheet: SheetId,
         runs: &[(ColIdx, ColIdx, f32)],
     ) -> Result<(), EngineError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
         let runs: Vec<(i32, i32, f64)> = runs
             .iter()
             .map(|(first, last, pixels)| {
@@ -2014,56 +2038,79 @@ impl Engine for Workbook {
             .inspect(|()| self.model.count_style_edit())
     }
 
-    fn column_size(&self, sheet: SheetId, col: ColIdx) -> LineSize {
+    fn column_sizes(&self, sheet: SheetId, cols: &[ColIdx]) -> Vec<LineSize> {
         let Ok(ws) = self.model.get_model().workbook.worksheet(sheet.0) else {
-            return LineSize {
+            let missing = LineSize {
                 pixels: zenkai_types::DEFAULT_COL_WIDTH,
                 own: false,
             };
+            return vec![missing; cols.len()];
         };
-        let at = col_i32(col);
-        let own = ws
+        let by_default = LineSize {
+            pixels: self
+                .default_sizes_of(ws)
+                .0
+                .unwrap_or(zenkai_types::DEFAULT_COL_WIDTH),
+            own: false,
+        };
+        let entries = ws
             .cols
             .iter()
-            .find(|entry| entry.min <= at && at <= entry.max)
-            .and_then(own_width);
-        match own {
-            Some(pixels) => LineSize { pixels, own: true },
-            None => LineSize {
-                pixels: self
-                    .default_sizes_of(ws)
-                    .0
-                    .unwrap_or(zenkai_types::DEFAULT_COL_WIDTH),
-                own: false,
-            },
-        }
+            .filter(|col| col.min <= MAX_COL_NUMBER)
+            .map(|col| (col.min.max(1), col.max.min(MAX_COL_NUMBER), own_width(col)));
+        let mut pieces = column_units::first_wins(entries);
+        pieces.sort_by_key(|(first, _, _)| *first);
+        cols.iter()
+            .map(|col| {
+                let at = col_i32(*col);
+                let next = pieces.partition_point(|(_, last, _)| *last < at);
+                match pieces.get(next) {
+                    Some((first, _, Some(pixels))) if *first <= at => LineSize {
+                        pixels: *pixels,
+                        own: true,
+                    },
+                    _ => by_default,
+                }
+            })
+            .collect()
     }
 
-    fn row_size(&self, sheet: SheetId, row: RowIdx) -> LineSize {
+    fn row_sizes(&self, sheet: SheetId, rows: &[RowIdx]) -> Vec<LineSize> {
         let Ok(ws) = self.model.get_model().workbook.worksheet(sheet.0) else {
-            return LineSize {
+            let missing = LineSize {
                 pixels: zenkai_types::DEFAULT_ROW_HEIGHT,
                 own: false,
             };
+            return vec![missing; rows.len()];
         };
-        let at = row_i32(row);
-        match ws.rows.iter().find(|entry| entry.r == at) {
-            Some(entry) if entry.hidden => LineSize {
-                pixels: 0.0,
-                own: true,
-            },
-            Some(entry) if entry.custom_height => LineSize {
-                pixels: row_pixels(entry.height),
-                own: true,
-            },
-            _ => LineSize {
-                pixels: self
-                    .default_sizes_of(ws)
-                    .1
-                    .unwrap_or(zenkai_types::DEFAULT_ROW_HEIGHT),
-                own: false,
-            },
+        let by_default = LineSize {
+            pixels: self
+                .default_sizes_of(ws)
+                .1
+                .unwrap_or(zenkai_types::DEFAULT_ROW_HEIGHT),
+            own: false,
+        };
+        // The first entry that names a row is the one that counts.
+        let wanted: std::collections::HashSet<i32> = rows.iter().map(|row| row_i32(*row)).collect();
+        let mut found: std::collections::HashMap<i32, LineSize> = Default::default();
+        for entry in ws.rows.iter().filter(|entry| wanted.contains(&entry.r)) {
+            found.entry(entry.r).or_insert(if entry.hidden {
+                LineSize {
+                    pixels: 0.0,
+                    own: true,
+                }
+            } else if entry.custom_height {
+                LineSize {
+                    pixels: row_pixels(entry.height),
+                    own: true,
+                }
+            } else {
+                by_default
+            });
         }
+        rows.iter()
+            .map(|row| found.get(&row_i32(*row)).copied().unwrap_or(by_default))
+            .collect()
     }
 
     fn frozen(&self, sheet: SheetId) -> (u32, u16) {
@@ -2241,11 +2288,22 @@ impl Engine for Workbook {
     }
 
     fn filled_cells_within(&self, sheet: SheetId, range: Range, limit: usize) -> Vec<CellPos> {
+        let mut cells = Vec::new();
         let Ok(ws) = self.model.get_model().workbook.worksheet(sheet.0) else {
-            return Vec::new();
+            return cells;
         };
-        let mut cells = content_cells_up_to(&ws.sheet_data, range, limit);
-        cells.retain(|pos| !self.input(sheet, *pos).is_empty());
+        walk_within(&ws.sheet_data, range, true, |row, col, cell| {
+            if cells.len() >= limit {
+                return ControlFlow::Break(());
+            }
+            if !matches!(cell, Cell::EmptyCell { .. }) {
+                let pos = position(row, col);
+                if !self.input(sheet, pos).is_empty() {
+                    cells.push(pos);
+                }
+            }
+            ControlFlow::Continue(())
+        });
         cells
     }
 

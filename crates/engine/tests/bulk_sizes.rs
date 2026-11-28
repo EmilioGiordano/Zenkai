@@ -177,23 +177,53 @@ fn a_hidden_column_keeps_being_hidden_when_its_run_is_sized() {
 }
 
 #[test]
-fn one_line_is_measured_without_reading_the_whole_sheet() {
+fn lines_are_measured_without_reading_the_sizes_of_the_whole_sheet() {
     let mut book = Workbook::new_empty().unwrap();
-    let default_row = book.row_size(SHEET, row(3));
-    assert!(!default_row.own);
-    assert_eq!(default_row.pixels, 20.0);
+    let sizes = book.row_sizes(SHEET, &[row(3), row(4)]);
+    assert!(!sizes[0].own && !sizes[1].own);
+    assert_eq!(sizes[0].pixels, 20.0);
     book.set_row_height(SHEET, row(3), 40.0).unwrap();
-    let own = book.row_size(SHEET, row(3));
-    assert!(own.own);
-    assert_eq!(own.pixels, 40.0);
+    let sizes = book.row_sizes(SHEET, &[row(3), row(4)]);
+    assert!(sizes[0].own && !sizes[1].own);
+    assert_eq!(sizes[0].pixels, 40.0);
     book.set_default_column_width(SHEET, 145.0).unwrap();
-    let default_column = book.column_size(SHEET, column(7));
-    assert!(!default_column.own);
-    assert_eq!(default_column.pixels, 145.0);
+    let sizes = book.column_sizes(SHEET, &[column(7), column(8)]);
+    assert!(!sizes[0].own && sizes[0].pixels == 145.0);
     book.set_column_width(SHEET, column(7), 90.0).unwrap();
-    let own = book.column_size(SHEET, column(7));
-    assert!(own.own);
-    assert_eq!(own.pixels, 90.0);
+    let sizes = book.column_sizes(SHEET, &[column(7), column(8)]);
+    assert!(sizes[0].own && sizes[0].pixels == 90.0);
+    assert!(!sizes[1].own && sizes[1].pixels == 145.0);
+}
+
+#[test]
+fn hiding_thousands_of_columns_is_one_pass_and_one_undo_step() {
+    let mut book = Workbook::new_empty().unwrap();
+    let before = book.sizes(SHEET);
+    let range = Range::new(
+        CellPos::new(row(0), column(1)),
+        CellPos::new(RowIdx::LAST, column(16_000)),
+    );
+    book.set_columns_hidden(SHEET, range, true).unwrap();
+    let sizes = book.sizes(SHEET);
+    assert_eq!(sizes.columns.len(), 1);
+    assert_eq!(sizes.columns[0].width, 0.0);
+    book.set_columns_hidden(SHEET, range, false).unwrap();
+    assert!(book.sizes(SHEET).columns.is_empty());
+    book.undo().unwrap();
+    assert_eq!(book.sizes(SHEET).columns.len(), 1);
+    book.undo().unwrap();
+    assert_eq!(book.sizes(SHEET), before);
+}
+
+#[test]
+fn an_empty_list_of_sizes_changes_nothing_and_does_not_count_as_formatting() {
+    let mut book = Workbook::new_empty().unwrap();
+    let before = book.format_edits();
+    book.set_row_heights(SHEET, &[]).unwrap();
+    book.set_column_widths(SHEET, &[]).unwrap();
+    assert_eq!(book.format_edits(), before);
+    book.set_row_heights(SHEET, &[(row(1), 30.0)]).unwrap();
+    assert_ne!(book.format_edits(), before);
 }
 
 #[test]
@@ -225,4 +255,23 @@ fn only_the_filled_cells_of_the_range_are_read_and_the_walk_stops_at_the_limit()
         named(book.filled_cells_within(SHEET, column, 100)),
         ["A1", "A2", "A9"]
     );
+}
+
+#[test]
+fn cells_that_hold_nothing_do_not_count_toward_the_limit() {
+    let mut book = Workbook::new_empty().unwrap();
+    let styled = Range::parse_a1("A1:A5").unwrap();
+    book.apply_style(SHEET, styled, StyleChange::Bold(true))
+        .unwrap();
+    for (text, at) in [("1", "A6"), ("2", "A7"), ("3", "A8")] {
+        book.set_input(SHEET, CellPos::parse_a1(at).unwrap(), text)
+            .unwrap();
+    }
+    let range = Range::parse_a1("A1:A10").unwrap();
+    let found: Vec<String> = book
+        .filled_cells_within(SHEET, range, 2)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(found, ["A6", "A7"]);
 }

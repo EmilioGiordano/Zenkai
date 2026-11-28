@@ -1,12 +1,11 @@
 use zenkai_types::{
-    CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, Language, LineAxis, MAX_COLS, MAX_ROWS,
-    Range, RowIdx, SheetSizes,
+    CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, Language, LineAxis, MAX_COLS,
+    MAX_ROW_POINTS, MAX_ROWS, Range, RowIdx, SheetSizes,
 };
 
 const POINTS_PER_PIXEL: f64 = 0.75;
 const PIXELS_PER_CHARACTER: f64 = 7.0;
 const COLUMN_PADDING_PIXELS: f64 = 5.0;
-pub const MAX_POINTS: f64 = 409.5;
 pub const MAX_CHARACTERS: f64 = 255.0;
 // A size above zero never rounds down to a line that is not there: one pixel of height,
 // one pixel of room inside a column.
@@ -15,7 +14,7 @@ const MIN_COLUMN_PIXELS: f64 = COLUMN_PADDING_PIXELS + 1.0;
 
 pub fn limit(axis: LineAxis) -> f64 {
     match axis {
-        LineAxis::Row => MAX_POINTS,
+        LineAxis::Row => MAX_ROW_POINTS,
         LineAxis::Column => MAX_CHARACTERS,
     }
 }
@@ -375,8 +374,8 @@ mod tests {
     use zenkai_types::{CellPos, ColumnSpan, RowIdx};
 
     use super::{
-        Entry, Lines, MAX_CHARACTERS, MAX_POINTS, OutOfRange, Outcome, Prefill, Refusal, Separator,
-        Size, Slot, display_value, format_number, outcome, parse,
+        Entry, Lines, MAX_CHARACTERS, MAX_ROW_POINTS, OutOfRange, Outcome, Prefill, Refusal,
+        Separator, Size, Slot, display_value, format_number, outcome, parse,
     };
     use zenkai_types::{
         ColIdx, DEFAULT_COL_WIDTH, Language, LineAxis, MAX_COLS, MAX_ROWS, Range, SheetSizes,
@@ -403,7 +402,7 @@ mod tests {
     #[test]
     fn rows_show_points_and_columns_show_characters() {
         assert_eq!(display_value(LineAxis::Row, 20.0), 15.0);
-        assert_eq!(display_value(LineAxis::Row, 546.0), MAX_POINTS);
+        assert_eq!(display_value(LineAxis::Row, 546.0), MAX_ROW_POINTS);
         assert_eq!(
             format_number(display_value(LineAxis::Column, 64.0), EN),
             "8.43"

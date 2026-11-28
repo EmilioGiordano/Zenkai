@@ -5010,14 +5010,21 @@ fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
         }
     };
     // Only the columns the cells are in are measured, once each.
-    let mut columns: std::collections::HashMap<ColIdx, LineSize> = Default::default();
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<std::collections::BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let columns: std::collections::HashMap<ColIdx, LineSize> = cols
+        .iter()
+        .copied()
+        .zip(wb.column_sizes(sheet, &cols))
+        .collect();
     let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
-        let size = *columns
-            .entry(pos.col)
-            .or_insert_with(|| wb.column_size(sheet, pos.col));
         let view = wb.cell(sheet, pos);
-        if size.own || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
@@ -5040,26 +5047,47 @@ fn grow_wrapped_rows(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
         return Ok(());
     }
     // Only the rows and columns the cells are in are measured, once each.
-    let mut own_rows: std::collections::HashMap<RowIdx, bool> = Default::default();
-    let mut widths: std::collections::HashMap<ColIdx, f32> = Default::default();
+    let cells: Vec<CellPos> = range
+        .positions()
+        .filter(|pos| !wb.input(sheet, *pos).is_empty())
+        .collect();
+    let rows: Vec<RowIdx> = cells
+        .iter()
+        .map(|pos| pos.row)
+        .collect::<std::collections::BTreeSet<RowIdx>>()
+        .into_iter()
+        .collect();
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<std::collections::BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let own_rows: std::collections::HashMap<RowIdx, bool> = rows
+        .iter()
+        .copied()
+        .zip(wb.row_sizes(sheet, &rows).into_iter().map(|size| size.own))
+        .collect();
+    let widths: std::collections::HashMap<ColIdx, f32> = cols
+        .iter()
+        .copied()
+        .zip(
+            wb.column_sizes(sheet, &cols)
+                .into_iter()
+                .map(|size| size.pixels),
+        )
+        .collect();
     // The tallest wrapped cell sets each row, once.
     let mut lines_per_row: std::collections::BTreeMap<RowIdx, f32> = Default::default();
-    for pos in range.positions() {
-        if wb.input(sheet, pos).is_empty()
-            || *own_rows
-                .entry(pos.row)
-                .or_insert_with(|| wb.row_size(sheet, pos.row).own)
-        {
+    for pos in cells {
+        if own_rows[&pos.row] {
             continue;
         }
         let view = wb.cell(sheet, pos);
         if view.kind != zenkai_types::ValueKind::Text {
             continue;
         }
-        let width = *widths
-            .entry(pos.col)
-            .or_insert_with(|| wb.column_size(sheet, pos.col).pixels);
-        let lines = wrapped_lines(&view.text, width);
+        let lines = wrapped_lines(&view.text, widths[&pos.col]);
         let entry = lines_per_row.entry(pos.row).or_insert(1.0);
         *entry = entry.max(lines);
     }
@@ -5324,6 +5352,20 @@ mod tests {
         grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!(height > 2.0 * 19.0, "{height}");
+    }
+
+    #[test]
+    fn growing_rows_over_ninety_thousand_cells_with_fifty_thousand_sizes_of_their_own_is_linear() {
+        let mut wb = Workbook::new_empty().unwrap();
+        let own: Vec<(RowIdx, f32)> = (0..50_000)
+            .map(|row| (RowIdx::clamped(row * 2), 30.0))
+            .collect();
+        wb.set_row_heights(SHEET, &own).unwrap();
+        let rows: Vec<Vec<String>> = (0..90_000).map(|n| vec![format!("text {n}")]).collect();
+        wb.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("A1:A90000").unwrap()).unwrap();
+        assert!(row_height(&wb, RowIdx::clamped(1)).is_some_and(|height| height > 20.0));
+        assert_eq!(row_height(&wb, RowIdx::clamped(0)), Some(30.0));
     }
 
     #[test]
