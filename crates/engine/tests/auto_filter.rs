@@ -667,6 +667,49 @@ fn clear_all_over_the_whole_sheet_skips_the_rows_a_filter_hides() {
     assert!(book.cell(SHEET, pos("B8")).style.bold);
 }
 
+// Each hidden row's style stays a row style instead of becoming a cell in every column, so
+// Clear All over the whole sheet is not refused for the cells that would take.
+#[test]
+fn clear_all_over_the_whole_sheet_keeps_a_hundred_hidden_row_styles_as_row_styles() {
+    let mut book = Workbook::new_empty().unwrap();
+    let names: Vec<Vec<String>> = std::iter::once("Name")
+        .chain((0..200).map(|index| if index % 2 == 0 { "x" } else { "y" }))
+        .map(|name| vec![name.to_string()])
+        .collect();
+    book.set_inputs(SHEET, pos("A1"), &names).unwrap();
+    book.toggle_auto_filter(SHEET, range("A1:A201")).unwrap();
+    book.apply_style(SHEET, range("A2:XFD201"), StyleChange::Bold(true))
+        .unwrap();
+    book.set_column_filter(SHEET, col('A'), shown(&["x"], false))
+        .unwrap();
+    assert_eq!(
+        hidden_rows(&book),
+        (3..=201).step_by(2).collect::<Vec<u32>>()
+    );
+
+    book.clear_all(SHEET, range(WHOLE_SHEET)).unwrap();
+    let bold = |book: &Workbook, a1: &str| book.cell(SHEET, pos(a1)).style.bold;
+    for (a1, kept) in [
+        ("A2", false),
+        ("XFD2", false),
+        ("A3", true),
+        ("XFD3", true),
+        ("XFD201", true),
+        ("XFD202", false),
+    ] {
+        assert_eq!(bold(&book, a1), kept, "{a1}");
+    }
+    assert_eq!(column_texts(&book, 'A')[..3], ["", "y", ""]);
+    let xml = files::sheet_xml(&book.to_xlsx().unwrap());
+    let start = xml.find(r#"<row r="3""#).unwrap();
+    let row_three = &xml[start..start + xml[start..].find("</row>").unwrap()];
+    assert!(row_three.contains(r#"customFormat="1""#), "{row_three}");
+    assert!(!row_three.contains(r#"r="B3""#), "{row_three}");
+    book.undo().unwrap();
+    assert!(bold(&book, "XFD2"));
+    assert_eq!(book.input(SHEET, pos("A2")), "x");
+}
+
 // D2 spills from C2 and E2 from E1, so clearing column D or rows 2 and 3 would clear part of
 // a dynamic array. A refused Clear All changes nothing and takes no undo step: the undo after
 // it takes back the edit before it.
@@ -877,7 +920,9 @@ enum FilterOp {
     Clear,
     Sort(bool),
     Bold(char),
+    RowBold(u32),
     ClearAll(char),
+    ClearSheet,
 }
 
 fn filter_op() -> impl Strategy<Value = FilterOp> {
@@ -896,7 +941,9 @@ fn filter_op() -> impl Strategy<Value = FilterOp> {
         Just(FilterOp::Clear),
         any::<bool>().prop_map(FilterOp::Sort),
         prop::sample::select(vec!['B', 'C']).prop_map(FilterOp::Bold),
+        (2..=8u32).prop_map(FilterOp::RowBold),
         prop::sample::select(vec!['B', 'C']).prop_map(FilterOp::ClearAll),
+        Just(FilterOp::ClearSheet),
     ]
 }
 
@@ -906,6 +953,15 @@ fn whole_column(letter: char) -> Range {
         CellPos::new(RowIdx::LAST, col(letter)),
     )
 }
+
+fn whole_row(number: u32) -> Range {
+    Range::new(
+        CellPos::new(row(number), ColIdx::default()),
+        CellPos::new(row(number), ColIdx::LAST),
+    )
+}
+
+const WHOLE_SHEET: &str = "A1:XFD1048576";
 
 // Whether the operation took an undo step.
 fn apply_filter_op(book: &mut Workbook, op: &FilterOp) -> bool {
@@ -933,9 +989,15 @@ fn apply_filter_op(book: &mut Workbook, op: &FilterOp) -> bool {
         FilterOp::Bold(letter) => {
             book.apply_style(SHEET, whole_column(*letter), StyleChange::Bold(true))
         }
+        FilterOp::RowBold(number) => {
+            book.apply_style(SHEET, whole_row(*number), StyleChange::Bold(true))
+        }
         // Without a filter hiding rows, Clear All over whole columns takes two steps.
         FilterOp::ClearAll(letter) => {
             book.as_one_undo_step(|book| book.clear_all(SHEET, whole_column(*letter)))
+        }
+        FilterOp::ClearSheet => {
+            book.as_one_undo_step(|book| book.clear_all(SHEET, range(WHOLE_SHEET)))
         }
     };
     result.is_ok()
@@ -947,14 +1009,7 @@ fn filter_snapshot(book: &Workbook) -> String {
             ['A', 'B'].map(|letter| book.input(SHEET, CellPos::new(row(number), col(letter))))
         })
         .collect();
-    let bold: Vec<bool> = (1..=9)
-        .flat_map(|number| {
-            ['B', 'C'].map(|letter| {
-                let at = CellPos::new(row(number), col(letter));
-                book.cell(SHEET, at).style.bold
-            })
-        })
-        .collect();
+    let bold: Vec<bool> = bold_grid(book).into_iter().map(|(_, bold)| bold).collect();
     format!(
         "{:?}|{inputs:?}|{bold:?}|{:?}",
         hidden_rows(book),
@@ -962,8 +1017,57 @@ fn filter_snapshot(book: &Workbook) -> String {
     )
 }
 
+// Each cell of B to D in rows 1 to 9, and whether it shows bold.
+fn bold_grid(book: &Workbook) -> Vec<(CellPos, bool)> {
+    (1..=9)
+        .flat_map(|number| {
+            ['B', 'C', 'D'].map(|letter| {
+                let at = CellPos::new(row(number), col(letter));
+                (at, book.cell(SHEET, at).style.bold)
+            })
+        })
+        .collect()
+}
+
+// The rows Clear All leaves as they are: while the filter hides rows, every hidden row of
+// its data. 1-based.
+fn rows_clear_all_skips(book: &Workbook) -> Vec<u32> {
+    let Some(view) = book
+        .auto_filter(SHEET)
+        .filter(|view| !view.filtered_out.is_empty())
+    else {
+        return Vec::new();
+    };
+    let data = view.range.start.row.get() + 2..=view.range.end.row.get() + 1;
+    hidden_rows(book)
+        .into_iter()
+        .filter(|number| data.contains(number))
+        .collect()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn clear_all_over_whole_columns_keeps_what_skipped_rows_show_and_clears_the_rest(
+        ops in prop::collection::vec(filter_op(), 1..12),
+        cleared in prop_oneof![
+            prop::sample::select(vec!['B', 'C']).prop_map(whole_column),
+            Just(range(WHOLE_SHEET)),
+        ],
+    ) {
+        let mut book = people();
+        for op in &ops {
+            apply_filter_op(&mut book, op);
+        }
+        let skipped = rows_clear_all_skips(&book);
+        let before = bold_grid(&book);
+        book.clear_all(SHEET, cleared).unwrap();
+        for ((at, was), (_, now)) in before.into_iter().zip(bold_grid(&book)) {
+            let kept = !cleared.contains(at) || skipped.contains(&(at.row.get() + 1));
+            prop_assert_eq!(now, was && kept, "{:?}", at);
+        }
+    }
 
     #[test]
     fn undoing_filter_commands_restores_the_start_and_redoing_them_the_end(
