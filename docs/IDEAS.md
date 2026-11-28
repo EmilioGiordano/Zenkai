@@ -16,6 +16,8 @@ Functionality outside the current spec, proposed here instead of implemented.
 - Pick a font or fill colour from the keyboard: an action that opens the toolbar picker
   with focus on its swatches (today the palette has only "No fill" and "Automatic font
   colour"; Excel itself has no default colour shortcut).
+- Format Painter follow-ups: copy data validation and merged ranges, copy column widths and
+  row heights for whole-line sources, and paint across workbooks with style mapping.
 
 ## Agents inside Zenkai (beyond Phase 6)
 
