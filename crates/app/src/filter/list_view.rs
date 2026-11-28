@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::ops::Range as IndexRange;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
@@ -17,8 +19,9 @@ use super::keys::{
     next_stop, types_into_search,
 };
 use super::list_state::{CheckState, ListState, Outcome, Phase};
-use super::placement::{self, FULL_ROWS, LIST_TOP, ROW_HEIGHT, Side, WIDTH};
-use super::texts::needs_tooltip;
+use super::placement::{
+    self, FULL_ROWS, LIST_TOP, ROW_HEIGHT, Side, TipSide, WIDTH, is_cut_off, tooltip_side,
+};
 use crate::actions::*;
 use crate::focus_ring::{focus_ring, inset_focus_ring};
 use crate::interface_scale;
@@ -53,6 +56,8 @@ pub struct FilterListView {
     refocus: bool,
     hover_row: Option<usize>,
     tooltip_dismissed: Option<usize>,
+    // Where the popover was last drawn, after it was snapped into the window.
+    popover_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,6 +96,7 @@ impl FilterListView {
             refocus: true,
             hover_row: None,
             tooltip_dismissed: None,
+            popover_bounds: Rc::new(Cell::new(None)),
             _subscriptions: vec![typed],
         };
         view.begin_loading(cx);
@@ -278,19 +284,42 @@ impl FilterListView {
         self.set_stop(stop, window, cx);
     }
 
-    fn visible_tooltip(&self) -> Option<usize> {
+    // The width a value takes on one line, shaped as the row shows it.
+    fn shaped_width(&self, text: &str, window: &Window, cx: &App) -> f32 {
+        let size = rems(0.875).to_pixels(window.rem_size());
+        let run = TextRun {
+            len: text.len(),
+            font: font(cx.theme().font_family.clone()),
+            color: cx.theme().foreground,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window.text_system().shape_line(
+            SharedString::from(text.to_string()),
+            size,
+            &[run],
+            None,
+        );
+        f32::from(line.width)
+    }
+
+    fn visible_tooltip(&self, window: &Window, cx: &App) -> Option<usize> {
         let row = self
             .hover_row
             .or((self.stop == Stop::List).then_some(self.cursor))?;
         let text = &self.state.rows().get(row.checked_sub(1)?)?.text;
-        (needs_tooltip(text) && self.tooltip_dismissed != Some(row)).then_some(row)
+        let scale = interface_scale::shown(cx).factor();
+        let cut_off = is_cut_off(self.shaped_width(text, window, cx), scale);
+        (cut_off && self.tooltip_dismissed != Some(row)).then_some(row)
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search_empty = !self.state.searching();
-        match escape(self.visible_tooltip().is_some(), self.stop, search_empty) {
+        let tooltip = self.visible_tooltip(window, cx);
+        match escape(tooltip.is_some(), self.stop, search_empty) {
             Escape::DismissTooltip => {
-                self.tooltip_dismissed = self.visible_tooltip();
+                self.tooltip_dismissed = tooltip;
                 cx.notify();
             }
             Escape::ClearSearch => {
@@ -774,8 +803,10 @@ impl Render for FilterListView {
         );
         let separator_a = self.separator(cx);
         let separator_b = self.separator(cx);
+        let drawn_at = self.popover_bounds.clone();
         let surface = v_flex()
             .id("filter-popover")
+            .relative()
             .role(Role::Dialog)
             .aria_label(t!("filter.aria_list", column = self.name))
             .key_context(context)
@@ -848,6 +879,14 @@ impl Render for FilterListView {
                     .pt(px(4.0))
                     .child(ok)
                     .child(cancel),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| drawn_at.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             );
         let right = anchor.right();
         let (position, corner, offset) = match placed.side {
@@ -866,12 +905,24 @@ impl Render for FilterListView {
             Side::Below => f32::from(anchor.bottom()) + 2.0,
             Side::Above => f32::from(anchor.top()) - 2.0 - placed.height(scale),
         };
-        let tip = self.visible_tooltip().and_then(|row| {
+        // Beside the popover as it was drawn, snapped into the window; before its first frame the
+        // place it was asked for stands in.
+        let drawn = self.popover_bounds.get().unwrap_or_else(|| {
+            Bounds::new(
+                point(right - px(WIDTH * scale), px(popover_top)),
+                size(px(WIDTH * scale), px(placed.height(scale))),
+            )
+        });
+        let tip = self.visible_tooltip(window, cx).and_then(|row| {
             let text = self.state.rows().get(row.checked_sub(1)?)?.text.clone();
             let scrolled = f32::from(self.scroll.offset().y);
-            let top = popover_top + (LIST_TOP + row as f32 * ROW_HEIGHT) * scale + scrolled;
-            let left = f32::from(right) - WIDTH * scale - 4.0;
-            Some((text, point(px(left), px(top))))
+            let top =
+                f32::from(drawn.top()) + (LIST_TOP + row as f32 * ROW_HEIGHT) * scale + scrolled;
+            let (side, at) = match tooltip_side(f32::from(drawn.left()), scale) {
+                TipSide::Left => (Anchor::TopRight, point(drawn.left() - px(4.0), px(top))),
+                TipSide::Right => (Anchor::TopLeft, point(drawn.right() + px(4.0), px(top))),
+            };
+            Some((text, side, at))
         });
         let viewport = window.viewport_size();
         let backdrop = div()
@@ -907,10 +958,10 @@ impl Render for FilterListView {
                 )
                 .priority(2),
             )
-            .children(tip.map(|(text, at)| {
+            .children(tip.map(|(text, side, at)| {
                 deferred(
                     anchored()
-                        .anchor(Anchor::TopRight)
+                        .anchor(side)
                         .position(at)
                         .snap_to_window_with_margin(px(4.0))
                         .child(

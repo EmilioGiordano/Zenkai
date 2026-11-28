@@ -55,18 +55,11 @@ pub fn records_found(view: &FilterView) -> Option<String> {
     })
 }
 
-// A value is cut with an ellipsis in a row of the list, and its full text shows in a tooltip.
-const MAX_ROW_CHARS: usize = 28;
-
-pub fn needs_tooltip(text: &str) -> bool {
-    text.chars().count() > MAX_ROW_CHARS
-}
-
 #[cfg(test)]
 mod tests {
     use zenkai_types::{ColIdx, ColumnCriteria, FilterView, Range, ShownValues};
 
-    use super::{button_label, column_name, needs_tooltip, records_found};
+    use super::{button_label, column_name, records_found};
 
     fn view(criteria: Vec<(ColIdx, ColumnCriteria)>, found: u32, total: u32) -> FilterView {
         FilterView {
@@ -140,13 +133,5 @@ mod tests {
     #[test]
     fn the_status_bar_says_nothing_without_criteria() {
         assert_eq!(records_found(&view(Vec::new(), 8, 8)), None);
-    }
-
-    #[test]
-    fn only_a_long_value_needs_the_full_text_in_a_tooltip() {
-        assert!(!needs_tooltip("North"));
-        assert!(needs_tooltip(
-            "A value that is much too long for one row of the list"
-        ));
     }
 }

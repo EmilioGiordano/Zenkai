@@ -4,6 +4,10 @@ pub const ROW_HEIGHT: f32 = 24.0;
 pub const FULL_ROWS: usize = 9;
 pub const SHORT_ROWS: usize = 4;
 pub const WIDTH: f32 = 264.0;
+// What a row leaves for its text: the width less the list's margins and border, the row's
+// padding, the check box and the gap after it.
+pub const TEXT_AREA: f32 = WIDTH - 16.0 - 2.0 - 20.0 - 14.0 - 8.0;
+const TOOLTIP_WIDTH: f32 = 360.0;
 // Everything but the list rows: three menu items, rules, search, the note line and the
 // buttons, with the popover's padding and border.
 const CHROME: f32 = 4.0 + 56.0 + 9.0 + 28.0 + 9.0 + 40.0 + 2.0 + 20.0 + 36.0 + 4.0 + 2.0;
@@ -11,6 +15,27 @@ const CHROME: f32 = 4.0 + 56.0 + 9.0 + 28.0 + 9.0 + 40.0 + 2.0 + 20.0 + 36.0 + 4
 pub const LIST_TOP: f32 = 4.0 + 56.0 + 9.0 + 28.0 + 9.0 + 40.0 + 1.0;
 const GAP: f32 = 2.0;
 const WINDOW_MARGIN: f32 = 4.0;
+
+// A value is cut off with an ellipsis when its shaped text is wider than the row leaves room for.
+pub fn is_cut_off(text_width: f32, scale: f32) -> bool {
+    text_width > TEXT_AREA * scale
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipSide {
+    Left,
+    Right,
+}
+
+// The long-value tooltip hangs beside the popover, on the left unless the window has no room
+// there for it.
+pub fn tooltip_side(popover_left: f32, scale: f32) -> TipSide {
+    if popover_left >= (TOOLTIP_WIDTH + 8.0) * scale {
+        TipSide::Left
+    } else {
+        TipSide::Right
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -70,7 +95,21 @@ pub fn place(button_top: f32, button_bottom: f32, window_height: f32, scale: f32
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, place};
+    use super::{Side, TipSide, is_cut_off, place, tooltip_side};
+
+    #[test]
+    fn a_value_is_cut_off_only_when_its_text_is_wider_than_the_row_leaves() {
+        assert!(!is_cut_off(200.0, 1.0));
+        assert!(is_cut_off(210.0, 1.0));
+        assert!(!is_cut_off(250.0, 1.25));
+    }
+
+    #[test]
+    fn the_tooltip_goes_left_when_there_is_room_and_right_when_not() {
+        assert_eq!(tooltip_side(500.0, 1.0), TipSide::Left);
+        assert_eq!(tooltip_side(100.0, 1.0), TipSide::Right);
+        assert_eq!(tooltip_side(400.0, 1.5), TipSide::Right);
+    }
 
     #[test]
     fn the_full_list_hangs_below_the_button_when_it_fits() {
