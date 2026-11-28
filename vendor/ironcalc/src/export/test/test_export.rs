@@ -154,7 +154,12 @@ fn an_auto_filter_round_trips_with_the_rows_it_hides() {
             FilterColumn {
                 column: 0,
                 criteria: FilterCriteria::Values {
-                    values: vec!["v<2>".to_string(), "v<5>".to_string(), "a\"b".to_string()],
+                    values: vec![
+                        "v<2>".to_string(),
+                        "v<5>".to_string(),
+                        "a\"b".to_string(),
+                        "tab\there".to_string(),
+                    ],
                     blank: true,
                 },
                 hidden_button: false,
