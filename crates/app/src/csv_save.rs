@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,7 @@ use zenkai_formats::{
     FinalNewline, TextColumns, date_serial, iso_date, neutralize, number_text, stored_number_text,
 };
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, LoggedChange, MAX_ROWS, RowIdx, SheetChange, SheetId};
+use zenkai_types::{CellPos, LoggedChange, MAX_ROWS, RowIdx, SheetChange, SheetId};
 
 use crate::csv_export_size::ExportSize;
 use crate::csv_io::{self, AsRead, BaselineRead, Layout, Shape};
@@ -56,6 +56,41 @@ fn field_at(rows: &mut [Vec<String>], pos: CellPos) -> Option<&mut String> {
     rows.get_mut(row)?.get_mut(usize::from(pos.col.get()))
 }
 
+fn field_at_ref(rows: &[Vec<String>], pos: CellPos) -> Option<&str> {
+    let row = usize::try_from(pos.row.get()).ok()?;
+    rows.get(row)?
+        .get(usize::from(pos.col.get()))
+        .map(String::as_str)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileMatch {
+    OtherFile,
+    // Same file on disk, but the edit log cannot be followed; only a cell whose text still
+    // equals the file's field at the same position comes from it.
+    Untracked,
+    // Same file with a complete edit log; untouched cells take their own field directly.
+    Tracked,
+}
+
+fn take_own_field(
+    file: &mut [Vec<String>],
+    walk: &Walk,
+    file_match: FileMatch,
+    moved_lines: bool,
+    pos: CellPos,
+    is_formula: bool,
+) -> Option<String> {
+    if file_match != FileMatch::Tracked {
+        return None;
+    }
+    let origin = walk.file_position(pos)?;
+    let field = field_at(file, origin).filter(|field| {
+        !field.is_empty() && !(is_formula && moved_lines && field.starts_with('='))
+    })?;
+    Some(std::mem::take(field))
+}
+
 // What the cell shows if the file's reader takes it as the same date, else yyyy-mm-dd. A date
 // with a time has no text the engine reads back, so it is written as its serial.
 fn date_text(shown: &str, serial: f64, options: &CsvOptions) -> String {
@@ -94,46 +129,14 @@ struct Classified {
     formulas: FormulaCells,
 }
 
-// Columns whose data cells all carry Excel's Text format `@`. A single-row or header-only
-// column uses row 0; empty columns are never Text.
-fn text_columns_of(cells: &[FileCell]) -> TextColumns {
-    struct Column {
-        row_zero_text: bool,
-        has_data: bool,
-        all_data_text: bool,
-    }
-    let mut columns: BTreeMap<ColIdx, Column> = BTreeMap::new();
-    for cell in cells {
-        let entry = columns.entry(cell.pos.col).or_insert(Column {
-            row_zero_text: false,
-            has_data: false,
-            all_data_text: true,
-        });
-        if cell.pos.row.get() == 0 {
-            entry.row_zero_text = cell.text_format;
-        } else {
-            entry.has_data = true;
-            entry.all_data_text &= cell.text_format;
-        }
-    }
-    TextColumns::chosen(columns.into_iter().filter_map(|(col, state)| {
-        let is_text = if state.has_data {
-            state.all_data_text
-        } else {
-            state.row_zero_text
-        };
-        is_text.then_some(col)
-    }))
-}
-
-// Cells formatted as Text (`@`) or quote-prefixed are written directly as their stored text.
-// Any other cell nobody wrote since the file was read takes the text of its own field, wherever
-// the rows and columns inserted or deleted since have put it; every other cell takes what it shows.
+// Cells nobody wrote since the file was read take the text of their own field, wherever the rows
+// and columns inserted or deleted since have put it; every other cell takes what it shows, with
+// formula results and Text or quote-prefixed strings from elsewhere neutralized.
 // Needs no lock: the sheet was read already.
 fn classify(
     found: FileCells,
     walk: &Walk,
-    trusted: bool,
+    file_match: FileMatch,
     options: &CsvOptions,
     file: &mut [Vec<String>],
     cancel: &AtomicBool,
@@ -148,15 +151,6 @@ fn classify(
     // The references of a formula the file holds were rewritten by the rows and columns moved, so
     // its text is no longer the sheet's.
     let moved_lines = walk.moves_rows() || walk.moves_columns();
-    let mut own_field = |pos: CellPos| -> Option<String> {
-        if !trusted {
-            return None;
-        }
-        let origin = walk.file_position(pos)?;
-        let field = field_at(file, origin)
-            .filter(|field| !field.is_empty() && !(moved_lines && field.starts_with('=')))?;
-        Some(std::mem::take(field))
-    };
     let anchors: HashSet<CellPos> = spilled.iter().map(|(_, anchor)| *anchor).collect();
     let mut matched: HashSet<CellPos> = HashSet::new();
     let mut formulas = FormulaCells::None;
@@ -165,23 +159,9 @@ fn classify(
         if checked.is_multiple_of(CANCEL_CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
-        let spilled_value = !spilled.is_empty()
-            && spilled
-                .binary_search_by_key(&(cell.pos.row, cell.pos.col), |(child, _)| {
-                    (child.row, child.col)
-                })
-                .is_ok();
-        if (cell.text_format || cell.quote_prefix) && !cell.formula && !spilled_value {
-            if cell.unreadable {
-                return Err(EngineError::Rejected(t!(
-                    "csv.unreadable_cell",
-                    cell = cell.pos
-                )));
-            }
-            out.push((cell.pos, cell.text));
-            continue;
-        }
-        if let Some(text) = own_field(cell.pos) {
+        if let Some(text) =
+            take_own_field(file, walk, file_match, moved_lines, cell.pos, cell.formula)
+        {
             if anchors.contains(&cell.pos) {
                 matched.insert(cell.pos);
             }
@@ -194,6 +174,12 @@ fn classify(
                 cell = cell.pos
             )));
         }
+        let spilled_value = !spilled.is_empty()
+            && spilled
+                .binary_search_by_key(&(cell.pos.row, cell.pos.col), |(child, _)| {
+                    (child.row, child.col)
+                })
+                .is_ok();
         if cell.formula {
             formulas = FormulaCells::Written;
         }
@@ -203,13 +189,31 @@ fn classify(
             number,
             date,
             formula,
+            text_format,
+            quote_prefix,
             ..
         } = cell;
         let text = match number {
             Some(number) => edited_number_text(&text, number, formula, date, options),
             // The result of a formula is not what the user typed, so a text one is made safe
-            // for another program; typed text stays as it is.
+            // for another program.
             None if formula || spilled_value => neutralize(&text).into_owned(),
+            // A Text or quote-prefixed string is written verbatim only when it equals the file's
+            // own field at that position; anything from elsewhere is neutralized.
+            None if text_format || quote_prefix => {
+                let from_file = match file_match {
+                    FileMatch::OtherFile => false,
+                    FileMatch::Tracked => walk
+                        .file_cell(pos)
+                        .is_some_and(|at| field_at_ref(file, at) == Some(text.as_str())),
+                    FileMatch::Untracked => field_at_ref(file, pos) == Some(text.as_str()),
+                };
+                if from_file {
+                    text
+                } else {
+                    neutralize(&text).into_owned()
+                }
+            }
             None => text,
         };
         out.push((pos, text));
@@ -220,7 +224,14 @@ fn classify(
         if checked.is_multiple_of(CANCEL_CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
-        match own_field(*pos) {
+        match take_own_field(
+            file,
+            walk,
+            file_match,
+            moved_lines,
+            *pos,
+            input.starts_with('='),
+        ) {
             Some(text) => {
                 if anchors.contains(pos) {
                     matched.insert(*pos);
@@ -303,11 +314,18 @@ pub fn save_csv_file(
         .any(|logged| logged.change == SheetChange::Unknown);
     let walk = Walk::new(pending, sheet_key);
     let own_sheet = request.binding.file_sheet == Some(sheet_key);
-    let own_fields = !unknown && !changed && own_sheet;
+    let file_match = if changed || !own_sheet {
+        FileMatch::OtherFile
+    } else if unknown {
+        FileMatch::Untracked
+    } else {
+        FileMatch::Tracked
+    };
+    let own_fields = file_match == FileMatch::Tracked;
     if options.text != TextColumns::Everything {
-        options.text = text_columns_of(&found.cells);
+        options.text = TextColumns::chosen(found.text_columns.iter().copied());
     }
-    let classified = classify(found, &walk, own_fields, &options, &mut file, cancel)?;
+    let classified = classify(found, &walk, file_match, &options, &mut file, cancel)?;
     drop(file);
     let losses = Losses {
         sheets: request.sheets > 1,
@@ -686,10 +704,10 @@ pub(crate) mod tests {
         let csv = load.csv.take().unwrap();
         load.workbook.set_input(SheetId(0), at(1, 1), "9").unwrap();
         load.workbook.set_input(SheetId(0), at(2, 2), "-").unwrap();
-        load.workbook.set_input(SheetId(0), at(0, 0), "@a").unwrap();
+        load.workbook.set_input(SheetId(0), at(0, 2), "@c").unwrap();
         let (saved, bytes) = save(&path, load.workbook, &csv);
         assert!(matches!(saved, CsvSave::Written(..)));
-        assert_eq!(bytes, b"@a,b,c\n007,9,x\n00123,2,-\n");
+        assert_eq!(bytes, b"a,b,@c\n007,9,x\n00123,2,-\n");
     }
 
     #[test]

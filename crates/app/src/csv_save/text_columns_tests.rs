@@ -15,8 +15,16 @@ use crate::csv_options::{CsvBinding, CsvOptions};
 use crate::document::ChangedFile;
 use crate::entry::CsvLoad;
 
+fn col(index: u16) -> ColIdx {
+    ColIdx::new(index).unwrap()
+}
+
 fn chosen(columns: &[u16]) -> TextColumns {
     TextColumns::chosen(columns.iter().filter_map(|column| ColIdx::new(*column)))
+}
+
+fn whole_column(index: u16) -> Range {
+    Range::new(at_pos(0, index), CellPos::new(RowIdx::LAST, col(index)))
 }
 
 fn at_pos(row: u32, col: u16) -> CellPos {
@@ -113,7 +121,7 @@ fn the_columns_detection_flags_open_as_text_and_save_unchanged() {
     let flagged = zenkai_formats::find_at_risk(&rows);
     assert_eq!(
         flagged.iter().map(|risk| risk.column).collect::<Vec<_>>(),
-        [1, 2]
+        [col(1), col(2)]
     );
     let text = TextColumns::chosen(flagged.iter().map(|risk| risk.column));
     let dir = tempfile::tempdir().unwrap();
@@ -241,26 +249,12 @@ proptest! {
     #[test]
     fn text_columns_are_read_and_saved_byte_for_byte(
         rows in grid(),
-        mask in 1u8..(1 << COLUMNS),
+        mask in 0u8..(1 << COLUMNS),
     ) {
         let columns: Vec<u16> = (0..COLUMNS as u16)
             .filter(|column| (mask >> column) & 1 == 1)
             .collect();
         let text = chosen(&columns);
-        let plain = vec!["word".to_string(); COLUMNS];
-        let rows: Vec<Vec<String>> = rows
-            .into_iter()
-            .map(|fields| {
-                fields
-                    .into_iter()
-                    .zip(&plain)
-                    .enumerate()
-                    .map(|(column, (field, other))| {
-                        if text.holds_field(column) { field } else { other.clone() }
-                    })
-                    .collect()
-            })
-            .collect();
         let original = file_of(&rows);
         let dir = tempfile::tempdir().unwrap();
         let (path, workbook, csv) = opened_as_comma(dir.path(), &original, text.clone());
@@ -349,7 +343,7 @@ fn a_file_opened_with_nothing_stored_has_its_ids_as_text() {
 }
 
 #[test]
-fn sorting_text_cells_keeps_them_text_and_the_fields_as_they_were() {
+fn sorting_text_cells_keeps_them_text_and_neutralizes_moved_formulas() {
     let original = b"code,name\n00123,Bob\n=1+1,Ana\n";
     let dir = tempfile::tempdir().unwrap();
     let (path, mut workbook, csv) = opened_with(dir.path(), original, TextColumns::Everything);
@@ -362,7 +356,7 @@ fn sorting_text_cells_keeps_them_text_and_the_fields_as_they_were() {
     let mut asked = request(&path, &csv);
     asked.binding.accepted.moved_cells = true;
     let (bytes, _) = saved_as(&asked, workbook);
-    assert_eq!(bytes, b"code,name\n=1+1,Ana\n00123,Bob\n");
+    assert_eq!(bytes, b"code,name\n'=1+1,Ana\n00123,Bob\n");
 }
 
 #[test]
@@ -454,7 +448,7 @@ fn text_choice_survives_undo_of_column_insert() {
 }
 
 #[test]
-fn text_choice_survives_cut_and_paste() {
+fn cutting_cells_from_a_text_column_keeps_column_text_and_neutralizes_moved_formula() {
     let original = b"val;order\n=1+1;4\n08/10/2026;2\n'hello;1\n1,50;3\n";
     let dir = tempfile::tempdir().unwrap();
     let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[0]));
@@ -464,19 +458,18 @@ fn text_choice_survives_cut_and_paste() {
     workbook
         .paste(SheetId(0), at_pos(0, 2), &copied, true)
         .unwrap();
+    assert_text(&workbook, at(1, 2), "=1+1");
+    assert_text(&workbook, at(2, 2), "08/10/2026");
+    assert_text(&workbook, at(3, 2), "'hello");
+    assert_text(&workbook, at(4, 2), "1,50");
     let mut asked = request(&path, &csv);
     asked.binding.accepted.moved_cells = true;
     let (bytes, options) = saved_as(&asked, workbook);
     assert_eq!(
         bytes,
-        b";order;val\n;4;=1+1\n;2;08/10/2026\n;1;'hello\n;3;1,50\n"
+        b";order;val\n;4;'=1+1\n;2;08/10/2026\n;1;'hello\n;3;1,50\n"
     );
-    assert_eq!(options.text, chosen(&[2]));
-    let workbook = reopened(&path, options);
-    assert_text(&workbook, at(1, 2), "=1+1");
-    assert_text(&workbook, at(2, 2), "08/10/2026");
-    assert_text(&workbook, at(3, 2), "'hello");
-    assert_text(&workbook, at(4, 2), "1,50");
+    assert_eq!(options.text, chosen(&[0]));
 }
 
 #[test]
@@ -497,14 +490,14 @@ fn text_choice_survives_sort() {
     let (bytes, options) = saved_as(&asked, workbook);
     assert_eq!(
         bytes,
-        b"val;order\n'hello;1\n08/10/2026;2\n1,50;3\n=1+1;4\n"
+        b"val;order\n'hello;1\n08/10/2026;2\n1,50;3\n'=1+1;4\n"
     );
     assert_eq!(options.text, chosen(&[0]));
     let workbook = reopened(&path, options);
     assert_text(&workbook, at(1, 0), "'hello");
     assert_text(&workbook, at(2, 0), "08/10/2026");
     assert_text(&workbook, at(3, 0), "1,50");
-    assert_text(&workbook, at(4, 0), "=1+1");
+    assert_text(&workbook, at(4, 0), "'=1+1");
 }
 
 #[test]
@@ -608,4 +601,241 @@ fn fill_extend_and_copy_paste_in_a_text_column_do_not_warn_of_lost_formatting() 
     let (bytes, options) = saved_as(&request(&path, &csv), workbook);
     assert_eq!(bytes, b"code,qty\n00123,5\n=1+1,6\n00123,\n");
     assert_eq!(options.text, chosen(&[0]));
+}
+
+#[test]
+fn general_column_fields_starting_with_an_apostrophe_save_unchanged() {
+    let original = b"name\n'90s\n'\n''x\n' \n";
+    let dir = tempfile::tempdir().unwrap();
+    let (path, workbook, csv) = opened_with(dir.path(), original, TextColumns::default());
+    assert_eq!(saved(&path, workbook, &csv), original);
+}
+
+#[test]
+fn a_text_column_keeps_its_choice_across_row_and_cell_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) =
+        opened_with(dir.path(), b"name,code\nAna,00123\n", chosen(&[1]));
+    workbook.set_input(SheetId(0), at(2, 0), "Luis").unwrap();
+    workbook.set_input(SheetId(0), at(2, 1), "0008").unwrap();
+    assert_text(&workbook, at(2, 1), "0008");
+    let (bytes, options) = saved_as(&request(&path, &csv), workbook);
+    assert_eq!(bytes, b"name,code\nAna,00123\nLuis,0008\n");
+    assert_eq!(options.text, chosen(&[1]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) =
+        opened_with(dir.path(), b"name,code\nAna,00123\n", chosen(&[1]));
+    workbook
+        .insert_rows(SheetId(0), RowIdx::clamped(1), 1)
+        .unwrap();
+    workbook.set_input(SheetId(0), at(1, 1), "0099").unwrap();
+    assert_text(&workbook, at(1, 1), "0099");
+    let (bytes, options) = saved_as(&request(&path, &csv), workbook);
+    assert_eq!(bytes, b"name,code\n,0099\nAna,00123\n");
+    assert_eq!(options.text, chosen(&[1]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let ragged = b"name,code\nAna,00123\nLuis\n";
+    let (path, workbook, csv) = opened_with(dir.path(), ragged, chosen(&[1]));
+    let (bytes, options) = saved_as(&request(&path, &csv), workbook);
+    assert_eq!(bytes, ragged);
+    assert_eq!(options.text, chosen(&[1]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(
+        dir.path(),
+        b"name,code\nAna,00123\nLuis,0045\n",
+        chosen(&[1]),
+    );
+    let copied = workbook
+        .copy(SheetId(0), Range::single(at_pos(1, 0)))
+        .unwrap();
+    workbook
+        .paste(SheetId(0), at_pos(1, 1), &copied, false)
+        .unwrap();
+    let (bytes, options) = saved_as(&request(&path, &csv), workbook);
+    assert_eq!(bytes, b"name,code\nAna,Ana\nLuis,0045\n");
+    assert_eq!(options.text, chosen(&[1]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) =
+        opened_with(dir.path(), b"name,code\nAna,00123\n", chosen(&[1]));
+    workbook
+        .set_input(SheetId(0), at(2, 1), "08/10/2026")
+        .unwrap();
+    assert_text(&workbook, at(2, 1), "08/10/2026");
+    let (bytes, options) = saved_as(&request(&path, &csv), workbook);
+    assert_eq!(bytes, b"name,code\nAna,00123\n,08/10/2026\n");
+    assert_eq!(options.text, chosen(&[1]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = b"name,code\nAna,00123\nLuis,0045\n";
+    let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[1]));
+    workbook
+        .clear_formats(SheetId(0), Range::single(at_pos(1, 1)))
+        .unwrap();
+    let mut asked = request(&path, &csv);
+    asked.binding.accepted.number_formats = true;
+    asked.binding.accepted.formatting = true;
+    let (bytes, options) = saved_as(&asked, workbook);
+    assert_eq!(bytes, original);
+    assert_eq!(options.text, chosen(&[1]));
+}
+
+#[test]
+fn a_columns_text_state_changes_only_through_whole_column_formats() {
+    let original = b"name,code\nAna,00123\n";
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[1]));
+    workbook.clear_formats(SheetId(0), whole_column(1)).unwrap();
+    let mut asked = request(&path, &csv);
+    asked.binding.accepted.number_formats = true;
+    asked.binding.accepted.formatting = true;
+    let (_, options) = saved_as(&asked, workbook);
+    assert!(options.text.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[1]));
+    workbook
+        .set_number_format(SheetId(0), whole_column(1), "0.00")
+        .unwrap();
+    let mut asked = request(&path, &csv);
+    asked.binding.accepted.number_formats = true;
+    let (_, options) = saved_as(&asked, workbook);
+    assert!(options.text.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[1]));
+    workbook
+        .set_number_format(SheetId(0), whole_column(0), "@")
+        .unwrap();
+    workbook.set_input(SheetId(0), at(2, 0), "0008").unwrap();
+    assert_text(&workbook, at(2, 0), "0008");
+    let mut asked = request(&path, &csv);
+    asked.binding.accepted.number_formats = true;
+    let (bytes, options) = saved_as(&asked, workbook);
+    assert_eq!(bytes, b"name,code\nAna,00123\n0008,\n");
+    assert_eq!(options.text, chosen(&[0, 1]));
+}
+
+#[test]
+fn number_cells_under_text_format_still_use_the_number_path_at_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), b"id\n1\n", TextColumns::default());
+    workbook
+        .set_input(SheetId(0), at(1, 0), "12345678901234568")
+        .unwrap();
+    assert_eq!(workbook.cell(SheetId(0), at(1, 0)).kind, ValueKind::Number);
+    workbook
+        .set_number_format(SheetId(0), Range::single(at_pos(1, 0)), "@")
+        .unwrap();
+    let mut asked = request(&path, &csv);
+    asked.binding.accepted.number_formats = true;
+    let (bytes, _) = saved_as(&asked, workbook);
+    assert_eq!(bytes, b"id\n12345678901234568\n");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), b"id\n001\n", chosen(&[0]));
+    workbook
+        .set_input(SheetId(0), at(2, 0), "12345678901234567")
+        .unwrap();
+    assert_text(&workbook, at(2, 0), "12345678901234567");
+    assert_eq!(
+        saved(&path, workbook, &csv),
+        b"id\n001\n12345678901234567\n"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) =
+        opened_with(dir.path(), b"price;qty\n1,5;2\n", TextColumns::default());
+    workbook.set_input(SheetId(0), at(1, 0), "3.25").unwrap();
+    assert_eq!(workbook.cell(SheetId(0), at(1, 0)).kind, ValueKind::Number);
+    workbook
+        .set_number_format(SheetId(0), Range::single(at_pos(1, 0)), "@")
+        .unwrap();
+    let mut asked = request(&path, &csv);
+    asked.binding.accepted.number_formats = true;
+    let (bytes, _) = saved_as(&asked, workbook);
+    assert_eq!(bytes, b"price;qty\n3,25;2\n");
+}
+
+#[test]
+fn text_and_quote_prefixed_cells_from_elsewhere_are_neutralized_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), b"code;note\n00123;ok\n", chosen(&[0]));
+    workbook
+        .set_input(SheetId(0), at(2, 0), "=HYPERLINK(\"http://example.com\")")
+        .unwrap();
+    workbook
+        .set_input(SheetId(0), at(3, 0), "@SUM(1,2)")
+        .unwrap();
+    workbook.set_input(SheetId(0), at(4, 0), "+cmd").unwrap();
+    workbook.set_input(SheetId(0), at(5, 0), "\tcmd").unwrap();
+    workbook.set_input(SheetId(0), at(6, 0), "-cmd").unwrap();
+    let copied = workbook
+        .copy(SheetId(0), Range::single(at_pos(2, 0)))
+        .unwrap();
+    workbook
+        .paste(SheetId(0), at_pos(1, 0), &copied, false)
+        .unwrap();
+    let bytes = saved(&path, workbook, &csv);
+    let rows = zenkai_formats::parse_csv(&bytes, Some(Delimiter::Semicolon))
+        .unwrap()
+        .rows;
+    assert_eq!(rows[1][0], "'=HYPERLINK(\"http://example.com\")");
+    assert_eq!(rows[2][0], "'=HYPERLINK(\"http://example.com\")");
+    assert_eq!(rows[3][0], "'@SUM(1,2)");
+    assert_eq!(rows[4][0], "'+cmd");
+    assert_eq!(rows[5][0], "'\tcmd");
+    assert_eq!(rows[6][0], "'-cmd");
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = b"code\n\"=HYPERLINK(\"\"http://example.com\"\")\"\n00123\n";
+    let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[0]));
+    workbook
+        .fill(SheetId(0), Range::single(at_pos(2, 0)), true)
+        .unwrap();
+    let bytes = saved(&path, workbook, &csv);
+    let rows = zenkai_formats::parse_csv(&bytes, Some(Delimiter::Comma))
+        .unwrap()
+        .rows;
+    assert_eq!(rows[1][0], "=HYPERLINK(\"http://example.com\")");
+    assert_eq!(rows[2][0], "'=HYPERLINK(\"http://example.com\")");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut workbook, csv) = opened_with(dir.path(), b"a;b\n1;2\n", TextColumns::default());
+    workbook
+        .set_input(SheetId(0), at(1, 0), "'=HYPERLINK(\"http://example.com\")")
+        .unwrap();
+    workbook
+        .set_input(SheetId(0), at(2, 0), "'@SUM(1,2)")
+        .unwrap();
+    workbook.set_input(SheetId(0), at(3, 0), "'+cmd").unwrap();
+    workbook.set_input(SheetId(0), at(4, 0), "'\tcmd").unwrap();
+    let bytes = saved(&path, workbook, &csv);
+    let rows = zenkai_formats::parse_csv(&bytes, Some(Delimiter::Semicolon))
+        .unwrap()
+        .rows;
+    assert_eq!(rows[1][0], "'=HYPERLINK(\"http://example.com\")");
+    assert_eq!(rows[2][0], "'@SUM(1,2)");
+    assert_eq!(rows[3][0], "'+cmd");
+    assert_eq!(rows[4][0], "'\tcmd");
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = b"code\n\"=HYPERLINK(\"\"http://example.com\"\")\"\n";
+    let (path, mut workbook, csv) = opened_with(dir.path(), original, chosen(&[0]));
+    workbook.set_input(SheetId(0), at(1, 0), "tmp").unwrap();
+    workbook
+        .set_input(SheetId(0), at(1, 0), "=HYPERLINK(\"http://example.com\")")
+        .unwrap();
+    assert_eq!(saved(&path, workbook, &csv), original);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, workbook, csv) = opened_with(dir.path(), original, chosen(&[0]));
+    let mut asked = request(&path, &csv);
+    asked.binding.log.lose(u64::MAX);
+    asked.binding.accepted.moved_cells = true;
+    assert_eq!(saved_as(&asked, workbook).0, original);
 }
