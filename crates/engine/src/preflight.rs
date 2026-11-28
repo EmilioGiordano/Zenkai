@@ -40,18 +40,23 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     let names: BTreeSet<&str> = start_tag_names(text.as_bytes())
         .filter_map(|name| std::str::from_utf8(name).ok())
         .collect();
-    let has_filter = names.contains("autoFilter");
+    // Judged on the sheet without its cells, so a part whose cell data does not parse still
+    // reports its filter.
+    let damaged_filter = names.contains("autoFilter")
+        && root_start_tag(text) == Some("worksheet")
+        && is_filter_damaged(text);
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
-        let damaged_filter =
-            has_filter && root_start_tag(text) == Some("worksheet") && is_filter_damaged(text);
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
             .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
             .collect();
         return Ok(kinds.into_iter().collect());
+    }
+    if damaged_filter {
+        found.push(Unsupported::DamagedFilter);
     }
     // The engine reads parts with this same roxmltree, so a part it cannot parse can
     // never feed it a formula; rejecting here would only refuse valid files (VML).
@@ -62,13 +67,6 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
             return Ok(found);
         }
     };
-    let root = document.root_element();
-    if has_filter
-        && root.tag_name().name() == "worksheet"
-        && ironcalc::import::is_auto_filter_damaged(root)
-    {
-        found.push(Unsupported::DamagedFilter);
-    }
     let data_bar_ids = extended_rules::data_bar_ids(&document);
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let name = node.tag_name().name();
@@ -232,7 +230,9 @@ mod tests {
             check_part(xml.as_bytes()).unwrap()
         };
         let formula = r#"<c r="A1"><f>1+1</f></c>"#;
-        for cell in ["", formula] {
+        // A formula sends the part to the full parse, which this unclosed <v> fails.
+        let unparsable = r#"<c r="A1"><f>1+1</f></c><v>"#;
+        for cell in ["", formula, unparsable] {
             assert!(filtered(r#"<autoFilter ref="A1:B2"/>"#, cell).is_empty());
             for damaged in [
                 r#"<autoFilter ref="A0:B2"/>"#,
