@@ -249,7 +249,8 @@ impl SheetSettings {
     // `color` is what the model holds now; a color that differs from what was read is
     // written from it, else the file's element stays.
     pub(crate) fn with_tab_color(mut self, color: &Color) -> SheetSettings {
-        if color_key(color) != self.tab_color_read {
+        let element_missing = *color != Color::None && !self.properties.contains("<tabColor");
+        if element_missing || color_key(color) != self.tab_color_read {
             self.properties = properties_with_tab_color(&self.properties, color);
         }
         self
@@ -1319,6 +1320,22 @@ mod tests {
                 .properties,
             r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
         );
+    }
+
+    #[test]
+    fn a_colour_whose_element_was_not_carried_is_written_from_the_model() {
+        let unread = SheetSettings {
+            tab_color_read: color_key(&Color::Rgb("#00B050".to_string())),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            unread
+                .clone()
+                .with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+        assert_eq!(unread.with_tab_color(&Color::None).properties, "");
     }
 
     fn with_format(format: &str) -> SheetSettings {
