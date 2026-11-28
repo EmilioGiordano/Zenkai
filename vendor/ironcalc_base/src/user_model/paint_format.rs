@@ -23,7 +23,7 @@ fn valid_area(area: &Area) -> bool {
 }
 
 fn extent(target_len: i32, source_len: i32) -> i32 {
-    if target_len >= source_len && target_len.is_multiple_of(source_len) {
+    if target_len >= source_len && target_len % source_len == 0 {
         target_len
     } else {
         source_len
