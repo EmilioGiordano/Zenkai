@@ -362,6 +362,7 @@ impl Workspace {
         self.format_dialog = None;
         self.tab_color = None;
         self.unhide = None;
+        self.size_dialog = None;
         self.chart = None;
         self.rename = None;
         self.go_to = None;
