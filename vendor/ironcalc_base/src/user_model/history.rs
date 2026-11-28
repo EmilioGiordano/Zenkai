@@ -342,6 +342,26 @@ pub(crate) enum Diff {
 
 pub(crate) type DiffList = Vec<Diff>;
 
+impl Diff {
+    /// Whether every AutoFilter the diff holds is valid.
+    pub(crate) fn filters_are_valid(&self) -> bool {
+        let valid =
+            |filter: &Option<Box<AutoFilter>>| filter.as_deref().is_none_or(AutoFilter::is_valid);
+        match self {
+            Diff::SetAutoFilter {
+                old_value,
+                new_value,
+                ..
+            } => valid(old_value) && valid(new_value),
+            Diff::DeleteSheet { old_data, .. } => old_data
+                .auto_filter
+                .as_ref()
+                .is_none_or(AutoFilter::is_valid),
+            _ => true,
+        }
+    }
+}
+
 // The indices of the sheets whose rows or columns the list inserts or deletes. A list that
 // also adds, removes or moves sheets changes what an index means, so it answers None.
 pub(crate) fn sheets_moved(list: &DiffList) -> Option<Vec<u32>> {

@@ -90,6 +90,27 @@ fn a_decoded_workbook_with_an_invalid_filter_is_refused_not_a_panic() {
 }
 
 #[test]
+fn columns_far_outside_the_sheet_are_invalid_not_an_overflow() {
+    let mut wide = filter();
+    wide.first_column = i32::MIN;
+    wide.last_column = i32::MAX;
+    assert!(!wide.is_valid());
+}
+
+#[test]
+fn a_dump_whose_history_puts_back_an_invalid_filter_is_refused() {
+    let mut model = new_empty_model();
+    model.new_sheet();
+    let mut outside = filter();
+    outside.last_row = i32::MAX;
+    model.workbook.worksheets[1].auto_filter = Some(outside);
+    let mut model = UserModel::from_model(model);
+    model.delete_sheet(1).unwrap();
+    let bytes = model.to_bytes_with_history().unwrap();
+    assert!(UserModel::from_bytes_with_history(&bytes, "en").is_err());
+}
+
+#[test]
 fn scattered_rows_are_hidden_as_one_step_and_undo_leaves_no_entry() {
     let mut model = UserModel::from_model(new_empty_model());
     model.set_rows_height(0, 5, 5, 30.0).unwrap();

@@ -418,6 +418,18 @@ impl<'a> UserModel<'a> {
         }
         let undo_stack: Vec<DiffList> = read_section(reader, limit)?;
         let redo_stack: Vec<DiffList> = read_section(reader, limit)?;
+        // The filters a step would put back are checked as the sheets' own are.
+        if !undo_stack
+            .iter()
+            .chain(&redo_stack)
+            .flatten()
+            .all(Diff::filters_are_valid)
+        {
+            return Err(
+                "Error parsing workbook: a step of the history holds an AutoFilter outside its sheet"
+                    .to_string(),
+            );
+        }
         let mut extra = [0u8; 1];
         match reader.read(&mut extra) {
             Ok(0) => {}

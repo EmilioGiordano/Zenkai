@@ -64,13 +64,17 @@ impl AutoFilter {
     /// Whether the range, its columns and its sort are inside the sheet, and the columns
     /// and filtered rows sorted, unique and inside the range.
     pub fn is_valid(&self) -> bool {
-        let width = self.last_column - self.first_column + 1;
-        is_area(
+        // The width is only computed once the columns are known to be in the sheet.
+        if !is_area(
             self.first_row,
             self.first_column,
             self.last_row,
             self.last_column,
-        ) && self.sort_state.as_ref().is_none_or(SortState::is_valid)
+        ) {
+            return false;
+        }
+        let width = self.last_column - self.first_column + 1;
+        self.sort_state.as_ref().is_none_or(SortState::is_valid)
             && self
                 .columns
                 .iter()
