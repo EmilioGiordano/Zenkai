@@ -3568,6 +3568,27 @@ mod tests {
     }
 
     #[test]
+    fn dragging_digits_in_a_text_column_counts_up_keeping_the_width() {
+        let sheet = SheetId(0);
+        let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        let rows = vec![vec!["00123".to_string()]];
+        let mut book = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
+
+        book.extend(
+            sheet,
+            Range::single(at(0, 0)),
+            Range::new(at(0, 0), at(2, 0)),
+        )
+        .unwrap();
+        for (row, expected) in [(1, "00124"), (2, "00125")] {
+            let view = book.cell(sheet, at(row, 0));
+            assert_eq!(view.kind, ValueKind::Text, "row {row}");
+            assert_eq!(view.text, expected, "row {row}");
+            assert_eq!(view.style.num_fmt, "@", "row {row}");
+        }
+    }
+
+    #[test]
     fn adjacent_text_columns_coalesce_into_column_ranges() {
         let sheet = SheetId(0);
         let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
