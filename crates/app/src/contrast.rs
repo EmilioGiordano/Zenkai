@@ -33,11 +33,25 @@ pub fn ratio(text: Hsla, background: Hsla) -> f32 {
 
 const STEPS: u8 = 100;
 
+// What the screen shows of `color`: each channel is one of 256 levels.
+pub fn quantised(color: Hsla) -> Hsla {
+    let rgb = color.to_rgb();
+    let level = |channel: f32| (channel * 255.0).round() / 255.0;
+    Rgba {
+        r: level(rgb.r),
+        g: level(rgb.g),
+        b: level(rgb.b),
+        a: rgb.a,
+    }
+    .into()
+}
+
 // `color` as it is when it reads at `minimum` on `background`, else mixed toward `toward`
 // by the least amount that does. This keeps a theme's own red where it is readable and
-// darkens or lightens it only as far as the theme needs.
+// darkens or lightens it only as far as the theme needs. The ratio is that of the colour
+// as drawn, in whole 8-bit levels, which can fall just under what the exact mix gives.
 pub fn readable(color: Hsla, background: Hsla, toward: Hsla, minimum: f32) -> Hsla {
-    if ratio(color, background) >= minimum {
+    if ratio(quantised(color), background) >= minimum {
         return color;
     }
     let (from, to) = (color.to_rgb(), toward.to_rgb());
@@ -53,7 +67,7 @@ pub fn readable(color: Hsla, background: Hsla, toward: Hsla, minimum: f32) -> Hs
         .into()
     };
     (1..=STEPS)
-        .map(mixed)
+        .map(|step| quantised(mixed(step)))
         .find(|candidate| ratio(*candidate, background) >= minimum)
         .unwrap_or(toward)
 }
@@ -62,7 +76,7 @@ pub fn readable(color: Hsla, background: Hsla, toward: Hsla, minimum: f32) -> Hs
 mod tests {
     use gpui_kit::{Hsla, rgb};
 
-    use super::{ratio, readable};
+    use super::{quantised, ratio, readable};
 
     fn hex(value: u32) -> Hsla {
         rgb(value).into()
@@ -95,5 +109,20 @@ mod tests {
         let grey = hex(0x808080);
         let result = readable(grey, hex(0x888888), hex(0x000000), 21.0);
         assert_eq!(result.to_rgb().r, 0.0);
+    }
+
+    #[test]
+    fn a_colour_is_judged_as_drawn_in_whole_levels() {
+        let almost = hex(0x808080);
+        let shown = quantised(almost).to_rgb();
+        assert_eq!((shown.r * 255.0).round(), 128.0);
+        let fraction = Hsla::from(gpui_kit::Rgba {
+            r: 0.5012,
+            g: 0.5012,
+            b: 0.5012,
+            a: 1.0,
+        });
+        let levels = quantised(fraction).to_rgb();
+        assert!(((levels.r * 255.0) - (levels.r * 255.0).round()).abs() < 1.0e-3);
     }
 }

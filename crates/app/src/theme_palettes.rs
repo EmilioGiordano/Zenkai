@@ -345,7 +345,7 @@ pub(crate) fn apply(choice: ThemeChoice, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{DarkTheme, ThemeChoice, palette};
-    use crate::contrast::{ratio, readable};
+    use crate::contrast::{quantised, ratio, readable};
     use gpui_kit::component::ThemeColor;
     use gpui_kit::{Hsla, rgb};
 
@@ -449,8 +449,16 @@ mod tests {
             let (popover, foreground, danger) = dialog_colors(choice);
             let text = readable(danger, popover, foreground, 4.5);
             let icon = readable(danger, popover, foreground, 3.0);
-            assert!(ratio(text, popover) >= 4.5, "{choice:?}: text");
-            assert!(ratio(icon, popover) >= 3.0, "{choice:?}: icon");
+            assert!(
+                ratio(quantised(text), popover) >= 4.5,
+                "{choice:?}: text {:.3}",
+                ratio(quantised(text), popover)
+            );
+            assert!(
+                ratio(quantised(icon), popover) >= 3.0,
+                "{choice:?}: icon {:.3}",
+                ratio(quantised(icon), popover)
+            );
         }
     }
 
