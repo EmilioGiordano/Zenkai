@@ -553,6 +553,40 @@ fn fill_down_and_typing_over_a_selection_skip_the_rows_a_filter_hides() {
     assert_eq!(book.input(SHEET, pos("B4")), "1");
 }
 
+fn column_texts(book: &Workbook, letter: char) -> Vec<String> {
+    (2..=7)
+        .map(|number| book.input(SHEET, CellPos::new(row(number), col(letter))))
+        .collect()
+}
+
+#[test]
+fn the_fill_handle_skips_the_rows_a_filter_hides() {
+    let mut book = filtered_people();
+    book.extend(SHEET, range("A2:A2"), range("A2:A7")).unwrap();
+    assert_eq!(column_texts(&book, 'A'), ["x", "y", "x", "x", "Y", ""]);
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, pos("A5")), "z");
+}
+
+#[test]
+fn clear_all_over_part_of_the_sheet_skips_the_rows_a_filter_hides() {
+    let mut book = filtered_people();
+    book.clear_all(SHEET, range("B2:B7")).unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["", "2", "", "", "5", "6"]);
+    book.undo().unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["1", "2", "3", "4", "5", "6"]);
+}
+
+#[test]
+fn a_sort_moves_only_the_rows_a_filter_shows() {
+    let mut book = filtered_people();
+    book.sort(SHEET, range("A2:B7"), col('B'), true).unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["4", "2", "3", "1", "5", "6"]);
+    assert_eq!(column_texts(&book, 'A'), ["z", "y", "x", "x", "Y", ""]);
+    book.undo().unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["1", "2", "3", "4", "5", "6"]);
+}
+
 #[test]
 fn fill_right_skips_a_row_a_filter_hides() {
     let mut book = filtered_people();

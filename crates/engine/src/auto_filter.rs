@@ -598,6 +598,33 @@ impl Workbook {
         })
     }
 
+    // `rows` (1-based, sorted) of `range` sorted by `key`, as the runs of consecutive rows
+    // they fill, each with its first cell and the texts written there; `None` when nothing
+    // moves.
+    pub(crate) fn sorted_runs(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        rows: &[i32],
+        key: ColIdx,
+        descending: bool,
+    ) -> Result<Option<Vec<(CellPos, Vec<Vec<String>>)>>, EngineError> {
+        let indices: Vec<RowIdx> = rows.iter().map(|row| row_index(*row)).collect();
+        let Some(moved) = self.sorted_rows(sheet, range, &indices, key, descending)? else {
+            return Ok(None);
+        };
+        let mut moved = moved.into_iter();
+        Ok(Some(
+            runs(rows.iter().copied())
+                .into_iter()
+                .map(|(first, last)| {
+                    let texts = moved.by_ref().take((last - first) as usize + 1).collect();
+                    (CellPos::new(row_index(first), range.start.col), texts)
+                })
+                .collect(),
+        ))
+    }
+
     // Excel sorts only the visible data rows of a filter; the rows it hides stay where they
     // are. The sort is remembered in the filter, as Excel does for Reapply.
     pub(crate) fn sort_filter(
@@ -613,15 +640,6 @@ impl Workbook {
             .data_rows()
             .filter(|row| !hidden.contains(row))
             .collect();
-        let blocks: Vec<Range> = runs(visible.iter().copied())
-            .into_iter()
-            .map(|(first, last)| {
-                Range::new(
-                    CellPos::new(row_index(first), col_index(filter.first_column)),
-                    CellPos::new(row_index(last), col_index(filter.last_column)),
-                )
-            })
-            .collect();
         if visible.is_empty() {
             return Ok(());
         }
@@ -632,8 +650,7 @@ impl Workbook {
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
-        let rows: Vec<RowIdx> = visible.iter().map(|row| row_index(*row)).collect();
-        let moved = self.sorted_rows(sheet, sorted, &rows, col, descending)?;
+        let moved = self.sorted_runs(sheet, sorted, &visible, col, descending)?;
         let mut remembered = filter.clone();
         remembered.sort_state = Some(SortState {
             first_row: filter.first_row + 1,
@@ -653,11 +670,8 @@ impl Workbook {
         });
         self.as_one_undo_step(|book| {
             if let Some(moved) = &moved {
-                let mut rows = moved.iter();
-                for block in &blocks {
-                    let texts: Vec<Vec<String>> =
-                        rows.by_ref().take(block.rows() as usize).cloned().collect();
-                    book.set_inputs(sheet, block.start, &texts)?;
+                for (at, texts) in moved {
+                    book.set_inputs(sheet, *at, texts)?;
                 }
                 book.model.count_moved_edit();
             }

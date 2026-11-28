@@ -1182,14 +1182,23 @@ impl Engine for Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
-        let rows: Vec<RowIdx> = (range.start.row.get()..=range.end.row.get())
-            .map(|row| RowIdx::clamped(i64::from(row)))
+        // As Excel does, only the rows a filter shows are sorted; those it hides stay put.
+        let skipped = self.skipped_rows(sheet, range)?;
+        let rows: Vec<i32> = (range.start.row.get()..=range.end.row.get())
+            .filter(|row| !skipped.contains(row))
+            .map(|row| row_i32(RowIdx::clamped(i64::from(row))))
             .collect();
-        let Some(moved) = self.sorted_rows(sheet, range, &rows, key, descending)? else {
+        let Some(runs) = self.sorted_runs(sheet, range, &rows, key, descending)? else {
             return Ok(());
         };
-        self.set_inputs(sheet, range.start, &moved)
-            .inspect(|()| self.model.count_moved_edit())
+        let written = match runs.as_slice() {
+            [(at, texts)] => self.set_inputs(sheet, *at, texts),
+            _ => self.as_one_undo_step(|book| {
+                runs.iter()
+                    .try_for_each(|(at, texts)| book.set_inputs(sheet, *at, texts))
+            }),
+        };
+        written.inspect(|()| self.model.count_moved_edit())
     }
 
     // Ctrl+Enter: `text` typed at `from` goes into every cell of `range`, formulas
@@ -1359,6 +1368,17 @@ impl Engine for Workbook {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        // As `fill`, the rows a filter hides keep what they hold.
+        let skipped = self.skipped_rows(sheet, rest)?;
+        let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
+        let date_formats: Vec<(Range, String)> = date_formats
+            .into_iter()
+            .flat_map(|(line, format)| {
+                crate::auto_filter::lines_around(vec![(None, line)], &skipped)
+                    .into_iter()
+                    .map(move |(_, run)| (run, format.clone()))
+            })
+            .collect();
         let styled = self.range_has_style(sheet, source);
         self.fill_lines(
             sheet,
@@ -1616,9 +1636,26 @@ impl Engine for Workbook {
         let Some(used) = self.style_target(sheet, used)? else {
             return Ok(());
         };
-        self.model
-            .range_clear_all(&area(sheet, used))
-            .map_err(rejected)
+        // As `clear`, the rows a filter hides keep what they hold.
+        let skipped = self.skipped_rows(sheet, used)?;
+        if skipped.is_empty() {
+            return self
+                .model
+                .range_clear_all(&area(sheet, used))
+                .map_err(rejected);
+        }
+        let runs = crate::auto_filter::rows_around(used, &skipped);
+        self.as_one_undo_step(|book| {
+            runs.iter().try_for_each(|(first, last)| {
+                let run = Range::new(
+                    CellPos::new(*first, used.start.col),
+                    CellPos::new(*last, used.end.col),
+                );
+                book.model
+                    .range_clear_all(&area(sheet, run))
+                    .map_err(rejected)
+            })
+        })
     }
 
     // IronCalc visits every cell of an area it clears, so only the cells holding contents
