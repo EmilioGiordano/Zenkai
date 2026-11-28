@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::ops::ControlFlow;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
@@ -709,6 +711,38 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    fn clear_filtered_lines(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
+        let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
+        let target = if whole_rows && !whole_cols {
+            range
+        } else {
+            let Some(used) = range.clip_to(self.used_end(sheet)) else {
+                return Ok(());
+            };
+            let Some(used) = self.style_target(sheet, used)? else {
+                return Ok(());
+            };
+            used
+        };
+        let runs = crate::auto_filter::rows_around(target, skipped);
+        self.as_one_undo_step(|book| {
+            for (first, last) in &runs {
+                let run = Range::new(
+                    CellPos::new(*first, target.start.col),
+                    CellPos::new(*last, target.end.col),
+                );
+                book.clear_formats(sheet, run)?;
+            }
+            book.clear(sheet, range)
+        })
+    }
+
     // Cells holding contents (not just a style) inside `range`, read straight from the
     // sheet data: cheaper than `filled_cells`, which formats every input of the sheet.
     fn content_cells_in(&self, sheet: SheetId, range: Range) -> Result<Vec<CellPos>, EngineError> {
@@ -856,7 +890,7 @@ impl Workbook {
     pub(crate) fn from_book(
         book: ironcalc::base::types::Workbook,
     ) -> Result<Workbook, EngineError> {
-        let model = engine_model(book)?;
+        let model = engine_model(book, &AtomicBool::new(false))?;
         evaluated(model, Carried::default(), SavedSlot::default(), Vec::new())
     }
 
@@ -869,8 +903,10 @@ impl Workbook {
         file: Option<FileOnDisk<'_>>,
         known: Option<KnownFile>,
         opened: &[Unsupported],
+        cancel: &AtomicBool,
     ) -> Result<Workbook, EngineError> {
-        let model = tracing::info_span!("open_engine_model").in_scope(|| engine_model(book))?;
+        let model =
+            tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
         let carried = carried_by_position(&model, settings);
         let saved = SavedSlot::default();
         saved.set_known(known);
@@ -1303,10 +1339,10 @@ impl Engine for Workbook {
             return Ok(());
         };
         let written = match runs.as_slice() {
-            [(at, texts)] => self.set_inputs(sheet, *at, texts),
+            [only] => self.set_inputs(sheet, only.at, &only.rows),
             _ => self.as_one_undo_step(|book| {
                 runs.iter()
-                    .try_for_each(|(at, texts)| book.set_inputs(sheet, *at, texts))
+                    .try_for_each(|run| book.set_inputs(sheet, run.at, &run.rows))
             }),
         };
         written.inspect(|()| self.model.count_moved_edit())
@@ -1738,8 +1774,12 @@ impl Engine for Workbook {
         // they need the formatting pass too (a second undo step). Otherwise one call on
         // the used part clears everything there is, in one step.
         if whole_lines(range) {
-            self.clear_formats(sheet, range)?;
-            return self.clear(sheet, range);
+            let skipped = self.skipped_rows(sheet, range)?;
+            if skipped.is_empty() {
+                self.clear_formats(sheet, range)?;
+                return self.clear(sheet, range);
+            }
+            return self.clear_filtered_lines(sheet, range, &skipped);
         }
         let Some(used) = range.clip_to(self.used_end(sheet)) else {
             return Ok(());
@@ -1897,15 +1937,16 @@ impl Engine for Workbook {
         range: Range,
         hidden: bool,
     ) -> Result<(), EngineError> {
-        self.model
-            .edit_keeping_cells(|model| {
-                model.set_rows_hidden_in_bulk(
-                    sheet.0,
-                    row_i32(range.start.row),
-                    row_i32(range.end.row),
-                    hidden,
-                )
-            })
+        let updated = self.model.edit_keeping_cells(|model| {
+            model.set_rows_hidden_in_bulk(
+                sheet.0,
+                row_i32(range.start.row),
+                row_i32(range.end.row),
+                hidden,
+            )
+        });
+        self.model.invalidate_hidden_rows(sheet);
+        updated
             .map_err(rejected)
             .inspect(|()| self.model.count_style_edit())
     }
@@ -2743,9 +2784,12 @@ pub fn format_preview(value: f64, code: &str) -> Result<String, EngineError> {
     }
 }
 
-fn engine_model(book: ironcalc::base::types::Workbook) -> Result<Model<'static>, EngineError> {
+fn engine_model(
+    book: ironcalc::base::types::Workbook,
+    cancel: &AtomicBool,
+) -> Result<Model<'static>, EngineError> {
     let mut model = Model::from_workbook(book, LANGUAGE).map_err(model_error)?;
-    crate::auto_filter::narrow_kept_rows(&mut model);
+    crate::auto_filter::narrow_kept_rows(&mut model, cancel)?;
     Ok(model)
 }
 

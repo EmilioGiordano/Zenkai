@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
     CellPos, ColIdx, ColumnCriteria, FilterList, MAX_FILTER_ITEMS, Range, RowIdx, SheetId,
-    ShownValues,
+    ShownValues, StyleChange,
 };
 
 #[path = "auto_filter/files.rs"]
@@ -578,6 +578,36 @@ fn clear_all_over_part_of_the_sheet_skips_the_rows_a_filter_hides() {
 }
 
 #[test]
+fn clear_all_over_whole_columns_or_rows_skips_the_rows_a_filter_hides() {
+    let mut book = filtered_people();
+    book.apply_style(SHEET, range("B1:B1048576"), StyleChange::Bold(true))
+        .unwrap();
+    book.clear_all(SHEET, range("B1:B1048576")).unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["", "2", "", "", "5", "6"]);
+    assert!(!book.cell(SHEET, pos("B2")).style.bold);
+    assert!(book.cell(SHEET, pos("B3")).style.bold);
+    assert!(!book.cell(SHEET, pos("B4")).style.bold);
+    assert!(book.cell(SHEET, pos("B6")).style.bold);
+    assert!(book.cell(SHEET, pos("B7")).style.bold);
+    book.undo().unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["1", "2", "3", "4", "5", "6"]);
+    assert!(book.cell(SHEET, pos("B2")).style.bold);
+
+    let mut book = filtered_people();
+    book.apply_style(SHEET, range("A2:XFD3"), StyleChange::Bold(true))
+        .unwrap();
+    book.clear_all(SHEET, range("A2:XFD7")).unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["", "2", "", "", "5", "6"]);
+    assert!(!book.cell(SHEET, pos("B2")).style.bold);
+    assert!(!book.cell(SHEET, pos("Z2")).style.bold);
+    assert!(book.cell(SHEET, pos("B3")).style.bold);
+    assert!(book.cell(SHEET, pos("Z3")).style.bold);
+    book.undo().unwrap();
+    assert_eq!(column_texts(&book, 'B'), ["1", "2", "3", "4", "5", "6"]);
+    assert!(book.cell(SHEET, pos("Z2")).style.bold);
+}
+
+#[test]
 fn a_sort_moves_only_the_rows_a_filter_shows() {
     let mut book = filtered_people();
     book.sort(SHEET, range("A2:B7"), col('B'), true).unwrap();
@@ -607,6 +637,36 @@ fn pasting_several_rows_over_rows_a_filter_hides_is_refused() {
     let one_row = book.copy(SHEET, range("D1:E1")).unwrap();
     book.paste(SHEET, pos("A2"), &one_row, false).unwrap();
     book.paste(SHEET, pos("B9"), &copied, false).unwrap();
+}
+
+#[test]
+fn pasting_one_row_or_cutting_into_a_filtered_row_is_refused() {
+    let mut book = filtered_people();
+    book.set_input(SHEET, pos("D1"), "fresh").unwrap();
+    let one_cell = book.copy(SHEET, range("D1:D1")).unwrap();
+    assert!(matches!(
+        book.paste(SHEET, pos("B3"), &one_cell, false),
+        Err(EngineError::FilteredPaste)
+    ));
+    assert_eq!(book.input(SHEET, pos("B3")), "2");
+    assert!(matches!(
+        book.paste(SHEET, pos("B3"), &one_cell, true),
+        Err(EngineError::FilteredPaste)
+    ));
+    assert_eq!(book.input(SHEET, pos("B3")), "2");
+    assert_eq!(book.input(SHEET, pos("D1")), "fresh");
+
+    let one_row = book.copy(SHEET, range("D1:E1")).unwrap();
+    assert!(matches!(
+        book.paste(SHEET, pos("A3"), &one_row, false),
+        Err(EngineError::FilteredPaste)
+    ));
+    assert_eq!(book.input(SHEET, pos("A3")), "y");
+    assert_eq!(book.input(SHEET, pos("B3")), "2");
+
+    book.paste(SHEET, pos("B2"), &one_cell, true).unwrap();
+    assert_eq!(book.input(SHEET, pos("B2")), "fresh");
+    assert_eq!(book.input(SHEET, pos("D1")), "");
 }
 
 #[test]
