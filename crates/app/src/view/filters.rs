@@ -71,7 +71,7 @@ impl Workspace {
         self.close_filter_list(window, cx);
         let selection = self.grid.read(cx).selection();
         let range = match self.filter_view() {
-            Some(view) => Some(view.range),
+            Some(view) => Some(Some(view.range)),
             None => self
                 .documents
                 .active()
@@ -80,16 +80,25 @@ impl Workspace {
                     let contents = document::contents_of(&workbook, sheet)?;
                     let region =
                         region::current_region(selection.active, |pos| contents(pos).is_filled());
+                    let filled = contents(selection.active).is_filled();
                     Some(toggle_range(
                         selection.range(),
                         region,
                         workbook.used_end(sheet),
+                        filled,
                     ))
                 }),
         };
-        let Some(range) = range else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
+        let range = match range {
+            Some(Some(range)) => range,
+            Some(None) => {
+                self.notify(Severity::Info, t!("notice.no_cells_found"), cx);
+                return;
+            }
+            None => {
+                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+                return;
+            }
         };
         self.edit(window, cx, move |wb| wb.toggle_auto_filter(sheet, range));
     }
