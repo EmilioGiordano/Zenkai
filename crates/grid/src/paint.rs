@@ -49,19 +49,60 @@ pub fn selection_accent(is_dark: bool, high_contrast: bool) -> Hsla {
     }
 }
 
-// With the gridlines hidden the divider is the only line that marks the frozen panes, so
-// it is drawn at full strength to stay at least 3:1 against the background.
-// Filtered row numbers, the funnel and the button border; at least 6.2:1 on the headings.
-pub fn filter_blue(is_dark: bool, high_contrast: bool) -> Hsla {
-    if high_contrast {
+// A little over 4.5, so rounding in another contrast formula cannot dip under it.
+const MIN_FILTER_CONTRAST: f32 = 4.51;
+const MIX_STEPS: u32 = 50;
+
+fn bytes(color: Hsla) -> [u8; 3] {
+    let color = color.to_rgb();
+    [color.r, color.g, color.b].map(|channel| (channel * 255.0).round() as u8)
+}
+
+fn luminance(color: [u8; 3]) -> f32 {
+    let linear = |byte: u8| {
+        let value = f32::from(byte) / 255.0;
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+}
+
+// WCAG contrast of two colours as the screen shows them, in 8 bits per channel.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+// Filtered row numbers, the funnel and the button border. Each theme starts from its blue
+// and moves toward its text colour until the blue reads at 4.5:1 on the headings.
+pub fn filter_blue(is_dark: bool, high_contrast: bool, table_head: Hsla, foreground: Hsla) -> Hsla {
+    let blue: Hsla = if high_contrast {
         rgb(0x5C_C8_FF).into()
     } else if is_dark {
         rgb(0x6A_B0_F3).into()
     } else {
         rgb(0x0B_5C_AD).into()
-    }
+    };
+    let (from, to, head) = (bytes(blue), bytes(foreground), bytes(table_head));
+    (0..=MIX_STEPS)
+        .map(|step| {
+            let towards = step as f32 / MIX_STEPS as f32;
+            [0, 1, 2].map(|i| {
+                (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * towards).round()
+                    as u8
+            })
+        })
+        .find(|mixed| contrast(*mixed, head) >= MIN_FILTER_CONTRAST)
+        .map_or(foreground, |[r, g, b]| {
+            rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into()
+        })
 }
 
+// With the gridlines hidden the divider is the only line that marks the frozen panes, so
+// it is drawn at full strength to stay at least 3:1 against the background.
 pub fn frozen_divider(muted_foreground: Hsla, gridlines_shown: bool) -> Hsla {
     if gridlines_shown {
         muted_foreground.opacity(0.6)
@@ -96,7 +137,12 @@ impl Colors {
                 glyph: theme.muted_foreground,
                 glyph_hover: theme.foreground,
                 strong: theme.foreground,
-                filter_blue: filter_blue(theme.mode.is_dark(), high_contrast),
+                filter_blue: filter_blue(
+                    theme.mode.is_dark(),
+                    high_contrast,
+                    theme.table_head,
+                    theme.foreground,
+                ),
             },
         }
     }

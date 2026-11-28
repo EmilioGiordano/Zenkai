@@ -443,6 +443,37 @@ mod tests {
         }
     }
 
+    // The surface the filtered row numbers are drawn on, and the text colour the blue may
+    // move toward.
+    fn headings(choice: ThemeChoice) -> (Hsla, Hsla) {
+        let hex = |value: u32| -> Hsla { rgb(value).into() };
+        match palette(choice) {
+            Some(p) => (hex(p.header), hex(p.foreground)),
+            None if choice == ThemeChoice::Dark(DarkTheme::HighContrast) => {
+                (hex(0x000000), hex(0xFFFFFF))
+            }
+            None => {
+                let colors = if choice.is_dark() {
+                    ThemeColor::dark()
+                } else {
+                    ThemeColor::light()
+                };
+                (colors.table_head, colors.foreground)
+            }
+        }
+    }
+
+    #[test]
+    fn the_filter_blue_reads_at_4_5_to_1_on_the_headings_of_every_theme() {
+        for choice in ThemeChoice::ALL {
+            let (head, foreground) = headings(choice);
+            let high_contrast = choice == ThemeChoice::Dark(DarkTheme::HighContrast);
+            let blue = zenkai_grid::filter_blue(choice.is_dark(), high_contrast, head, foreground);
+            let value = ratio(blue, head);
+            assert!(value >= 4.5, "{choice:?}: contrast {value:.3}");
+        }
+    }
+
     #[test]
     fn text_meets_wcag_aa_in_every_theme() {
         for choice in ThemeChoice::ALL {
