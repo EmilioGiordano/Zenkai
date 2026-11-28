@@ -412,3 +412,97 @@ fn an_edit_that_changes_nothing_is_still_one_undo_step() {
     model.undo().unwrap();
     assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "");
 }
+
+#[test]
+fn clearing_column_styles_keeps_widths_hidden_columns_and_cells_and_undoes_exactly() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 2, 2, "kept").unwrap();
+    let default_width =
+        crate::constants::DEFAULT_COLUMN_WIDTH / crate::constants::COLUMN_WIDTH_FACTOR;
+    let worksheet = model.model.workbook.worksheet_mut(0).unwrap();
+    worksheet.set_cell_style(2, 2, 6).unwrap();
+    worksheet.cols = vec![
+        Col {
+            style: Some(3),
+            ..column(1, 5, 20.0)
+        },
+        Col {
+            custom_width: false,
+            hidden: true,
+            style: Some(4),
+            ..column(7, 7, default_width)
+        },
+        Col {
+            custom_width: false,
+            style: Some(5),
+            ..column(8, 8, default_width)
+        },
+    ];
+    let worksheet = model.get_model().workbook.worksheet(0).unwrap();
+    assert_eq!(
+        worksheet.column_styles(1, 9).unwrap(),
+        [3, 3, 3, 3, 3, 0, 4, 5, 0]
+    );
+    for (first, last) in [(0, 1), (2, 1), (1, crate::constants::LAST_COLUMN + 1)] {
+        assert!(worksheet.column_styles(first, last).is_err());
+    }
+    let before = columns_of(&model);
+
+    model.clear_column_styles(0, 2, 8).unwrap();
+    assert_eq!(
+        columns_of(&model),
+        [
+            Col {
+                style: Some(3),
+                ..column(1, 1, 20.0)
+            },
+            column(2, 5, 20.0),
+            Col {
+                custom_width: false,
+                hidden: true,
+                ..column(7, 7, default_width)
+            },
+        ]
+    );
+    assert_eq!(model.get_model().get_cell_style_index(0, 2, 2).unwrap(), 6);
+    assert_eq!(model.get_model().get_cell_style_index(0, 3, 3).unwrap(), 0);
+    model.undo().unwrap();
+    assert_eq!(columns_of(&model), before);
+    model.redo().unwrap();
+    assert_eq!(columns_of(&model)[1], column(2, 5, 20.0));
+}
+
+#[test]
+fn clearing_row_styles_changes_only_each_rows_first_entry_and_undoes_exactly() {
+    let mut model = new_empty_user_model();
+    let styled = |r: i32, s: i32| Row {
+        custom_format: true,
+        s,
+        ..row(r, 30.0, false)
+    };
+    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+        Row {
+            hidden: true,
+            ..styled(3, 5)
+        },
+        styled(3, 6),
+        styled(4, 0),
+        row(6, 30.0, false),
+    ];
+    let before = rows_of(&model);
+
+    model.clear_row_styles(0, &[6, 3, 4, 3, 5]).unwrap();
+    assert_eq!(
+        rows_of(&model),
+        [
+            row(3, 30.0, true),
+            styled(3, 6),
+            row(4, 30.0, false),
+            row(6, 30.0, false)
+        ]
+    );
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model)[0], row(3, 30.0, true));
+}

@@ -2408,6 +2408,34 @@ impl<'a> UserModel<'a> {
         self.apply_column_entries(sheet, planned)
     }
 
+    /// Takes the style off the columns `column_start` to `column_end` in one pass and one
+    /// diff. Unlike [UserModel::range_clear_formatting] it leaves every cell as it is, and a
+    /// column keeps its width and whether it is hidden.
+    pub fn clear_column_styles(
+        &mut self,
+        sheet: u32,
+        column_start: i32,
+        column_end: i32,
+    ) -> Result<(), String> {
+        let planned = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_column_styles_cleared(column_start, column_end);
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Takes the style off each listed row in one pass and one diff, leaving its cells, its
+    /// height and whether it is hidden.
+    pub fn clear_row_styles(&mut self, sheet: u32, rows: &[i32]) -> Result<(), String> {
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_row_styles_cleared(rows);
+        self.apply_row_changes(sheet, changes, None)
+    }
+
     fn apply_column_entries(
         &mut self,
         sheet: u32,

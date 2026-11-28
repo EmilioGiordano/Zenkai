@@ -438,6 +438,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
   and `fill_style_index_rejects_a_style_the_workbook_lacks` in
   `src/test/user_model/test_fill_style.rs`.
+- `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
+  columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
+  the formats of whole columns in time that follows the sheet's entries and cells, where
+  `range_clear_formatting` reads the style of every row entry and data row once per column;
+  a column keeps its width and whether it is hidden, which `delete_column_style` drops.
+  `Worksheet::column_styles` gives the style each column of a range takes from its first
+  entry, in one pass. Needs the bulk row and column entry edits (`src/line_entries.rs`,
+  `src/user_model/common.rs`). Tests: `clearing_column_styles_*` and `clearing_row_styles_*`
+  in `src/test/user_model/test_line_entries.rs`.
 - `UserModel::is_evaluation_paused` says whether evaluation is paused, by a pause or an open
   edit group, so a caller that pauses it for a batch of edits can leave it as it found it.
   Stands on its own (`src/user_model/common.rs`). Test: `evaluation_is_paused_by_a_pause_or_a_group`
