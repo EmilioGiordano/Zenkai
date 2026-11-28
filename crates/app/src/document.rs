@@ -128,6 +128,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::DataModel => t!("unsupported.data_model"),
         Unsupported::WorkbookProtection => t!("unsupported.workbook_protection"),
         Unsupported::PrinterSettings => t!("unsupported.printer_settings"),
+        Unsupported::DamagedFilter => t!("unsupported.damaged_filter"),
     }
 }
 
