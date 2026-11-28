@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
+use ironcalc::export::ValueMetadata;
 use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
@@ -55,6 +56,18 @@ pub(crate) enum Strings {
 pub(crate) enum Metadata {
     Written,
     Unknown,
+}
+
+impl Metadata {
+    // Only the file the model was read from is `Unknown`, and every save that writes a metadata
+    // part of its own makes the file `Written`: a `vm` read with the model points into the
+    // part only while the file still holds it, even after an undo brings the cell back.
+    pub(crate) fn value_metadata(self) -> ValueMetadata {
+        match self {
+            Metadata::Unknown => ValueMetadata::Kept,
+            Metadata::Written => ValueMetadata::Dropped,
+        }
+    }
 }
 
 // What the file still holds of a sheet's elements that only a save into that same file
