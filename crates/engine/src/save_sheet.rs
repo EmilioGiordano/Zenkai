@@ -339,17 +339,18 @@ fn filter_length(elements: &str) -> usize {
 }
 
 // `tail` starts with </sheetData>; IronCalc writes <autoFilter>, <mergeCells>,
-// <conditionalFormatting> and its own <extLst> after it.
+// <conditionalFormatting> and its own <extLst> after it. A rule the filter keeps may hold
+// an <extLst> of its own, so the sheet's is looked for after the filter.
 fn write_tail(out: &mut impl Write, tail: &str, settings: &SheetSettings) -> io::Result<()> {
     let rest = tail
         .strip_prefix(SHEET_DATA_END)
         .ok_or_else(|| other("the written sheet data is not closed"))?;
-    let at = rest
+    let (filter, after_filter) = rest.split_at(filter_length(rest));
+    let at = after_filter
         .find("<extLst")
-        .or_else(|| rest.rfind("</worksheet>"))
+        .or_else(|| after_filter.rfind("</worksheet>"))
         .ok_or_else(|| other("the written sheet is not closed"))?;
-    let (ironcalc_elements, closing) = rest.split_at(at);
-    let (filter, ironcalc_elements) = ironcalc_elements.split_at(filter_length(ironcalc_elements));
+    let (ironcalc_elements, closing) = after_filter.split_at(at);
     out.write_all(SHEET_DATA_END.as_bytes())?;
     settings.elements.write_at(out, Place::AfterCellData)?;
     out.write_all(filter.as_bytes())?;
@@ -527,6 +528,42 @@ mod tests {
             let positions: Vec<Option<usize>> = order.iter().map(|tag| written.find(tag)).collect();
             assert!(positions.iter().all(Option::is_some), "{written}");
             assert!(positions.is_sorted(), "{written}");
+        }
+    }
+
+    #[test]
+    fn carried_elements_follow_a_filter_whose_rule_holds_an_extension_list() {
+        let source = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+            r#"<sheetData/><hyperlinks><hyperlink ref="A1" r:id="rId2"/></hyperlinks>"#,
+            r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" "#,
+            r#"footer="0.3"/></worksheet>"#
+        );
+        let mut budget = crate::sheet_elements::ElementBudget::workbook();
+        let settings = crate::sheet_settings::read(source, &mut budget);
+        let filter = concat!(
+            r#"<autoFilter ref="A1:B2"><filterColumn colId="0"><customFilters>"#,
+            r#"<customFilter val="1"/></customFilters><extLst><ext uri="{A}"/></extLst>"#,
+            r#"</filterColumn></autoFilter>"#
+        );
+        let xml = format!(
+            "<worksheet><sheetData><row r=\"1\"/></sheetData>{filter}<mergeCells/></worksheet>"
+        );
+        let order = [
+            "</sheetData>",
+            filter,
+            "<mergeCells",
+            "<hyperlinks",
+            "<pageMargins",
+            "</worksheet>",
+        ];
+        for piece in [1, 5, xml.len()] {
+            let written = streamed(&xml, Some(&settings), piece);
+            let positions: Vec<Option<usize>> = order.iter().map(|tag| written.find(tag)).collect();
+            assert!(positions.iter().all(Option::is_some), "{written}");
+            assert!(positions.is_sorted(), "{written}");
+            assert_eq!(written.matches("<extLst").count(), 1, "{written}");
         }
     }
 
