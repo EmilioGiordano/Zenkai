@@ -679,3 +679,73 @@ fn an_intersection_in_a_dynamic_array_survives_save_and_load() {
     }
     assert_eq!(model.get_formatted_cell_value(0, 5, 4).unwrap(), "");
 }
+
+#[test]
+fn cached_unknown_function_values_export_with_their_formula_and_type() {
+    use ironcalc_base::{
+        expressions::token::Error,
+        types::{FormulaValue, Worksheet},
+        Model,
+    };
+
+    let mut seed = new_empty_model();
+    seed.set_user_input(0, 1, 1, "10".to_string()).unwrap();
+    seed.set_user_input(0, 1, 2, "=COPILOT(\"x\",A1)".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 3, "=BDP(\"IBM US Equity\",\"PX_LAST\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 4, "=CIQ(\"IBM\",\"IQ_REV\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 5, "=MYFLAG(A1)".to_string())
+        .unwrap();
+
+    let mut book = seed.workbook;
+    let set_cached = |sheet: &mut Worksheet, row: i32, col: i32, value: FormulaValue| {
+        let cell = sheet.sheet_data.get_mut(row, col).unwrap();
+        *cell.formula_value_mut().unwrap() = value;
+    };
+    let sheet = &mut book.worksheets[0];
+    set_cached(sheet, 1, 2, FormulaValue::Text("Summary".to_string()));
+    set_cached(sheet, 1, 3, FormulaValue::Number(185.5));
+    set_cached(
+        sheet,
+        1,
+        4,
+        FormulaValue::error(Error::NA, "Sheet1!D1".to_string(), "#N/A".to_string()),
+    );
+    set_cached(sheet, 1, 5, FormulaValue::Boolean(true));
+
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+
+    let mut written = Vec::new();
+    crate::export::write_worksheet_xml(
+        &mut written,
+        &model.workbook.worksheets[0],
+        &model.parsed_formulas[0],
+        "A1",
+        true,
+    )
+    .unwrap();
+    let written = String::from_utf8(written).unwrap();
+    assert!(
+        written.contains(r#"<c r="B1" t="str"><f>COPILOT(&quot;x&quot;,A1)</f><v>Summary</v></c>"#),
+        "{written}"
+    );
+    assert!(
+        written.contains(
+            r#"<c r="C1"><f>BDP(&quot;IBM US Equity&quot;,&quot;PX_LAST&quot;)</f><v>185.5</v></c>"#
+        ),
+        "{written}"
+    );
+    assert!(
+        written.contains(
+            r#"<c r="D1" t="e"><f>CIQ(&quot;IBM&quot;,&quot;IQ_REV&quot;)</f><v>#N/A</v></c>"#
+        ),
+        "{written}"
+    );
+    assert!(
+        written.contains(r#"<c r="E1" t="b"><f>MYFLAG(A1)</f><v>1</v></c>"#),
+        "{written}"
+    );
+}
