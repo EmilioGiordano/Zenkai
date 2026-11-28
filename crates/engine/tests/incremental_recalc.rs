@@ -31,6 +31,8 @@ enum Op {
     },
     InsertRow(u32, i32),
     DeleteRow(u32, i32),
+    // Deleting the filter's column drops its criteria and shows the rows they hid.
+    DeleteColumn(u32, i32),
     HideRow(u32, i32, bool),
     // A filter whose header is the given row over the rest of the grid, hiding the data
     // rows flagged; SUBTOTAL leaves filtered rows out even with 1 to 11.
@@ -196,6 +198,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(from, to, cut)| Op::CopyPaste { from, to, cut }),
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::InsertRow(s, r)),
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::DeleteRow(s, r)),
+        1 => (0..SHEETS, column.clone()).prop_map(|(s, c)| Op::DeleteColumn(s, c)),
         1 => (0..SHEETS, row, any::<bool>()).prop_map(|(s, r, hidden)| Op::HideRow(s, r, hidden)),
         1 => (0..SHEETS, 1..ROWS, prop::collection::vec(any::<bool>(), ROWS as usize))
             .prop_map(|(s, header, hides)| Op::Filter(s, header, hides)),
@@ -381,6 +384,7 @@ fn filter(model: &mut UserModel, sheet: u32, header: i32, hides: &[bool]) -> Res
             show_button: true,
         }],
         filtered_rows: rows,
+        kept_rows: Vec::new(),
         sort_state: None,
         extensions: String::new(),
     };
@@ -437,6 +441,7 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
         Op::CopyPaste { from, to, cut } => copy_paste(model, *from, *to, *cut),
         Op::InsertRow(sheet, row) => model.insert_rows(*sheet, *row, 1),
         Op::DeleteRow(sheet, row) => model.delete_rows(*sheet, *row, 1),
+        Op::DeleteColumn(sheet, column) => model.delete_columns(*sheet, *column, 1),
         Op::HideRow(sheet, row, hidden) => model.set_rows_hidden(*sheet, *row, *row, *hidden),
         Op::Filter(sheet, header, hides) => filter(model, *sheet, *header, hides),
         Op::Unfilter(sheet) => unfilter(model, *sheet),

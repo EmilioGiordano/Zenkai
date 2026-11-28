@@ -342,6 +342,7 @@ impl Workbook {
             last_column: col_i32(range.end.col),
             columns: Vec::new(),
             filtered_rows: Vec::new(),
+            kept_rows: Vec::new(),
             sort_state: None,
             extensions: String::new(),
         };

@@ -1341,12 +1341,16 @@ impl<'a> UserModel<'a> {
             row,
             count: row_count,
         }];
-        self.move_auto_filter(sheet, &mut diff_list, |filter| {
-            filter.with_rows_moved(LineMove::Insert {
-                at: row,
-                count: row_count,
-            })
-        })?;
+        let moved = LineMove::Insert {
+            at: row,
+            count: row_count,
+        };
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| filter.with_rows_moved(moved),
+            |row| moved.index(row),
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1377,12 +1381,17 @@ impl<'a> UserModel<'a> {
             column,
             count: column_count,
         }];
-        self.move_auto_filter(sheet, &mut diff_list, |filter| {
-            filter.with_columns_moved(LineMove::Insert {
-                at: column,
-                count: column_count,
-            })
-        })?;
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| {
+                filter.with_columns_moved(LineMove::Insert {
+                    at: column,
+                    count: column_count,
+                })
+            },
+            Some,
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1435,12 +1444,16 @@ impl<'a> UserModel<'a> {
             count: row_count,
             old_data,
         }];
-        self.move_auto_filter(sheet, &mut diff_list, |filter| {
-            filter.with_rows_moved(LineMove::Delete {
-                at: row,
-                count: row_count,
-            })
-        })?;
+        let moved = LineMove::Delete {
+            at: row,
+            count: row_count,
+        };
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| filter.with_rows_moved(moved),
+            |row| moved.index(row),
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1506,12 +1519,17 @@ impl<'a> UserModel<'a> {
             count: column_count,
             old_data,
         }];
-        self.move_auto_filter(sheet, &mut diff_list, |filter| {
-            filter.with_columns_moved(LineMove::Delete {
-                at: column,
-                count: column_count,
-            })
-        })?;
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| {
+                filter.with_columns_moved(LineMove::Delete {
+                    at: column,
+                    count: column_count,
+                })
+            },
+            Some,
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1720,6 +1738,19 @@ impl<'a> UserModel<'a> {
                 old_value,
             });
             self.model.set_row_hidden(sheet, row, hidden)?;
+        }
+        // A row shown by hand is no longer one the filter hides.
+        if !hidden {
+            if let Some(filter) = &self.model.workbook.worksheet(sheet)?.auto_filter {
+                let first = filter.filtered_rows.partition_point(|r| *r < row_start);
+                let end = filter.filtered_rows.partition_point(|r| *r <= row_end);
+                if first < end {
+                    let mut shown = filter.clone();
+                    shown.filtered_rows.drain(first..end);
+                    diff_list.push(Diff::auto_filter_set(sheet, Some(filter), Some(&shown)));
+                    self.model.set_auto_filter(sheet, Some(shown))?;
+                }
+            }
         }
         // Select the next visible row if needed
         if hidden {
@@ -2291,13 +2322,13 @@ impl<'a> UserModel<'a> {
         sheet: u32,
         auto_filter: Option<AutoFilter>,
     ) -> Result<(), String> {
-        let old_value = self.model.workbook.worksheet(sheet)?.auto_filter.clone();
-        self.model.set_auto_filter(sheet, auto_filter.clone())?;
-        self.push_diff_list(vec![Diff::SetAutoFilter {
+        let diff = Diff::auto_filter_set(
             sheet,
-            old_value: old_value.map(Box::new),
-            new_value: auto_filter.map(Box::new),
-        }]);
+            self.model.workbook.worksheet(sheet)?.auto_filter.as_ref(),
+            auto_filter.as_ref(),
+        );
+        self.model.set_auto_filter(sheet, auto_filter)?;
+        self.push_diff_list(vec![diff]);
         // SUBTOTAL skips the rows a filter hides.
         self.evaluate_if_not_paused();
         Ok(())
@@ -2353,21 +2384,50 @@ impl<'a> UserModel<'a> {
 
     // The filter follows inserted and deleted rows and columns as a diff of its own after
     // the move's. Replaying a move never touches the filter, so undo and redo give back
-    // exactly the filter each side had.
+    // exactly the filter each side had. `row_index` is where a row ends up.
     fn move_auto_filter(
         &mut self,
         sheet: u32,
         diff_list: &mut DiffList,
         moved: impl FnOnce(&AutoFilter) -> Option<AutoFilter>,
+        row_index: impl Fn(i32) -> Option<i32>,
     ) -> Result<(), String> {
-        let old_value = self.model.workbook.worksheet(sheet)?.auto_filter.clone();
-        let new_value = old_value.as_ref().and_then(moved);
-        if new_value != old_value {
-            self.model.set_auto_filter(sheet, new_value.clone())?;
-            diff_list.push(Diff::SetAutoFilter {
+        let Some(old_value) = &self.model.workbook.worksheet(sheet)?.auto_filter else {
+            return Ok(());
+        };
+        let new_value = moved(old_value);
+        if new_value.as_ref() == Some(old_value) {
+            return Ok(());
+        }
+        // A row the filter hid that it no longer lists, now its header or left without a
+        // filter or a criterion, would stay hidden with no filter command to show it.
+        let orphans: Vec<i32> = old_value
+            .filtered_rows
+            .iter()
+            .filter_map(|row| row_index(*row))
+            .filter(|row| !new_value.as_ref().is_some_and(|f| f.is_filtered(*row)))
+            .collect();
+        diff_list.push(Diff::auto_filter_set(
+            sheet,
+            Some(old_value),
+            new_value.as_ref(),
+        ));
+        self.model.set_auto_filter(sheet, new_value)?;
+        if orphans.is_empty() {
+            return Ok(());
+        }
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let hidden = worksheet.hidden_by_row();
+        let rows: Vec<i32> = orphans
+            .into_iter()
+            .filter(|row| hidden.get(row) == Some(&true))
+            .collect();
+        if !rows.is_empty() {
+            worksheet.flip_rows_hidden(&rows);
+            diff_list.push(Diff::FlipRowsHidden {
                 sheet,
-                old_value: old_value.map(Box::new),
-                new_value: new_value.map(Box::new),
+                rows,
+                created: Vec::new(),
             });
         }
         Ok(())

@@ -20,6 +20,7 @@ fn filter_on_column_a(filtered_rows: Vec<i32>) -> AutoFilter {
             show_button: true,
         }],
         filtered_rows,
+        kept_rows: Vec::new(),
         sort_state: None,
         extensions: String::new(),
     }

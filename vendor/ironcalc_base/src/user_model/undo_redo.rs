@@ -396,10 +396,12 @@ impl<'a> UserModel<'a> {
                     sheet,
                     old_value,
                     new_value: _,
+                    flipped,
                 } => {
                     needs_evaluation = true;
-                    self.model
-                        .set_auto_filter(*sheet, old_value.as_deref().cloned())?;
+                    let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
+                    let filter = flipped.applied(old_value.as_deref(), current);
+                    self.model.set_auto_filter(*sheet, filter)?;
                 }
                 Diff::FlipRowsHidden {
                     sheet,
@@ -967,10 +969,12 @@ impl<'a> UserModel<'a> {
                     sheet,
                     old_value: _,
                     new_value,
+                    flipped,
                 } => {
                     needs_evaluation = true;
-                    self.model
-                        .set_auto_filter(*sheet, new_value.as_deref().cloned())?;
+                    let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
+                    let filter = flipped.applied(new_value.as_deref(), current);
+                    self.model.set_auto_filter(*sheet, filter)?;
                 }
                 Diff::FlipRowsHidden {
                     sheet,

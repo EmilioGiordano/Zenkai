@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::auto_filter::LineMove;
+use crate::auto_filter::{FlippedRows, LineMove};
 use crate::test::util::new_empty_model;
 use crate::types::{AutoFilter, FilterColumn, FilterCriteria, SortCondition, SortState};
 use crate::UserModel;
@@ -21,6 +21,7 @@ fn filter() -> AutoFilter {
             show_button: true,
         }],
         filtered_rows: vec![4, 7],
+        kept_rows: Vec::new(),
         sort_state: Some(SortState {
             first_row: 3,
             first_column: 2,
@@ -231,4 +232,129 @@ fn hidden_rows_inside_a_filter_with_criteria_count_as_filtered() {
     sheet.auto_filter = Some(unfiltered);
     sheet.mark_filtered_rows();
     assert!(sheet.auto_filter.as_ref().unwrap().filtered_rows.is_empty());
+}
+
+// The filter of `filter()` with its rows 4 and 7 hidden, as the filter hid them.
+fn filtered_model() -> UserModel<'static> {
+    let mut model = UserModel::from_model(new_empty_model());
+    model.set_auto_filter(0, Some(filter())).unwrap();
+    model
+        .set_scattered_rows_hidden(0, &[(4, true), (7, true)])
+        .unwrap();
+    model
+}
+
+fn hidden(model: &UserModel, row: i32) -> bool {
+    model.get_model().is_row_hidden(0, row).unwrap()
+}
+
+#[test]
+fn a_step_stores_the_rows_it_changes_and_replays_both_lists_exactly() {
+    let mut before = filter();
+    before.kept_rows = vec![4];
+    let mut after = filter();
+    after.filtered_rows = vec![4, 8, 9];
+    let flipped = FlippedRows::between(Some(&before), Some(&after));
+    assert_eq!(flipped.filtered, [7, 8, 9]);
+    assert_eq!(flipped.kept, [4]);
+    assert_eq!(
+        flipped.applied(Some(&after.frame()), Some(&before)),
+        Some(after.clone())
+    );
+    assert_eq!(
+        flipped.applied(Some(&before.frame()), Some(&after)),
+        Some(before.clone())
+    );
+
+    let mut model = UserModel::from_model(new_empty_model());
+    model.set_auto_filter(0, Some(before.clone())).unwrap();
+    model.set_auto_filter(0, Some(after.clone())).unwrap();
+    model.set_auto_filter(0, None).unwrap();
+    model.undo().unwrap();
+    assert_eq!(filter_of(&model), Some(after.clone()));
+    model.undo().unwrap();
+    assert_eq!(filter_of(&model), Some(before.clone()));
+    model.undo().unwrap();
+    assert_eq!(filter_of(&model), None);
+    model.redo().unwrap();
+    model.redo().unwrap();
+    assert_eq!(filter_of(&model), Some(after));
+}
+
+#[test]
+fn a_row_shown_by_hand_leaves_the_filter_and_undo_puts_it_back() {
+    let mut model = filtered_model();
+    model.set_rows_hidden(0, 3, 5, false).unwrap();
+    assert!(!hidden(&model, 4));
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [7]);
+    model.undo().unwrap();
+    assert!(hidden(&model, 4));
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [4, 7]);
+    model.redo().unwrap();
+    assert_eq!(filter_of(&model).unwrap().filtered_rows, [7]);
+}
+
+#[test]
+fn a_filtered_row_that_becomes_the_header_is_shown() {
+    let mut model = filtered_model();
+    // Rows 2 and 3 go: row 4 is the header now and row 7 the fifth.
+    model.delete_rows(0, 2, 2).unwrap();
+    let moved = filter_of(&model).unwrap();
+    assert_eq!((moved.first_row, moved.last_row), (2, 8));
+    assert_eq!(moved.filtered_rows, [5]);
+    assert!(!hidden(&model, 2));
+    assert!(hidden(&model, 5));
+    model.undo().unwrap();
+    assert_eq!(filter_of(&model), Some(filter()));
+    assert!(hidden(&model, 4) && hidden(&model, 7));
+}
+
+#[test]
+fn deleting_the_last_criterion_or_every_column_shows_the_rows_it_hid() {
+    let mut model = filtered_model();
+    model.delete_columns(0, 3, 1).unwrap();
+    let moved = filter_of(&model).unwrap();
+    assert!(moved.filtered_rows.is_empty());
+    assert!(!hidden(&model, 4) && !hidden(&model, 7));
+    model.undo().unwrap();
+    assert_eq!(filter_of(&model), Some(filter()));
+    assert!(hidden(&model, 4) && hidden(&model, 7));
+
+    model.delete_columns(0, 2, 3).unwrap();
+    assert_eq!(filter_of(&model), None);
+    assert!(!hidden(&model, 4) && !hidden(&model, 7));
+    model.undo().unwrap();
+    assert!(hidden(&model, 4) && hidden(&model, 7));
+}
+
+#[test]
+fn kept_rows_are_marked_on_open_and_follow_rows_and_their_rules() {
+    let mut model = new_empty_model();
+    let sheet = &mut model.workbook.worksheets[0];
+    sheet.set_row_hidden(6, true).unwrap();
+    let mut kept = filter();
+    kept.filtered_rows = vec![];
+    kept.columns.push(FilterColumn {
+        column: 2,
+        criteria: FilterCriteria::Kept("<top10/>".to_string()),
+        hidden_button: false,
+        show_button: true,
+    });
+    sheet.auto_filter = Some(kept);
+    sheet.mark_filtered_rows();
+    let marked = sheet.auto_filter.clone().unwrap();
+    assert_eq!(marked.kept_rows, [6]);
+    let moved = marked
+        .with_rows_moved(LineMove::Insert { at: 3, count: 2 })
+        .unwrap();
+    assert_eq!(moved.kept_rows, [8]);
+    // Column 4 holds the kept rule.
+    let without_rule = marked
+        .with_columns_moved(LineMove::Delete { at: 4, count: 1 })
+        .unwrap();
+    assert!(without_rule.kept_rows.is_empty());
+    assert_eq!(without_rule.filtered_rows, [6]);
+    let mut outside = marked;
+    outside.kept_rows = vec![2];
+    assert!(!outside.is_valid());
 }

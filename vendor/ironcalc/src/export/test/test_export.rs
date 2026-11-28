@@ -175,6 +175,7 @@ fn an_auto_filter_round_trips_with_the_rows_it_hides() {
             },
         ],
         filtered_rows: vec![3, 4],
+        kept_rows: vec![3, 4],
         sort_state: Some(SortState {
             first_row: 2,
             first_column: 1,
@@ -234,6 +235,7 @@ fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
         last_column: 2,
         columns: Vec::new(),
         filtered_rows: Vec::new(),
+        kept_rows: Vec::new(),
         sort_state: None,
         extensions: String::new(),
     };

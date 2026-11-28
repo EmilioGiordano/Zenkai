@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 
+use bitcode::{Decode, Encode};
+
 use crate::constants::{self, LAST_COLUMN, LAST_ROW};
 use crate::expressions::utils::{is_valid_column_number, is_valid_row};
 use crate::types::{
@@ -16,7 +18,7 @@ pub enum LineMove {
 
 impl LineMove {
     /// Where a row or column ends up, `None` if it was deleted.
-    fn index(self, index: i32) -> Option<i32> {
+    pub(crate) fn index(self, index: i32) -> Option<i32> {
         match self {
             LineMove::Insert { at, count } if index >= at => Some(index + count),
             LineMove::Delete { at, count } if index >= at + count => Some(index - count),
@@ -51,6 +53,13 @@ impl AutoFilter {
             .any(|column| column.criteria != FilterCriteria::None)
     }
 
+    /// Whether some column holds a rule kept from the file.
+    pub fn has_kept_rules(&self) -> bool {
+        self.columns
+            .iter()
+            .any(|column| matches!(column.criteria, FilterCriteria::Kept(_)))
+    }
+
     /// The rows below the header.
     pub fn data_rows(&self) -> RangeInclusive<i32> {
         self.first_row + 1..=self.last_row
@@ -62,7 +71,7 @@ impl AutoFilter {
     }
 
     /// Whether the range, its columns and its sort are inside the sheet, and the columns
-    /// and filtered rows sorted, unique and inside the range.
+    /// and both lists of rows sorted, unique and inside the range.
     pub fn is_valid(&self) -> bool {
         // The width is only computed once the columns are known to be in the sheet.
         if !is_area(
@@ -80,22 +89,39 @@ impl AutoFilter {
                 .iter()
                 .all(|column| (0..width).contains(&column.column))
             && self.columns.windows(2).all(|w| w[0].column < w[1].column)
-            && self
-                .filtered_rows
-                .iter()
-                .all(|row| self.data_rows().contains(row))
-            && self.filtered_rows.windows(2).all(|w| w[0] < w[1])
+            && self.are_data_rows(&self.filtered_rows)
+            && self.are_data_rows(&self.kept_rows)
+    }
+
+    fn are_data_rows(&self, rows: &[i32]) -> bool {
+        rows.iter().all(|row| self.data_rows().contains(row))
+            && rows.windows(2).all(|w| w[0] < w[1])
+    }
+
+    /// The filter without its lists of rows.
+    pub(crate) fn frame(&self) -> AutoFilter {
+        AutoFilter {
+            first_row: self.first_row,
+            first_column: self.first_column,
+            last_row: self.last_row,
+            last_column: self.last_column,
+            columns: self.columns.clone(),
+            filtered_rows: Vec::new(),
+            kept_rows: Vec::new(),
+            sort_state: self.sort_state.clone(),
+            extensions: self.extensions.clone(),
+        }
     }
 
     /// The filter once rows moved; `None` when every row of it was deleted.
     pub fn with_rows_moved(&self, moved: LineMove) -> Option<AutoFilter> {
         let (first_row, last_row) = moved.span(self.first_row, self.last_row, LAST_ROW)?;
-        let filtered_rows = self
-            .filtered_rows
-            .iter()
-            .filter_map(|row| moved.index(*row))
-            .filter(|row| (first_row + 1..=last_row).contains(row))
-            .collect();
+        let rows_moved = |rows: &[i32]| -> Vec<i32> {
+            rows.iter()
+                .filter_map(|row| moved.index(*row))
+                .filter(|row| (first_row + 1..=last_row).contains(row))
+                .collect()
+        };
         let sort_state = self
             .sort_state
             .as_ref()
@@ -103,14 +129,16 @@ impl AutoFilter {
         Some(AutoFilter {
             first_row,
             last_row,
-            filtered_rows,
+            filtered_rows: rows_moved(&self.filtered_rows),
+            kept_rows: rows_moved(&self.kept_rows),
             sort_state,
-            ..self.clone()
+            ..self.frame()
         })
     }
 
     /// The filter once columns moved; `None` when every column of it was deleted. The
-    /// criteria of a deleted column go with it, as in Excel.
+    /// criteria of a deleted column go with it, as in Excel, and with the last criteria
+    /// the rows the filter hid.
     pub fn with_columns_moved(&self, moved: LineMove) -> Option<AutoFilter> {
         let (first_column, last_column) =
             moved.span(self.first_column, self.last_column, LAST_COLUMN)?;
@@ -131,14 +159,96 @@ impl AutoFilter {
             .sort_state
             .as_ref()
             .and_then(|state| state.with_columns_moved(moved));
-        Some(AutoFilter {
+        let mut filter = AutoFilter {
             first_column,
             last_column,
             columns,
             sort_state,
-            ..self.clone()
-        })
+            ..self.frame()
+        };
+        if filter.has_criteria() {
+            filter.filtered_rows.clone_from(&self.filtered_rows);
+        }
+        if filter.has_kept_rules() {
+            filter.kept_rows.clone_from(&self.kept_rows);
+        }
+        Some(filter)
     }
+}
+
+/// What a step of the history stores of a filter's lists of rows: the rows whose place in
+/// each list the step changes, the same both ways.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub(crate) struct FlippedRows {
+    pub(crate) filtered: Vec<i32>,
+    pub(crate) kept: Vec<i32>,
+}
+
+impl FlippedRows {
+    pub(crate) fn between(old: Option<&AutoFilter>, new: Option<&AutoFilter>) -> FlippedRows {
+        FlippedRows {
+            filtered: in_one_of(filtered_of(old), filtered_of(new)),
+            kept: in_one_of(kept_of(old), kept_of(new)),
+        }
+    }
+
+    /// `frame`, a side of the step without its lists, with the lists of `current`, the
+    /// other side, flipped. Rows outside the frame's data are left out.
+    pub(crate) fn applied(
+        &self,
+        frame: Option<&AutoFilter>,
+        current: Option<&AutoFilter>,
+    ) -> Option<AutoFilter> {
+        let mut filter = frame?.frame();
+        let data_rows = filter.data_rows();
+        let lists = |list: &[i32], flipped: &[i32]| -> Vec<i32> {
+            in_one_of(list, flipped)
+                .into_iter()
+                .filter(|row| data_rows.contains(row))
+                .collect()
+        };
+        filter.filtered_rows = lists(filtered_of(current), &self.filtered);
+        filter.kept_rows = lists(kept_of(current), &self.kept);
+        Some(filter)
+    }
+
+    /// Whether both lists are sorted and unique, as `applied` needs them.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.filtered.windows(2).all(|w| w[0] < w[1]) && self.kept.windows(2).all(|w| w[0] < w[1])
+    }
+}
+
+fn filtered_of(filter: Option<&AutoFilter>) -> &[i32] {
+    filter.map_or(&[][..], |filter| filter.filtered_rows.as_slice())
+}
+
+fn kept_of(filter: Option<&AutoFilter>) -> &[i32] {
+    filter.map_or(&[][..], |filter| filter.kept_rows.as_slice())
+}
+
+/// The rows of exactly one of two sorted lists, sorted.
+fn in_one_of(a: &[i32], b: &[i32]) -> Vec<i32> {
+    let mut rows = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                rows.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                rows.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    rows.extend_from_slice(&a[i..]);
+    rows.extend_from_slice(&b[j..]);
+    rows
 }
 
 fn is_area(first_row: i32, first_column: i32, last_row: i32, last_column: i32) -> bool {
@@ -227,18 +337,23 @@ impl Worksheet {
         let filtered_rows = if filter.has_criteria() {
             let data_rows = filter.data_rows();
             let mut rows: Vec<i32> = self
-                .rows
-                .iter()
-                .filter(|row| row.hidden && data_rows.contains(&row.r))
-                .map(|row| row.r)
+                .hidden_by_row()
+                .into_iter()
+                .filter(|(row, hidden)| *hidden && data_rows.contains(row))
+                .map(|(row, _)| row)
                 .collect();
             rows.sort_unstable();
-            rows.dedup();
             rows
         } else {
             Vec::new()
         };
+        let has_kept_rules = filter.has_kept_rules();
         if let Some(filter) = &mut self.auto_filter {
+            // A kept rule may have hidden any of them; a caller that can read the cells
+            // narrows them to those no other criterion hides.
+            if has_kept_rules {
+                filter.kept_rows.clone_from(&filtered_rows);
+            }
             filter.filtered_rows = filtered_rows;
         }
     }

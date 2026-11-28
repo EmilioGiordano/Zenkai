@@ -219,6 +219,9 @@ pub struct AutoFilter {
     pub columns: Vec<FilterColumn>,
     /// The data rows the filter hides, sorted
     pub filtered_rows: Vec<i32>,
+    /// The data rows the `Kept` rules hide, sorted. A file does not say which rule hid a
+    /// row, so the kept rules share them.
+    pub kept_rows: Vec<i32>,
     /// The last sort of the range, kept for Excel's Reapply
     pub sort_state: Option<SortState>,
     /// Its `<extLst>` as written in the file, written back as it is; empty when it has none

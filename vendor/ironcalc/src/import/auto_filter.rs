@@ -83,6 +83,7 @@ fn read_auto_filter(ws: Node) -> Loaded {
                 last_column,
                 columns: Vec::new(),
                 filtered_rows: Vec::new(),
+                kept_rows: Vec::new(),
                 sort_state: None,
                 extensions: String::new(),
             };
