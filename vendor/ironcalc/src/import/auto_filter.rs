@@ -19,11 +19,12 @@ const MAX_SORT_CONDITIONS: usize = 64;
 // read from: the declarations of the namespaces they use, which a file may declare once on
 // the sheet. A rule Excel writes uses one or two (`x14`, `xr`), under 80 bytes each.
 const DECLARATIONS_ALLOWANCE: usize = 4096;
-// A rebuilt fragment looks up the namespace of every element and attribute it holds. The
-// namespaces Excel writes take under 80 bytes and a rule uses one or two, so a fragment
-// using a longer namespace or more of them is refused rather than looked up at that cost.
+// A rebuilt fragment looks up the namespace of every element and attribute it holds, and
+// the prefix the file gives each among all those declared around it. The namespaces Excel
+// writes take under 80 bytes and a filter uses a few, so a fragment using a longer
+// namespace, or one past the filter's first 64, is refused rather than looked up.
 const MAX_NAMESPACE_BYTES: usize = 256;
-const MAX_FRAGMENT_NAMESPACES: usize = 64;
+const MAX_FILTER_NAMESPACES: usize = 64;
 
 // What reading a sheet's `<autoFilter>` kept: the filter, and whether some of it could not
 // be read (a range outside the sheet, a column or a rule that does not fit) and is lost
@@ -53,6 +54,7 @@ const MAX_FILTER_BYTES: usize = 4 * 1024 * 1024;
 struct Budget {
     rebuilt_left: usize,
     held_left: usize,
+    file_prefixes: FilePrefixes,
 }
 
 impl Budget {
@@ -60,6 +62,7 @@ impl Budget {
         Budget {
             rebuilt_left: filter.range().len().saturating_add(DECLARATIONS_ALLOWANCE),
             held_left: MAX_FILTER_BYTES,
+            file_prefixes: FilePrefixes::default(),
         }
     }
 
@@ -72,7 +75,8 @@ impl Budget {
     }
 
     fn rebuild(&mut self, fragment: &[Node]) -> Option<String> {
-        let xml = rebuilt(fragment, self.limit(fragment))?;
+        let limit = self.limit(fragment);
+        let xml = rebuilt(fragment, limit, &mut self.file_prefixes)?;
         self.rebuilt_left -= xml.len();
         self.held_left -= xml.len();
         Some(xml)
@@ -83,13 +87,17 @@ impl Budget {
         self.held_left = self.held_left.checked_sub(bytes)?;
         Some(())
     }
+
+    fn held_attributes(&mut self, node: Node, skipped: &[&str]) -> Option<String> {
+        let mut out = Output::new(self.held_left);
+        plain_attributes(node, skipped, &mut out)?;
+        self.hold(out.text.len())?;
+        Some(out.text)
+    }
 }
 
-fn held_values(values: &[String]) -> usize {
-    values
-        .iter()
-        .map(|value| value.len() + std::mem::size_of::<String>())
-        .sum()
+fn held_value(value: &str) -> usize {
+    value.len() + std::mem::size_of::<String>()
 }
 
 // 18.3.1.2 autoFilter
@@ -213,14 +221,16 @@ fn load_criteria(column: Node, budget: &mut Budget, damaged: &mut bool) -> Optio
             let written: Vec<&str> = rule_elements(*filters)
                 .filter_map(|filter| filter.attribute("val"))
                 .collect();
-            let values: Vec<String> = written
+            let mut values = Vec::new();
+            for value in written
                 .iter()
-                .copied()
                 .filter(|value| value.chars().count() <= MAX_VALUE_CHARS)
                 .take(MAX_VALUES)
-                .map(decode_xlsx_escapes)
-                .collect();
-            budget.hold(held_values(&values))?;
+            {
+                let value = decode_xlsx_escapes(value);
+                budget.hold(held_value(&value))?;
+                values.push(value);
+            }
             *damaged |= values.len() < written.len();
             Some(FilterCriteria::Values {
                 values,
@@ -239,49 +249,99 @@ fn is_value_list(filters: Node) -> bool {
         && rule_elements(filters).all(|n| n.has_tag_name((MAIN, "filter")))
 }
 
-fn escape_markup(text: &str, out: &mut String) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\t' => out.push_str("&#9;"),
-            '\n' => out.push_str("&#10;"),
-            '\r' => out.push_str("&#13;"),
-            c => out.push(c),
+// Text written up to `limit` bytes: a push that would pass them fails before it copies
+// anything, so no fragment is ever written past what it may take.
+struct Output {
+    text: String,
+    limit: usize,
+}
+
+impl Output {
+    fn new(limit: usize) -> Output {
+        Output {
+            text: String::new(),
+            limit,
         }
     }
+
+    fn push_str(&mut self, text: &str) -> Option<()> {
+        if self.text.len().saturating_add(text.len()) > self.limit {
+            return None;
+        }
+        self.text.push_str(text);
+        Some(())
+    }
+}
+
+fn escape_markup(text: &str, out: &mut Output) -> Option<()> {
+    let mut buffer = [0; 4];
+    for c in text.chars() {
+        let escaped = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\t' => "&#9;",
+            '\n' => "&#10;",
+            '\r' => "&#13;",
+            c => c.encode_utf8(&mut buffer),
+        };
+        out.push_str(escaped)?;
+    }
+    Some(())
 }
 
 // The attributes of no namespace, escaped, each after a space; the others, such as
 // revision ids, mean nothing once the element is written elsewhere.
-fn plain_attributes(node: Node, skipped: &[&str], out: &mut String) {
+fn plain_attributes(node: Node, skipped: &[&str], out: &mut Output) -> Option<()> {
     for attribute in node
         .attributes()
         .filter(|a| a.namespace().is_none() && !skipped.contains(&a.name()))
     {
-        out.push(' ');
-        out.push_str(attribute.name());
-        out.push_str("=\"");
-        escape_markup(attribute.value(), out);
-        out.push('"');
+        out.push_str(" ")?;
+        out.push_str(attribute.name())?;
+        out.push_str("=\"")?;
+        escape_markup(attribute.value(), out)?;
+        out.push_str("\"")?;
+    }
+    Some(())
+}
+
+// The prefix the file gives each namespace a filter's fragments use, looked up once for
+// the whole filter: a lookup reads every namespace declared around the element.
+#[derive(Default)]
+struct FilePrefixes {
+    looked_up: HashMap<String, Option<String>>,
+}
+
+impl FilePrefixes {
+    // `None` once the filter uses MAX_FILTER_NAMESPACES and `namespace` is another one.
+    fn of(&mut self, namespace: &str, node: Node) -> Option<Option<String>> {
+        if let Some(prefix) = self.looked_up.get(namespace) {
+            return Some(prefix.clone());
+        }
+        if self.looked_up.len() == MAX_FILTER_NAMESPACES {
+            return None;
+        }
+        let prefix = node.lookup_prefix(namespace).map(str::to_string);
+        self.looked_up.insert(namespace.to_string(), prefix.clone());
+        Some(prefix)
     }
 }
 
 // The namespaces of a fragment's elements and attributes other than the main one, each
 // with the one prefix it is written with.
-#[derive(Default)]
-struct Prefixes<'a> {
+struct Prefixes<'a, 'p> {
     bound: Vec<(&'a str, String)>,
     by_namespace: HashMap<&'a str, usize>,
     taken: HashSet<String>,
+    file_prefixes: &'p mut FilePrefixes,
 }
 
-impl<'a> Prefixes<'a> {
-    // The prefix the file gives `namespace` at `node` when no other namespace took it, so
-    // the fragment is no longer than in the file, else the first free `n` and a number.
-    // `None` for a namespace past MAX_NAMESPACE_BYTES or MAX_FRAGMENT_NAMESPACES, checked
+impl<'a> Prefixes<'a, '_> {
+    // The prefix the file gives `namespace` when no other namespace took it, so the
+    // fragment is no longer than in the file, else the first free `n` and a number.
+    // `None` for a namespace past MAX_NAMESPACE_BYTES or MAX_FILTER_NAMESPACES, checked
     // before the namespace is hashed.
     fn index(&mut self, namespace: &'a str, node: Node<'a, '_>) -> Option<usize> {
         if namespace.len() > MAX_NAMESPACE_BYTES {
@@ -290,13 +350,11 @@ impl<'a> Prefixes<'a> {
         if let Some(index) = self.by_namespace.get(namespace) {
             return Some(*index);
         }
-        if self.bound.len() == MAX_FRAGMENT_NAMESPACES {
-            return None;
-        }
-        let prefix = match node.lookup_prefix(namespace).filter(|prefix| {
-            !self.taken.contains(*prefix) && !prefix.to_ascii_lowercase().starts_with("xml")
-        }) {
-            Some(prefix) => prefix.to_string(),
+        let file_prefix = self.file_prefixes.of(namespace, node)?.filter(|prefix| {
+            !self.taken.contains(prefix) && !prefix.to_ascii_lowercase().starts_with("xml")
+        });
+        let prefix = match file_prefix {
+            Some(prefix) => prefix,
             None => {
                 let mut number = self.bound.len();
                 loop {
@@ -319,44 +377,42 @@ impl<'a> Prefixes<'a> {
         &mut self,
         namespace: &'a str,
         node: Node<'a, '_>,
-        out: &mut String,
+        out: &mut Output,
     ) -> Option<()> {
         let index = self.index(namespace, node)?;
-        out.push_str(&self.bound[index].1);
-        out.push(':');
-        Some(())
+        out.push_str(&self.bound[index].1)?;
+        out.push_str(":")
     }
 
     // `None` for an element of no namespace, which needs a default namespace other than
     // the main one around it.
-    fn element(&mut self, node: Node<'a, '_>, out: &mut String) -> Option<()> {
+    fn element(&mut self, node: Node<'a, '_>, out: &mut Output) -> Option<()> {
         let namespace = node.tag_name().namespace()?;
         if namespace != MAIN {
             self.push_prefix(namespace, node, out)?;
         }
-        out.push_str(node.tag_name().name());
-        Some(())
+        out.push_str(node.tag_name().name())
     }
 
-    fn attributes(&mut self, node: Node<'a, '_>, out: &mut String) -> Option<()> {
+    fn attributes(&mut self, node: Node<'a, '_>, out: &mut Output) -> Option<()> {
         for attribute in node.attributes() {
-            out.push(' ');
+            out.push_str(" ")?;
             match attribute.namespace() {
                 None => {}
-                Some(XML_NAMESPACE) => out.push_str("xml:"),
+                Some(XML_NAMESPACE) => out.push_str("xml:")?,
                 Some(uri) => self.push_prefix(uri, node, out)?,
             }
-            out.push_str(attribute.name());
-            out.push_str("=\"");
-            escape_markup(attribute.value(), out);
-            out.push('"');
+            out.push_str(attribute.name())?;
+            out.push_str("=\"")?;
+            escape_markup(attribute.value(), out)?;
+            out.push_str("\"")?;
         }
         Some(())
     }
 
     // The namespaces the subtree of `root` uses, each declared once on it. `None` at the
     // first namespace refused, before the rest of the subtree is read.
-    fn declarations(&mut self, root: Node<'a, '_>, out: &mut String) -> Option<()> {
+    fn declarations(&mut self, root: Node<'a, '_>, out: &mut Output) -> Option<()> {
         let mut used: BTreeSet<usize> = BTreeSet::new();
         for node in root.descendants().filter(|n| n.is_element()) {
             let element = node.tag_name().namespace().filter(|uri| *uri != MAIN);
@@ -370,11 +426,11 @@ impl<'a> Prefixes<'a> {
         }
         for index in used {
             let (uri, prefix) = &self.bound[index];
-            out.push_str(" xmlns:");
-            out.push_str(prefix);
-            out.push_str("=\"");
-            escape_markup(uri, out);
-            out.push('"');
+            out.push_str(" xmlns:")?;
+            out.push_str(prefix)?;
+            out.push_str("=\"")?;
+            escape_markup(uri, out)?;
+            out.push_str("\"")?;
         }
         Some(())
     }
@@ -391,9 +447,14 @@ enum Visit<'a, 'input> {
 // prefix, declared on each root that uses it, so the fragment means the same in the file
 // written. `None` past `limit` bytes, when an element has no namespace, or when a
 // namespace is too long or one too many. Walks with its own stack, however deep.
-fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
-    let mut xml = String::new();
-    let mut prefixes = Prefixes::default();
+fn rebuilt(fragment: &[Node], limit: usize, file_prefixes: &mut FilePrefixes) -> Option<String> {
+    let mut out = Output::new(limit);
+    let mut prefixes = Prefixes {
+        bound: Vec::new(),
+        by_namespace: HashMap::new(),
+        taken: HashSet::new(),
+        file_prefixes,
+    };
     let mut pending: Vec<Visit> = fragment
         .iter()
         .rev()
@@ -402,17 +463,17 @@ fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
     while let Some(visit) = pending.pop() {
         match visit {
             Visit::Open(n, _) if n.is_text() => {
-                escape_markup(n.text().unwrap_or_default(), &mut xml)
+                escape_markup(n.text().unwrap_or_default(), &mut out)?
             }
             Visit::Open(n, root) if n.is_element() => {
-                xml.push('<');
-                prefixes.element(n, &mut xml)?;
+                out.push_str("<")?;
+                prefixes.element(n, &mut out)?;
                 if root {
-                    prefixes.declarations(n, &mut xml)?;
+                    prefixes.declarations(n, &mut out)?;
                 }
-                prefixes.attributes(n, &mut xml)?;
+                prefixes.attributes(n, &mut out)?;
                 if n.children().any(|c| c.is_element() || c.is_text()) {
-                    xml.push('>');
+                    out.push_str(">")?;
                     pending.push(Visit::Close(n));
                     let mut child = n.last_child();
                     while let Some(next) = child {
@@ -420,21 +481,18 @@ fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
                         child = next.prev_sibling();
                     }
                 } else {
-                    xml.push_str("/>");
+                    out.push_str("/>")?;
                 }
             }
             Visit::Open(..) => {}
             Visit::Close(n) => {
-                xml.push_str("</");
-                prefixes.element(n, &mut xml)?;
-                xml.push('>');
+                out.push_str("</")?;
+                prefixes.element(n, &mut out)?;
+                out.push_str(">")?;
             }
         }
-        if xml.len() > limit {
-            return None;
-        }
     }
-    Some(xml)
+    Some(out.text)
 }
 
 // `None` when the state or one of its conditions cannot be read, or its attributes or its
@@ -445,30 +503,20 @@ fn load_sort_state(node: Node, budget: &mut Budget) -> Option<SortState> {
     if written.len() > MAX_SORT_CONDITIONS {
         return None;
     }
-    let conditions = written
-        .iter()
-        .map(|condition| {
-            let (first_row, first_column, last_row, last_column) =
-                parse_area(condition.attribute("ref")?)?;
-            let mut attributes = String::new();
-            plain_attributes(*condition, &["ref", "descending"], &mut attributes);
-            Some(SortCondition {
-                first_row,
-                first_column,
-                last_row,
-                last_column,
-                descending: get_bool_false(*condition, "descending"),
-                attributes,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let mut attributes = String::new();
-    plain_attributes(node, &["ref"], &mut attributes);
-    let held: usize = conditions
-        .iter()
-        .map(|condition| condition.attributes.len())
-        .sum();
-    budget.hold(held + attributes.len())?;
+    let mut conditions = Vec::with_capacity(written.len());
+    for condition in written {
+        let (first_row, first_column, last_row, last_column) =
+            parse_area(condition.attribute("ref")?)?;
+        conditions.push(SortCondition {
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            descending: get_bool_false(condition, "descending"),
+            attributes: budget.held_attributes(condition, &["ref", "descending"])?,
+        });
+    }
+    let attributes = budget.held_attributes(node, &["ref"])?;
     let extensions = match main_children(node, "extLst").next() {
         None => String::new(),
         Some(list) => budget.rebuild(&[list])?,
@@ -703,18 +751,41 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_using_more_namespaces_than_any_file_does_is_dropped() {
-        let rule = |count: usize| -> String {
-            (0..count)
+    fn a_filter_using_more_namespaces_than_any_file_does_drops_the_rules_past_them() {
+        let rule = |namespaces: std::ops::Range<usize>| -> String {
+            namespaces
                 .map(|i| format!(r#"<p{i}:a xmlns:p{i}="urn:{i}"/>"#))
                 .collect()
         };
-        let (kept, damaged) = column_rule("", &rule(MAX_FRAGMENT_NAMESPACES));
+        let (kept, damaged) = column_rule("", &rule(0..MAX_FILTER_NAMESPACES));
         assert!(kept.is_some() && !damaged);
         assert_eq!(
-            column_rule("", &rule(MAX_FRAGMENT_NAMESPACES + 1)),
+            column_rule("", &rule(0..MAX_FILTER_NAMESPACES + 1)),
             (None, true)
         );
+        // Counted over the whole filter, so that its columns never look up more.
+        let half = MAX_FILTER_NAMESPACES / 2 + 1;
+        let (filter, damaged) = read_of(&format!(
+            concat!(
+                r#"<autoFilter ref="A1:C2"><filterColumn colId="0">{}</filterColumn>"#,
+                r#"<filterColumn colId="1">{}</filterColumn>"#,
+                r#"<filterColumn colId="2">{}</filterColumn></autoFilter>"#
+            ),
+            rule(0..half),
+            rule(half..2 * half),
+            rule(0..half)
+        ));
+        let columns: Vec<i32> = filter.unwrap().columns.iter().map(|c| c.column).collect();
+        assert!(damaged);
+        assert_eq!(columns, [0, 2]);
+    }
+
+    #[test]
+    fn a_rule_that_escaping_would_grow_past_its_bytes_is_dropped_as_it_is_written() {
+        // Each quote inside single quotes is written as six bytes.
+        let quotes = "\"".repeat(1 << 20);
+        let (kept, damaged) = column_rule("", &format!("<top10 val='{quotes}'/>"));
+        assert_eq!((kept, damaged), (None, true));
     }
 
     #[test]
@@ -736,7 +807,8 @@ mod tests {
         let Some(FilterCriteria::Values { values, .. }) = kept else {
             panic!("the list was not kept");
         };
-        assert_eq!(held_values(&values), MAX_FILTER_BYTES);
+        let held: usize = values.iter().map(|value| held_value(value)).sum();
+        assert_eq!(held, MAX_FILTER_BYTES);
         assert_eq!(list(1), (None, true));
     }
 
