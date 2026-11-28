@@ -36,7 +36,10 @@ fn col_index(column: i32) -> ColIdx {
     ColIdx::clamped(i64::from(column) - 1)
 }
 
-fn worksheet<'a>(model: &'a Model, sheet: SheetId) -> Result<&'a Worksheet, EngineError> {
+pub(crate) fn worksheet<'a>(
+    model: &'a Model,
+    sheet: SheetId,
+) -> Result<&'a Worksheet, EngineError> {
     model
         .workbook
         .worksheet(sheet.0)
