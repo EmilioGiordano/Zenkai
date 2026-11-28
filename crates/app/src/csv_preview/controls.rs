@@ -40,6 +40,7 @@ pub fn mnemonic<'a>(label: &'a str, key: &str) -> Mnemonic<'a> {
 // the text does not hold; where there is no Alt key, it shows nothing of it.
 pub fn labelled(label: &str, key: &str, underlined: bool) -> Div {
     let parts = mnemonic(label, key);
+    let underlined = cfg!(not(target_os = "macos")) && underlined;
     let underline = |letter: Div| letter.when(underlined, |letter| letter.underline());
     let line = h_flex().whitespace_nowrap();
     if parts.letter.is_empty() {
@@ -126,7 +127,7 @@ pub fn radio_box(selected: bool, theme: &Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::mnemonic;
 
     #[test]
     fn the_letter_of_an_alt_key_is_found_in_the_label_whatever_its_case() {

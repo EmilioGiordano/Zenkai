@@ -33,6 +33,33 @@ const CHOICE_HEIGHT: f32 = 28.0;
 // section is that much larger on every side, and its content stays where it was.
 const RING_ROOM: f32 = 6.0;
 
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    top: f32,
+    bottom: f32,
+}
+
+// Least vertical scroll offset (`<= 0`) that puts `block` inside `view` when `block` is in
+// unscrolled coordinates and `offset` is the current scroll offset; a block taller than `view`
+// shows from its top. Returns `None` when the block is already wholly in view.
+fn reveal_offset(block: Span, view: Span, offset: f32, max_offset: f32) -> Option<f32> {
+    let shown_top = block.top + offset;
+    let shown_bottom = block.bottom + offset;
+    let target = if shown_top < view.top {
+        view.top - block.top
+    } else if shown_bottom > view.bottom {
+        if block.bottom - block.top > view.bottom - view.top {
+            view.top - block.top
+        } else {
+            view.bottom - block.bottom
+        }
+    } else {
+        return None;
+    };
+    let furthest = -max_offset.max(0.0);
+    Some(target.clamp(furthest, 0.0))
+}
+
 // A button of the dialog as a stop: where it is among them, what a screen reader calls it, whether
 // it is a choice that is on or off, and whether it can be used now.
 struct Stop {
@@ -121,8 +148,9 @@ impl Render for CsvPreview {
                 this.cycle_focus(false, window, cx)
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                if this.alt_held != event.modifiers.alt {
-                    this.alt_held = event.modifiers.alt;
+                let alt = cfg!(not(target_os = "macos")) && event.modifiers.alt;
+                if this.alt_held != alt {
+                    this.alt_held = alt;
                     cx.notify();
                 }
             }))
@@ -173,21 +201,24 @@ impl CsvPreview {
             return;
         };
         let view = self.section_scroll.bounds();
-        let block_top = f32::from(block.origin.y) - RING_REACH;
-        let block_bottom = f32::from(block.origin.y + block.size.height) + RING_REACH;
-        let view_top = f32::from(view.origin.y);
-        let view_bottom = view_top + f32::from(view.size.height);
-        let shift = if block_top < view_top {
-            view_top - block_top
-        } else if block_bottom > view_bottom {
-            view_bottom - block_bottom
-        } else {
-            return;
-        };
         let offset = self.section_scroll.offset();
-        let furthest = -f32::from(self.section_scroll.max_offset().y);
-        let target = (f32::from(offset.y) + shift).clamp(furthest, 0.0);
-        self.section_scroll.set_offset(point(offset.x, px(target)));
+        let block_span = Span {
+            top: f32::from(block.origin.y) - RING_REACH,
+            bottom: f32::from(block.origin.y + block.size.height) + RING_REACH,
+        };
+        let view_top = f32::from(view.origin.y);
+        let view_span = Span {
+            top: view_top,
+            bottom: view_top + f32::from(view.size.height),
+        };
+        if let Some(target) = reveal_offset(
+            block_span,
+            view_span,
+            f32::from(offset.y),
+            f32::from(self.section_scroll.max_offset().y),
+        ) {
+            self.section_scroll.set_offset(point(offset.x, px(target)));
+        }
     }
 
     fn block(&self, index: usize, content: AnyElement) -> impl IntoElement {
@@ -255,6 +286,7 @@ impl CsvPreview {
                 button
                     .focus_ring(false)
                     .tab_stop(false)
+                    .accessibility_label("")
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| by_click(this, window, cx))),
             )
@@ -289,19 +321,23 @@ impl CsvPreview {
             };
             self.stop_button(button, stop, activate, window, cx)
         };
-        let group = |name: &'static str, enabled: bool, buttons: Vec<Stateful<Div>>| {
-            h_flex()
-                .key_context("CsvControl")
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .when(!enabled, |dimmed| dimmed.opacity(DISABLED_OPACITY))
-                        .child(name),
-                )
-                .children(buttons)
-        };
+        let group =
+            |id: &'static str, name: &'static str, enabled: bool, buttons: Vec<Stateful<Div>>| {
+                h_flex()
+                    .id(id)
+                    .role(Role::Group)
+                    .aria_label(name)
+                    .key_context("CsvControl")
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .when(!enabled, |dimmed| dimmed.opacity(DISABLED_OPACITY))
+                            .child(name),
+                    )
+                    .children(buttons)
+            };
         let separators: Vec<Stateful<Div>> = DELIMITERS
             .into_iter()
             .enumerate()
@@ -351,11 +387,26 @@ impl CsvPreview {
             .gap_2()
             .items_center()
             .text_sm()
-            .child(group(t!("csv.separator"), true, separators))
+            .child(group(
+                "csv-separator-group",
+                t!("csv.separator"),
+                true,
+                separators,
+            ))
             .child(div().w(rem_px(8.0)))
-            .child(group(t!("csv.decimal"), reading_open, decimals))
+            .child(group(
+                "csv-decimal-group",
+                t!("csv.decimal"),
+                reading_open,
+                decimals,
+            ))
             .child(div().w(rem_px(8.0)))
-            .child(group(t!("csv.dates"), reading_open, dates))
+            .child(group(
+                "csv-dates-group",
+                t!("csv.dates"),
+                reading_open,
+                dates,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -475,7 +526,7 @@ impl CsvPreview {
 mod tests {
     use super::super::details::{NOTE_HEIGHT, PANEL_HEIGHT};
     use super::super::table::table_height;
-    use super::*;
+    use super::{FOOTER_HEIGHT, ROW_HEIGHT, Span, TITLE_HEIGHT, fit, reveal_offset};
 
     #[test]
     fn the_blocks_add_up_to_the_height_of_the_dialog() {
@@ -488,5 +539,41 @@ mod tests {
         let gaps = 12.0 * 6.0;
         let padding_and_border = 16.0 * 2.0 + 2.0;
         assert_eq!(blocks + gaps + padding_and_border, fit::DIALOG_HEIGHT);
+    }
+
+    #[test]
+    fn reveal_offset_accounts_for_scroll_position_in_the_same_coordinate_space() {
+        let view = Span {
+            top: 100.0,
+            bottom: 400.0,
+        };
+        let span = |top, bottom| Span { top, bottom };
+
+        assert_eq!(reveal_offset(span(110.0, 150.0), view, 0.0, 300.0), None);
+        assert_eq!(reveal_offset(span(350.0, 450.0), view, -200.0, 300.0), None);
+        assert_eq!(
+            reveal_offset(span(100.0, 140.0), view, -200.0, 300.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            reveal_offset(span(450.0, 520.0), view, 0.0, 300.0),
+            Some(-120.0)
+        );
+        assert_eq!(
+            reveal_offset(span(450.0, 520.0), view, -50.0, 300.0),
+            Some(-120.0)
+        );
+        assert_eq!(
+            reveal_offset(span(200.0, 600.0), view, 0.0, 400.0),
+            Some(-100.0)
+        );
+        assert_eq!(
+            reveal_offset(span(95.0, 130.0), view, -50.0, 300.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            reveal_offset(span(650.0, 750.0), view, 0.0, 300.0),
+            Some(-300.0)
+        );
     }
 }
