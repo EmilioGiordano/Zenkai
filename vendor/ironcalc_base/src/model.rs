@@ -2003,13 +2003,14 @@ impl<'a> Model<'a> {
                         self.language,
                     );
                     // The result is typed into the target, where "00123" would become a number
-                    // and "=1+1" a formula.
+                    // and "=1+1" a formula even after Clear Formats drops the quote prefix.
                     let quoted = matches!(cell, Cell::SharedString { .. })
-                        && self
+                        && (self
                             .workbook
                             .styles
                             .get_style(cell.get_style())?
-                            .quote_prefix;
+                            .quote_prefix
+                            || self.text_would_retype(&text));
                     if quoted {
                         format!("'{text}")
                     } else {
@@ -2525,16 +2526,9 @@ impl<'a> Model<'a> {
                     &mut UnitsStyles::new(),
                 )?;
             } else {
-                // The list of currencies is '$', '€' and the local currency
-                let mut currencies = vec!["$", "€"];
-                let currency = &self.locale.currency.symbol;
-                if !currencies.iter().any(|e| e == currency) {
-                    currencies.push(currency);
-                }
-
                 //  We try to parse as number
                 if let Ok((v, number_format)) =
-                    parse_formatted_number(&value, &currencies, self.locale)
+                    parse_formatted_number(&value, &self.currencies(), self.locale)
                 {
                     if let Some(num_fmt) = number_format {
                         // Should not apply the format in the following cases:
@@ -2576,6 +2570,27 @@ impl<'a> Model<'a> {
             }
         }
         Ok(())
+    }
+
+    fn currencies(&self) -> Vec<&str> {
+        let mut currencies = vec!["$", "€"];
+        let currency = self.locale.currency.symbol.as_str();
+        if !currencies.contains(&currency) {
+            currencies.push(currency);
+        }
+        currencies
+    }
+
+    // Whether `set_user_input` would store `value` as something other than that exact string.
+    fn text_would_retype(&self, value: &str) -> bool {
+        if value.is_empty() {
+            return false;
+        }
+        value.starts_with('\'')
+            || self.formula_without_prefix(value).is_some()
+            || parse_formatted_number(value, &self.currencies(), self.locale).is_ok()
+            || value.to_lowercase().parse::<bool>().is_ok()
+            || get_error_by_name(&value.to_uppercase(), self.language).is_some()
     }
 
     // The number format a formula inherits from the cells it reads.
