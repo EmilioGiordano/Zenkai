@@ -8,7 +8,8 @@ use std::path::Path;
 
 use rust_xlsxwriter::{Color, Workbook as Source};
 use zenkai_engine::{
-    Engine, RecalcMode, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx,
+    Engine, RecalcMode, SaveTarget, SheetChangeCause, Workbook, XlsxReader, open_xlsx_with,
+    save_xlsx,
 };
 use zenkai_types::{CellPos, ColIdx, Rgb, RowIdx, SheetId, SheetVisibility};
 
@@ -650,7 +651,7 @@ fn hiding_and_unhiding_leave_the_next_edit_incremental() {
     assert_eq!(profile.mode, RecalcMode::Incremental);
 }
 
-fn with_auto_tab_color(path: &Path) {
+fn with_tab_color_xml(path: &Path, replacement: &str) {
     let mut book = Source::new();
     let sheet = book.add_worksheet();
     sheet.write_number(0, 0, 1.0).unwrap();
@@ -658,11 +659,15 @@ fn with_auto_tab_color(path: &Path) {
     book.save(path).unwrap();
     rewritten(path, |name, body| {
         if name == "xl/worksheets/sheet1.xml" {
-            body.replace(r#"<tabColor rgb="FF4472C4"/>"#, r#"<tabColor auto="1"/>"#)
+            body.replace(r#"<tabColor rgb="FF4472C4"/>"#, replacement)
         } else {
             body
         }
     });
+}
+
+fn with_auto_tab_color(path: &Path) {
+    with_tab_color_xml(path, r#"<tabColor auto="1"/>"#);
 }
 
 #[test]
@@ -693,12 +698,88 @@ fn clearing_a_color_set_on_a_sheet_that_opened_with_an_automatic_one_removes_the
 }
 
 #[test]
+fn undoing_a_tab_color_edit_keeps_the_file_element_without_rewriting_the_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, build) in [
+        ("themed.xlsx", one_themed_sheet as fn(&Path)),
+        ("auto.xlsx", with_auto_tab_color as fn(&Path)),
+    ] {
+        let path = dir.path().join(name);
+        build(&path);
+        let original = std::fs::read(&path).unwrap();
+        let original_sheet = part(&original, "xl/worksheets/sheet1.xml");
+        let mut book = open(&path, XlsxReader::Fast);
+        book.set_sheet_color(SheetId(0), Some(GREEN)).unwrap();
+        book.undo().unwrap();
+        let saved = save(&book, &path);
+        assert_eq!(
+            part(&saved, "xl/worksheets/sheet1.xml"),
+            original_sheet,
+            "{name}: undoing must leave the sheet part untouched"
+        );
+        let full = book.to_xlsx().unwrap();
+        assert!(
+            same_tab_color(&tab_color(&full, 1), &tab_color(&original, 1)),
+            "{name}: full save must keep the original tabColor"
+        );
+    }
+}
+
+#[test]
+fn clearing_an_automatic_or_indexed_tab_color_directly_drops_the_element() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, xml) in [
+        ("auto.xlsx", r#"<tabColor auto="1"/>"#),
+        ("indexed.xlsx", r#"<tabColor indexed="64"/>"#),
+    ] {
+        let path = dir.path().join(name);
+        with_tab_color_xml(&path, xml);
+        for reader in READERS {
+            let mut book = open(&path, reader);
+            assert_eq!(book.sheets()[0].color, None, "{name}: {reader:?}");
+            book.set_sheet_color(SheetId(0), None).unwrap();
+            let saved = save(&book, &dir.path().join(format!("cleared-{name}")));
+            assert!(
+                tab_color(&saved, 1).is_empty(),
+                "{name} ({reader:?}): {:?}",
+                tab_color(&saved, 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn every_undo_is_counted_and_a_redo_is_not() {
     let mut book = three_sheets();
+    book.undo().unwrap();
+    assert_eq!(book.undo_count(), 0);
     book.hide_sheet(SheetId(1)).unwrap();
     assert_eq!(book.undo_count(), 0);
     book.undo().unwrap();
     assert_eq!(book.undo_count(), 1);
+    book.undo().unwrap();
+    assert_eq!(book.undo_count(), 1);
     book.redo().unwrap();
     assert_eq!(book.undo_count(), 1);
+}
+
+#[test]
+fn last_sheet_change_follows_the_last_sheet_changing_edit() {
+    let mut book = three_sheets();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
+    book.hide_sheet(SheetId(1)).unwrap();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
+    book.undo().unwrap();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Undo);
+    book.hide_sheet(SheetId(2)).unwrap();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
+    // Undoing a cell edit does not turn the sheet change into an undo.
+    book.set_input(SheetId(0), CellPos::default(), "42")
+        .unwrap();
+    book.undo().unwrap();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
+    book.undo().unwrap();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Undo);
+    book.redo().unwrap();
+    assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
 }

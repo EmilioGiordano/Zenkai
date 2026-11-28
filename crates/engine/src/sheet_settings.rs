@@ -225,9 +225,9 @@ pub struct SheetSettings {
     // The sheet's tab color as the model held it when the file was read, by `color_key`: a
     // save keeps the file's own tabColor element for as long as the model still says that.
     pub tab_color_read: String,
-    // The color was set after the file was read, so a save writes the model's color even
-    // where it equals the one read, such as no color after a color was set and cleared.
-    pub tab_color_changed: bool,
+    // An unmodeled file color (such as auto="1" or indexed="64") was cleared by the user,
+    // so a save writes no tabColor instead of keeping the original element.
+    pub tab_color_cleared: bool,
     pub view: String,
     pub format: Option<String>,
     pub print: String,
@@ -241,10 +241,17 @@ impl SheetSettings {
         *self == SheetSettings::default()
     }
 
-    // `color` is what the model holds now; a color the user changed is written from it, and
-    // one that did not change keeps the element the file had.
+    pub(crate) fn has_unmodeled_tab_color(&self) -> bool {
+        !self.tab_color_cleared
+            && self.tab_color_read.is_empty()
+            && self.properties.contains("<tabColor")
+    }
+
+    // `color` is what the model holds now; a color that differs from what was read, or an
+    // unmodeled file color the user cleared, is written from it, else the file's element stays.
     pub(crate) fn with_tab_color(mut self, color: &Color) -> SheetSettings {
-        if self.tab_color_changed || color_key(color) != self.tab_color_read {
+        let cleared = self.tab_color_cleared && *color == Color::None;
+        if cleared || color_key(color) != self.tab_color_read {
             self.properties = properties_with_tab_color(&self.properties, color);
         }
         self
@@ -313,7 +320,7 @@ impl SheetSettings {
         SheetSettings {
             properties: self.properties.clone(),
             tab_color_read: self.tab_color_read.clone(),
-            tab_color_changed: self.tab_color_changed,
+            tab_color_cleared: self.tab_color_cleared,
             view: self.view.clone(),
             format: self.format.clone(),
             print: self.print.clone(),
@@ -411,9 +418,18 @@ impl Carried {
         }
     }
 
-    pub(crate) fn tab_color_changed(&mut self, sheet_id: u32) {
-        if let Some(settings) = self.sheets.get_mut(&sheet_id) {
-            settings.tab_color_changed = true;
+    pub(crate) fn has_unmodeled_tab_color(&self, sheet_id: u32) -> bool {
+        self.sheets
+            .get(&sheet_id)
+            .is_some_and(SheetSettings::has_unmodeled_tab_color)
+    }
+
+    pub(crate) fn clear_tab_color(&mut self, sheet_id: u32) {
+        if let Some(settings) = self.sheets.get_mut(&sheet_id)
+            && settings.tab_color_read.is_empty()
+            && settings.properties.contains("<tabColor")
+        {
+            settings.tab_color_cleared = true;
         }
     }
 
@@ -1222,5 +1238,55 @@ mod tests {
         assert_eq!(attribute(tag, "r"), Some("4"));
         assert_eq!(attribute(tag, "customHeight"), Some("1"));
         assert_eq!(attribute(tag, "Height"), None);
+    }
+
+    #[test]
+    fn with_tab_color_keeps_the_file_element_when_the_color_matches_what_was_read() {
+        let themed = SheetSettings {
+            properties: r#"<sheetPr><tabColor theme="4" tint="0.4"/></sheetPr>"#.to_string(),
+            tab_color_read: color_key(&Color::Theme(4, 0.4)),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            themed
+                .clone()
+                .with_tab_color(&Color::Theme(4, 0.4))
+                .properties,
+            r#"<sheetPr><tabColor theme="4" tint="0.4"/></sheetPr>"#
+        );
+        assert_eq!(
+            themed
+                .clone()
+                .with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+        assert_eq!(themed.with_tab_color(&Color::None).properties, "");
+    }
+
+    #[test]
+    fn with_tab_color_drops_an_unmodeled_color_only_when_cleared() {
+        let auto = SheetSettings {
+            properties: r#"<sheetPr><tabColor auto="1"/></sheetPr>"#.to_string(),
+            ..SheetSettings::default()
+        };
+        assert!(auto.has_unmodeled_tab_color());
+        assert_eq!(
+            auto.clone().with_tab_color(&Color::None).properties,
+            r#"<sheetPr><tabColor auto="1"/></sheetPr>"#
+        );
+        let mut carried = Carried::new(HashMap::from([(1, auto)]));
+        assert!(carried.has_unmodeled_tab_color(1));
+        carried.clear_tab_color(1);
+        assert!(!carried.has_unmodeled_tab_color(1));
+        assert_eq!(
+            carried
+                .get(1)
+                .unwrap()
+                .clone()
+                .with_tab_color(&Color::None)
+                .properties,
+            ""
+        );
     }
 }
