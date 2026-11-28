@@ -45,7 +45,7 @@ impl FilterSession {
     }
 }
 
-pub(super) fn filter_bar(workbook: &Workbook, sheet: SheetId) -> Option<FilterBar> {
+pub(super) fn filter_bar(workbook: &Workbook, sheet: SheetId) -> Option<Arc<FilterBar>> {
     let view = workbook.auto_filter(sheet)?;
     let first = view.range.start.col.get();
     let last = view
@@ -63,7 +63,7 @@ pub(super) fn filter_bar(workbook: &Workbook, sheet: SheetId) -> Option<FilterBa
             button_label(&view, col, &column_name(&header, col)).into()
         })
         .collect();
-    Some(FilterBar { view, labels })
+    Some(Arc::new(FilterBar { view, labels }))
 }
 
 impl Workspace {
@@ -73,7 +73,7 @@ impl Workspace {
         };
         self.close_filter_list(window, cx);
         let selection = self.grid.read(cx).selection();
-        let range = match &self.filter_view {
+        let range = match self.filter_view() {
             Some(view) => Some(view.range),
             None => self
                 .documents
@@ -101,11 +101,7 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        if self
-            .filter_view
-            .as_ref()
-            .is_some_and(FilterView::is_filtering)
-        {
+        if self.filter_view().is_some_and(FilterView::is_filtering) {
             self.close_filter_list(window, cx);
             self.edit(window, cx, move |wb| wb.clear_filters(sheet));
         }
@@ -142,7 +138,7 @@ impl Workspace {
             self.close_filter_list(window, cx);
             return;
         }
-        let Some(view) = self.filter_view.clone() else {
+        let Some(view) = self.filter_view().cloned() else {
             return;
         };
         if self.prompts.blocks_input() || self.filter_job.is_some() {

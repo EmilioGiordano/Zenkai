@@ -15,7 +15,8 @@ use zenkai_agent::settings::SettingsError;
 use zenkai_engine::{Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
 use zenkai_formats::{Delimiter, apply, guess, parse_csv};
 use zenkai_grid::{
-    CycleReference, DeleteForward, Direction, EditMode, Grid, GridEvent, Hidden, Layout, SheetView,
+    CycleReference, DeleteForward, Direction, EditMode, FilterBar, Grid, GridEvent, Hidden, Layout,
+    SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -213,7 +214,7 @@ pub struct Workspace {
     visible_mark: VisibleMark,
     copy_request: u64,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
-    filter_view: Option<FilterView>,
+    filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
     chart: Option<ChartPanel>,
@@ -448,7 +449,7 @@ impl Workspace {
             clipboard_source: None,
             visible_mark: VisibleMark::default(),
             copy_request: 0,
-            filter_view: None,
+            filter_bar: None,
             filter_list: None,
             filter_job: None,
             chart: None,
@@ -569,8 +570,12 @@ impl Workspace {
     // copies, totals and pastes from until the next one.
     fn shown_sheet_view(&mut self) -> SheetView {
         let view = self.sheet_view();
-        self.filter_view = view.filter.as_ref().map(|bar| bar.view.clone());
+        self.filter_bar = view.filter.clone();
         view
+    }
+
+    fn filter_view(&self) -> Option<&FilterView> {
+        self.filter_bar.as_deref().map(|bar| &bar.view)
     }
 
     fn sheet_view(&self) -> SheetView {
@@ -1106,7 +1111,7 @@ impl Workspace {
                     &wb,
                     sheet,
                     range,
-                    crate::filter::visible::filtered_out(self.filter_view.as_ref()),
+                    crate::filter::visible::filtered_out(self.filter_view()),
                 );
             }
             self.active_input = wb.input(sheet, selection.active).into();
@@ -1144,12 +1149,19 @@ impl Workspace {
             return;
         };
         let (request, generation) = (self.stats_request, document.generation());
-        let skipped = crate::filter::visible::filtered_out(self.filter_view.as_ref()).to_vec();
+        let filter = self.filter_bar.clone();
         cx.spawn(async move |this, cx| {
             let stats = cx
                 .background_executor()
                 .spawn(async move {
-                    stats::compute(&document::read_shared(&shared), sheet, range, &skipped)
+                    stats::compute(
+                        &document::read_shared(&shared),
+                        sheet,
+                        range,
+                        crate::filter::visible::filtered_out(
+                            filter.as_deref().map(|bar| &bar.view),
+                        ),
+                    )
                 })
                 .await;
             let update = this.update(cx, |this, cx| {
@@ -2688,7 +2700,7 @@ impl Workspace {
         let range = self.selection(cx);
         let scope = self.visible_mark.copy_scope();
         let shape = CopyShape::of(range, scope, self.grid.read(cx).layout())
-            .leaving_out_rows(filtered_out(self.filter_view.as_ref()));
+            .leaving_out_rows(filtered_out(self.filter_view()));
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -2835,7 +2847,7 @@ impl Workspace {
         );
         let selection = self.selection(cx);
         let route = paste_route(
-            self.filter_view.as_ref(),
+            self.filter_view(),
             self.grid.read(cx).layout(),
             selection,
             (height, width),
@@ -2972,7 +2984,7 @@ impl Workspace {
             u16::try_from(width).unwrap_or(u16::MAX),
         );
         let route = paste_route(
-            self.filter_view.as_ref(),
+            self.filter_view(),
             self.grid.read(cx).layout(),
             selection,
             payload,
@@ -4116,7 +4128,7 @@ impl Workspace {
                     .child(Icon::new(icon).size_3().flex_none())
                     .child(div().min_w_0().truncate().child(summary)),
             );
-        } else if let Some(found) = self.filter_view.as_ref().and_then(records_found) {
+        } else if let Some(found) = self.filter_view().and_then(records_found) {
             left = left.child(div().text_color(theme.foreground).child(found));
         } else {
             left = left.child(

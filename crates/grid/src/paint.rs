@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
@@ -125,7 +126,7 @@ pub struct Frame {
     pub header_height: f32,
     pub gridlines: bool,
     pub headings: bool,
-    pub filter: Option<Rc<FilterBar>>,
+    pub filter: Option<Arc<FilterBar>>,
     pub filter_open: Option<ColIdx>,
     pub filter_hover: Option<ColIdx>,
 }

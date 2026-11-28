@@ -60,26 +60,33 @@ impl CopyShape {
         }
     }
 
-    // Rows the filter hides stay out of a copy and a cut, as in Excel.
+    // Rows the filter hides stay out of a copy and a cut, as in Excel. Both lists are sorted,
+    // so one pass over them is enough however many runs there are.
     pub fn leaving_out_rows(&self, hidden: &[(RowIdx, RowIdx)]) -> CopyShape {
-        let mut rows = self.rows.clone();
-        for (from, to) in hidden {
-            rows = rows
-                .into_iter()
-                .flat_map(|(first, last)| {
-                    if *to < first || *from > last {
-                        return vec![(first, last)];
-                    }
-                    let mut kept = Vec::new();
-                    if *from > first {
-                        kept.push((first, from.offset(-1)));
-                    }
-                    if *to < last {
-                        kept.push((to.offset(1), last));
-                    }
-                    kept
-                })
-                .collect();
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut earliest = 0;
+        for &(first, last) in &self.rows {
+            while hidden.get(earliest).is_some_and(|(_, to)| *to < first) {
+                earliest += 1;
+            }
+            let mut start = first;
+            let mut covered = false;
+            for &(from, to) in hidden[earliest..]
+                .iter()
+                .take_while(|(from, _)| *from <= last)
+            {
+                if from > start {
+                    rows.push((start, from.offset(-1)));
+                }
+                if to >= last {
+                    covered = true;
+                    break;
+                }
+                start = start.max(to.offset(1));
+            }
+            if !covered {
+                rows.push((start, last));
+            }
         }
         CopyShape {
             rows,
@@ -322,6 +329,21 @@ mod tests {
         assert_eq!(kept.blocks().len(), 1);
         let none = shape.leaving_out_rows(&[(RowIdx::clamped(0), RowIdx::clamped(9))]);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_run_spanning_several_row_runs_and_a_run_inside_one_are_both_left_out() {
+        let layout = layout_hiding(&[4, 5], &[]);
+        let shape = CopyShape::of(range("A1:A12"), CopyScope::VisibleOnly, &layout);
+        let hidden = [
+            (RowIdx::clamped(1), RowIdx::clamped(6)),
+            (RowIdx::clamped(8), RowIdx::clamped(8)),
+            (RowIdx::clamped(10), RowIdx::clamped(30)),
+        ];
+        assert_eq!(
+            row_numbers(&shape.leaving_out_rows(&hidden)),
+            vec![1, 8, 10]
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::thread;
 use crate::document::contents_of;
 use zenkai_agent::status_summary::SummaryItem;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Contents, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId};
 
 const MAX_SCANNED: u64 = 500_000;
 // Below this many cells the threads cost more than the scan.
@@ -146,12 +146,19 @@ fn tally(
     skipped: &[(RowIdx, RowIdx)],
 ) -> SelectionStats {
     let mut stats = SelectionStats::default();
+    // The runs are sorted, so a row is found hidden by a binary search.
     let hidden = |row: RowIdx| {
-        skipped
-            .iter()
-            .any(|(first, last)| (*first..=*last).contains(&row))
+        let at = skipped.partition_point(|(_, last)| *last < row);
+        skipped.get(at).is_some_and(|(first, _)| *first <= row)
     };
-    for pos in band.positions().filter(|pos| !hidden(pos.row)) {
+    let rows = band.start.row.get()..=band.end.row.get();
+    let visible = rows
+        .map(|row| RowIdx::clamped(i64::from(row)))
+        .filter(|row| !hidden(*row));
+    for pos in visible.flat_map(|row| {
+        (band.start.col.get()..=band.end.col.get())
+            .map(move |col| CellPos::new(row, ColIdx::clamped(i64::from(col))))
+    }) {
         match contents(pos) {
             Contents::Empty => {}
             Contents::Number(n) => {

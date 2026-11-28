@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::ActiveTheme;
@@ -251,7 +252,7 @@ pub struct Grid {
     suggestion: usize,
     used_end: CellPos,
     scroll_drag: Option<ScrollDrag>,
-    filter: Option<Rc<FilterBar>>,
+    filter: Option<Arc<FilterBar>>,
     filter_open: Option<ColIdx>,
     filter_hover: Option<ColIdx>,
 }
@@ -270,7 +271,7 @@ pub struct SheetView {
     pub frozen_cols: u16,
     pub hidden: Hidden,
     pub merges: Vec<Range>,
-    pub filter: Option<FilterBar>,
+    pub filter: Option<Arc<FilterBar>>,
 }
 
 impl EventEmitter<GridEvent> for Grid {}
@@ -413,15 +414,14 @@ impl Grid {
         self.hidden = view.hidden;
         self.merges = Rc::new(view.merges);
         self.used_end = view.used_end;
-        let filter = view.filter.map(Rc::new);
         if self
             .filter_open
-            .is_some_and(|col| !filter.as_ref().is_some_and(|bar| bar.has_button(col)))
+            .is_some_and(|col| !view.filter.as_ref().is_some_and(|bar| bar.has_button(col)))
         {
             self.filter_open = None;
         }
         self.filter_hover = None;
-        self.filter = filter;
+        self.filter = view.filter;
     }
 
     pub fn reset(&mut self, view: SheetView, cx: &mut Context<Self>) {
