@@ -912,7 +912,7 @@ fn stringify(
             format!("{x}^{y}")
         }
         NamedFunctionKind { name, args, id: _ } => format_function(
-            &name.to_lowercase(),
+            name,
             args,
             context,
             displace_data,

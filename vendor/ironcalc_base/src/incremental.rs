@@ -218,8 +218,10 @@ impl Model<'_> {
                 if let Some(node) = self.formula_node(key) {
                     index.add(key, node);
                 }
-                if let Some(size) = cell.dynamic_range() {
-                    spills.push(Spill { anchor: key, size });
+                if !cell.is_cached_value() {
+                    if let Some(size) = cell.dynamic_range() {
+                        spills.push(Spill { anchor: key, size });
+                    }
                 }
             }
         }
@@ -236,12 +238,15 @@ impl Model<'_> {
     }
 
     fn formula_node(&self, (sheet, row, column): CellKey) -> Option<&Node> {
-        let formula = self
+        let cell = self
             .workbook
             .worksheets
             .get(sheet as usize)?
-            .cell(row, column)?
-            .get_formula()?;
+            .cell(row, column)?;
+        if cell.is_cached_value() {
+            return None;
+        }
+        let formula = cell.get_formula()?;
         self.parsed_formulas
             .get(sheet as usize)?
             .get(usize::try_from(formula).ok()?)

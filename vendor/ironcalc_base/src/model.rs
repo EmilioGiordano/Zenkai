@@ -170,6 +170,12 @@ fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
         FormulaValue::Number(n) => SpillValue::Number(*n),
         FormulaValue::Text(s) => SpillValue::Text(s.clone()),
         FormulaValue::Error(error) => SpillValue::Error(error.ei.clone()),
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Boolean(b) => SpillValue::Boolean(*b),
+            CachedValue::Number(n) => SpillValue::Number(*n),
+            CachedValue::Text(s) => SpillValue::Text(s.clone()),
+            CachedValue::Error(error) => SpillValue::Error(error.ei.clone()),
+        },
     }
 }
 
@@ -252,6 +258,8 @@ pub struct Model<'a> {
     pub(crate) open_allowance: Option<OpenAllowance>,
     /// Result text the evaluation running may still add.
     pub(crate) result_text: ResultText,
+    /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
+    pub(crate) unknown_functions: Vec<String>,
 }
 
 // FIXME: Maybe this should be the same as CellReference
@@ -1358,17 +1366,29 @@ impl<'a> Model<'a> {
             FormulaValue::Boolean(v) => CalcResult::Boolean(*v),
             FormulaValue::Number(v) => CalcResult::Number(*v),
             FormulaValue::Text(v) => CalcResult::String(v.clone()),
-            FormulaValue::Error(error) => {
-                let ErrorValue { ei, o, m } = &**error;
-                if let Some(cell_reference) = self.parse_reference(o) {
-                    CalcResult::new_error(ei.clone(), cell_reference, m.clone())
-                } else {
-                    CalcResult::Error {
-                        error: ei.clone(),
-                        origin: cell_reference,
-                        message: ei.to_localized_error_string(self.language),
-                    }
-                }
+            FormulaValue::Error(error) => self.error_value_result(error, cell_reference),
+            FormulaValue::Cached(cached) => match &**cached {
+                CachedValue::Boolean(v) => CalcResult::Boolean(*v),
+                CachedValue::Number(v) => CalcResult::Number(*v),
+                CachedValue::Text(v) => CalcResult::String(v.clone()),
+                CachedValue::Error(error) => self.error_value_result(error, cell_reference),
+            },
+        }
+    }
+
+    fn error_value_result(
+        &self,
+        error: &ErrorValue,
+        cell_reference: CellReferenceIndex,
+    ) -> CalcResult {
+        let ErrorValue { ei, o, m } = error;
+        if let Some(cell_reference) = self.parse_reference(o) {
+            CalcResult::new_error(ei.clone(), cell_reference, m.clone())
+        } else {
+            CalcResult::Error {
+                error: ei.clone(),
+                origin: cell_reference,
+                message: ei.to_localized_error_string(self.language),
             }
         }
     }
@@ -1485,6 +1505,9 @@ impl<'a> Model<'a> {
 
         match cell.get_formula() {
             Some(f) => {
+                if cell.is_cached_value() {
+                    return self.get_cell_value(cell, cell_reference);
+                }
                 // Past the open budget the model is refused and dropped: nothing more is
                 // evaluated, so nothing more is allocated.
                 if self.result_text.is_spent() {
@@ -1747,6 +1770,33 @@ impl<'a> Model<'a> {
         language_id: &str,
         budget_bytes: u64,
     ) -> Result<Model<'_>, String> {
+        Model::from_workbook_with_open(
+            workbook,
+            language_id,
+            budget_bytes,
+            crate::unknown_functions::UnknownFunctionOpen::Freeze,
+        )
+    }
+
+    pub(crate) fn from_workbook_restored(
+        workbook: Workbook,
+        language_id: &str,
+    ) -> Result<Model<'_>, String> {
+        let budget_bytes = crate::open_budget::production_budget_bytes();
+        Model::from_workbook_with_open(
+            workbook,
+            language_id,
+            budget_bytes,
+            crate::unknown_functions::UnknownFunctionOpen::Preserve,
+        )
+    }
+
+    fn from_workbook_with_open(
+        workbook: Workbook,
+        language_id: &str,
+        budget_bytes: u64,
+        open: crate::unknown_functions::UnknownFunctionOpen,
+    ) -> Result<Model<'_>, String> {
         // Parsing every formula past this point can hang the machine on a file
         // bigger than its budget; the estimate above refuses first.
         let open_allowance = OpenAllowance::checked(&workbook, budget_bytes)?;
@@ -1817,13 +1867,21 @@ impl<'a> Model<'a> {
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
+            unknown_functions: Vec::new(),
         };
 
         model.parse_formulas();
         model.parse_defined_names();
+        model.apply_unknown_function_cells(open);
         model.evaluate_conditional_formatting();
 
         Ok(model)
+    }
+
+    /// Unknown function names whose cached values were kept when the workbook was opened,
+    /// deduplicated, uppercase, and sorted.
+    pub fn unknown_functions(&self) -> &[String] {
+        &self.unknown_functions
     }
 
     /// Parses a reference like "Sheet1!B4" into {0, 2, 4}
@@ -3090,7 +3148,7 @@ impl<'a> Model<'a> {
             .iter()
             .filter(|sheet| !sheet.shared_formulas.is_empty())
             .flat_map(|sheet| sheet.sheet_data.iter())
-            .filter(|(_, _, cell)| cell.get_formula().is_some())
+            .filter(|(_, _, cell)| cell.get_formula().is_some() && !cell.is_cached_value())
             .count();
         let mut cells = Vec::with_capacity(count);
         for (index, sheet) in self.workbook.worksheets.iter().enumerate() {
@@ -3101,7 +3159,7 @@ impl<'a> Model<'a> {
             }
             for row in sheet.sheet_data.rows_sorted() {
                 for (column, cell) in sheet.sheet_data.row_cells(row) {
-                    if cell.get_formula().is_some() {
+                    if cell.get_formula().is_some() && !cell.is_cached_value() {
                         cells.push(CellIndex {
                             index: index as u32,
                             row,
@@ -3125,7 +3183,7 @@ impl<'a> Model<'a> {
             }
             for row in worksheet.sheet_data.rows_sorted() {
                 for (col, cell) in worksheet.sheet_data.row_cells(row) {
-                    if cell.dynamic_range().is_some() {
+                    if cell.dynamic_range().is_some() && !cell.is_cached_value() {
                         spill_cells.push(CellReferenceIndex {
                             sheet: sheet_index as u32,
                             row,
@@ -3502,10 +3560,12 @@ impl<'a> Model<'a> {
             let ws = self.workbook.worksheet(sheet)?;
             let mut result = Vec::new();
             for (row, column, cell) in ws.sheet_data.iter() {
-                if let (Some((width, height)), Cell::ArrayFormula(array)) =
-                    (cell.dynamic_range(), cell)
-                {
-                    result.push((row, column, array.f, array.s, width, height));
+                if !cell.is_cached_value() {
+                    if let (Some((width, height)), Cell::ArrayFormula(array)) =
+                        (cell.dynamic_range(), cell)
+                    {
+                        result.push((row, column, array.f, array.s, width, height));
+                    }
                 }
             }
             result

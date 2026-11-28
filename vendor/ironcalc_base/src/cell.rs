@@ -42,6 +42,12 @@ fn formula_value_type(value: &FormulaValue) -> CellType {
         FormulaValue::Boolean(_) => CellType::LogicalValue,
         FormulaValue::Text(_) => CellType::Text,
         FormulaValue::Error(_) => CellType::ErrorValue,
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Number(_) => CellType::Number,
+            CachedValue::Boolean(_) => CellType::LogicalValue,
+            CachedValue::Text(_) => CellType::Text,
+            CachedValue::Error(_) => CellType::ErrorValue,
+        },
     }
 }
 
@@ -67,6 +73,10 @@ impl Cell {
             Cell::ArrayFormula(array) => Some(&array.v),
             _ => None,
         }
+    }
+
+    pub fn is_cached_value(&self) -> bool {
+        self.formula_value().is_some_and(FormulaValue::is_cached)
     }
 
     /// The spill size of a dynamic array formula anchor.
@@ -267,6 +277,14 @@ fn formula_value_to_cell_value(v: &FormulaValue, language: &Language) -> CellVal
         FormulaValue::Error(error) => {
             CellValue::String(error.ei.to_localized_error_string(language))
         }
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Boolean(b) => CellValue::Boolean(*b),
+            CachedValue::Number(n) => CellValue::Number(*n),
+            CachedValue::Text(s) => CellValue::String(s.clone()),
+            CachedValue::Error(error) => {
+                CellValue::String(error.ei.to_localized_error_string(language))
+            }
+        },
     }
 }
 

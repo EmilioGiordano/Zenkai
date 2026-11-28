@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::types::{Cell, FormulaValue, SpillValue, Workbook};
+use crate::types::{CachedValue, Cell, FormulaValue, SpillValue, Workbook};
 use crate::Model;
 
 // Streaming-route costs, fitted on 2026-10-14 to `measure_open --app` (release, allocator
@@ -304,7 +304,12 @@ fn formula_text_len(value: &FormulaValue) -> usize {
     match value {
         FormulaValue::Text(text) => text.len(),
         FormulaValue::Error(error) => error.o.len() + error.m.len(),
-        _ => 0,
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Text(text) => text.len(),
+            CachedValue::Error(error) => error.o.len() + error.m.len(),
+            CachedValue::Boolean(_) | CachedValue::Number(_) => 0,
+        },
+        FormulaValue::Unevaluated | FormulaValue::Boolean(_) | FormulaValue::Number(_) => 0,
     }
 }
 

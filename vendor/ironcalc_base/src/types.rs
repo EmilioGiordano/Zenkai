@@ -272,6 +272,16 @@ pub enum FormulaValue {
     Text(String),
     // Boxed so the common variants keep `Cell` small.
     Error(Box<ErrorValue>),
+    // Kept from an opened file for a formula calling an unknown function; never recalculated.
+    Cached(Box<CachedValue>),
+}
+
+#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+pub enum CachedValue {
+    Boolean(bool),
+    Number(f64),
+    Text(String),
+    Error(ErrorValue),
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
@@ -286,6 +296,40 @@ pub struct ErrorValue {
 impl FormulaValue {
     pub fn error(ei: Error, o: String, m: String) -> Self {
         FormulaValue::Error(Box::new(ErrorValue { ei, o, m }))
+    }
+
+    pub fn is_cached(&self) -> bool {
+        matches!(self, FormulaValue::Cached(_))
+    }
+
+    pub fn freeze(&mut self) -> bool {
+        let cached = match std::mem::replace(self, FormulaValue::Unevaluated) {
+            FormulaValue::Unevaluated => return false,
+            FormulaValue::Boolean(b) => CachedValue::Boolean(b),
+            FormulaValue::Number(n) => CachedValue::Number(n),
+            FormulaValue::Text(s) => CachedValue::Text(s),
+            FormulaValue::Error(error) => CachedValue::Error(*error),
+            already @ FormulaValue::Cached(_) => {
+                *self = already;
+                return true;
+            }
+        };
+        *self = FormulaValue::Cached(Box::new(cached));
+        true
+    }
+
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            FormulaValue::Number(n) => Some(*n),
+            FormulaValue::Cached(cached) => match &**cached {
+                CachedValue::Number(n) => Some(*n),
+                CachedValue::Boolean(_) | CachedValue::Text(_) | CachedValue::Error(_) => None,
+            },
+            FormulaValue::Unevaluated
+            | FormulaValue::Boolean(_)
+            | FormulaValue::Text(_)
+            | FormulaValue::Error(_) => None,
+        }
     }
 }
 

@@ -435,7 +435,7 @@ impl<'a> UserModel<'a> {
             views,
             theme,
         };
-        let model = Model::from_workbook(workbook, language_id)?;
+        let model = Model::from_workbook_restored(workbook, language_id)?;
         Ok(UserModel {
             model,
             history: History {
@@ -452,6 +452,12 @@ impl<'a> UserModel<'a> {
     /// Returns the internal model
     pub fn get_model(&self) -> &Model<'_> {
         &self.model
+    }
+
+    /// Unknown function names whose cached values were kept when the workbook was opened,
+    /// deduplicated, uppercase, and sorted.
+    pub fn unknown_functions(&self) -> &[String] {
+        self.model.unknown_functions()
     }
 
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
