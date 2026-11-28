@@ -2002,9 +2002,8 @@ impl<'a> Model<'a> {
                         self.locale,
                         self.language,
                     );
-                    // The result is typed into the target, where "00123" would become a number
-                    // and "=1+1" a formula even after Clear Formats drops the quote prefix, unless
-                    // the target itself has the `@` format (which keeps any leading `'` verbatim).
+                    // The result is typed into the target, so "00123" or "=1+1" needs a leading
+                    // `'`, except under an `@` target, which keeps any leading `'` verbatim.
                     let target_is_text = self
                         .get_cell_style_index(sheet, target_row, target_column)
                         .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
