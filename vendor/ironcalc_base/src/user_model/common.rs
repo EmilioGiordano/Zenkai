@@ -5,7 +5,7 @@ use std::{collections::HashMap, fmt::Debug};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    auto_filter::LineMove,
+    auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
@@ -2325,7 +2325,7 @@ impl<'a> UserModel<'a> {
         row_start: i32,
         row_end: i32,
     ) -> Result<Option<Diff>, String> {
-        let Some(filter) = &self.model.workbook.worksheet(sheet)?.auto_filter else {
+        let Some(filter) = &mut self.model.workbook.worksheet_mut(sheet)?.auto_filter else {
             return Ok(None);
         };
         let first = filter.filtered_rows.partition_point(|r| *r < row_start);
@@ -2333,11 +2333,16 @@ impl<'a> UserModel<'a> {
         if first == end {
             return Ok(None);
         }
-        let mut shown = filter.clone();
-        shown.filtered_rows.drain(first..end);
-        let diff = Diff::auto_filter_set(sheet, Some(filter), Some(&shown));
-        self.model.set_auto_filter(sheet, Some(shown))?;
-        Ok(Some(diff))
+        // Taking rows out of a sorted list of data rows leaves the filter valid.
+        let shown: Vec<i32> = filter.filtered_rows.drain(first..end).collect();
+        Ok(Some(Diff::SetAutoFilter {
+            sheet,
+            frames: FilterFrames::Same,
+            flipped: FlippedRows {
+                filtered: shown,
+                kept: Vec::new(),
+            },
+        }))
     }
 
     // An edit that changes nothing still pushes its diff: like the per-line setters, every
