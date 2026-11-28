@@ -1974,6 +1974,9 @@ impl Engine for Workbook {
 
     fn set_default_row_height(&mut self, sheet: SheetId, pixels: f32) -> Result<(), EngineError> {
         let points = (visible_pixels(pixels)? / PIXELS_PER_POINT).clamp(0.0, MAX_ROW_POINTS);
+        // IronCalc reads the first entry that names a row; one a file repeats after it
+        // does not say what the row is.
+        let mut seen = std::collections::HashSet::new();
         let automatic: Vec<i32> = self
             .model
             .get_model()
@@ -1982,6 +1985,7 @@ impl Engine for Workbook {
             .map_err(rejected)?
             .rows
             .iter()
+            .filter(|row| seen.insert(row.r))
             .filter(|row| !row.custom_height && !row.hidden)
             .map(|row| row.r)
             .collect();

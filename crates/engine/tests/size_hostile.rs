@@ -15,8 +15,9 @@ use zenkai_types::{ColIdx, SheetId};
 const SHEET: SheetId = SheetId(0);
 const READERS: [XlsxReader; 2] = [XlsxReader::Fast, XlsxReader::IronCalc];
 
-// A workbook whose sheet has `cols` after its format settings, or `format` as them.
-fn with_sheet_parts(path: &Path, format: Option<&str>, cols: &str) {
+// A workbook whose sheet has `cols` before its data, `rows` after it, and `format` as its
+// format settings.
+fn with_sheet_parts(path: &Path, format: Option<&str>, cols: &str, rows: &str) {
     let mut source = rust_xlsxwriter::Workbook::new();
     source.add_worksheet().write_number(0, 0, 1.0).unwrap();
     let bytes = source.save_to_buffer().unwrap();
@@ -31,6 +32,9 @@ fn with_sheet_parts(path: &Path, format: Option<&str>, cols: &str) {
         if name == "xl/worksheets/sheet1.xml" {
             if let Some(format) = format {
                 body = body.replacen(r#"<sheetFormatPr defaultRowHeight="15"/>"#, format, 1);
+            }
+            if !rows.is_empty() {
+                body = body.replacen("</sheetData>", &format!("{rows}</sheetData>"), 1);
             }
             if !cols.is_empty() {
                 body = body.replacen("<sheetData", &format!("<cols>{cols}</cols><sheetData"), 1);
@@ -72,6 +76,7 @@ fn a_sheet_default_never_overwrites_a_column_whose_own_entry_comes_first() {
             &path,
             None,
             r#"<col min="3" max="4" width="30" customWidth="1"/><col min="1" max="10" width="10"/>"#,
+            "",
         );
         let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
         assert_eq!(width_at(&book, 2), Some(210.0), "{reader:?}");
@@ -93,6 +98,7 @@ fn a_sheet_default_ignores_an_entry_an_insert_pushed_past_the_sheet() {
         &path,
         None,
         r#"<col min="16383" max="16383" width="30" customWidth="1"/><col min="16384" max="16384" width="10"/>"#,
+        "",
     );
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     book.insert_columns(SHEET, ColIdx::new(0).unwrap(), 1)
@@ -110,6 +116,7 @@ fn a_column_entry_that_ends_past_the_sheet_is_cut_at_its_last_column() {
         &path,
         None,
         r#"<col min="2" max="16383" width="20" customWidth="1"/><col min="16384" max="16384" width="30" customWidth="1"/>"#,
+        "",
     );
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     book.insert_columns(SHEET, ColIdx::new(0).unwrap(), 2)
@@ -129,6 +136,7 @@ fn defaults_that_round_to_no_pixel_are_no_defaults() {
             Some(
                 r#"<sheetFormatPr defaultColWidth="0.001" defaultRowHeight="0.2" customHeight="1"/>"#,
             ),
+            "",
             "",
         );
         let book = open_xlsx_with(&path, reader).unwrap().workbook;
@@ -165,11 +173,39 @@ fn hostile_overlapping_entries_are_resolved_without_visiting_every_column_of_eac
     let cols: String = (1..=4000)
         .map(|_| r#"<col min="1" max="16383" width="20" customWidth="1"/>"#)
         .collect();
-    with_sheet_parts(&path, None, &cols);
+    with_sheet_parts(&path, None, &cols, "");
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     assert_eq!(book.sizes(SHEET).columns.len(), 1);
     book.set_column_widths(SHEET, &[(ColIdx::clamped(0), ColIdx::LAST, 145.0)])
         .unwrap();
     assert_eq!(width_at(&book, 16_383), Some(145.0));
     assert_eq!(width_at(&book, 0), Some(145.0));
+}
+
+#[test]
+fn a_sheet_default_height_does_not_overwrite_a_row_whose_first_entry_is_custom() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.xlsx");
+        with_sheet_parts(
+            &path,
+            None,
+            "",
+            r#"<row r="3" ht="30" customHeight="1"/><row r="3" ht="15"/>"#,
+        );
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        let height_of_row_3 = |book: &Workbook| {
+            book.sizes(SHEET)
+                .rows
+                .iter()
+                .find(|(row, _)| row.get() == 2)
+                .map(|(_, height)| *height)
+        };
+        assert_eq!(height_of_row_3(&book), Some(40.0), "{reader:?}");
+        book.set_default_row_height(SHEET, 27.0).unwrap();
+        assert_eq!(height_of_row_3(&book), Some(40.0), "{reader:?}");
+        assert_eq!(book.sizes(SHEET).default_row_height, Some(27.0));
+        book.undo().unwrap();
+        assert_eq!(height_of_row_3(&book), Some(40.0), "{reader:?}");
+    }
 }
