@@ -43,24 +43,53 @@ pub fn is_auto_filter_damaged(ws: Node) -> bool {
     read_auto_filter(ws).damaged
 }
 
-// The bytes left for the kept rules and extension lists of a filter, so that rebuilt they
-// never take more than the filter took in the file.
+// The bytes a filter's texts take in memory, a value counted with its string. Every filter
+// command copies the filter, and an undo step that changes its criteria keeps both sides.
+// Excel's longest list, 10,000 values of 255 bytes, takes 2.8 MB.
+const MAX_FILTER_BYTES: usize = 4 * 1024 * 1024;
+
+// What a filter may still take: its rebuilt rules and extension lists never more than the
+// filter took in the file, and all its texts never more than MAX_FILTER_BYTES.
 struct Budget {
-    left: usize,
+    rebuilt_left: usize,
+    held_left: usize,
 }
 
 impl Budget {
+    fn of(filter: Node) -> Budget {
+        Budget {
+            rebuilt_left: filter.range().len().saturating_add(DECLARATIONS_ALLOWANCE),
+            held_left: MAX_FILTER_BYTES,
+        }
+    }
+
     // At most the fragment's own bytes, and what the filter has left.
     fn limit(&self, fragment: &[Node]) -> usize {
         let source: usize = fragment.iter().map(|n| n.range().len()).sum();
-        self.left.min(source.saturating_add(DECLARATIONS_ALLOWANCE))
+        self.rebuilt_left
+            .min(self.held_left)
+            .min(source.saturating_add(DECLARATIONS_ALLOWANCE))
     }
 
     fn rebuild(&mut self, fragment: &[Node]) -> Option<String> {
         let xml = rebuilt(fragment, self.limit(fragment))?;
-        self.left -= xml.len();
+        self.rebuilt_left -= xml.len();
+        self.held_left -= xml.len();
         Some(xml)
     }
+
+    // `None`, taking nothing, when the filter has less than `bytes` left.
+    fn hold(&mut self, bytes: usize) -> Option<()> {
+        self.held_left = self.held_left.checked_sub(bytes)?;
+        Some(())
+    }
+}
+
+fn held_values(values: &[String]) -> usize {
+    values
+        .iter()
+        .map(|value| value.len() + std::mem::size_of::<String>())
+        .sum()
 }
 
 // 18.3.1.2 autoFilter
@@ -106,9 +135,7 @@ fn read_auto_filter(ws: Node) -> Loaded {
                 .iter()
                 .any(|name| n.has_tag_name((MAIN, *name)))
     });
-    let mut budget = Budget {
-        left: node.range().len().saturating_add(DECLARATIONS_ALLOWANCE),
-    };
+    let mut budget = Budget::of(node);
     // At most the columns of a sheet: the range is inside one.
     let width = filter.last_column - filter.first_column + 1;
     let mut seen = vec![false; usize::try_from(width).unwrap_or(0)];
@@ -177,7 +204,7 @@ fn rule_elements<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Nod
     node.children().filter(|n| n.is_element())
 }
 
-// `None` when the rule does not fit in what the filter has left.
+// `None` when the rule or the list does not fit in what the filter has left.
 fn load_criteria(column: Node, budget: &mut Budget, damaged: &mut bool) -> Option<FilterCriteria> {
     let rules: Vec<Node> = rule_elements(column).collect();
     match rules.as_slice() {
@@ -193,6 +220,7 @@ fn load_criteria(column: Node, budget: &mut Budget, damaged: &mut bool) -> Optio
                 .take(MAX_VALUES)
                 .map(decode_xlsx_escapes)
                 .collect();
+            budget.hold(held_values(&values))?;
             *damaged |= values.len() < written.len();
             Some(FilterCriteria::Values {
                 values,
@@ -348,6 +376,7 @@ impl<'a> Prefixes<'a> {
             escape_markup(uri, out);
             out.push('"');
         }
+        Some(())
     }
 }
 
@@ -404,13 +433,12 @@ fn rebuilt(fragment: &[Node], limit: usize) -> Option<String> {
         if xml.len() > limit {
             return None;
         }
-        Some(())
     }
     Some(xml)
 }
 
-// `None` when the state or one of its conditions cannot be read, or its extension list does
-// not fit in what the filter has left.
+// `None` when the state or one of its conditions cannot be read, or its attributes or its
+// extension list do not fit in what the filter has left.
 fn load_sort_state(node: Node, budget: &mut Budget) -> Option<SortState> {
     let (first_row, first_column, last_row, last_column) = parse_area(node.attribute("ref")?)?;
     let written: Vec<Node> = main_children(node, "sortCondition").collect();
@@ -434,12 +462,17 @@ fn load_sort_state(node: Node, budget: &mut Budget) -> Option<SortState> {
             })
         })
         .collect::<Option<Vec<_>>>()?;
+    let mut attributes = String::new();
+    plain_attributes(node, &["ref"], &mut attributes);
+    let held: usize = conditions
+        .iter()
+        .map(|condition| condition.attributes.len())
+        .sum();
+    budget.hold(held + attributes.len())?;
     let extensions = match main_children(node, "extLst").next() {
         None => String::new(),
         Some(list) => budget.rebuild(&[list])?,
     };
-    let mut attributes = String::new();
-    plain_attributes(node, &["ref"], &mut attributes);
     Some(SortState {
         first_row,
         first_column,
@@ -640,24 +673,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn extension_lists_of_the_filter_and_its_sort_are_kept() {
-        let filter = filter_of(concat!(
-            r#"<autoFilter ref="A1:B3"><sortState ref="A2:B3"><sortCondition ref="A2:A3"/>"#,
-            r#"<extLst><ext uri="{B}"/></extLst></sortState>"#,
-            r#"<extLst><ext uri="{A}"><x:thing/></ext></extLst></autoFilter>"#
-        ))
-        .unwrap();
-        assert_eq!(
-            filter.extensions,
-            r#"<extLst xmlns:x="urn:x"><ext uri="{A}"><x:thing/></ext></extLst>"#
-        );
-        assert_eq!(
-            filter.sort_state.unwrap().extensions,
-            r#"<extLst><ext uri="{B}"/></extLst>"#
-        );
-    }
-
     fn column_rule(declarations: &str, rule: &str) -> (Option<FilterCriteria>, bool) {
         let xml = format!(
             concat!(
@@ -699,6 +714,47 @@ mod tests {
         assert_eq!(
             column_rule("", &rule(MAX_FRAGMENT_NAMESPACES + 1)),
             (None, true)
+        );
+    }
+
+    #[test]
+    fn a_filter_holds_its_values_only_up_to_its_bytes() {
+        // 4096 values of a KiB each with its string take the cap exactly.
+        let count = 4096;
+        let each = MAX_FILTER_BYTES / count - std::mem::size_of::<String>();
+        let list = |longer: usize| -> (Option<FilterCriteria>, bool) {
+            let values: String = (0..count)
+                .map(|i| {
+                    let extra = if i == 0 { longer } else { 0 };
+                    format!(r#"<filter val="{}"/>"#, "v".repeat(each + extra))
+                })
+                .collect();
+            column_rule("", &format!("<filters>{values}</filters>"))
+        };
+        let (kept, damaged) = list(0);
+        assert!(!damaged);
+        let Some(FilterCriteria::Values { values, .. }) = kept else {
+            panic!("the list was not kept");
+        };
+        assert_eq!(held_values(&values), MAX_FILTER_BYTES);
+        assert_eq!(list(1), (None, true));
+    }
+
+    #[test]
+    fn extension_lists_of_the_filter_and_its_sort_are_kept() {
+        let filter = filter_of(concat!(
+            r#"<autoFilter ref="A1:B3"><sortState ref="A2:B3"><sortCondition ref="A2:A3"/>"#,
+            r#"<extLst><ext uri="{B}"/></extLst></sortState>"#,
+            r#"<extLst><ext uri="{A}"><x:thing/></ext></extLst></autoFilter>"#
+        ))
+        .unwrap();
+        assert_eq!(
+            filter.extensions,
+            r#"<extLst xmlns:x="urn:x"><ext uri="{A}"><x:thing/></ext></extLst>"#
+        );
+        assert_eq!(
+            filter.sort_state.unwrap().extensions,
+            r#"<extLst><ext uri="{B}"/></extLst>"#
         );
     }
 
