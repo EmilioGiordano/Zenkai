@@ -443,6 +443,7 @@ impl Grid {
         self.top = self.layout.row_from(RowIdx::default());
         self.left = self.layout.col_from(ColIdx::default());
         self.editor = None;
+        self.suggestion.reset();
         self.marquee = None;
         self.selection = Selection {
             active: CellPos::default(),
@@ -606,6 +607,7 @@ impl Grid {
         cx: &mut Context<Self>,
     ) {
         let caret = text.len();
+        self.suggestion.reset();
         self.editor = Some(Editor {
             pos,
             text,
@@ -619,6 +621,7 @@ impl Grid {
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editor.take().is_some() {
+            self.suggestion.reset();
             cx.emit(GridEvent::EditChanged);
             cx.notify();
         }
@@ -626,12 +629,14 @@ impl Grid {
 
     pub fn take_edit(&mut self, cx: &mut Context<Self>) -> Option<(CellPos, String)> {
         let editor = self.editor.take()?;
+        self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
         Some((editor.pos, editor.text))
     }
 
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.take() {
+            self.suggestion.reset();
             cx.emit(GridEvent::Commit {
                 pos: editor.pos,
                 text: editor.text,
@@ -1726,6 +1731,7 @@ impl Render for Grid {
                     return;
                 };
                 g.tab_start = None;
+                g.suggestion.reset();
                 cx.emit(GridEvent::CommitToSelection {
                     pos: editor.pos,
                     text: editor.text,
