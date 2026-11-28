@@ -844,6 +844,8 @@ enum FilterOp {
     ShowQty(Vec<&'static str>),
     Clear,
     Sort(bool),
+    Bold(char),
+    ClearAll(char),
 }
 
 fn filter_op() -> impl Strategy<Value = FilterOp> {
@@ -861,7 +863,16 @@ fn filter_op() -> impl Strategy<Value = FilterOp> {
             .prop_map(FilterOp::ShowQty),
         Just(FilterOp::Clear),
         any::<bool>().prop_map(FilterOp::Sort),
+        prop::sample::select(vec!['B', 'C']).prop_map(FilterOp::Bold),
+        prop::sample::select(vec!['B', 'C']).prop_map(FilterOp::ClearAll),
     ]
+}
+
+fn whole_column(letter: char) -> Range {
+    Range::new(
+        CellPos::new(RowIdx::default(), col(letter)),
+        CellPos::new(RowIdx::LAST, col(letter)),
+    )
 }
 
 // Whether the operation took an undo step.
@@ -887,6 +898,13 @@ fn apply_filter_op(book: &mut Workbook, op: &FilterOp) -> bool {
             }
             book.sort_filter(SHEET, col('A'), *descending)
         }
+        FilterOp::Bold(letter) => {
+            book.apply_style(SHEET, whole_column(*letter), StyleChange::Bold(true))
+        }
+        // Without a filter hiding rows, Clear All over whole columns takes two steps.
+        FilterOp::ClearAll(letter) => {
+            book.as_one_undo_step(|book| book.clear_all(SHEET, whole_column(*letter)))
+        }
     };
     result.is_ok()
 }
@@ -897,8 +915,16 @@ fn filter_snapshot(book: &Workbook) -> String {
             ['A', 'B'].map(|letter| book.input(SHEET, CellPos::new(row(number), col(letter))))
         })
         .collect();
+    let bold: Vec<bool> = (1..=9)
+        .flat_map(|number| {
+            ['B', 'C'].map(|letter| {
+                let at = CellPos::new(row(number), col(letter));
+                book.cell(SHEET, at).style.bold
+            })
+        })
+        .collect();
     format!(
-        "{:?}|{inputs:?}|{:?}",
+        "{:?}|{inputs:?}|{bold:?}|{:?}",
         hidden_rows(book),
         book.auto_filter(SHEET)
     )
