@@ -348,7 +348,7 @@ fn clearing_the_anchor_of_a_cached_spill_clears_the_whole_array() {
     assert_anchor_edit_replaces_the_array(|m| m.range_clear_all(&one_cell(SPILL.0, SPILL.1)));
     assert_anchor_edit_replaces_the_array(|m| {
         let bounds = one_cell(SPILL.0, SPILL.1);
-        m.range_clear_contents_of_areas(&bounds, &[bounds])
+        m.range_clear_contents_of_areas(&bounds, std::slice::from_ref(&bounds))
     });
 }
 
