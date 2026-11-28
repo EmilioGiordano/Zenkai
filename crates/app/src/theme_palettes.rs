@@ -344,7 +344,7 @@ pub(crate) fn apply(choice: ThemeChoice, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DarkTheme, ThemeChoice, palette};
+    use super::{DarkTheme, ThemeChoice, lift, palette};
     use crate::contrast::{quantised, ratio, readable};
     use gpui_kit::component::ThemeColor;
     use gpui_kit::{Hsla, rgb};
@@ -466,5 +466,50 @@ mod tests {
     fn a_red_that_already_reads_is_the_themes_own() {
         let (popover, foreground, danger) = dialog_colors(ThemeChoice::Dark(DarkTheme::ZenkaiDark));
         assert_eq!(readable(danger, popover, foreground, 4.5), danger);
+    }
+
+    fn format_painter_colors(choice: ThemeChoice) -> (Hsla, Hsla, Hsla) {
+        let hex = |value: u32| -> Hsla { rgb(value).into() };
+        match palette(choice) {
+            Some(p) => {
+                let panel = hex(p.panel);
+                let selected_fill = lift(panel, choice.is_dark(), 0.12);
+                (hex(p.foreground), panel, selected_fill)
+            }
+            None if choice == ThemeChoice::Dark(DarkTheme::HighContrast) => (
+                hex(0xFFFFFF),
+                hex(0x000000),
+                ThemeColor::dark().secondary_active,
+            ),
+            None => {
+                let colors = if choice.is_dark() {
+                    ThemeColor::dark()
+                } else {
+                    ThemeColor::light()
+                };
+                (colors.foreground, colors.title_bar, colors.secondary_active)
+            }
+        }
+    }
+
+    #[test]
+    fn format_painter_locked_bar_has_3_to_1_against_selected_fill_in_every_theme() {
+        for choice in ThemeChoice::ALL {
+            let (foreground, _, selected_fill) = format_painter_colors(choice);
+            let value = ratio(foreground, selected_fill);
+            assert!(value >= 3.0, "{choice:?} locked bar: contrast {value:.2}");
+        }
+    }
+
+    #[test]
+    fn format_painter_active_border_has_3_to_1_against_toolbar_in_every_theme() {
+        for choice in ThemeChoice::ALL {
+            let (foreground, toolbar, _) = format_painter_colors(choice);
+            let value = ratio(foreground, toolbar);
+            assert!(
+                value >= 3.0,
+                "{choice:?} active border: contrast {value:.2}"
+            );
+        }
     }
 }

@@ -1,11 +1,12 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Selectable, h_flex, v_flex};
+use gpui_kit::base::{Disableable, Selectable, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_i18n::t;
@@ -150,7 +151,88 @@ pub struct ColorPickers {
     pub fill: Entity<ColorPickerState>,
 }
 
-pub fn render(style: &CellStyle, colors: &ColorPickers, cx: &App) -> impl IntoElement {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatPainterButton {
+    Off,
+    Armed,
+    Locked,
+    Disabled,
+}
+
+fn format_painter_button(
+    state: FormatPainterButton,
+    on_click: impl Fn(&u8, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let foreground = cx.theme().foreground;
+    let disabled = state == FormatPainterButton::Disabled;
+    let active = matches!(
+        state,
+        FormatPainterButton::Armed | FormatPainterButton::Locked
+    );
+    let locked = state == FormatPainterButton::Locked;
+    let label = if locked {
+        t!("toolbar.format_painter_locked")
+    } else {
+        t!("toolbar.format_painter")
+    };
+    let tooltip = match state {
+        FormatPainterButton::Disabled => {
+            keymap::labeled(cx, t!("toolbar.format_painter"), &FormatPainter)
+        }
+        FormatPainterButton::Off => format!(
+            "{}. {}",
+            keymap::labeled(cx, t!("toolbar.format_painter"), &FormatPainter),
+            t!("toolbar.format_painter_tip")
+        ),
+        FormatPainterButton::Armed => format!(
+            "{}. {}",
+            keymap::labeled(cx, t!("toolbar.format_painter_on"), &FormatPainter),
+            t!("toolbar.format_painter_stop")
+        ),
+        FormatPainterButton::Locked => format!(
+            "{}. {}",
+            keymap::labeled(cx, t!("toolbar.format_painter_locked"), &FormatPainter),
+            t!("toolbar.format_painter_stop")
+        ),
+    };
+    let button = Button::new("format-painter")
+        .ghost()
+        .compact()
+        .icon(IconName::Paintbrush)
+        .accessibility_label(label)
+        .tooltip(tooltip)
+        .disabled(disabled)
+        .selected(active)
+        .toggled(active)
+        .when(active, |button| button.border_1().border_color(foreground))
+        .on_click(move |event, window, cx| {
+            if event.standard_click() {
+                let count = u8::try_from(event.click_count()).unwrap_or(u8::MAX);
+                on_click(&count, window, cx);
+            }
+        });
+    div().relative().child(button).when(locked, |wrap| {
+        wrap.child(
+            div()
+                .absolute()
+                .left(rem_px(8.0))
+                .right(rem_px(8.0))
+                .bottom(rem_px(3.0))
+                .h(rem_px(2.0))
+                .rounded(px(1.0))
+                .bg(foreground),
+        )
+    })
+}
+
+pub fn render(
+    style: &CellStyle,
+    colors: &ColorPickers,
+    painter: FormatPainterButton,
+    on_painter_click: impl Fn(&u8, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
         .h(rem_px(36.0))
@@ -178,6 +260,8 @@ pub fn render(style: &CellStyle, colors: &ColorPickers, cx: &App) -> impl IntoEl
         .child(separator(cx))
         .child(tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo))
         .child(tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo))
+        .child(separator(cx))
+        .child(format_painter_button(painter, on_painter_click, cx))
         .child(separator(cx))
         .child(
             tool(cx, "bold", IconName::Bold, t!("toolbar.bold"), ToggleBold).selected(style.bold),
