@@ -132,3 +132,6 @@ fn left_edge(cell_left: f32, view: Rect, width: f32, window_width: f32) -> f32 {
     x.min(window_width - WINDOW_MARGIN - width)
         .max(WINDOW_MARGIN)
 }
+
+#[cfg(test)]
+mod tests;
