@@ -16,12 +16,13 @@ use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::inputs_plan::plan_inputs;
 use crate::model::{
-    CachedModel, HistoryStep, content_cells_within, for_each_within, position, walk_within,
+    CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
+    walk_within,
 };
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
-use crate::sheet_settings::{Carried, SheetSettings};
+use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
@@ -203,7 +204,25 @@ pub trait Engine: Send {
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError>;
     fn delete_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError>;
     fn move_sheet(&mut self, sheet: SheetId, to: u32) -> Result<(), EngineError>;
+    fn set_sheet_color(&mut self, sheet: SheetId, color: Option<Rgb>) -> Result<(), EngineError>;
+    fn hide_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError>;
+    fn unhide_sheets(&mut self, sheets: &[SheetId]) -> Result<(), EngineError>;
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SheetChangeCause {
+    #[default]
+    Command,
+    Undo,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SheetSnapshot {
+    id: u32,
+    name: String,
+    state: ironcalc::base::types::SheetState,
+    color: String,
 }
 
 pub struct Workbook {
@@ -212,6 +231,8 @@ pub struct Workbook {
     pub(crate) saved: SavedSlot,
     // What the file held when it was opened, for a save that knows nothing newer.
     pub(crate) opened: Vec<Unsupported>,
+    // Whether the last edit that changed the sheet list was a command or an undo.
+    pub(crate) last_sheet_change: SheetChangeCause,
 }
 
 // What a copy produced: the text Excel and other apps understand, plus the engine's
@@ -811,6 +832,7 @@ impl Workbook {
             carried: Carried::default(),
             saved: SavedSlot::default(),
             opened: Vec::new(),
+            last_sheet_change: SheetChangeCause::Command,
         })
     }
 
@@ -927,6 +949,84 @@ impl Workbook {
             );
         }
         evaluated(model, carried, saved, opened.to_vec())
+    }
+
+    pub fn last_sheet_change(&self) -> SheetChangeCause {
+        self.last_sheet_change
+    }
+
+    fn sheet_states(&self) -> Vec<SheetSnapshot> {
+        self.model
+            .get_model()
+            .workbook
+            .worksheets
+            .iter()
+            .map(|ws| SheetSnapshot {
+                id: ws.sheet_id,
+                name: ws.name.clone(),
+                state: ws.state.clone(),
+                color: color_key(&ws.color),
+            })
+            .collect()
+    }
+
+    fn is_only_visible(&self, sheet: SheetId) -> bool {
+        let states = self.model.get_worksheets_properties();
+        let visible = |index: usize| {
+            states
+                .get(index)
+                .is_some_and(|props| props.state == "visible")
+        };
+        visible(sheet.0 as usize) && (0..states.len()).filter(|index| visible(*index)).count() < 2
+    }
+
+    // The sheet a save writes as the active tab: a hidden one would open a workbook on a
+    // sheet Excel does not show. After a change that hid it, the next visible sheet to its
+    // right takes its place, else the nearest on its left; nothing moves when none is visible.
+    fn keep_selection_visible(&mut self) {
+        let visible: Vec<bool> = self
+            .model
+            .get_worksheets_properties()
+            .iter()
+            .map(|props| props.state == "visible")
+            .collect();
+        let selected = self.model.get_selected_sheet() as usize;
+        if visible.get(selected).copied().unwrap_or(false) {
+            return;
+        }
+        let to = (selected + 1..visible.len())
+            .find(|index| visible[*index])
+            .or_else(|| {
+                (0..selected.min(visible.len()))
+                    .rev()
+                    .find(|index| visible[*index])
+            });
+        if let Some(to) = to {
+            self.set_selected_sheet_index(to);
+        }
+    }
+
+    fn set_selected_sheet_index(&mut self, index: usize) {
+        let selected = u32::try_from(index).unwrap_or(0);
+        if let Err(error) = self
+            .model
+            .select_without_invalidation(|model| model.set_selected_sheet(selected))
+        {
+            tracing::warn!(%error, "the active sheet could not be set");
+        }
+    }
+
+    // The app's own active sheet, so what a save writes as the active tab is what was
+    // shown; a sheet that is not visible is never selected.
+    pub fn select_sheet(&mut self, sheet: SheetId) {
+        let visible = self
+            .model
+            .get_worksheets_properties()
+            .get(sheet.0 as usize)
+            .is_some_and(|props| props.state == "visible");
+        if visible && self.model.get_selected_sheet() != sheet.0 {
+            self.set_selected_sheet_index(sheet.0 as usize);
+        }
     }
 
     // The identity of a sheet that its place in the workbook does not change.
@@ -1070,14 +1170,32 @@ impl Workbook {
         self.step_profiled(HistoryStep::Redo)
     }
 
-    fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
+    fn step_history<T>(
+        &mut self,
+        step: HistoryStep,
+        run: impl FnOnce(&mut UserModel<'static>, HistoryTake) -> Result<T, String>,
+    ) -> Result<T, EngineError> {
+        let had_step = match step {
+            HistoryStep::Undo => self.model.can_undo(),
+            HistoryStep::Redo => self.model.can_redo(),
+        };
+        let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
-        let profile = self
-            .model
-            .step(step, |model, take| profiled(model, take))
-            .map_err(rejected);
-        self.history_replayed(moved, profile.is_ok(), step);
-        Ok(self.warmed(profile?))
+        let result = self.model.step(step, run).map_err(rejected);
+        self.history_replayed(moved, result.is_ok(), step);
+        if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
+            self.last_sheet_change = match step {
+                HistoryStep::Undo => SheetChangeCause::Undo,
+                HistoryStep::Redo => SheetChangeCause::Command,
+            };
+        }
+        self.keep_selection_visible();
+        result
+    }
+
+    fn step_profiled(&mut self, step: HistoryStep) -> Result<EditProfile, EngineError> {
+        let profile = self.step_history(step, |model, take| profiled(model, take))?;
+        Ok(self.warmed(profile))
     }
 
     fn warmed(&self, mut profile: EditProfile) -> EditProfile {
@@ -1180,6 +1298,7 @@ impl Engine for Workbook {
                     "veryHidden" => SheetVisibility::VeryHidden,
                     _ => SheetVisibility::Visible,
                 },
+                color: self.resolve(&props.color),
                 name: props.name,
             })
             .collect()
@@ -1983,23 +2102,11 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        let moved = self.replay_moves(HistoryStep::Undo);
-        let undone = self
-            .model
-            .step(HistoryStep::Undo, |model, take| take(model))
-            .map_err(rejected);
-        self.history_replayed(moved, undone.is_ok(), HistoryStep::Undo);
-        undone
+        self.step_history(HistoryStep::Undo, |model, take| take(model))
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        let moved = self.replay_moves(HistoryStep::Redo);
-        let redone = self
-            .model
-            .step(HistoryStep::Redo, |model, take| take(model))
-            .map_err(rejected);
-        self.history_replayed(moved, redone.is_ok(), HistoryStep::Redo);
-        redone
+        self.step_history(HistoryStep::Redo, |model, take| take(model))
     }
 
     fn sizes(&self, sheet: SheetId) -> SheetSizes {
@@ -2476,6 +2583,7 @@ impl Engine for Workbook {
 
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
         self.model.new_sheet().map_err(rejected)?;
+        self.last_sheet_change = SheetChangeCause::Command;
         let count = self.model.get_worksheets_properties().len();
         Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
     }
@@ -2485,23 +2593,131 @@ impl Engine for Workbook {
     fn duplicate_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         self.model.record_unknown();
+        self.last_sheet_change = SheetChangeCause::Command;
         Ok(())
     }
 
     fn rename_sheet(&mut self, sheet: SheetId, name: &str) -> Result<(), EngineError> {
-        self.model.rename_sheet(sheet.0, name).map_err(rejected)
+        let changed = self
+            .model
+            .get_worksheets_properties()
+            .get(sheet.0 as usize)
+            .is_some_and(|props| props.name != name);
+        self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
+        if changed {
+            self.last_sheet_change = SheetChangeCause::Command;
+        }
+        Ok(())
     }
 
+    // Like hiding, deleting never leaves the workbook without a visible sheet.
     fn delete_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        if self.is_only_visible(sheet) {
+            return Err(rejected(
+                "the only visible sheet cannot be deleted".to_string(),
+            ));
+        }
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
+        self.last_sheet_change = SheetChangeCause::Command;
+        self.keep_selection_visible();
         Ok(())
     }
 
     fn move_sheet(&mut self, sheet: SheetId, to: u32) -> Result<(), EngineError> {
-        self.model.move_sheet(sheet.0, to).map_err(rejected)
+        self.model.move_sheet(sheet.0, to).map_err(rejected)?;
+        if sheet.0 != to {
+            self.last_sheet_change = SheetChangeCause::Command;
+        }
+        Ok(())
+    }
+
+    // No color on a sheet already showing no color still records an undo step so Ctrl+Z never
+    // undoes an unrelated earlier edit.
+    fn set_sheet_color(&mut self, sheet: SheetId, color: Option<Rgb>) -> Result<(), EngineError> {
+        let color = color.map_or(Color::None, |rgb| Color::Rgb(format!("#{:06X}", rgb.0)));
+        let unchanged = color != Color::None
+            && self
+                .model
+                .get_worksheets_properties()
+                .get(sheet.0 as usize)
+                .is_some_and(|props| props.color == color);
+        if unchanged {
+            return Ok(());
+        }
+        self.model
+            .edit_keeping_cells(|model| model.set_sheet_color(sheet.0, &color))
+            .map_err(rejected)
+            .inspect(|()| {
+                self.model.count_style_edit();
+                self.last_sheet_change = SheetChangeCause::Command;
+            })
+    }
+
+    // A workbook keeps one visible sheet, so the last one is refused. The model also moves
+    // its own selected sheet; the app picks the sheet it shows itself.
+    fn hide_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        let states = self.model.get_worksheets_properties();
+        let visible = states
+            .iter()
+            .filter(|props| props.state == "visible")
+            .count();
+        let hidable = states
+            .get(sheet.0 as usize)
+            .is_some_and(|props| props.state == "visible");
+        if !hidable || visible < 2 {
+            return Err(rejected(
+                "a sheet is hidden only while another one stays visible".to_string(),
+            ));
+        }
+        self.model
+            .edit_keeping_cells(|model| model.hide_sheet(sheet.0))
+            .map_err(rejected)?;
+        self.last_sheet_change = SheetChangeCause::Command;
+        self.keep_selection_visible();
+        Ok(())
+    }
+
+    // Only sheets that are hidden, never very hidden ones, and all in one undo step.
+    fn unhide_sheets(&mut self, sheets: &[SheetId]) -> Result<(), EngineError> {
+        let mut indices: Vec<u32> = sheets.iter().map(|sheet| sheet.0).collect();
+        indices.sort_unstable();
+        indices.dedup();
+        if indices.is_empty() {
+            return Ok(());
+        }
+        let states = self.model.get_worksheets_properties();
+        let all_hidden = indices.iter().all(|index| {
+            states
+                .get(*index as usize)
+                .is_some_and(|props| props.state == "hidden")
+        });
+        if !all_hidden {
+            return Err(rejected("only hidden sheets can be unhidden".to_string()));
+        }
+        self.model
+            .edit_keeping_cells(|model| {
+                // Paused before the group so closing it does not evaluate: showing a sheet
+                // changes no value, and an evaluation would re-roll volatile formulas.
+                let was_paused = model.is_evaluation_paused();
+                model.pause_evaluation();
+                let unhidden = model.begin_edit_group().and_then(|()| {
+                    let shown = indices
+                        .iter()
+                        .try_for_each(|index| model.unhide_sheet(*index));
+                    shown.and(model.end_edit_group())
+                });
+                if !was_paused {
+                    model.resume_evaluation();
+                }
+                unhidden
+            })
+            .map_err(rejected)?;
+        self.last_sheet_change = SheetChangeCause::Command;
+        self.keep_selection_visible();
+        Ok(())
     }
 
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError> {
@@ -2743,7 +2959,8 @@ pub fn format_preview(value: f64, code: &str) -> Result<String, EngineError> {
     }
 }
 
-fn engine_model(book: ironcalc::base::types::Workbook) -> Result<Model<'static>, EngineError> {
+fn engine_model(mut book: ironcalc::base::types::Workbook) -> Result<Model<'static>, EngineError> {
+    crate::theme_slots::sanitize(&mut book.theme);
     Model::from_workbook(book, LANGUAGE).map_err(model_error)
 }
 
@@ -2793,6 +3010,7 @@ fn warmed(
         carried,
         saved,
         opened,
+        last_sheet_change: SheetChangeCause::Command,
     };
     tracing::info_span!("open_warm_used_areas").in_scope(|| workbook.warm_used_areas());
     workbook
@@ -2813,7 +3031,16 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
         );
         return Carried::default();
     }
-    Carried::new(ids.into_iter().zip(settings).collect())
+    let read = model
+        .workbook
+        .worksheets
+        .iter()
+        .zip(settings)
+        .map(|(sheet, settings)| SheetSettings {
+            tab_color_read: color_key(&sheet.color),
+            ..settings
+        });
+    Carried::new(ids.into_iter().zip(read).collect())
 }
 
 #[cfg(test)]
@@ -3292,5 +3519,17 @@ mod tests {
             assert_eq!(view.number, None, "{pos}");
             assert_eq!(view.style.num_fmt, "@", "{pos}");
         }
+    }
+
+    #[test]
+    fn sheet_states_compare_a_nan_tint_equal_to_itself() {
+        let model = Model::new_empty("nan-tint", LOCALE, "UTC", LANGUAGE).unwrap();
+        let mut raw = model.workbook;
+        raw.worksheets[0].color = Color::Theme(4, f64::NAN);
+        let mut book = Workbook::from_book(raw).unwrap();
+        assert_eq!(book.sheet_states(), book.sheet_states());
+        book.set_input(SheetId(0), CellPos::default(), "1").unwrap();
+        book.undo().unwrap();
+        assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
     }
 }

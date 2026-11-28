@@ -55,7 +55,8 @@ impl Workspace {
             root, cx;
             Open, NewWorkbook, NextDocument, PreviousDocument, ReopenClosedDocument,
             NextSheet, PreviousSheet, NewSheet, DuplicateSheet, DeleteSheet, RenameSheet,
-            MoveSheetLeft, MoveSheetRight, Find, Replace, GoTo, GenerateData, InsertChart,
+            MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
+            GenerateData, InsertChart,
             ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
             ZoomReset, Undo, Redo, PasteValues,
             SortAscending, SortDescending, FreezeTopRow, FreezeFirstColumn, FreezePanes,
@@ -291,7 +292,9 @@ impl Workspace {
         if self.documents.active_id() != Some(id) {
             return;
         }
-        self.switch_sheet(sheet, window, cx);
+        if !self.show_sheet(sheet, window, cx) {
+            return;
+        }
         self.grid
             .update(cx, |grid, cx| grid.show_range(reference.range, cx));
     }

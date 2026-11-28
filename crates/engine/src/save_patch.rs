@@ -25,8 +25,8 @@ use crate::sheet_settings::Carried;
 use crate::table_headers::{headers_match, tables_on};
 
 enum SheetPatch {
-    Whole(SheetJob),
-    Rows(RowJob),
+    Whole(Box<SheetJob>),
+    Rows(Box<RowJob>),
 }
 
 impl SheetPatch {
@@ -161,14 +161,14 @@ pub(crate) fn patch_plan(
             if let Some(sheet) = data.book.worksheets.get(index) {
                 dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
-            sheets.push(SheetPatch::Rows(row_job(
+            sheets.push(SheetPatch::Rows(Box::new(row_job(
                 data,
                 carried,
                 index,
                 part,
                 blocks,
                 &prints[index].bounds(),
-            )?));
+            )?)));
             continue;
         }
         let in_file = match intact {
@@ -190,7 +190,7 @@ pub(crate) fn patch_plan(
             .get_mut(index)
             .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
             in_file.rewritten(relationships);
-        sheets.push(SheetPatch::Whole(job));
+        sheets.push(SheetPatch::Whole(Box::new(job)));
     }
     let contents = Contents {
         worksheets: saved.worksheets.clone(),
@@ -330,7 +330,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, job)?
+                    write_sheet(&mut parts, *job)?
                 }
                 SheetPatch::Rows(job) => {
                     let _span =

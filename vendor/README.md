@@ -169,6 +169,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Hiding or showing rows recalculates what reads them, for SUBTOTAL
   (`src/user_model/common.rs`, `src/user_model/undo_redo.rs`). Needs the incremental
   recalculation: it records the row's cells as edited.
+- Hiding or showing a sheet leaves nothing to recalculate: a sheet's visibility changes no
+  value, so `Diff::SetSheetState` no longer makes the next evaluation a full one
+  (`src/user_model/recalculation.rs`). Needs the incremental recalculation. Test:
+  `hiding_and_showing_a_sheet_change_no_value` in `src/test/test_recalculation_fallbacks.rs`.
 - Text criteria as in Excel: `<=` and `>=` compared the wrong way round, and `<>text`
   skipped non-text cells (`src/functions/util.rs`). Tests:
   `src/test/test_criteria_semantics.rs`.
@@ -560,6 +564,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   text (`src/model.rs`, `set_user_input`; `src/styles.rs`, `style_is_text_format`). Stands
   on its own. Test: `input_under_text_format_stays_text` in
   `src/test/test_set_user_input.rs`.
+- `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 
 Zenkai-only, not for upstream:
 
