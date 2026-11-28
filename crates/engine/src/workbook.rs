@@ -477,14 +477,50 @@ fn area(sheet: SheetId, range: Range) -> Area {
     }
 }
 
+fn same_entry<T: PartialEq>(items: &[T], a: i32, b: i32) -> bool {
+    if a == b {
+        return true;
+    }
+    let entry = |id: i32| usize::try_from(id).ok().and_then(|index| items.get(index));
+    entry(a)
+        .zip(entry(b))
+        .is_some_and(|(left, right)| left == right)
+}
+
 // The Text format `@` and quote prefix are how a CSV Text column stores its strings, not
 // formatting that saving back to CSV would lose.
-fn differs_beyond_text_format(style: &Style, default: &Style) -> bool {
-    style.alignment != default.alignment
-        || style.fill != default.fill
-        || style.font != default.font
-        || style.border != default.border
-        || (style.num_fmt != default.num_fmt && style.num_fmt != "@")
+fn style_is_beyond_text_format(styles: &ironcalc::base::types::Styles, style_id: i32) -> bool {
+    if style_id == 0 {
+        return false;
+    }
+    let Some(default_xf) = styles.cell_xfs.first() else {
+        return true;
+    };
+    let Some(xf) = usize::try_from(style_id)
+        .ok()
+        .and_then(|index| styles.cell_xfs.get(index))
+    else {
+        return true;
+    };
+    if xf.alignment != default_xf.alignment
+        || !same_entry(&styles.fonts, xf.font_id, default_xf.font_id)
+        || !same_entry(&styles.fills, xf.fill_id, default_xf.fill_id)
+        || !same_entry(&styles.borders, xf.border_id, default_xf.border_id)
+    {
+        return true;
+    }
+    if xf.num_fmt_id == default_xf.num_fmt_id {
+        return false;
+    }
+    let fmt = |id: i32| {
+        if id < 0 {
+            "general".to_string()
+        } else {
+            ironcalc::base::number_format::get_num_fmt(id, &styles.num_fmts)
+        }
+    };
+    let code = fmt(xf.num_fmt_id);
+    code != "@" && code != fmt(default_xf.num_fmt_id)
 }
 
 impl Workbook {
@@ -509,52 +545,46 @@ impl Workbook {
 
     // Whether copying cells of `range` carries a style, resolved as IronCalc's copy resolves it:
     // the cell's own, else its row's or column's. A style counts when it differs from the
-    // workbook's default, which is what a cell with the first style looks like. Cheap: one
-    // look per distinct style, and a sheet that cannot be read counts as styled.
+    // workbook's default beyond `@` and quote prefix. Cheap: one look per distinct style, and a
+    // sheet that cannot be read counts as styled.
     fn range_has_style(&self, sheet: SheetId, range: Range) -> bool {
         const MOST_STYLES_COMPARED: usize = 64;
         let model = self.model.get_model();
         let Ok(worksheet) = model.workbook.worksheet(sheet.0) else {
             return true;
         };
+        let styles = &model.workbook.styles;
         if self.model.sheet_has_line_styles(sheet) {
             let (first_row, last_row) = (row_i32(range.start.row), row_i32(range.end.row));
             let (first_col, last_col) = (col_i32(range.start.col), col_i32(range.end.col));
             let styled_row = worksheet.rows.iter().any(|row| {
-                row.custom_format && row.s != 0 && (first_row..=last_row).contains(&row.r)
+                row.custom_format
+                    && (first_row..=last_row).contains(&row.r)
+                    && style_is_beyond_text_format(styles, row.s)
             });
             let styled_column = worksheet.cols.iter().any(|col| {
-                col.style.is_some_and(|style| style != 0)
-                    && col.min <= last_col
+                col.min <= last_col
                     && col.max >= first_col
+                    && col
+                        .style
+                        .is_some_and(|style| style_is_beyond_text_format(styles, style))
             });
             if styled_row || styled_column {
                 return true;
             }
         }
-        let mut seen: Vec<(i32, i32, i32)> = Vec::new();
-        for_each_within(&worksheet.sheet_data, range, |row, col, cell| {
+        let mut seen: Vec<i32> = Vec::new();
+        for_each_within(&worksheet.sheet_data, range, |_, _, cell| {
             let style = cell.get_style();
-            if seen.len() <= MOST_STYLES_COMPARED && !seen.iter().any(|(known, ..)| *known == style)
-            {
-                seen.push((style, row, col));
+            if seen.len() <= MOST_STYLES_COMPARED && !seen.contains(&style) {
+                seen.push(style);
             }
         });
         if seen.len() > MOST_STYLES_COMPARED {
             return true;
         }
-        let style_at = |row: i32, col: i32| model.get_style_for_cell(sheet.0, row, col).ok();
-        let default = seen
-            .iter()
-            .find(|(style, ..)| *style == 0)
-            .and_then(|(_, row, col)| style_at(*row, *col))
-            .unwrap_or_default();
         seen.iter()
-            .filter(|(style, ..)| *style != 0)
-            .any(|(_, row, col)| {
-                style_at(*row, *col)
-                    .is_none_or(|style| differs_beyond_text_format(&style, &default))
-            })
+            .any(|&style| style_is_beyond_text_format(styles, style))
     }
 
     // Fills each line of `rest` as one undo step. A line whose source holds a plain formula
@@ -784,8 +814,8 @@ impl Workbook {
         })
     }
 
-    // Columns where `is_text` holds get Excel's Text format `@` on every imported cell so the
-    // choice travels with inserts, deletes, moves, sorts and undo.
+    // Columns where `is_text` holds get Excel's Text format `@` as their column style, so cells
+    // inherit it and empty fields create no cell.
     pub fn from_inputs_with_text(
         rows: &[Vec<String>],
         is_text: impl Fn(ColIdx) -> bool,
@@ -804,32 +834,51 @@ impl Workbook {
             Model::new_empty("Book1", LOCALE, timezone(), LANGUAGE).map_err(rejected)?;
         let default_style = model.get_style_for_cell(0, 1, 1).map_err(rejected)?;
         let mut text_style: Option<i32> = None;
+        let width_cols = usize::try_from(width).unwrap_or(0);
+        let default_width = model
+            .workbook
+            .worksheet(0)
+            .map_err(rejected)?
+            .get_actual_column_width(1)
+            .map_err(rejected)?
+            / COLUMN_WIDTH_FACTOR;
+        for col_index in 0..width_cols {
+            let text_col = u16::try_from(col_index)
+                .ok()
+                .and_then(ColIdx::new)
+                .is_some_and(&is_text);
+            if !text_col {
+                continue;
+            }
+            let style_index = *text_style.get_or_insert_with(|| {
+                let mut style = default_style.clone();
+                style.num_fmt = "@".to_string();
+                model
+                    .workbook
+                    .styles
+                    .get_style_index(&style)
+                    .unwrap_or_else(|| model.workbook.styles.create_new_style(&style))
+            });
+            let col_num = col_index as i32 + 1;
+            model
+                .workbook
+                .worksheet_mut(0)
+                .map_err(rejected)?
+                .cols
+                .push(ironcalc::base::types::Col {
+                    min: col_num,
+                    max: col_num,
+                    width: default_width,
+                    custom_width: false,
+                    hidden: false,
+                    style: Some(style_index),
+                });
+        }
         for (row_index, row) in rows.iter().enumerate() {
             let row_num = row_index as i32 + 1;
             for (col_index, field) in row.iter().enumerate() {
-                let col_num = col_index as i32 + 1;
-                let text_col = u16::try_from(col_index)
-                    .ok()
-                    .and_then(ColIdx::new)
-                    .is_some_and(&is_text);
-                if text_col {
-                    let style_index = *text_style.get_or_insert_with(|| {
-                        let mut style = default_style.clone();
-                        style.num_fmt = "@".to_string();
-                        model
-                            .workbook
-                            .styles
-                            .get_style_index(&style)
-                            .unwrap_or_else(|| model.workbook.styles.create_new_style(&style))
-                    });
-                    model
-                        .workbook
-                        .worksheet_mut(0)
-                        .map_err(rejected)?
-                        .set_cell_style(row_num, col_num, style_index)
-                        .map_err(rejected)?;
-                }
                 if !field.is_empty() {
+                    let col_num = col_index as i32 + 1;
                     model
                         .set_user_input(0, row_num, col_num, field.clone())
                         .map_err(rejected)?;
@@ -3208,5 +3257,40 @@ mod tests {
         book.apply_style(sheet, Range::single(a1), StyleChange::Bold(true))
             .unwrap();
         assert!(book.range_has_style(sheet, Range::single(a1)));
+    }
+
+    #[test]
+    fn typing_into_a_text_column_keeps_inputs_as_text_and_empty_fields_create_no_cell() {
+        let sheet = SheetId(0);
+        let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        let rows = vec![
+            vec!["'00123".to_string(), "1".to_string()],
+            vec![String::new(), "2".to_string()],
+        ];
+        let mut book = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
+        let ws = book.model.get_model().workbook.worksheet(0).unwrap();
+        assert!(ws.cell(2, 1).is_none());
+
+        book.set_input(sheet, at(2, 0), "0008").unwrap();
+        book.set_input(sheet, at(3, 0), "08/10/2026").unwrap();
+        book.set_input(sheet, at(4, 0), "=1+1").unwrap();
+        book.set_input(sheet, at(5, 0), "12345678901234567")
+            .unwrap();
+        book.insert_rows(sheet, RowIdx::clamped(1), 1).unwrap();
+        book.set_input(sheet, at(1, 0), "0099").unwrap();
+
+        for (pos, expected) in [
+            (at(1, 0), "0099"),
+            (at(3, 0), "0008"),
+            (at(4, 0), "08/10/2026"),
+            (at(5, 0), "=1+1"),
+            (at(6, 0), "12345678901234567"),
+        ] {
+            let view = book.cell(sheet, pos);
+            assert_eq!(view.kind, ValueKind::Text, "{pos}");
+            assert_eq!(view.text, expected, "{pos}");
+            assert_eq!(view.number, None, "{pos}");
+            assert_eq!(view.style.num_fmt, "@", "{pos}");
+        }
     }
 }

@@ -1,8 +1,7 @@
-use std::collections::HashMap;
-
 use ironcalc::base::types::{Cell, FormulaValue, SpillValue};
-use zenkai_types::{CellPos, LoggedChange, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, LoggedChange, MAX_COLS, Range, SheetId};
 
+use crate::column_units;
 use crate::error::EngineError;
 use crate::model::{FormatEdits, content_cells_within, position};
 use crate::workbook::{Engine, Workbook, col_i32, is_date_format, row_i32};
@@ -42,7 +41,7 @@ pub struct FileCell {
     pub unreadable: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct StyleFlags {
     date: bool,
     text_format: bool,
@@ -66,6 +65,8 @@ pub struct FileCells {
     pub silent: Vec<(CellPos, String)>,
     // Each cell a dynamic array formula spilled into, with the cell of the formula; row-major.
     pub spilled: Vec<(CellPos, CellPos)>,
+    // Columns whose column style is `@`, sorted.
+    pub text_columns: Vec<ColIdx>,
     pub edits: FormatEdits,
     // The identity of the sheet, which its changes are logged under.
     pub sheet_key: u32,
@@ -128,32 +129,60 @@ impl Workbook {
         let mut positions =
             content_cells_within(&ws.sheet_data, Range::new(CellPos::default(), used));
         positions.sort_unstable_by_key(|pos| (pos.row, pos.col));
+        let styles = &model.workbook.styles;
+        let mut flags_cache: Vec<Option<StyleFlags>> = vec![None; styles.cell_xfs.len()];
+        let mut flags_of = |style_id: i32| -> StyleFlags {
+            let Ok(index) = usize::try_from(style_id) else {
+                return StyleFlags::default();
+            };
+            if let Some(Some(cached)) = flags_cache.get(index) {
+                return *cached;
+            }
+            let Some(xf) = styles.cell_xfs.get(index) else {
+                return StyleFlags::default();
+            };
+            let num_fmt = if xf.num_fmt_id < 0 {
+                "general".to_string()
+            } else {
+                ironcalc::base::number_format::get_num_fmt(xf.num_fmt_id, &styles.num_fmts)
+            };
+            let flags = StyleFlags {
+                date: is_date_format(&num_fmt),
+                text_format: num_fmt == "@",
+                quote_prefix: xf.quote_prefix,
+            };
+            if let Some(slot) = flags_cache.get_mut(index) {
+                *slot = Some(flags);
+            }
+            flags
+        };
+        let max_col = i32::from(MAX_COLS);
+        let col_entries = ws.cols.iter().filter(|col| col.min <= max_col).map(|col| {
+            let is_text = col
+                .style
+                .is_some_and(|style_id| flags_of(style_id).text_format);
+            (col.min.max(1), col.max.min(max_col), is_text)
+        });
+        let mut text_columns = Vec::new();
+        for (first, last, is_text) in column_units::first_wins(col_entries) {
+            if is_text {
+                for col in first..=last {
+                    if let Some(idx) = u16::try_from(col - 1).ok().and_then(ColIdx::new) {
+                        text_columns.push(idx);
+                    }
+                }
+            }
+        }
+        text_columns.sort_unstable();
         let mut found = FileCells {
             end: CellPos::default(),
             cells: Vec::new(),
             silent: Vec::new(),
             spilled: Vec::new(),
+            text_columns,
             edits: self.model.format_edits(),
             sheet_key,
             changes: self.model.changes_since(seen_change),
-        };
-        let has_line_styles = self.model.sheet_has_line_styles(sheet);
-        let mut styles: HashMap<i32, StyleFlags> = HashMap::new();
-        let read_flags = |pos: CellPos| {
-            model
-                .get_style_for_cell(sheet.0, row_i32(pos.row), col_i32(pos.col))
-                .map_or(
-                    StyleFlags {
-                        date: false,
-                        text_format: false,
-                        quote_prefix: false,
-                    },
-                    |style| StyleFlags {
-                        date: is_date_format(&style.num_fmt),
-                        text_format: style.num_fmt == "@",
-                        quote_prefix: style.quote_prefix,
-                    },
-                )
         };
         for pos in positions {
             let Some(cell) = ws.sheet_data.get(row_i32(pos.row), col_i32(pos.col)) else {
@@ -180,12 +209,7 @@ impl Workbook {
                 }
                 continue;
             }
-            let style_id = cell.get_style();
-            let flags = if style_id == 0 && has_line_styles {
-                read_flags(pos)
-            } else {
-                *styles.entry(style_id).or_insert_with(|| read_flags(pos))
-            };
+            let flags = flags_of(cell.get_style());
             let number = stored_number(cell);
             let date = number.filter(|_| flags.date);
             found.cells.push(FileCell {
@@ -220,7 +244,7 @@ impl Workbook {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use zenkai_types::{ColIdx, MAX_COLS, MAX_ROWS, NumberFormat, RowIdx, StyleChange};
+    use zenkai_types::{MAX_ROWS, NumberFormat, RowIdx, StyleChange};
 
     use super::*;
 
@@ -320,6 +344,7 @@ mod tests {
         let rows = vec![vec!["'=1+1".to_string(), "=1+1".to_string()]];
         let mut workbook = Workbook::from_inputs_with_text(&rows, |col| col.get() == 0).unwrap();
         let file = workbook.file_cells(SheetId(0), 0).unwrap();
+        assert_eq!(file.text_columns, vec![ColIdx::clamped(0)]);
         assert!(!file.cells[0].formula);
         assert!(file.cells[0].text_format);
         assert!(file.cells[0].quote_prefix);
@@ -331,6 +356,7 @@ mod tests {
             .clear_formats(SheetId(0), Range::single(pos(0, 0)))
             .unwrap();
         let file = workbook.file_cells(SheetId(0), 0).unwrap();
+        assert_eq!(file.text_columns, vec![ColIdx::clamped(0)]);
         assert!(!file.cells[0].formula);
         assert!(!file.cells[0].text_format);
         assert!(!file.cells[0].quote_prefix);
