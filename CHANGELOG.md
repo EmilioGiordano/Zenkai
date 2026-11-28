@@ -32,9 +32,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Column widths follow Excel's own model: a file's `<col width>` draws at Excel's pixels (a
   column Excel shows as 20 characters is 145 px, not 150) and a width set here is saved as
   Excel stores it (`20.7109375`).
-- The CSV preview lets each column be set to Text (applying Excel's `@` Text format so the
-  choice travels with moves, sorts and undo), and sets by itself the columns with values that
-  start with 0 or have more than 15 digits, such as `00123` and long IDs, so they open and save
+- The CSV preview lets each column be set to Text (applying Excel's `@` Text format to the
+  column so values typed into it, including new and inserted rows, stay text and the choice
+  travels with column edits and undo), and sets by itself the columns with values that start
+  with 0 or have more than 15 digits, such as `00123` and long IDs, so they open and save
   exactly as written. Keep everything as text opens every column that way
   ([#333](https://github.com/EmilioGiordano/Zenkai/issues/333)).
 
