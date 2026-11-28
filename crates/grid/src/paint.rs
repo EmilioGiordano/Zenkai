@@ -101,6 +101,12 @@ pub fn filter_blue(is_dark: bool, high_contrast: bool, table_head: Hsla, foregro
         })
 }
 
+// In Zenkai Light `secondary_hover` is the same colour as `secondary`, so the hovered and
+// open button would not change; there the boards use `accent`.
+pub fn hover_face(is_dark: bool, secondary_hover: Hsla, accent: Hsla) -> Hsla {
+    if is_dark { secondary_hover } else { accent }
+}
+
 // With the gridlines hidden the divider is the only line that marks the frozen panes, so
 // it is drawn at full strength to stay at least 3:1 against the background.
 pub fn frozen_divider(muted_foreground: Hsla, gridlines_shown: bool) -> Hsla {
@@ -132,7 +138,7 @@ impl Colors {
             frozen_alone: frozen_divider(theme.muted_foreground, false),
             button: ButtonColors {
                 face: theme.secondary,
-                face_hover: theme.secondary_hover,
+                face_hover: hover_face(theme.mode.is_dark(), theme.secondary_hover, theme.accent),
                 border: theme.border,
                 glyph: theme.muted_foreground,
                 glyph_hover: theme.foreground,

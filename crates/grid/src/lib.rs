@@ -20,4 +20,6 @@ pub use grid::{
     Selection, SheetView, ViewState, step, typed_preview,
 };
 pub use layout::Layout;
-pub use paint::{HighContrast, PENDING_COLOR, filter_blue, frozen_divider, selection_accent};
+pub use paint::{
+    HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
+};

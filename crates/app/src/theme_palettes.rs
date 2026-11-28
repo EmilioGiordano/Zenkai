@@ -475,6 +475,14 @@ mod tests {
     }
 
     #[test]
+    fn the_filter_button_changes_face_on_hover_in_the_zenkai_themes() {
+        for (is_dark, colors) in [(true, ThemeColor::dark()), (false, ThemeColor::light())] {
+            let hover = zenkai_grid::hover_face(is_dark, colors.secondary_hover, colors.accent);
+            assert_ne!(hover, colors.secondary, "dark: {is_dark}");
+        }
+    }
+
+    #[test]
     fn text_meets_wcag_aa_in_every_theme() {
         for choice in ThemeChoice::ALL {
             for (text, background) in text_pairs(choice) {
