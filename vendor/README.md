@@ -153,13 +153,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
-- The xlsx import returns an error for a `<row>` whose `r` is outside the sheet
-  (1 to 1048576), instead of opening its cells and row entry under that number, so a file
-  the streaming reader leaves to this import fails there too rather than opening with rows
-  outside the sheet (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
+- The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
+  returns an error for one that holds cells, instead of opening its cells and row entry
+  under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
   `ironcalc_base`. Cell references outside the sheet were already an error through
-  `parse_reference_a1`. Test: `test_row_indexes_outside_the_sheet_are_an_error` in
-  `tests/test.rs`.
+  `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
+  `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 

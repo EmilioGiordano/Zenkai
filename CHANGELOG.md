@@ -100,8 +100,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `'Other Sheet'!D5D5`, opens with each cell's own formula instead of sometimes giving two
   cells the same one ([#372](https://github.com/EmilioGiordano/Zenkai/issues/372)).
 - A damaged `.xlsx` with a row index outside the sheet (`<row r="0">`, `r="-3"` or past
-  row 1048576) is refused instead of opening with cells and row entries outside the sheet
-  on the fallback reader the fast reader leaves it to
+  row 1048576) that holds cells is refused instead of opening with cells outside the sheet,
+  and an empty row there is dropped, on the fallback reader the fast reader leaves it to
   ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)).
 
 ## [0.1.2]
