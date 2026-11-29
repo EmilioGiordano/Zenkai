@@ -1412,7 +1412,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
-        let less_than_one_year = match is_less_than_one_year(settlement as i64, maturity as i64) {
+        let date_system = self.workbook.settings.date_system;
+        let less_than_one_year = match is_less_than_one_year(
+            date_system.to_1900(settlement as i64),
+            date_system.to_1900(maturity as i64),
+        ) {
             Ok(f) => f,
             Err(_) => return CalcResult::new_error(Error::NUM, cell, "Invalid date".to_string()),
         };
@@ -1477,7 +1481,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
-        let less_than_one_year = match is_less_than_one_year(settlement as i64, maturity as i64) {
+        let date_system = self.workbook.settings.date_system;
+        let less_than_one_year = match is_less_than_one_year(
+            date_system.to_1900(settlement as i64),
+            date_system.to_1900(maturity as i64),
+        ) {
             Ok(f) => f,
             Err(_) => return CalcResult::new_error(Error::NUM, cell, "Invalid date".to_string()),
         };
@@ -1528,7 +1536,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
-        let less_than_one_year = match is_less_than_one_year(settlement as i64, maturity as i64) {
+        let date_system = self.workbook.settings.date_system;
+        let less_than_one_year = match is_less_than_one_year(
+            date_system.to_1900(settlement as i64),
+            date_system.to_1900(maturity as i64),
+        ) {
             Ok(f) => f,
             Err(_) => return CalcResult::new_error(Error::NUM, cell, "Invalid date".to_string()),
         };

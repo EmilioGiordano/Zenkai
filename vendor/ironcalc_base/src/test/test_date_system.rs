@@ -80,9 +80,38 @@ fn what_a_function_reads_of_a_day_is_the_same_in_both_systems() {
         "=YEAR(\"2/29/2024\")",
         "=B2-\"1/31/2020\"",
         "=DATE(2024,2,29)-B2",
+        "=COUPDAYS(B1,B4,2,1)",
+        "=COUPDAYBS(B1,B4,2)",
+        "=COUPDAYSNC(B1,B4,2,0)",
+        "=COUPNUM(B1,B4,2)",
+        "=PRICE(B1,B4,0.05,0.06,100,2)",
+        "=YIELD(B1,B4,0.05,95,100,2)",
+        "=DURATION(B1,B4,0.05,0.06,2)",
+        "=MDURATION(B1,B4,0.05,0.06,2,1)",
+        "=ACCRINT(B3,B1,B2,0.05,1000,2)",
+        "=ACCRINTM(B3,B2,0.05,1000)",
+        "=DISC(B1,B2,95,100)",
+        "=TBILLPRICE(B1,B1+90,0.05)",
+        "=AMORLINC(1000,B1,B2,100,1,0.2)",
+        "=AMORDEGRC(1000,B1,B2,100,1,0.15)",
     ];
     for (formula, (in_1900, in_1904)) in formulas.iter().zip(in_both_systems(&formulas)) {
         assert!(!is_error(&in_1900), "{formula}: {in_1900:?}");
+        assert_eq!(in_1900, in_1904, "{formula}");
+    }
+}
+
+// The odd period bonds read these dates through every coupon helper; whatever they give, a
+// price or an error, is the same in both systems.
+#[test]
+fn an_odd_period_bond_reads_the_same_days_in_both_systems() {
+    let formulas = [
+        "=ODDFPRICE(B1,B4,B3,B2,0.05,0.06,100,2)",
+        "=ODDFYIELD(B1,B4,B3,B2,0.05,95,100,2)",
+        "=ODDLPRICE(B2,B4,B1,0.05,0.06,100,2)",
+        "=ODDLYIELD(B2,B4,B1,0.05,95,100,2)",
+    ];
+    for (formula, (in_1900, in_1904)) in formulas.iter().zip(in_both_systems(&formulas)) {
         assert_eq!(in_1900, in_1904, "{formula}");
     }
 }
@@ -103,6 +132,8 @@ fn a_day_a_function_returns_is_the_same_in_both_systems() {
         "=TODAY()",
         "=\"1/31/2020\"+0",
         "=VALUE(\"7/4/1976\")",
+        "=COUPNCD(B1,B4,2)",
+        "=COUPPCD(B1,B4,2)",
     ];
     for (formula, (in_1900, in_1904)) in formulas.iter().zip(in_both_systems(&formulas)) {
         match (&in_1900, &in_1904) {

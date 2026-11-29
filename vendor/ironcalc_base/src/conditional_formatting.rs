@@ -11,7 +11,7 @@ use crate::{
         PeriodType, TextOperator, ValueOperator,
     },
     expressions::types::{CellReferenceIndex, CellReferenceRC},
-    types::{Color, Dxf},
+    types::{Color, DateSystem, Dxf},
     Model,
 };
 
@@ -109,13 +109,15 @@ fn compute_icon_index(v: f64, thresholds: &[(f64, bool)]) -> u32 {
 
 /// Parses a date bound of a Between/NotBetween time-period rule: either a
 /// date string in any format DATEVALUE accepts (e.g. "2025-04-25",
-/// "4/25/2025") or a plain Excel serial number.
-fn parse_cf_date_bound(value: &str) -> Option<f64> {
+/// "4/25/2025") or a plain Excel serial number of `date_system`. The bound is
+/// the 1900 serial of its day, as the periods around today are.
+fn parse_cf_date_bound(value: &str, date_system: DateSystem) -> Option<f64> {
     let trimmed = value.trim();
     if let Ok(serial) = crate::functions::date_and_time::parse_datevalue_text(trimmed) {
         return Some(serial as f64);
     }
-    trimmed.parse::<f64>().ok().map(f64::floor)
+    let serial = trimmed.parse::<f64>().ok()?.floor();
+    Some(date_system.to_1900(serial as i64) as f64)
 }
 
 /// Stable string key for a CellValue, used for duplicate detection.
@@ -810,6 +812,7 @@ impl<'a> Model<'a> {
         stop_if_true: bool,
         ranges: &[(i32, i32, i32, i32)],
     ) {
+        let date_system = self.workbook.settings.date_system;
         let Some(today_serial) = self.cf_today() else {
             return;
         };
@@ -915,8 +918,10 @@ impl<'a> Model<'a> {
                 let (Some(d1), Some(d2)) = (date1, date2) else {
                     return;
                 };
-                let (Some(s1), Some(s2)) = (parse_cf_date_bound(d1), parse_cf_date_bound(d2))
-                else {
+                let (Some(s1), Some(s2)) = (
+                    parse_cf_date_bound(d1, date_system),
+                    parse_cf_date_bound(d2, date_system),
+                ) else {
                     return;
                 };
                 (s1.min(s2), s1.max(s2))
@@ -929,7 +934,7 @@ impl<'a> Model<'a> {
                 for col in c1..=c2 {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {
-                        let day = v.floor();
+                        let day = date_system.to_1900(v.floor() as i64) as f64;
                         let inside = day >= range.0 && day <= range.1;
                         if inside != negate {
                             self.record_cf_result(
