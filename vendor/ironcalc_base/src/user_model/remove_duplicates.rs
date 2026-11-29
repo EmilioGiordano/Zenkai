@@ -1,9 +1,11 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{parser::parse_range, types::Area},
+    formatter::format::format_number,
     types::Cell,
     user_model::history::{Diff, KeptCell},
     UserModel,
@@ -239,7 +241,8 @@ impl UserModel<'_> {
     }
 
     // Each key cell as an id, per column, of its lowercased shown text, row by row: a row's
-    // key is a few integers and each distinct text is kept once.
+    // key is a few integers and each distinct text is kept once. The text is the one
+    // `Model::get_formatted_cell_value` gives, with each style's number format read once.
     fn key_ids(
         &self,
         sheet: u32,
@@ -247,16 +250,32 @@ impl UserModel<'_> {
         last_row: i32,
         key_columns: &[i32],
     ) -> Result<Vec<u32>, String> {
+        let model = &self.model;
+        let worksheet = model.workbook.worksheet(sheet)?;
         let rows = (last_row - first_row + 1).max(0) as usize;
         let mut ids = Vec::with_capacity(rows * key_columns.len());
         let mut texts: Vec<HashMap<String, u32>> = vec![HashMap::new(); key_columns.len()];
+        let mut formats: HashMap<i32, String> = HashMap::new();
         for row in first_row..=last_row {
             for (column, known) in key_columns.iter().zip(texts.iter_mut()) {
+                let shown = match worksheet.cell(row, *column) {
+                    None => String::new(),
+                    Some(cell) => {
+                        let format: &str = match formats.entry(cell.get_style()) {
+                            Entry::Occupied(entry) => entry.into_mut(),
+                            Entry::Vacant(entry) => {
+                                entry.insert(model.workbook.styles.get_style(*entry.key())?.num_fmt)
+                            }
+                        };
+                        cell.formatted_value(
+                            &model.workbook.shared_strings,
+                            model.language,
+                            |value| format_number(value, format, model.locale).text,
+                        )
+                    }
+                };
                 // Excel compares the value a cell shows, not the one it holds, ignoring case.
-                let text = self
-                    .model
-                    .get_formatted_cell_value(sheet, row, *column)?
-                    .to_lowercase();
+                let text = shown.to_lowercase();
                 let next = known.len() as u32;
                 ids.push(*known.entry(text).or_insert(next));
             }
