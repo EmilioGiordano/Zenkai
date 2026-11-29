@@ -180,6 +180,16 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
                 style.alignment = Some(alignment)
             }
         },
+        "alignment.shrink_to_fit" => match style.alignment {
+            Some(ref mut s) => s.shrink_to_fit = boolean(value)?,
+            None => {
+                let alignment = Alignment {
+                    shrink_to_fit: boolean(value)?,
+                    ..Default::default()
+                };
+                style.alignment = Some(alignment)
+            }
+        },
         _ => {
             return Err(format!("Invalid style path: '{style_path}'."));
         }
