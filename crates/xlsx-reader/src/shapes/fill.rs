@@ -202,8 +202,14 @@ fn is_word_byte(byte: u8) -> bool {
 
 // The lexer reads a number from the start of `1A1` and then the reference A1.
 fn is_number(word: &str) -> bool {
-    let (mantissa, exponent) = word.split_once(['e', 'E']).unwrap_or((word, ""));
-    mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    let (mantissa, exponent) = match word.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) if !exponent.is_empty() => (mantissa, exponent),
+        Some(_) => return false,
+        None => (word, ""),
+    };
+    mantissa.bytes().any(|b| b.is_ascii_digit())
+        && mantissa.bytes().filter(|b| *b == b'.').count() <= 1
+        && mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         && exponent.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -336,7 +342,7 @@ mod tests {
     #[test]
     fn fill_keys_keep_the_tokens_the_lexer_reads_one_byte_at_a_time() {
         for (first, second) in [
-            ("A2%+1E+5-1.5E5", "A3%+1E+5-1.5E5"),
+            ("A2%+1E5-1.5E5", "A3%+1E5-1.5E5"),
             ("A2 + B2\t*(C2)", "A3 + B3\t*(C3)"),
             ("A2<=B2<>C2>=1;2,3^2&\"x\"", "A3<=B3<>C3>=1;2,3^2&\"x\""),
         ] {
@@ -393,6 +399,10 @@ mod tests {
             "@A1",
             "{1,2;3,4}",
             "{A1}",
+            "1E+A1",
+            "1E-5",
+            "1.2.3+A1",
+            ".+A1",
             "A1~",
             "A1|B1",
             "A1`",
