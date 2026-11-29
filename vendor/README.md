@@ -166,6 +166,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   as the schema says, instead of the minor theme font, which the export then wrote and Excel
   draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
   its own. Test: `test_a_font_without_scheme_is_not_a_theme_font` in `tests/test.rs`.
+- The xlsx import reads a font size outside Excel's range, 1 to 409 points, as the nearest
+  end of it, so a size such as `1e308` no longer overflows the automatic row height to
+  infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
+  `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 

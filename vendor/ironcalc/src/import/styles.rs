@@ -14,6 +14,10 @@ use super::util::{get_attribute, get_bool, get_bool_false, get_color_indexed, ge
 // Excel allows at most 64,000 cell formats, so no real file references a style format past it.
 const MAX_PADDED_CELL_STYLE_XFS: i32 = 64_000;
 
+// Excel's font sizes run from 1 to 409 points.
+const MIN_FONT_SIZE: f64 = 1.0;
+const MAX_FONT_SIZE: f64 = 409.0;
+
 /// Reads the workbook's `<colors><indexedColors>` palette override (OOXML §18.8.27) from the
 /// styleSheet root as `#RRGGBB` strings positioned by index. Returns `None` when the file
 /// supplies no override (the common case), so callers keep the legacy default indexed palette.
@@ -146,13 +150,14 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         let mut scheme = FontScheme::None;
         for feature in font.children() {
             match feature.tag_name().name() {
-                // Sizes may be fractional (10.5); one that is not a positive number reads as 11.
+                // Sizes may be fractional (10.5); one that is not a positive number reads as 11
+                // and one outside Excel's range as its nearest end.
                 "sz" => {
                     sz = feature
                         .attribute("val")
                         .and_then(|val| val.parse::<f64>().ok())
                         .filter(|val| val.is_finite() && *val > 0.0)
-                        .unwrap_or(11.0);
+                        .map_or(11.0, |val| val.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE));
                 }
                 "color" => {
                     color = get_color_indexed(feature, theme, indexed)?;

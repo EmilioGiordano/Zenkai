@@ -972,3 +972,12 @@ fn test_fractional_font_sizes_survive_a_round_trip() {
     let reloaded = load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap();
     assert_eq!(reloaded.styles.fonts[0].sz, 10.5);
 }
+
+#[test]
+fn test_font_sizes_outside_excels_range_read_as_its_nearest_end() {
+    let fonts = r#"<fonts count="6"><font><sz val="1e308"/></font><font><sz val="0"/></font><font><sz val="-5"/></font><font><sz val="NaN"/></font><font><sz val="409.5"/></font><font><sz val="0.5"/></font></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let sizes: Vec<f64> = workbook.styles.fonts.iter().map(|font| font.sz).collect();
+    assert_eq!(sizes, [409.0, 11.0, 11.0, 11.0, 409.0, 1.0]);
+}
