@@ -562,6 +562,7 @@ fn written_worksheet_matches_the_saved_part() {
         &model.parsed_formulas[0],
         "A1:B3",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     assert_eq!(String::from_utf8(written).unwrap(), part);
@@ -644,6 +645,7 @@ fn a_run_of_the_same_formula_is_written_as_a_shared_formula() {
         &model.parsed_formulas[0],
         "A1:C6",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let part = String::from_utf8(written).unwrap();
@@ -712,6 +714,7 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
             },
             _ => SharedFormula::No,
         },
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     assert_eq!(
@@ -747,6 +750,7 @@ fn columns_moved_past_the_last_column_are_written_inside_the_sheet() {
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -778,6 +782,7 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -818,4 +823,162 @@ fn an_intersection_in_a_dynamic_array_survives_save_and_load() {
         assert_eq!(model.get_formatted_cell_value(0, row, 3).unwrap(), value);
     }
     assert_eq!(model.get_formatted_cell_value(0, 5, 4).unwrap(), "");
+}
+
+// A one-cell formula as a file writes it and the import reads it. Typed in, a call whose result
+// shape the parser cannot know is stored as a one-cell dynamic array instead.
+fn as_single_formula(
+    sheet: &mut ironcalc_base::types::Worksheet,
+    row: i32,
+    column: i32,
+    v: ironcalc_base::types::FormulaValue,
+) {
+    let f = sheet
+        .sheet_data
+        .get(row, column)
+        .unwrap()
+        .get_formula()
+        .unwrap();
+    sheet.sheet_data.insert(
+        row,
+        column,
+        ironcalc_base::types::Cell::CellFormula { f, s: 0, v },
+    );
+}
+
+#[test]
+fn cached_unknown_function_values_export_with_their_formula_and_type() {
+    use ironcalc_base::{expressions::token::Error, types::FormulaValue, Model};
+
+    let mut seed = new_empty_model();
+    seed.set_user_input(0, 1, 1, "10".to_string()).unwrap();
+    seed.set_user_input(0, 1, 2, "=COPILOT(\"x\",A1)".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 3, "=BDP(\"IBM US Equity\",\"PX_LAST\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 4, "=CIQ(\"IBM\",\"IQ_REV\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 5, "=MYFLAG(A1)".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 6, "=MYARRAY(A1)".to_string())
+        .unwrap();
+
+    let mut book = seed.workbook;
+    let sheet = &mut book.worksheets[0];
+    as_single_formula(sheet, 1, 2, FormulaValue::Text("Summary".to_string()));
+    as_single_formula(sheet, 1, 3, FormulaValue::Number(185.5));
+    as_single_formula(
+        sheet,
+        1,
+        4,
+        FormulaValue::error(Error::NA, "Sheet1!D1".to_string(), "#N/A".to_string()),
+    );
+    as_single_formula(sheet, 1, 5, FormulaValue::Boolean(true));
+    // F1 stays the one-cell dynamic array it was typed as, as a file with cm="1" holds it.
+    let array = sheet.sheet_data.get_mut(1, 6).unwrap();
+    *array.formula_value_mut().unwrap() = FormulaValue::Number(2.0);
+
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+
+    let mut written = Vec::new();
+    crate::export::write_worksheet_xml(
+        &mut written,
+        &model.workbook.worksheets[0],
+        &model.parsed_formulas[0],
+        "A1",
+        true,
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    let written = String::from_utf8(written).unwrap();
+    assert!(
+        written.contains(r#"<c r="B1" t="str"><f>COPILOT(&quot;x&quot;,A1)</f><v>Summary</v></c>"#),
+        "{written}"
+    );
+    assert!(
+        written.contains(
+            r#"<c r="C1"><f>BDP(&quot;IBM US Equity&quot;,&quot;PX_LAST&quot;)</f><v>185.5</v></c>"#
+        ),
+        "{written}"
+    );
+    assert!(
+        written.contains(
+            r#"<c r="D1" t="e"><f>CIQ(&quot;IBM&quot;,&quot;IQ_REV&quot;)</f><v>#N/A</v></c>"#
+        ),
+        "{written}"
+    );
+    assert!(
+        written.contains(r#"<c r="E1" t="b"><f>MYFLAG(A1)</f><v>1</v></c>"#),
+        "{written}"
+    );
+    assert!(
+        written
+            .contains(r#"<c r="F1" cm="1"><f t="array" ref="F1:F1">MYARRAY(A1)</f><v>2</v></c>"#),
+        "{written}"
+    );
+}
+
+#[test]
+fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
+    use crate::export::ValueMetadata;
+    use ironcalc_base::{
+        expressions::token::Error,
+        types::{FormulaValue, StoredKind},
+        Model,
+    };
+
+    let mut seed = new_empty_model();
+    for column in 1..=5 {
+        seed.set_user_input(0, 1, column, format!("=BDP({column})"))
+            .unwrap();
+    }
+    let mut book = seed.workbook;
+    let read = |kind, ei, value, vm| {
+        FormulaValue::read_as_error(kind, ei, "Sheet1!A1".to_string(), Some(value), vm)
+    };
+    let values = [
+        read(StoredKind::Error, Error::ERROR, "#GETTING_DATA", None),
+        read(StoredKind::Error, Error::CALC, "#VALUE!", Some("1")),
+        read(StoredKind::Date, Error::NIMPL, "2024-01-31T00:00:00", None),
+        read(StoredKind::SharedString, Error::NIMPL, "3", None),
+        read(StoredKind::Error, Error::NA, "#N/A", None),
+    ];
+    let sheet = &mut book.worksheets[0];
+    for (column, value) in (1..).zip(values) {
+        as_single_formula(sheet, 1, column, value);
+    }
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+
+    let written = |value_metadata| {
+        let mut written = Vec::new();
+        crate::export::write_worksheet_xml(
+            &mut written,
+            &model.workbook.worksheets[0],
+            &model.parsed_formulas[0],
+            "A1:E1",
+            true,
+            value_metadata,
+        )
+        .unwrap();
+        String::from_utf8(written).unwrap()
+    };
+    let kept = written(ValueMetadata::Kept);
+    for cell in [
+        r#"<c r="A1" t="e"><f>BDP(1)</f><v>#GETTING_DATA</v></c>"#,
+        r#"<c r="B1" t="e" vm="1"><f>BDP(2)</f><v>#VALUE!</v></c>"#,
+        r#"<c r="C1" t="d"><f>BDP(3)</f><v>2024-01-31T00:00:00</v></c>"#,
+        r#"<c r="D1" t="s"><f>BDP(4)</f><v>3</v></c>"#,
+        r#"<c r="E1" t="e"><f>BDP(5)</f><v>#N/A</v></c>"#,
+    ] {
+        assert!(kept.contains(cell), "{cell} in {kept}");
+    }
+    // Without the file's metadata part the index would point nowhere.
+    let dropped = written(ValueMetadata::Dropped);
+    assert!(
+        dropped.contains(r#"<c r="B1" t="e"><f>BDP(2)</f><v>#VALUE!</v></c>"#),
+        "{dropped}"
+    );
+    assert!(!dropped.contains("vm="), "{dropped}");
 }

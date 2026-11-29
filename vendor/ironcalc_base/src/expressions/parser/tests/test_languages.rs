@@ -47,6 +47,10 @@ fn simple_language() {
 
     let t = parser.parse("TRUE()", &cell_reference);
     assert!(matches!(t, Node::NamedFunctionKind { ref name, args: _, id: _ } if name == "TRUE"));
+    // As Excel, an unknown function named like one English knows is written with `_xludf.`,
+    // so the stored English text does not read back as TRUE.
+    assert_eq!(to_rc_format(&t), "_xludf.TRUE()");
+    assert_eq!(to_string(&t, &cell_reference), "TRUE()");
 
     let t = parser.parse("VERDADERO()", &cell_reference);
     assert!(matches!(
@@ -58,4 +62,29 @@ fn simple_language() {
     ));
     assert_eq!(to_string(&t, &cell_reference), "VERDADERO()".to_string());
     assert_eq!(to_rc_format(&t), "TRUE()");
+}
+
+#[test]
+fn an_unknown_function_marked_as_one_reads_back_as_unknown() {
+    let locale = get_locale("en").unwrap();
+    let language = get_language("en").unwrap();
+    let mut parser = Parser::new(
+        vec!["Sheet1".to_string()],
+        vec![],
+        HashMap::new(),
+        locale,
+        language,
+    );
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    let t = parser.parse("_xludf.TRUE()", &cell_reference);
+    assert!(matches!(t, Node::NamedFunctionKind { ref name, .. } if name == "TRUE"));
+    assert_eq!(to_rc_format(&t), "_xludf.TRUE()");
+    // The prefix of a name English does not know is part of the name, and stays.
+    let t = parser.parse("_xludf.NOTAFUNCTION(1)", &cell_reference);
+    assert!(matches!(t, Node::NamedFunctionKind { ref name, .. } if name == "_xludf.NOTAFUNCTION"));
+    assert_eq!(to_rc_format(&t), "_xludf.NOTAFUNCTION(1)");
 }

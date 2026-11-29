@@ -299,6 +299,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
     refused: &mut Option<String>,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let saved = plan.base.as_ref();
+    let value_metadata = saved.contents.metadata.value_metadata();
     let read_failed = base_unusable(saved);
     let read_failed = |error: zenkai_xlsx_reader::ReadError| read_failed(&error);
     let copy_failed = base_unusable(saved);
@@ -355,13 +356,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, *job)?
+                    write_sheet(&mut parts, *job, value_metadata)?
                 }
                 SheetPatch::Rows(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "rows", part = %name).entered();
                     parts.start_generated(&name)?;
-                    if let Err(error) = write_rows(&mut base, &mut parts, &job) {
+                    if let Err(error) = write_rows(&mut base, &mut parts, &job, value_metadata) {
                         if is_cannot_splice(&error) {
                             *refused = Some(name);
                         }

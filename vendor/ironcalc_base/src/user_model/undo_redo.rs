@@ -69,6 +69,20 @@ impl<'a> UserModel<'a> {
                         }
                     }
                 }
+                Diff::SetCell {
+                    sheet,
+                    row,
+                    column,
+                    new_value: _,
+                    old_value,
+                } => {
+                    needs_evaluation = true;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    match old_value.as_ref() {
+                        Some(cell) => worksheet.update_cell(*row, *column, cell.clone())?,
+                        None => worksheet.remove_cell(*row, *column)?,
+                    }
+                }
                 Diff::FillFormula {
                     sheet,
                     row,
@@ -718,6 +732,20 @@ impl<'a> UserModel<'a> {
                     needs_evaluation = true;
                     self.model
                         .set_user_input(*sheet, *row, *column, new_value.to_string())?;
+                }
+                Diff::SetCell {
+                    sheet,
+                    row,
+                    column,
+                    new_value,
+                    old_value: _,
+                } => {
+                    needs_evaluation = true;
+                    self.model.workbook.worksheet_mut(*sheet)?.update_cell(
+                        *row,
+                        *column,
+                        new_value.as_ref().clone(),
+                    )?;
                 }
                 Diff::FillFormula {
                     sheet,

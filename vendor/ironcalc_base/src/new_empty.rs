@@ -717,6 +717,7 @@ impl<'a> Model<'a> {
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: None,
             result_text: ResultText::Unbounded,
+            unknown_functions: Vec::new(),
         };
         model.parse_formulas();
         model.evaluate_conditional_formatting();

@@ -72,6 +72,7 @@ mod styles;
 mod text_limit;
 mod tz;
 mod units;
+mod unknown_functions;
 mod user_model;
 mod utils;
 mod workbook;

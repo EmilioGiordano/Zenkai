@@ -1,4 +1,4 @@
-use super::{super::utils::quote_name, Node, Reference};
+use super::{super::utils::quote_name, unknown_function_name, Node, Reference};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
@@ -912,7 +912,7 @@ fn stringify(
             format!("{x}^{y}")
         }
         NamedFunctionKind { name, args, id: _ } => format_function(
-            &name.to_lowercase(),
+            &unknown_function_name(language, name),
             args,
             context,
             displace_data,

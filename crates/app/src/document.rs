@@ -115,6 +115,20 @@ pub fn copy_lacks_notice(lacks: &[Unsupported]) -> Option<String> {
     (!lacks.is_empty()).then(|| t!("notice.copy_lacks", list = labels(lacks)))
 }
 
+const MAX_UNKNOWN_FUNCTION_NAMES: usize = 5;
+
+pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let shown = &names[..names.len().min(MAX_UNKNOWN_FUNCTION_NAMES)];
+    let mut list = shown.join(", ");
+    if names.len() > MAX_UNKNOWN_FUNCTION_NAMES {
+        list.push_str(", ...");
+    }
+    Some(t!("notice.unknown_functions", names = list))
+}
+
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
     match unsupported {
         Unsupported::Charts => t!("unsupported.charts"),
@@ -2019,6 +2033,25 @@ mod tests {
         assert!(written.is_ok(), "{written:?}");
         assert_eq!(saved_text(&recovery), "mine");
         assert_eq!(std::fs::read(&target).unwrap(), before);
+    }
+
+    #[test]
+    fn unknown_functions_notice_caps_the_list_at_five_names() {
+        let names = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+        assert_eq!(unknown_functions_notice(&[]), None);
+        assert_eq!(
+            unknown_functions_notice(&names(&["BDP", "COPILOT"])).unwrap(),
+            "This workbook uses functions Zenkai does not know: BDP, COPILOT. Their last saved values are kept and not recalculated."
+        );
+        assert_eq!(
+            unknown_functions_notice(&names(&["A", "B", "C", "D", "E"])).unwrap(),
+            "This workbook uses functions Zenkai does not know: A, B, C, D, E. Their last saved values are kept and not recalculated."
+        );
+        assert_eq!(
+            unknown_functions_notice(&names(&["A", "B", "C", "D", "E", "F", "G"])).unwrap(),
+            "This workbook uses functions Zenkai does not know: A, B, C, D, E, .... Their last saved values are kept and not recalculated."
+        );
     }
 
     fn three_sheets() -> Document {

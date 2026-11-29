@@ -28,7 +28,9 @@ use ironcalc_base::{get_milliseconds_since_epoch, Model};
 pub use self::auto_filter::get_filter_database_xml;
 pub use self::shared_strings::get_shared_string_item_xml;
 pub use self::styles::{get_style_items_xml, StyleItemCounts, StyleItems};
-pub use self::worksheets::{row_styles, write_rows_xml, write_worksheet_xml, SharedFormula};
+pub use self::worksheets::{
+    row_styles, write_rows_xml, write_worksheet_xml, SharedFormula, ValueMetadata,
+};
 use self::xml_constants::XML_DECLARATION;
 
 use crate::error::XlsxError;
@@ -175,6 +177,8 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
             &model.parsed_formulas[sheet_index],
             sheet_dimension_str,
             is_sheet_selected,
+            // The metadata part this package holds is IronCalc's own.
+            worksheets::ValueMetadata::Dropped,
         )?;
         buffered.flush()?;
     }
