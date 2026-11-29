@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Goal Seek (Zenkai Light)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#ffffff; --fg:#0a0a0a; --border:#e5e5e5; --muted:#737373; --accent:#f5f5f5;
+  --primary:#171717; --on-primary:#fafafa; --secondary:#e5e5e5; --on-secondary:#171717;
+  --btn-line:transparent; --ring:#a3a3a3; --danger:#ef4444; --warning:#eab308; --warn-text:#854d0e;
+  --list-hover:#f5f5f5; --err-text:#dc2626; --field-line:#737373;
+  --header:#fafafa; --grid:rgba(229,229,229,.6); --header-on:#e5e5e5;
+  --sheet-accent:#217346; --sheet-fill:rgba(33,115,70,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);
+  --page:#d4d4d8; --page-text:#3a3c42; --muted-readable:#737373;
+}
+.t-light{
+  --bg:#ffffff; --fg:#0a0a0a; --border:#e5e5e5; --muted:#737373; --accent:#f5f5f5;
+  --primary:#171717; --on-primary:#fafafa; --secondary:#e5e5e5; --on-secondary:#171717;
+  --btn-line:transparent; --ring:#a3a3a3; --danger:#ef4444; --warning:#eab308; --warn-text:#854d0e;
+  --list-hover:#f5f5f5; --err-text:#dc2626; --field-line:#737373;
+  --header:#fafafa; --grid:rgba(229,229,229,.6); --header-on:#e5e5e5;
+  --sheet-accent:#217346; --sheet-fill:rgba(33,115,70,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);
+  --page:#d4d4d8; --page-text:#3a3c42; --muted-readable:#737373;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#d4d4d8;color:#3a3c42;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font:14px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.mono{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#3a3c42;max-width:960px}
+figcaption b{font-weight:600}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#27272a}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#3a3c42}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.abs{position:absolute}
+.hostdlg{position:absolute;left:0;right:0;display:flex;justify-content:center}
+.dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
+.dlg h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg)}
+.btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
+.fld{display:flex;align-items:center;gap:8px}
+.fld label{width:132px;flex:none;font-size:14px}
+.inp{flex:1;height:30px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font:inherit;font-size:14px;display:flex;align-items:center}
+.inp.bad{border-color:var(--danger)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
+.slot{height:51px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted)}
+.slot svg{flex:none;margin-top:2px}
+.slot.err{color:var(--err-text)}
+.slot.err svg{color:var(--danger)}
+.slot.warn{color:var(--warn-text)}
+.slot.warn svg{color:var(--warn-text)}
+.kv{display:flex;flex-direction:column;gap:4px;font-size:14px}
+.kv .r{display:flex;gap:8px}
+.kv .k{width:132px;flex:none;color:var(--muted)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
+.foot .cnt{margin-right:auto;font-size:12px;color:var(--muted)}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;background:#fafafa;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.strings{border-collapse:collapse;font-size:12px;color:#3a3c42;margin:12px 24px;background:#fff}
+table.strings td,table.strings th{border:1px solid #a1a1aa;padding:4px 10px;text-align:left;vertical-align:top}
+</style></head><body>
+<h1 class="board">Goal Seek (Zenkai Light)</h1>
+<p class="note">Same dialogs as <code>Main.html</code>, <code>Validation.html</code>, <code>Result.html</code> and <code>NoSolution.html</code>, light tokens. The danger text uses the lead decision from the approved mockups, darkened to <code>#dc2626</code> for 4.5:1 on white; the warning text is darkened to <code>#854d0e</code> for the same reason (the <code>#eab308</code> theme warning alone would fail on white). Geometry is unchanged: 420 px dialog, 51 px hint slot, Cancel then OK.</p>
+<div class="sheet"><figure class="t-light" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek light">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
+<div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
+<div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-right:1px solid var(--grid)">B</div>
+<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
+<div class="abs" style="left:48px;top:22px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Annual rate</div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">6.00%</div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$386.66</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gs">
+<h2 id="t-gs">Goal Seek</h2>
+<p class="intro">Find the input value that makes a formula reach a target.</p>
+<div class="fld"><label>Set cell:</label><span class="inp mono">B4</span></div>
+<div class="fld"><label>To value:</label><span class="inp mono focus">-400</span></div>
+<div class="fld"><label>By changing cell:</label><span class="inp mono">B1</span></div>
+<div class="slot"><span>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</span></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn primary">OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Light, filled example.</b> Token swap only; no layout change.</figcaption></figure><figure class="t-light" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek error light">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$386.66</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gs2">
+<h2 id="t-gs2">Goal Seek</h2>
+<p class="intro">Find the input value that makes a formula reach a target.</p>
+<div class="fld"><label>Set cell:</label><span class="inp mono">B4</span></div>
+<div class="fld"><label>To value:</label><span class="inp mono">-400</span></div>
+<div class="fld"><label>By changing cell:</label><span class="inp mono bad focus">B4</span></div>
+<div class="slot err" role="alert"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 4v3.4M7 9.6v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</span></div>
+<div class="foot"><span class="cnt">Nothing was changed</span><span class="btn">Cancel</span><span class="btn primary">OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Light, error.</b> The error red here is <code>#dc2626</code>; OK stays enabled and focus stays on the bad field.</figcaption></figure><figure class="t-light" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek result light">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">7.42%</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$400.00</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gss">
+<h2 id="t-gss">Goal Seek Status</h2>
+<p class="intro">Goal Seeking with Cell B4 found a solution.</p>
+<div class="kv"><div class="r"><span class="k">Target value:</span><span class="mono">-400</span></div><div class="r"><span class="k">Current value:</span><span class="mono">-$400.00</span></div></div>
+<div class="foot"><span class="cnt">OK keeps the values (one undo step)</span><span class="btn">Cancel</span><span class="btn primary focus">OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Light, found.</b> OK is the default; the status bar stays <code>Ready</code>.</figcaption></figure><figure class="t-light" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek no solution light">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">0.00%</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">-$333.33</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gss2">
+<h2 id="t-gss2">Goal Seek Status</h2>
+<p class="intro">Goal Seeking with Cell B4 may not have found a solution.</p>
+<div class="kv"><div class="r"><span class="k">Target value:</span><span class="mono">-100</span></div><div class="r"><span class="k">Current value:</span><span class="mono">-$333.33</span></div></div>
+<div class="slot warn"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 1.5L13 12H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7 5.5v3M7 10.2v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>The closest value after 100 iterations is still $233.33 from the target. Cancel restores B1 to 6.00%.</span></div>
+<div class="foot"><span class="cnt">OK keeps the closest value, B1 at 0.00%</span><span class="btn">Cancel</span><span class="btn primary focus">OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Light, not found.</b> Warning text and icon use <code>#854d0e</code> so the miss amount passes 4.5:1 on white; never colour alone.</figcaption></figure></div>
+<table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
+<tr><td>Goal Seek</td><td>Buscar objetivo</td></tr>
+<tr><td>Set cell:</td><td>Definir la celda:</td></tr>
+<tr><td>To value:</td><td>Con el valor:</td></tr>
+<tr><td>By changing cell:</td><td>Para cambiar la celda:</td></tr>
+<tr><td>Cancel</td><td>Cancelar</td></tr>
+<tr><td>OK</td><td>Aceptar</td></tr></table>
+</body></html>

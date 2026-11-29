@@ -44,6 +44,7 @@ mod format_dialog;
 mod format_painter;
 mod generate_dialog;
 mod go_to;
+mod goal_seek;
 mod installation;
 mod interface_scale;
 mod internal_clip;

@@ -14,6 +14,7 @@ mod file;
 mod fill;
 mod filtered_clear;
 mod fingerprint;
+mod goal_seek;
 mod held;
 mod hibernation;
 mod inputs_plan;
@@ -56,6 +57,7 @@ pub use file::{
     write_atomic,
 };
 pub use fill::{FillDirection, FillMode, FillOutlook, FilledDown};
+pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
