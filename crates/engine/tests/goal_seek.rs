@@ -121,7 +121,7 @@ fn a_target_no_input_reaches_ends_not_found_on_the_closest_value() {
     assert!(!end.found);
     assert!(end.iterations <= MAX_ITERATIONS);
     let reached = end.reached.unwrap();
-    assert!(reached >= 0.0 && reached < 9.0, "{end:?}");
+    assert!((0.0..9.0).contains(&reached), "{end:?}");
     assert!(end.input.abs() < 3.0, "{end:?}");
     assert_eq!(book.input(SHEET, at("A1")), "3");
 }
