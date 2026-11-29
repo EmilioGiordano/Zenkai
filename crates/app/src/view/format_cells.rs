@@ -481,7 +481,7 @@ impl Workspace {
             }
             Focused::Style => self.step_font_style(key, cx),
             Focused::Name => self.step_font_name(key, window, cx),
-            Focused::Size => self.step_font_size(key, window, cx),
+            Focused::Size => self.step_dialog_font_size(key, window, cx),
             Focused::Elsewhere => {}
         }
     }
@@ -512,7 +512,7 @@ impl Workspace {
         self.set_font_name(name, window, cx);
     }
 
-    fn step_font_size(&mut self, key: Move, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_dialog_font_size(&mut self, key: Move, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.format_dialog.as_ref() else {
             return;
         };

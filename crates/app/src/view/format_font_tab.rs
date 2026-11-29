@@ -228,7 +228,6 @@ impl Workspace {
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false)
-                        .focus_ring(false)
                         .aria_label(aria),
                 ),
             )
