@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn a_single_row_or_column_of_text_gets_nothing() {
         let text = cells("B2:D2");
-        let none = HashSet::new();
+        let none: HashSet<CellPos> = HashSet::new();
         assert_eq!(run("B2:D2", &text, &none), Ok(vec![]));
         let column = cells("B2:B5");
         assert_eq!(run("B2:B5", &column, &none), Ok(vec![]));
@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn nothing_above_or_to_the_left_is_no_source() {
-        let none = HashSet::new();
+        let none: HashSet<CellPos> = HashSet::new();
         assert_eq!(inferred_source(pos("D6"), |p| none.contains(&p), 10), None);
     }
 
