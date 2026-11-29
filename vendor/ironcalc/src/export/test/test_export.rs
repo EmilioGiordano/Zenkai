@@ -982,3 +982,45 @@ fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
     );
     assert!(!dropped.contains("vm="), "{dropped}");
 }
+
+#[test]
+fn the_1904_date_system_round_trips_and_the_1900_one_writes_nothing() {
+    use std::io::Read;
+
+    use ironcalc_base::{cell::CellValue, types::DateSystem};
+
+    for (date_system, serial) in [
+        (DateSystem::Date1900, 43_831.0),
+        (DateSystem::Date1904, 42_369.0),
+    ] {
+        let mut model = new_empty_model();
+        model.workbook.settings.date_system = date_system;
+        model
+            .set_user_input(0, 1, 1, "1/1/2020".to_string())
+            .unwrap();
+        model.evaluate();
+        let bytes = crate::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+        let mut part = String::new();
+        archive
+            .by_name("xl/workbook.xml")
+            .unwrap()
+            .read_to_string(&mut part)
+            .unwrap();
+        assert_eq!(
+            part.contains(r#"<workbookPr date1904="1"/><bookViews>"#),
+            date_system == DateSystem::Date1904,
+            "{part}"
+        );
+        let reopened = crate::import::load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+        assert_eq!(reopened.settings.date_system, date_system);
+        let model = Model::from_workbook(reopened, "en").unwrap();
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 1).unwrap(),
+            CellValue::Number(serial)
+        );
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "1/1/2020");
+    }
+}

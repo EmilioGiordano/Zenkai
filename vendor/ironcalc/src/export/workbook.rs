@@ -33,7 +33,7 @@ use std::collections::HashMap;
 
 use ironcalc_base::expressions::parser::{new_parser_english, stringify::to_excel_string};
 use ironcalc_base::expressions::types::CellReferenceRC;
-use ironcalc_base::types::{SheetState, Workbook};
+use ironcalc_base::types::{DateSystem, SheetState, Workbook};
 
 use super::auto_filter::{get_filter_database_xml, is_filter_database};
 use super::escape::escape_xml;
@@ -123,9 +123,13 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
     defined_names_str.push(get_filter_database_xml(&workbook.worksheets));
     let sheets = sheets_str.join("");
     let defined_names = defined_names_str.join("");
+    let workbook_pr = match workbook.settings.date_system {
+        DateSystem::Date1900 => "",
+        DateSystem::Date1904 => "<workbookPr date1904=\"1\"/>",
+    };
     format!("{XML_DECLARATION}\n\
     <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
-    <bookViews>
+    {workbook_pr}<bookViews>
     <workbookView activeTab=\"{selected_sheet}\"/>\
     </bookViews>
       <sheets>\
