@@ -640,3 +640,41 @@ fn fractional_font_size() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert_eq!(style.font.sz, 10.5);
 }
+
+#[test]
+fn font_size_delta_stops_at_the_ends_of_the_range() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+
+    model
+        .update_range_style(&range, "font.size", "408")
+        .unwrap();
+    model
+        .update_range_style(&range, "font.size_delta", "2")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 409.0);
+    model
+        .update_range_style(&range, "font.size_delta", "1")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 409.0);
+    model
+        .update_range_style(&range, "font.size_delta", "2147483647")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 409.0);
+
+    model.update_range_style(&range, "font.size", "2").unwrap();
+    model
+        .update_range_style(&range, "font.size_delta", "-2")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 1.0);
+    model
+        .update_range_style(&range, "font.size_delta", "-2147483648")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 1.0);
+}

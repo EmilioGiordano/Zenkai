@@ -398,10 +398,13 @@ impl Worksheet {
     ///   * If the row does not a have a style we add it.
     ///   * If it has we modify the height and make sure it is applied.
     ///
-    /// Fails if row index is outside allowed range or height is negative.
+    /// Fails if row index is outside allowed range or height is negative or not finite.
     pub fn set_row_height(&mut self, row: i32, height: f64) -> Result<(), String> {
         if !is_valid_row(row) {
             return Err(format!("Row number '{row}' is not valid."));
+        }
+        if !height.is_finite() {
+            return Err(format!("Can not set a height that is not finite: {height}"));
         }
         if height < 0.0 {
             return Err(format!("Can not set a negative height: {height}"));

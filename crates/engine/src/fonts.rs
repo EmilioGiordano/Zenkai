@@ -24,7 +24,7 @@ pub(crate) fn underline_of(kind: FontUnderline) -> Underline {
 
 impl Workbook {
     // Read off the UI thread when Format Cells opens. `None` when the selection needs more than
-    // MAX_SUMMARY_STEPS to read; every setting then opens blank.
+    // MAX_SUMMARY_STEPS to read or a cell's format names no font; every setting then opens blank.
     pub fn font_summary(
         &self,
         sheet: SheetId,
@@ -39,7 +39,10 @@ impl Workbook {
         };
         let mut summary: Option<FontSummary> = None;
         for index in indexes {
-            let font = font_of(&workbook.styles, index)?;
+            let Some(font) = font_of(&workbook.styles, index) else {
+                tracing::warn!(index, "cell format names no font");
+                return Ok(None);
+            };
             summary = Some(match summary {
                 None => self.summary_of(font),
                 Some(seen) => self.joined(seen, font),
@@ -73,13 +76,9 @@ impl Workbook {
     }
 }
 
-fn font_of(styles: &Styles, index: i32) -> Result<&Font, EngineError> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|at| styles.cell_xfs.get(at))
-        .and_then(|format| usize::try_from(format.font_id).ok())
-        .and_then(|at| styles.fonts.get(at))
-        .ok_or_else(|| EngineError::Rejected(format!("cell format {index} has no font")))
+fn font_of(styles: &Styles, index: i32) -> Option<&Font> {
+    let format = styles.cell_xfs.get(usize::try_from(index).ok()?)?;
+    styles.fonts.get(usize::try_from(format.font_id).ok()?)
 }
 
 struct Budget(u64);
@@ -245,8 +244,38 @@ impl StyleScan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workbook::Engine;
+    use crate::saved::SavedSlot;
+    use crate::sheet_settings::Carried;
+    use crate::workbook::{Engine, evaluated_user_model};
+    use ironcalc::base::types::CellXfs;
+    use ironcalc::base::{Model, UserModel};
     use zenkai_types::{CellPos, ColIdx, RowIdx};
+
+    #[test]
+    fn a_cell_format_that_names_no_font_leaves_the_summary_blank() {
+        let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+        let styles = &mut model.workbook.styles;
+        styles.cell_xfs.push(CellXfs {
+            font_id: i32::try_from(styles.fonts.len()).unwrap(),
+            ..CellXfs::default()
+        });
+        let hostile = i32::try_from(styles.cell_xfs.len() - 1).unwrap();
+        let worksheet = model.workbook.worksheet_mut(0).unwrap();
+        worksheet.set_cell_style(2, 1, hostile).unwrap();
+        let book = evaluated_user_model(
+            UserModel::from_model(model),
+            Carried::default(),
+            SavedSlot::default(),
+            Vec::new(),
+        );
+        let a1 = Range::single(CellPos::default());
+        assert!(book.font_summary(SheetId(0), a1).unwrap().is_some());
+        let a1_a2 = Range::new(
+            CellPos::default(),
+            CellPos::new(RowIdx::clamped(1), ColIdx::default()),
+        );
+        assert_eq!(book.font_summary(SheetId(0), a1_a2).unwrap(), None);
+    }
 
     #[test]
     fn the_scan_stops_at_its_budget_and_not_before() {

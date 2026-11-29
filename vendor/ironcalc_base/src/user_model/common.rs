@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
-    constants::{LAST_COLUMN, LAST_ROW},
+    constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
     expressions::{
         parser::CompletionContext,
         types::{Area, CellReferenceIndex},
@@ -153,10 +153,11 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
             let new_size = style.font.sz + f64::from(size_delta);
-            if new_size < 1.0 {
+            if new_size.is_nan() {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
-            style.font.sz = new_size;
+            // As Excel's grow and shrink font buttons, a step past the range stops at its end.
+            style.font.sz = new_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         }
         "fill.color" | "fill.bg_color" | "fill.fg_color" => {
             style.fill.color = Color::from_param(value)?;
