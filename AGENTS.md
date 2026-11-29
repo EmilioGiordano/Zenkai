@@ -118,7 +118,8 @@ no layers that are not justified today.
 
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings`, no exceptions. No
   `#[allow]` without a real reason.
-- `tracing` for logs. Never `println!` or `dbg!` in committed code.
+- `tracing` for logs. Never `println!` or `dbg!` in committed code, except a test that
+  prints the counts a coverage check depends on (rule under Evidence).
 - No dead code, commented-out code or loose `TODO`s. Pending work goes to an issue or to
   `docs/IDEAS.md`.
 - Minimal dependencies, with `cargo-deny` checking licenses and security advisories. GPUI
@@ -244,7 +245,8 @@ grow them with every bug found:
 - Property tests and invariants for anything that can lose or corrupt data: undo/redo,
   open/edit/save/reopen, session close and restore, incremental versus full recalculation.
 - A property test that checks how often a path was exercised prints its counts on every
-  run and keeps a clear margin over its threshold. A path that must be covered gets its own
+  run, through `std::io::stderr` so they show when it passes, and keeps a clear margin over
+  its threshold. A path that must be covered gets its own
   property instead of a share of a random mix, so adding an operation cannot starve it.
 - Fuzz targets for every parser of untrusted input: xlsx, csv, session.json,
   settings.json, MCP messages.
