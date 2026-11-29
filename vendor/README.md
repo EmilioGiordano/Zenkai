@@ -646,8 +646,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   removed, remaining and removed from hidden rows in `RemovedRows`
   (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
   `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`,
-  `src/user_model/mod.rs`, `src/lib.rs`). Needs the `CellStore`, incremental recalculation
-  and cached array move (`place_cached_cell`) patches. Tests:
+  `src/user_model/mod.rs`, `src/lib.rs`). Needs the `CellStore`, incremental recalculation,
+  `undo_cells` and cached array move (`place_cached_cell`) patches. Tests:
   `src/test/user_model/test_remove_duplicates.rs` and the module's own.
 
 Zenkai-only, not for upstream:
