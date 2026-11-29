@@ -810,14 +810,36 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_palette(&self, cx: &App) -> Option<impl IntoElement> {
+    // A confirmed command has already run when this is called, and a command that opens a
+    // dialog has moved focus into it, where ClosePalette would never reach the workspace.
+    fn dismiss_palette_after_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.palette.take() else {
+            return;
+        };
+        if state.focus_handle(cx).contains_focused(window, cx) {
+            let focus = self
+                .csv_preview_focus(cx)
+                .unwrap_or_else(|| self.grid.focus_handle(cx));
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_palette(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let state = self.palette.as_ref()?;
+        let workspace = cx.entity().downgrade();
         Some(command_overlay(
             palette::groups(&self.recent, self.palette_toggles(cx))
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
-                .on_confirm(|_, window, cx| window.dispatch_action(Box::new(ClosePalette), cx))
+                .on_confirm(move |_, window, cx| {
+                    if let Err(error) = workspace.update(cx, |this, cx| {
+                        this.dismiss_palette_after_command(window, cx)
+                    }) {
+                        tracing::debug!(%error, "the workspace closed before the palette");
+                    }
+                })
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
             || Box::new(ClosePalette),
