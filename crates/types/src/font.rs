@@ -18,7 +18,7 @@ impl FontSize {
         let half_points = points * 2.0;
         let range = f64::from(Self::MIN.0)..=f64::from(Self::MAX.0);
         (half_points.fract() == 0.0 && range.contains(&half_points))
-            .then(|| FontSize(half_points as u16))
+            .then_some(FontSize(half_points as u16))
     }
 
     pub fn from_whole_points(points: u16) -> FontSize {
@@ -44,7 +44,7 @@ impl FontSize {
 impl fmt::Display for FontSize {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let whole = self.0 / 2;
-        if self.0 % 2 == 0 {
+        if self.0.is_multiple_of(2) {
             write!(f, "{whole}")
         } else {
             write!(f, "{whole}.5")
