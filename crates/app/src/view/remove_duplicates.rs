@@ -5,7 +5,9 @@ use zenkai_i18n::t;
 use zenkai_types::{SheetId, WorkbookId};
 
 use super::{Severity, Workspace};
-use crate::dedupe::{self, DialogState, Inspected, Prepared, Refusal, refusal_text, stale_text};
+use crate::dedupe::{
+    self, DialogState, Inspected, Prepared, Refusal, refusal_text, stale_inspect_text, stale_text,
+};
 use crate::document::{self, Document};
 use crate::job_pill::SHOW_AFTER;
 
@@ -184,7 +186,7 @@ impl Workspace {
             .active()
             .is_some_and(|document| origin.is_current(document));
         if !current {
-            self.notify(Severity::Warning, stale_text(), cx);
+            self.notify(Severity::Warning, stale_inspect_text(), cx);
             return;
         }
         match inspected {
@@ -199,10 +201,10 @@ impl Workspace {
         }
     }
 
-    fn refuse_duplicates(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+    pub(super) fn refuse_duplicates(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
         let severity = match refusal {
             Refusal::Empty => Severity::Info,
-            Refusal::Merged(_) | Refusal::TooLarge => Severity::Warning,
+            Refusal::Merged(_) | Refusal::TooLarge | Refusal::Array(_) => Severity::Warning,
         };
         self.notify(severity, refusal_text(refusal), cx);
     }

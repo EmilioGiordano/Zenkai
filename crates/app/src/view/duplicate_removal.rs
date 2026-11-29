@@ -4,7 +4,7 @@ use zenkai_types::WorkbookId;
 
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
-use crate::dedupe::{Chosen, Outcome, Report, Settled, Slot, settle, stale_text};
+use crate::dedupe::{Chosen, Outcome, Settled, Slot, engine_refusal, settle, stale_text};
 use crate::document::{Document, EditMark};
 use crate::job_pill::LongJob;
 
@@ -45,12 +45,23 @@ impl Workspace {
         let left_by_edit = slot.clone();
         self.forget_review_range(sheet, range, cx);
         let queued = self.edit(window, cx, move |workbook| {
-            let result = workbook.remove_duplicate_rows(sheet, range, headers, &columns);
-            left_by_edit.fill(match &result {
-                Ok(rows) => Outcome::Done(*rows),
-                Err(_) => Outcome::Failed,
-            });
-            result.map(|_| ())
+            match workbook.remove_duplicate_rows(sheet, range, headers, &columns) {
+                Ok(rows) => {
+                    left_by_edit.fill(Outcome::Done(rows));
+                    Ok(())
+                }
+                // Worded by this command, so the generic edit failure notice stays out.
+                Err(error) => match engine_refusal(&error) {
+                    Some(refusal) => {
+                        left_by_edit.fill(Outcome::Refused(refusal));
+                        Ok(())
+                    }
+                    None => {
+                        left_by_edit.fill(Outcome::Failed);
+                        Err(error)
+                    }
+                },
+            }
         });
         if !queued {
             return;
@@ -89,16 +100,17 @@ impl Workspace {
             return;
         };
         self.end_long_job(LongJob::RemovingDuplicates, cx);
-        let Settled::Reported(report) = settled else {
-            return;
-        };
-        if report == Report::NoneFound
+        if settled.wrote_nothing()
             && let Some(document) = self.documents.get_mut(id)
             && document.forget_unchanged_edit(removal.mark)
         {
             self.retitle = true;
         }
-        self.notify(Severity::Info, report.text(), cx);
+        match settled {
+            Settled::Reported(report) => self.notify(Severity::Info, report.text(), cx),
+            Settled::Refused(refusal) => self.refuse_duplicates(refusal, cx),
+            Settled::Pending | Settled::Silent => {}
+        }
     }
 
     // The document the removal ran in is gone, or a newer one took its place.

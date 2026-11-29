@@ -51,11 +51,16 @@ pub(crate) fn refusal_text(refusal: Refusal) -> String {
         Refusal::Empty => t!("dedupe.empty").to_string(),
         Refusal::Merged(range) => t!("dedupe.merged", range = range),
         Refusal::TooLarge => t!("dedupe.too_large").to_string(),
+        Refusal::Array(range) => t!("dedupe.array", range = range),
     }
 }
 
 pub(crate) fn stale_text() -> &'static str {
     t!("dedupe.stale")
+}
+
+pub(crate) fn stale_inspect_text() -> &'static str {
+    t!("dedupe.stale_inspect")
 }
 
 #[cfg(test)]
@@ -64,7 +69,7 @@ mod tests {
     use zenkai_i18n::{Arguments, Translator, embedded_catalog};
     use zenkai_types::{Language, Range};
 
-    use super::{Report, refusal_text, stale_text};
+    use super::{Report, refusal_text, stale_inspect_text, stale_text};
     use crate::dedupe::target::Refusal;
 
     fn rows(removed: u32, remaining: u32, hidden_removed: u32) -> RemovedRows {
@@ -135,6 +140,14 @@ mod tests {
         assert_eq!(
             refusal_text(Refusal::TooLarge),
             "This data block is too large to find automatically. Select the range and try again."
+        );
+        assert_eq!(
+            refusal_text(Refusal::Array(Range::parse_a1("B2:B3").unwrap())),
+            "Remove Duplicates cannot move part of an array formula (B2:B3). Select a range that does not cut through it."
+        );
+        assert_eq!(
+            stale_inspect_text(),
+            "The sheet changed while its data was being read, so Remove Duplicates did not open. Try again."
         );
         assert_eq!(
             stale_text(),
