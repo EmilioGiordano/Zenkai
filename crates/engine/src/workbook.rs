@@ -12,6 +12,7 @@ use ironcalc::base::types::{
 use ironcalc::base::{BorderArea, ClipboardData, Model, Recalculation, UserModel};
 use ironcalc::import::load_from_xlsx_bytes;
 
+use crate::auto_filter::SortedRuns;
 use crate::column_units;
 use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
@@ -51,6 +52,20 @@ const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 const MAX_DATE_SERIAL: f64 = 2_958_465.0;
 // Excel's own limit for a number format code.
 const MAX_FORMAT_CODE: usize = 255;
+
+// A cell that keeps a cached value, which no input would give back, moved by a sort to
+// (`row`, `column`), 1-based, with its formula `text` already written for that row.
+pub(crate) struct KeptCell {
+    row: i32,
+    column: i32,
+    text: String,
+    cell: Cell,
+}
+
+pub(crate) struct SortedRows {
+    pub(crate) texts: Vec<Vec<String>>,
+    pub(crate) kept: Vec<KeptCell>,
+}
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -839,7 +854,7 @@ impl Workbook {
         rows: &[RowIdx],
         key: ColIdx,
         descending: bool,
-    ) -> Result<Option<Vec<Vec<String>>>, EngineError> {
+    ) -> Result<Option<SortedRows>, EngineError> {
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(rejected(format!(
                 "sorting {} cells at once is not supported",
@@ -866,26 +881,65 @@ impl Workbook {
             return Ok(None);
         }
         let model = self.model.get_model();
-        let moved = order
+        let sheet_data = &model
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
+        if holds_cached_array(sheet_data, range) {
+            return Err(rejected(
+                "the range holds an array with saved values that cannot be split".to_string(),
+            ));
+        }
+        // A cell that keeps a cached value moves as it is, with its formula rewritten for its
+        // row like any other, since no input would give the value back.
+        let mut kept = Vec::new();
+        let texts = order
             .iter()
             .zip(rows)
             .map(|(from, to)| {
                 (range.start.col.get()..=range.end.col.get())
                     .map(|col| {
-                        model
-                            .extend_to(
-                                sheet.0,
-                                row_i32(rows[*from]),
-                                i32::from(col) + 1,
-                                row_i32(*to),
-                                i32::from(col) + 1,
-                            )
-                            .map_err(rejected)
+                        let (source_row, column) = (row_i32(rows[*from]), i32::from(col) + 1);
+                        let text = model
+                            .extend_to(sheet.0, source_row, column, row_i32(*to), column)
+                            .map_err(rejected)?;
+                        if let Some(cell) = sheet_data
+                            .get(source_row, column)
+                            .filter(|cell| cell.is_cached_value())
+                        {
+                            kept.push(KeptCell {
+                                row: row_i32(*to),
+                                column,
+                                text: text.clone(),
+                                cell: cell.clone(),
+                            });
+                        }
+                        Ok(text)
                     })
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(moved))
+        Ok(Some(SortedRows { texts, kept }))
+    }
+
+    // Written after the inputs of a sort, in the same undo step.
+    pub(crate) fn write_kept_cells(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        kept: Vec<KeptCell>,
+    ) -> Result<(), EngineError> {
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let cells = kept
+            .into_iter()
+            .map(|kept| (kept.row, kept.column, kept.text, kept.cell))
+            .collect();
+        self.model
+            .write_within(sheet, range, |model| model.set_kept_cells(sheet.0, cells))
+            .map_err(rejected)
     }
 
     pub fn new_empty() -> Result<Workbook, EngineError> {
@@ -1449,14 +1503,17 @@ impl Engine for Workbook {
             .filter(|row| !skipped.contains(row))
             .map(|row| row_i32(RowIdx::clamped(i64::from(row))))
             .collect();
-        let Some(runs) = self.sorted_runs(sheet, range, &rows, key, descending)? else {
+        let Some(SortedRuns { runs, kept }) =
+            self.sorted_runs(sheet, range, &rows, key, descending)?
+        else {
             return Ok(());
         };
         let written = match runs.as_slice() {
-            [only] => self.set_inputs(sheet, only.at, &only.rows),
+            [only] if kept.is_empty() => self.set_inputs(sheet, only.at, &only.rows),
             _ => self.as_one_undo_step(|book| {
                 runs.iter()
-                    .try_for_each(|run| book.set_inputs(sheet, run.at, &run.rows))
+                    .try_for_each(|run| book.set_inputs(sheet, run.at, &run.rows))?;
+                book.write_kept_cells(sheet, range, kept)
             }),
         };
         written.inspect(|()| self.model.count_moved_edit())

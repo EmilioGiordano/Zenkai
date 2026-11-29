@@ -18,7 +18,7 @@ use zenkai_types::{
 
 use crate::error::EngineError;
 use crate::shown_cells::UNREADABLE_CELL;
-use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, KeptCell, SortedRows, Workbook, col_i32, row_i32};
 
 fn rejected(message: &str) -> EngineError {
     EngineError::Rejected(message.to_string())
@@ -354,6 +354,11 @@ struct Refiltered {
 pub(crate) struct SortedRun {
     pub(crate) at: CellPos,
     pub(crate) rows: Vec<Vec<String>>,
+}
+
+pub(crate) struct SortedRuns {
+    pub(crate) runs: Vec<SortedRun>,
+    pub(crate) kept: Vec<KeptCell>,
 }
 
 impl Workbook {
@@ -756,8 +761,8 @@ impl Workbook {
     }
 
     // `rows` (1-based, sorted) of `range` sorted by `key`, as the runs of consecutive rows
-    // they fill, each with its first cell and the texts written there; `None` when nothing
-    // moves.
+    // they fill, each with its first cell and the texts written there, and the cells that
+    // keep a cached value; `None` when nothing moves.
     pub(crate) fn sorted_runs(
         &self,
         sheet: SheetId,
@@ -765,21 +770,24 @@ impl Workbook {
         rows: &[i32],
         key: ColIdx,
         descending: bool,
-    ) -> Result<Option<Vec<SortedRun>>, EngineError> {
+    ) -> Result<Option<SortedRuns>, EngineError> {
         let indices: Vec<RowIdx> = rows.iter().map(|row| row_index(*row)).collect();
-        let Some(moved) = self.sorted_rows(sheet, range, &indices, key, descending)? else {
+        let Some(SortedRows { texts, kept }) =
+            self.sorted_rows(sheet, range, &indices, key, descending)?
+        else {
             return Ok(None);
         };
-        let mut moved = moved.into_iter();
-        Ok(Some(
-            runs(rows.iter().copied())
+        let mut texts = texts.into_iter();
+        Ok(Some(SortedRuns {
+            runs: runs(rows.iter().copied())
                 .into_iter()
                 .map(|(first, last)| SortedRun {
                     at: CellPos::new(row_index(first), range.start.col),
-                    rows: moved.by_ref().take((last - first) as usize + 1).collect(),
+                    rows: texts.by_ref().take((last - first) as usize + 1).collect(),
                 })
                 .collect(),
-        ))
+            kept,
+        }))
     }
 
     // Excel sorts only the visible data rows of a filter; the rows it hides stay where they
@@ -826,10 +834,11 @@ impl Workbook {
             extensions: String::new(),
         });
         self.as_one_undo_step(|book| {
-            if let Some(moved) = &moved {
-                for run in moved {
+            if let Some(SortedRuns { runs, kept }) = moved {
+                for run in &runs {
                     book.set_inputs(sheet, run.at, &run.rows)?;
                 }
+                book.write_kept_cells(sheet, sorted, kept)?;
                 book.model.count_moved_edit();
             }
             book.model
