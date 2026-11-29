@@ -21,17 +21,18 @@ ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}.row{display:flex;gap:
 <p class="sub">Every step has a key; the mouse is never required. Chords act only when the grid has focus and no cell is being edited; inside the formula bar, name box or find bar they do nothing.</p>
 <div class="win t-dark"><div class="tb"><span>Grid focused · B2:C3 copied · E2 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Paste Special"><b style="font-size:13px">Paste Special</b>
-<div class="radio" style="margin-top:8px"><span class="dot on"></span><span><u>A</u>ll</span></div>
-<div class="radio"><span class="dot"></span><span><u>F</u>ormulas</span></div>
-<div class="radio"><span class="dot focus"></span><span><u>V</u>alues</span></div>
-<div class="radio"><span class="dot"></span><span>For<u>m</u>ats</span></div>
-<div style="margin-top:6px;font-size:12px;color:var(--muted)">Focus ring is on Values after <kbd>↓</kbd><kbd>↓</kbd>; <kbd>Space</kbd> selects it.</div></div>
-<div class="status"><span>Ready</span><span>Tab: All → Formulas → Values → Formats → Transpose → OK → Cancel</span></div></div>
+<div class="focus" style="margin-top:8px;padding:6px;border-radius:6px"><div class="radio"><span class="dot"></span><span>All</span></div>
+<div class="radio"><span class="dot"></span><span>Formulas</span></div>
+<div class="radio"><span class="dot on"></span><span>Values</span></div>
+<div class="radio"><span class="dot"></span><span>Formats</span></div></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)">Stop 1: Paste group (one stop). <kbd>↓</kbd><kbd>↓</kbd> moved and selected Values — dot and ring move together, no <kbd>Space</kbd> needed.</div>
+<div style="display:flex;gap:8px;margin-top:6px;font-size:12px"><span>☐ Transpose (stop 2)</span><span style="margin-left:auto">Cancel (3) · OK (4)</span></div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 Paste group · 2 Transpose · 3 Cancel · 4 OK</span></div></div>
 <div class="row">
 <div class="step"><span class="num">1</span><span><kbd>Ctrl</kbd>+<kbd>C</kbd> copies B2:C3. Marquee shows the source; the selection stays.</span></div>
 <div class="step"><span class="num">2</span><span>Arrows move to E2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens Paste Special with focus on <i>All</i>.</span></div>
-<div class="step"><span class="num">3</span><span><kbd>↑</kbd><kbd>↓</kbd> or <kbd>Alt</kbd>+<kbd>A</kbd>/<kbd>F</kbd>/<kbd>V</kbd>/<kbd>M</kbd>/<kbd>T</kbd> picks the option. <kbd>Tab</kbd> follows the order in the status bar.</span></div>
-<div class="step"><span class="num">4</span><span><kbd>Enter</kbd> = OK (one undo step). <kbd>Esc</kbd> = Cancel, keeps the E2 selection; focus returns to the grid.</span></div>
+<div class="step"><span class="num">3</span><span><kbd>↑</kbd><kbd>↓</kbd> move and select inside the Paste group (one Tab stop); <kbd>Tab</kbd> moves 1 → 2 → 3 → 4. Alt+letter not used — Zenkai dialogs draw no access keys; Tab covers them, like remove-duplicates.</span></div>
+<div class="step"><span class="num">4</span><span><kbd>Enter</kbd> = OK (one undo step); <kbd>Enter</kbd> on a focused button activates that button instead. <kbd>Esc</kbd> = Cancel, keeps the E2 selection; focus returns to the grid.</span></div>
 </div>
 <h2>Strings in this state</h2>
 <table class="str"><tr><th>Key</th><th>English</th><th>Español</th></tr>
