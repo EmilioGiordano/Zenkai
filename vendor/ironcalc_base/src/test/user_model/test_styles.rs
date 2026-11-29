@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::{Color, FontUnderline};
+use crate::types::{Color, FontScheme, FontUnderline};
 
 use crate::{
     expressions::types::Area,
@@ -131,6 +131,37 @@ fn underline_kinds() {
     model.undo().unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert_eq!(style.font.u, FontUnderline::None);
+}
+
+#[test]
+fn font_name() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    let original = model.get_cell_style(0, 1, 1).unwrap().font;
+    assert_eq!(original.scheme, FontScheme::Minor);
+
+    model
+        .update_range_style(&range, "font.name", "Times New Roman")
+        .unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.name, "Times New Roman");
+    assert_eq!(style.font.scheme, FontScheme::None);
+    assert_eq!(style.font.sz, original.sz);
+
+    assert_eq!(
+        model.update_range_style(&range, "font.name", ""),
+        Err("Invalid value for font name: ''.".to_string())
+    );
+
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font, original);
 }
 
 #[test]

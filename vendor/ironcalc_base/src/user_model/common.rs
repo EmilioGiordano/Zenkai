@@ -16,7 +16,7 @@ use crate::{
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
+        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
         VerticalAlignment, Workbook,
     },
 };
@@ -129,6 +129,14 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
         }
         "font.color" => {
             style.font.color = Color::from_param(value)?;
+        }
+        "font.name" => {
+            if value.is_empty() {
+                return Err("Invalid value for font name: ''.".to_string());
+            }
+            value.clone_into(&mut style.font.name);
+            // A font of the theme's scheme is drawn in the theme's typeface, whatever its name.
+            style.font.scheme = FontScheme::None;
         }
         "font.size" => {
             let new_size: f64 = value
