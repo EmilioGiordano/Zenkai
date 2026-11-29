@@ -11,9 +11,13 @@ use crate::{
 /// Why a paint was refused; every refusal leaves the model untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaintFormatError {
+    /// The tiled target would reach past the last row or column.
     PastSheetEdge,
+    /// The source cannot be repeated onto whole columns or the whole sheet.
     PatternNotSupported,
+    /// The paint would change more cells than one step allows.
     TooManyCells,
+    /// The model rejected the sheet or area.
     Model(String),
 }
 
