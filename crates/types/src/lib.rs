@@ -261,6 +261,7 @@ pub enum HAlign {
     Left,
     Center,
     Right,
+    CenterContinuous,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

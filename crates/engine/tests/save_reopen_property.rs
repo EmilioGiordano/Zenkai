@@ -103,8 +103,13 @@ fn style() -> impl Strategy<Value = StyleChange> {
         any::<bool>().prop_map(StyleChange::Strike),
         any::<bool>().prop_map(StyleChange::Wrap),
         (8u16..40).prop_map(StyleChange::FontSize),
-        prop::sample::select(vec![HAlign::Left, HAlign::Center, HAlign::Right])
-            .prop_map(StyleChange::Align),
+        prop::sample::select(vec![
+            HAlign::Left,
+            HAlign::Center,
+            HAlign::Right,
+            HAlign::CenterContinuous,
+        ])
+        .prop_map(StyleChange::Align),
         prop::sample::select(vec![
             NumberFormat::General,
             NumberFormat::Number,
@@ -237,6 +242,72 @@ proptest! {
         let reopened = save_and_reopen(&book, dir.path(), "multi.xlsx");
         let after = snapshot(&reopened);
         prop_assert!(after == before, "{}", difference(&before, &after));
+    }
+}
+
+#[test]
+fn center_across_selection_round_trips_as_its_own_alignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos(0, 1), "Quarterly results")
+        .unwrap();
+    book.apply_style(
+        SHEET,
+        range(0, 1, 0, 5),
+        StyleChange::Align(HAlign::CenterContinuous),
+    )
+    .unwrap();
+    let path = dir.path().join("across.xlsx");
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut styles = String::new();
+    archive
+        .by_name("xl/styles.xml")
+        .unwrap()
+        .read_to_string(&mut styles)
+        .unwrap();
+    assert!(
+        styles.contains("horizontal=\"centerContinuous\""),
+        "expected centerContinuous in styles.xml"
+    );
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    for col in 1..=5 {
+        assert_eq!(
+            reopened.cell(SHEET, pos(0, col)).style.align,
+            HAlign::CenterContinuous,
+            "column {col}"
+        );
+    }
+    assert_eq!(reopened.cell(SHEET, pos(0, 1)).text, "Quarterly results");
+    assert_eq!(reopened.cell(SHEET, pos(0, 0)).style.align, HAlign::General);
+}
+
+#[test]
+fn center_across_selection_is_one_undo_step() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos(0, 1), "Quarterly results")
+        .unwrap();
+    book.as_one_undo_step(|book| {
+        book.apply_style(
+            SHEET,
+            range(0, 1, 0, 5),
+            StyleChange::Align(HAlign::CenterContinuous),
+        )
+    })
+    .unwrap();
+    for col in 1..=5 {
+        assert_eq!(
+            book.cell(SHEET, pos(0, col)).style.align,
+            HAlign::CenterContinuous
+        );
+    }
+    book.undo().unwrap();
+    for col in 1..=5 {
+        assert_eq!(
+            book.cell(SHEET, pos(0, col)).style.align,
+            HAlign::General,
+            "column {col}"
+        );
     }
 }
 

@@ -1528,9 +1528,8 @@ impl Workbook {
     fn style_view(&self, style: &Style) -> CellStyle {
         let align = match style.alignment.as_ref().map(|a| &a.horizontal) {
             Some(HorizontalAlignment::Left) => HAlign::Left,
-            Some(HorizontalAlignment::Center | HorizontalAlignment::CenterContinuous) => {
-                HAlign::Center
-            }
+            Some(HorizontalAlignment::Center) => HAlign::Center,
+            Some(HorizontalAlignment::CenterContinuous) => HAlign::CenterContinuous,
             Some(HorizontalAlignment::Right) => HAlign::Right,
             _ => HAlign::General,
         };
@@ -2317,6 +2316,7 @@ impl Engine for Workbook {
                     HAlign::Left => "left",
                     HAlign::Center => "center",
                     HAlign::Right => "right",
+                    HAlign::CenterContinuous => "centerContinuous",
                 }
                 .to_string(),
             ),
