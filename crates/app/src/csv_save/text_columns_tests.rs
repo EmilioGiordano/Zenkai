@@ -132,6 +132,36 @@ fn the_columns_detection_flags_open_as_text_and_save_unchanged() {
     assert_eq!(saved(&path, workbook, &csv), original);
 }
 
+// Excel reads SEPT2 or MAR-3 as a date (#380); the engine only reads day, month and year
+// together, so General keeps these as typed. Fails if the engine ever reads them as Excel does.
+#[test]
+fn gene_symbols_read_as_general_stay_text_while_dates_still_parse() {
+    let genes = [
+        "SEPT2", "MARCH1", "DEC1", "Oct4", "MAR-3", "2-SEP", "1MARCH", "sep 2", "MAR_3",
+    ];
+    let mut original = String::from(
+        "gene,when
+",
+    );
+    for gene in genes {
+        original.push_str(&format!(
+            "{gene},2026-04-05
+"
+        ));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (path, workbook, csv) =
+        opened_with(dir.path(), original.as_bytes(), TextColumns::default());
+    for (index, gene) in genes.iter().enumerate() {
+        let row = index as i64 + 1;
+        assert_text(&workbook, at(row, 0), gene);
+        let date = workbook.cell(SheetId(0), at(row, 1));
+        assert_eq!(date.kind, ValueKind::Number, "{gene}");
+        assert_eq!(date.number, Some(46_117.0), "{gene}");
+    }
+    assert_eq!(saved(&path, workbook, &csv), original.as_bytes());
+}
+
 #[test]
 fn the_same_file_read_as_general_turns_the_ids_into_numbers() {
     let original = b"code,id\n00123,9223372036854775807\n";
