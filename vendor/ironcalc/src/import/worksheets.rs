@@ -15,7 +15,7 @@ use ironcalc_base::{
     },
     types::{
         ArrayKind, Cell, Col, Color, Comment, DefinedName, Dxf, FormulaValue, Row, SheetState,
-        SpillValue, Table, Theme, Worksheet, WorksheetView,
+        SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
     },
     LAST_COLUMN,
 };
@@ -517,18 +517,22 @@ fn get_cell_from_excel(
                         _ => error_name,
                     }
                 }
-                make_cell(FormulaValue::error(
+                make_cell(FormulaValue::read_as_error(
+                    StoredKind::Error,
                     get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
                     format!("{sheet_name}!{cell_ref}"),
-                    cell_value.unwrap_or("#ERROR!").to_string(),
+                    cell_value,
+                    value_metadata,
                 ))
             }
             "s" => {
                 // Not implemented
-                make_cell(FormulaValue::error(
+                make_cell(FormulaValue::read_as_error(
+                    StoredKind::SharedString,
                     Error::NIMPL,
                     format!("{sheet_name}!{cell_ref}"),
-                    Error::NIMPL.to_string(),
+                    cell_value,
+                    value_metadata,
                 ))
             }
             "str" => {
@@ -539,10 +543,12 @@ fn get_cell_from_excel(
             }
             "d" => {
                 // Not implemented
-                make_cell(FormulaValue::error(
+                make_cell(FormulaValue::read_as_error(
+                    StoredKind::Date,
                     Error::NIMPL,
                     format!("{sheet_name}!{cell_ref}"),
-                    Error::NIMPL.to_string(),
+                    cell_value,
+                    value_metadata,
                 ))
             }
             "inlineStr" => {

@@ -13,7 +13,7 @@ use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::expressions::parser::stringify::to_excel_string;
 use ironcalc::base::expressions::types::CellReferenceRC;
 use ironcalc::base::types::{Cell, Row, Worksheet};
-use ironcalc::export::{SharedFormula, row_styles, write_rows_xml};
+use ironcalc::export::{SharedFormula, ValueMetadata, row_styles, write_rows_xml};
 use zenkai_xlsx_reader::{AnchorKind, BasePackage, ReachingAnchor, RowSpan, cannot_splice};
 
 use crate::error::EngineError;
@@ -305,6 +305,7 @@ impl RowJob {
         span: &RowSpan,
         reaching: &[ReachingAnchor],
         styles: &HashMap<i32, &Row>,
+        value_metadata: ValueMetadata,
         out: &mut W,
     ) -> io::Result<()> {
         let anchors = self.kept_anchors(reaching)?;
@@ -319,7 +320,15 @@ impl RowJob {
                 .unwrap_or(SharedFormula::No)
         };
         if self.outline.is_empty() {
-            return write_rows_xml(out, &self.sheet, &self.formulas, styles, rows, shared);
+            return write_rows_xml(
+                out,
+                &self.sheet,
+                &self.formulas,
+                styles,
+                rows,
+                shared,
+                value_metadata,
+            );
         }
         let mut written = Vec::new();
         write_rows_xml(
@@ -329,6 +338,7 @@ impl RowJob {
             styles,
             rows,
             shared,
+            value_metadata,
         )?;
         out.write_all(&with_row_outline(&written, &self.outline)?)
     }
@@ -339,6 +349,7 @@ pub(crate) fn write_rows<W: Write + Seek>(
     base: &mut BasePackage,
     parts: &mut PartWriter<W>,
     job: &RowJob,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let styles = row_styles(&job.sheet);
     let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, parts);
@@ -347,7 +358,7 @@ pub(crate) fn write_rows<W: Write + Seek>(
         &job.dimension,
         &job.spans,
         &mut buffered,
-        |span, reaching, out| job.write_span(span, reaching, &styles, out),
+        |span, reaching, out| job.write_span(span, reaching, &styles, value_metadata, out),
     )?;
     buffered.flush()
 }
@@ -360,7 +371,7 @@ mod tests {
     use ironcalc::base::types::{ArrayKind, Cell, FormulaValue};
     use zenkai_xlsx_reader::RowSpan;
 
-    use ironcalc::export::row_styles;
+    use ironcalc::export::{ValueMetadata, row_styles};
 
     use super::{dirty_blocks, row_job, spans_of, with_arrays};
     use crate::fingerprint::{ROW_PRINT_BUDGET_BYTES, SheetPrint, sheet_print};
@@ -498,8 +509,14 @@ mod tests {
         assert_eq!(job.dimension, "A1:B100");
         let mut written = Vec::new();
         let styles = row_styles(&job.sheet);
-        job.write_span(&job.spans[0], &[], &styles, &mut written)
-            .unwrap();
+        job.write_span(
+            &job.spans[0],
+            &[],
+            &styles,
+            ValueMetadata::Dropped,
+            &mut written,
+        )
+        .unwrap();
         let written = String::from_utf8(written).unwrap();
         assert!(written.starts_with(r#"<row r="33">"#), "{written}");
         assert!(written.contains("<f>A40*2</f>"), "{written}");

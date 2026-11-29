@@ -430,6 +430,7 @@ impl Model<'_> {
             .sheet_data
             .get(row, column)?;
         let evaluated = match cell {
+            _ if cell.is_cached_value() => true,
             Cell::SpillCell { .. } | Cell::ArrayFormula { .. } => false,
             Cell::CellFormula { .. } => matches!(
                 self.cells.get(&(sheet, row, column)),

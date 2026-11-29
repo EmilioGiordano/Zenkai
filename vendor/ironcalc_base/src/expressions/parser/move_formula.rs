@@ -1,6 +1,6 @@
 use super::{
     stringify::{stringify_reference, DisplaceData},
-    ArrayNode, Node, Reference,
+    unknown_function_name, ArrayNode, Node, Reference,
 };
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
@@ -427,6 +427,7 @@ fn to_string_moved(
             to_string_moved(right, move_context, locale, language),
         ),
         NamedFunctionKind { name, args, id: _ } => {
+            let name = &unknown_function_name(language, name);
             move_function(name, args, move_context, locale, language)
         }
         FunctionKind { kind, args } => {

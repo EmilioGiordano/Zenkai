@@ -170,6 +170,23 @@ impl<'a> UserModel<'a> {
             height: source_last_row - source_first_row + 1,
         };
 
+        let source_area = Area {
+            sheet: source_sheet,
+            ..*area
+        };
+        // Read before anything is written: the target may overlap the source.
+        let mut source_cells = HashMap::new();
+        if is_cut {
+            self.check_cached_arrays_move_whole(&source_area, target_area)?;
+            let worksheet = self.model.workbook.worksheet(source_sheet)?;
+            for row in source_first_row..=source_last_row {
+                for column in source_first_column..=source_last_column {
+                    source_cells.insert((row, column), worksheet.cell(row, column).cloned());
+                }
+            }
+        }
+        let mut kept = Vec::new();
+
         let mut seen_cells = HashSet::new();
         // Compute all changes
         let mut changes = Vec::new();
@@ -181,6 +198,49 @@ impl<'a> UserModel<'a> {
                 let delta_column = source_column - source_first_column;
                 let target_column = selected_column + delta_column;
                 max_column = max_column.max(target_column);
+
+                // A cell that keeps a cached value moves as it is, as no input gives it back.
+                let source_cell = source_cells
+                    .get(&(*source_row, *source_column))
+                    .cloned()
+                    .flatten();
+                match source_cell {
+                    Some(mut cell) if self.keeps_cached_value(source_sheet, &cell)? => {
+                        let formula = match &mut cell {
+                            Cell::SpillCell(spill) => {
+                                spill.a = (
+                                    selected_row + spill.a.0 - source_first_row,
+                                    selected_column + spill.a.1 - source_first_column,
+                                );
+                                None
+                            }
+                            _ => Some(self.model.move_cell_value_to_area(
+                                &value.text,
+                                &CellReferenceIndex {
+                                    sheet,
+                                    column: *source_column,
+                                    row: *source_row,
+                                },
+                                &CellReferenceIndex {
+                                    sheet,
+                                    column: target_column,
+                                    row: target_row,
+                                },
+                                area,
+                            )?),
+                        };
+                        let old_value = self
+                            .model
+                            .workbook
+                            .worksheet(sheet)?
+                            .cell(target_row, target_column)
+                            .cloned();
+                        kept.push((target_row, target_column, formula, cell, old_value));
+                        seen_cells.insert((target_row, target_column));
+                        continue;
+                    }
+                    _ => {}
+                }
 
                 if value.is_spill {
                     // Spill cells carry no formula/value, but their style should still be copied.
@@ -253,10 +313,27 @@ impl<'a> UserModel<'a> {
                 seen_cells.insert((target_row, target_column));
             }
         }
+        diff_list.extend(self.cached_array_restores(target_area)?);
         // clear the whole area (this resets array formulas)
         self.model.range_clear_contents(target_area)?;
         // Cells of the area the clipboard has nothing for are cleared without a diff.
         self.pending_recalculation.add_area(target_area);
+        for (target_row, target_column, formula, cell, old_value) in kept {
+            let new_value = self.model.place_cached_cell(
+                sheet,
+                target_row,
+                target_column,
+                formula.as_deref(),
+                cell,
+            )?;
+            diff_list.push(Diff::SetCell {
+                sheet,
+                row: target_row,
+                column: target_column,
+                new_value: Box::new(new_value),
+                old_value: Box::new(old_value),
+            });
+        }
         // set the new values and styles
         for (target_row, target_column, old_value, old_style, new_value, style, input) in changes {
             // Typing under `@` stores text, so the pasted style goes first only for literal
@@ -314,17 +391,33 @@ impl<'a> UserModel<'a> {
             }
         }
         if is_cut {
+            // A cached array is cleared whole in one step, so that redoing it clears no part
+            // of it alone; its cells are then empty for the loop below.
+            for array in self.model.cached_arrays_in(&source_area)? {
+                let old_value = (array.row..array.row + array.height)
+                    .map(|row| {
+                        (array.column..array.column + array.width)
+                            .map(|column| source_cells.remove(&(row, column)).flatten())
+                            .collect()
+                    })
+                    .collect();
+                diff_list.push(Diff::RangeClearContents {
+                    sheet: array.sheet,
+                    row: array.row,
+                    column: array.column,
+                    width: array.width,
+                    height: array.height,
+                    old_value,
+                });
+                self.model.range_clear_contents(&array)?;
+            }
             for row in source_first_row..=source_last_row {
                 for column in source_first_column..=source_last_column {
                     if (source_sheet == sheet) && seen_cells.contains(&(row, column)) {
                         continue;
                     }
-                    let old_value = self
-                        .model
-                        .workbook
-                        .worksheet(source_sheet)?
-                        .cell(row, column)
-                        .cloned();
+                    // As it was before the paste: clearing an anchor clears its spill first.
+                    let old_value = source_cells.remove(&(row, column)).flatten();
 
                     diff_list.push(Diff::RangeClearContents {
                         sheet: source_sheet,
@@ -509,6 +602,51 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    fn keeps_cached_value(&self, sheet: u32, cell: &Cell) -> Result<bool, String> {
+        match cell.spill_anchor() {
+            Some((row, column)) => self.model.is_cached_anchor(sheet, row, column),
+            None => Ok(cell.is_cached_value()),
+        }
+    }
+
+    // A cut moves a cached array whole, and onto cells it does not cover itself, since its
+    // cells move as they are and its source is cleared whole.
+    fn check_cached_arrays_move_whole(&self, source: &Area, target: &Area) -> Result<(), String> {
+        let refused = || Err("Cannot write in a cell that is part of an array formula".to_string());
+        if !self.model.cached_arrays_reaching_out(source)?.is_empty() {
+            return refused();
+        }
+        let worksheet = self.model.workbook.worksheet(source.sheet)?;
+        for row in source.row..source.row + source.height {
+            for column in source.column..source.column + source.width {
+                let Some((anchor_row, anchor_column)) =
+                    worksheet.cell(row, column).and_then(Cell::spill_anchor)
+                else {
+                    continue;
+                };
+                let anchored_inside = anchor_row >= source.row && anchor_column >= source.column;
+                if !anchored_inside
+                    && self
+                        .model
+                        .is_cached_anchor(source.sheet, anchor_row, anchor_column)?
+                {
+                    return refused();
+                }
+            }
+        }
+        let onto_itself = source.sheet == target.sheet
+            && self.model.cached_arrays_in(source)?.iter().any(|array| {
+                array.row < target.row + target.height
+                    && target.row < array.row + array.height
+                    && array.column < target.column + target.width
+                    && target.column < array.column + array.width
+            });
+        if onto_itself {
+            return refused();
+        }
+        Ok(())
+    }
+
     /// Paste a csv-string into the model
     pub fn paste_csv_string(&mut self, area: &Area, csv: &str) -> Result<(), String> {
         let sheet = area.sheet;
@@ -550,12 +688,12 @@ impl<'a> UserModel<'a> {
             }
         }
 
+        let mut diff_list = self.cached_array_restores(&paste_area)?;
         self.model.range_clear_contents(&paste_area)?;
         // Cells of the area a short record has nothing for are cleared without a diff.
         self.pending_recalculation.add_area(&paste_area);
 
         // Second pass: write values and build diff list.
-        let mut diff_list = Vec::new();
         let mut row = area.row;
         let mut last_column = area.column;
         for row_data in &records {

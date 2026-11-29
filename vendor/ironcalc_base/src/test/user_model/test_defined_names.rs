@@ -208,9 +208,10 @@ fn rename_defined_name_operations() {
         Ok("=IF(respuesta<2,respuesta*2,respuesta^2)".to_string())
     );
 
+    // Deliberate: Excel keeps a function it does not know as it was typed.
     assert_eq!(
         model.get_cell_content(0, 3, 1),
-        Ok("=baddunction(-respuesta)".to_string())
+        Ok("=badDunction(-respuesta)".to_string())
     );
 
     // A defined name with the same name but different scope
