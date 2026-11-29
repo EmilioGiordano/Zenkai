@@ -45,8 +45,8 @@ pub(crate) const MIN_FONT_SIZE: f64 = 1.0;
 /// Excel's largest font size, in points
 pub(crate) const MAX_FONT_SIZE: f64 = 409.0;
 
-/// Excel's tallest row: an automatic row height never grows past it.
-pub(crate) const MAX_ROW_HEIGHT: f64 = 409.5;
+/// Excel's tallest row, in points: an automatic row height never grows past it.
+pub const MAX_ROW_HEIGHT: f64 = 409.5;
 
 #[cfg(test)]
 mod tests {

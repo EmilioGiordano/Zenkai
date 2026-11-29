@@ -1004,12 +1004,33 @@ fn test_row_heights_outside_excels_range_are_bounded() {
             Some(14.5),
             Some(14.5),
             Some(14.5),
-            Some(0.0),
+            Some(14.5),
             Some(409.5),
             Some(409.5),
             Some(15.0)
         ]
     );
+}
+
+#[test]
+fn a_zero_height_hidden_row_stays_hidden() {
+    let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let end = text.find("</sheetData>").unwrap();
+        format!(
+            "{}{}{}",
+            &text[..end],
+            r#"<row r="1048576" ht="0" hidden="1"/>"#,
+            &text[end..]
+        )
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let row = workbook.worksheets[0]
+        .rows
+        .iter()
+        .find(|row| row.r == 1_048_576)
+        .unwrap();
+    assert_eq!(row.height, 0.0);
+    assert!(row.hidden);
 }
 
 #[test]

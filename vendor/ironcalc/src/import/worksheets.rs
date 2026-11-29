@@ -17,7 +17,7 @@ use ironcalc_base::{
         ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
         SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
     },
-    LAST_COLUMN,
+    LAST_COLUMN, MAX_ROW_HEIGHT,
 };
 use roxmltree::Node;
 use thiserror::Error;
@@ -31,9 +31,6 @@ use super::{
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
-
-// Excel's tallest row, in points.
-const MAX_ROW_HEIGHT: f64 = 409.5;
 
 pub(crate) struct Sheet {
     pub(crate) name: String,
@@ -881,7 +878,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
             Some(s) => {
                 has_height_attribute = true;
                 match s.parse::<f64>() {
-                    Ok(ht) if ht.is_finite() => ht.clamp(0.0, MAX_ROW_HEIGHT),
+                    Ok(ht) if ht.is_finite() && ht >= 0.0 => ht.min(MAX_ROW_HEIGHT),
                     _ => default_row_height,
                 }
             }
