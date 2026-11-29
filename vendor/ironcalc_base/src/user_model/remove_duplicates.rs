@@ -117,7 +117,7 @@ fn first_occurrences(keys: &[u32], width: NonZeroUsize) -> Vec<bool> {
 }
 
 // Each kept row of `block` and the row it moves to, top to bottom; `removed` is ascending.
-fn moves(block: &Area, removed: &[i32]) -> impl Iterator<Item = (i32, i32)> + '_ {
+fn moves<'a>(block: &Area, removed: &'a [i32]) -> impl Iterator<Item = (i32, i32)> + 'a {
     let mut removed = removed.iter().peekable();
     (block.row..block.row + block.height)
         .filter(move |row| removed.next_if_eq(&row).is_none())
