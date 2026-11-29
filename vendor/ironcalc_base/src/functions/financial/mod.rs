@@ -2,7 +2,7 @@ use chrono::Datelike;
 
 use crate::{
     calc_result::CalcResult,
-    constants::{LAST_COLUMN, LAST_ROW, MAXIMUM_DATE_SERIAL_NUMBER, MINIMUM_DATE_SERIAL_NUMBER},
+    constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
@@ -952,10 +952,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_error(Error::NUM, cell, "Not enough values".to_string());
         }
         let first_date = dates[0];
+        let valid_dates = self.workbook.settings.date_system.serial_range();
         for date in &dates {
-            if *date < MINIMUM_DATE_SERIAL_NUMBER as f64
-                || *date > MAXIMUM_DATE_SERIAL_NUMBER as f64
-            {
+            if !valid_dates.contains(date) {
                 // Excel docs claim that if any number in dates is not a valid date,
                 // XNPV returns the #VALUE! error value, but it seems to return #VALUE!
                 return CalcResult::new_error(
@@ -1020,10 +1019,9 @@ impl<'a> Model<'a> {
             return CalcResult::new_error(Error::NUM, cell, "Not enough values".to_string());
         }
         let first_date = dates[0];
+        let valid_dates = self.workbook.settings.date_system.serial_range();
         for date in &dates {
-            if *date < MINIMUM_DATE_SERIAL_NUMBER as f64
-                || *date > MAXIMUM_DATE_SERIAL_NUMBER as f64
-            {
+            if !valid_dates.contains(date) {
                 return CalcResult::new_error(
                     Error::NUM,
                     cell,

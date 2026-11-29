@@ -793,12 +793,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`format_number_with_date_system`; `format_number` keeps the 1900 system), TEXT, typed
   dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_key` take
   the date system), every date function, the financial functions that count on a calendar
-  (bonds, ACCRINT, AMORLINC, AMORDEGRC, TBILL*), and time period rules of conditional
+  (bonds, ACCRINT, AMORLINC, AMORDEGRC, TBILL*, XNPV, XIRR), and time period rules of conditional
   formatting read it. As in Excel, a negative date or time of the 1904 system shows its size
   after a minus sign, a function result before 1 January 1904 is `#NUM!` and a typed date
-  before it stays text. Not converted: XNPV and XIRR still check their dates against 1900
-  serials (1 to 2958465), so in a 1904 workbook they refuse serial 0 and accept serials past
-  31 December 9999. Builds on the early date serial patches (`excel_serial_to_ymd`,
+  before it stays text. Builds on the early date serial patches (`excel_serial_to_ymd`,
   `ymd_to_excel_serial`) and the kept SUMIF totals patch, whose criteria it passes the date
   system; the `date1904` import and export in `ironcalc` need it. Tests: `src/formatter/dates.rs`, `src/formatter/test/test_date_system.rs`,
   `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`

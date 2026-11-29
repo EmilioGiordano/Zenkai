@@ -27,6 +27,18 @@ impl DateSystem {
         }
     }
 
+    // The serials of 1 January of the system's first year to 31 December 9999.
+    pub(crate) fn serial_range(self) -> std::ops::RangeInclusive<f64> {
+        match self {
+            DateSystem::Date1900 => {
+                f64::from(MINIMUM_DATE_SERIAL_NUMBER)..=f64::from(MAXIMUM_DATE_SERIAL_NUMBER)
+            }
+            DateSystem::Date1904 => {
+                0.0..=(i64::from(MAXIMUM_DATE_SERIAL_NUMBER) - FIRST_1904_DAY_IN_1900) as f64
+            }
+        }
+    }
+
     // `None` for a day the 1904 system cannot hold, before 1 January 1904.
     pub(crate) fn from_1900(self, serial: i64) -> Option<i64> {
         match self {

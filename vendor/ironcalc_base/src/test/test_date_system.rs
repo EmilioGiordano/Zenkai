@@ -101,6 +101,52 @@ fn what_a_function_reads_of_a_day_is_the_same_in_both_systems() {
     }
 }
 
+#[test]
+fn xnpv_and_xirr_read_the_same_days_in_both_systems() {
+    let formulas = [
+        "=XNPV(0.1,{-1000,600,600},B1:B3)",
+        "=XIRR({-1000,600,600},B1:B3)",
+    ];
+    let mut model_1900 = new_empty_model();
+    let mut model_1904 = new_empty_model();
+    model_1904.workbook.settings.date_system = DateSystem::Date1904;
+    for (model, shift) in [(&mut model_1900, 0.0), (&mut model_1904, SHIFT)] {
+        for (row, day) in (1..).zip([43_861.0, 44_227.0, 44_592.0]) {
+            model._set(&format!("B{row}"), &(day - shift).to_string());
+        }
+        for (row, formula) in (1..).zip(formulas) {
+            model._set(&format!("A{row}"), formula);
+        }
+        model.evaluate();
+    }
+    for (row, formula) in (1..).zip(formulas) {
+        let in_1900 = value_at(&model_1900, row);
+        assert!(!is_error(&in_1900), "{formula}: {in_1900:?}");
+        assert_eq!(in_1900, value_at(&model_1904, row), "{formula}");
+    }
+}
+
+// Serial 0 is 1 January 1904, a valid day; the last serial is 31 December 9999 in each system.
+#[test]
+fn xnpv_takes_every_day_of_the_workbook_system_and_no_other() {
+    let formulas = [
+        "=XNPV(0.1,{-1000,1100},{0,365})",
+        "=XNPV(0.1,{-1000,1100},{2957003,2957003})",
+        "=XNPV(0.1,{-1000,1100},{2957003,2957004})",
+        "=XNPV(0.1,{-1000,1100},{-1,365})",
+    ];
+    let mut model = new_empty_model();
+    model.workbook.settings.date_system = DateSystem::Date1904;
+    for (row, formula) in (1..).zip(formulas) {
+        model._set(&format!("A{row}"), formula);
+    }
+    model.evaluate();
+    assert!(!is_error(&value_at(&model, 1)), "{:?}", value_at(&model, 1));
+    assert!(!is_error(&value_at(&model, 2)), "{:?}", value_at(&model, 2));
+    assert_eq!(value_at(&model, 3), CellValue::String("#NUM!".to_string()));
+    assert_eq!(value_at(&model, 4), CellValue::String("#NUM!".to_string()));
+}
+
 // The odd period bonds read these dates through every coupon helper; whatever they give, a
 // price or an error, is the same in both systems.
 #[test]
