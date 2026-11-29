@@ -377,6 +377,8 @@ fn glued_words_after_any_reference_on_a_sheet_keep_each_cells_reading() {
         "'Other Sheet'!$D5D5+1",
         "'Other Sheet'!D5:E6E6+1",
         "'Other Sheet'!A:B2+1",
+        "'Other Sheet'!$A$5:B6B6+1",
+        "'Other Sheet'!$A:B2+1",
         "Sheet1!D5D5+1",
         "1+'Other Sheet'!D5D5",
     ] {
