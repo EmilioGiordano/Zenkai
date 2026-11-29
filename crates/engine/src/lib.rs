@@ -4,6 +4,7 @@ mod carried_moves;
 mod column_units;
 #[cfg(test)]
 mod content_cells_property;
+mod duplicates;
 mod edit_profile;
 mod error;
 mod extended_rules;
@@ -37,6 +38,7 @@ mod used_end_property;
 mod workbook;
 mod xlsx_read;
 
+pub use duplicates::{HeaderRow, RemovedRows};
 pub use edit_profile::{EditProfile, RecalcMode};
 pub use error::EngineError;
 pub use file::{

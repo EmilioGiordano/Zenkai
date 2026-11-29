@@ -343,6 +343,20 @@ impl CachedModel {
         result
     }
 
+    // For edits that may add or remove cells only inside `area` of `sheet`, such as removing
+    // duplicate rows, which empties the rows freed at the bottom of the area.
+    pub(crate) fn write_removing_within<T>(
+        &mut self,
+        sheet: SheetId,
+        area: Range,
+        edit: impl FnOnce(&mut UserModel<'static>) -> T,
+    ) -> T {
+        let evaluations = self.full_evaluations();
+        let result = edit(&mut self.model);
+        self.keep_extents(&[(sheet, area)], CellChange::AddOrRemove, &[], evaluations);
+        result
+    }
+
     // For edits that add or remove no cell, other than the spill of a cleared dynamic array,
     // which a full evaluation follows: clearing values, row and column sizes, hidden lines,
     // frozen panes.

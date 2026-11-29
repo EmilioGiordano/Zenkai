@@ -11,6 +11,7 @@ use ironcalc::base::{BorderArea, ClipboardData, Model, Recalculation, UserModel}
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::column_units;
+use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
@@ -107,6 +108,13 @@ pub trait Engine: Send {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError>;
+    fn remove_duplicate_rows(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        headers: HeaderRow,
+        key_columns: &[ColIdx],
+    ) -> Result<RemovedRows, EngineError>;
     fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
     fn paste(
         &mut self,
@@ -1408,6 +1416,37 @@ impl Engine for Workbook {
                 .map_err(rejected)
         })
         .inspect(|()| self.model.count_moved_edit())
+    }
+
+    // Unlike sort, formats move with their rows, as in Excel's Remove Duplicates.
+    fn remove_duplicate_rows(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        headers: HeaderRow,
+        key_columns: &[ColIdx],
+    ) -> Result<RemovedRows, EngineError> {
+        self.model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?;
+        let columns: Vec<i32> = key_columns.iter().map(|col| col_i32(*col)).collect();
+        let styled = self.range_has_style(sheet, range);
+        self.log_content(sheet, range);
+        let rows = self
+            .model
+            .write_removing_within(sheet, range, |model| {
+                model.remove_duplicate_rows(&area(sheet, range), headers.rows(), &columns)
+            })
+            .map_err(engine_error)?;
+        if rows.removed > 0 {
+            self.model.count_moved_edit();
+            if styled {
+                self.model.count_copy_edit();
+            }
+        }
+        Ok(rows.into())
     }
 
     // Ctrl+Enter: `text` typed at `from` goes into every cell of `range`, formulas
