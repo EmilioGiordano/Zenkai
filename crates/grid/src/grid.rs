@@ -13,7 +13,7 @@ use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
 use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
-use crate::center_runs::CenterRun;
+use crate::center_runs::{CenterRun, RunsWindow};
 use crate::fill_handle;
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
@@ -349,14 +349,6 @@ pub struct SheetView {
     pub hidden: Hidden,
     pub merges: Vec<Range>,
     pub filter: Option<Arc<FilterBar>>,
-}
-
-#[derive(Clone, Debug)]
-pub struct RunsWindow {
-    pub rows: Vec<RowIdx>,
-    pub frozen_cols: u16,
-    pub scroll_left: ColIdx,
-    pub scroll_right: ColIdx,
 }
 
 impl EventEmitter<GridEvent> for Grid {}

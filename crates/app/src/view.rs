@@ -681,7 +681,14 @@ impl Workspace {
             .apply(generation, document.sheet, &ranges, &mut cells);
         self.missed.cells_done(generation);
         let runs = document.workbook().map_or_else(Vec::new, |workbook| {
-            crate::document::center_runs_for(&workbook, document.sheet, &window, &cells)
+            crate::center_runs::center_runs_for(
+                &workbook,
+                document.sheet,
+                &window,
+                &ranges,
+                &cells,
+                self.show_formulas,
+            )
         });
         self.grid.update(cx, |grid, cx| {
             match refresh {

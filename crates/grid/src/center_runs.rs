@@ -1,11 +1,24 @@
 use zenkai_types::{CellPos, ColIdx, HAlign, RowIdx};
 
+// A title spans a few hundred columns at most. A longer run is cut here and painted as if
+// it ended at the cap, so a file styled across every column costs a bounded scan.
+pub const MAX_RUN_COLS: u16 = 512;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunCell {
     pub align: HAlign,
     pub wrap: bool,
     pub filled: bool,
     pub shows: bool,
+}
+
+impl RunCell {
+    pub const BLANK: RunCell = RunCell {
+        align: HAlign::General,
+        wrap: false,
+        filled: false,
+        shows: false,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,27 +32,54 @@ impl CenterRun {
     pub fn contains(self, pos: CellPos) -> bool {
         pos.row == self.row && pos.col >= self.start && pos.col <= self.end
     }
+}
 
-    pub fn split_at(self, col: ColIdx) -> (Option<CenterRun>, Option<CenterRun>) {
-        if col <= self.start {
-            return (None, Some(self));
+#[derive(Clone, Debug)]
+pub struct RunsWindow {
+    pub rows: Vec<RowIdx>,
+    pub frozen_cols: u16,
+    pub scroll_left: ColIdx,
+    pub scroll_right: ColIdx,
+}
+
+// The columns one side of the freeze line holds (`floor..=ceiling`) and the part of them
+// on screen (`first..=last`). A run never leaves its pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pane {
+    floor: u32,
+    ceiling: u32,
+    first: u32,
+    last: u32,
+}
+
+impl RunsWindow {
+    fn panes(&self) -> Vec<Pane> {
+        let freeze = u32::from(self.frozen_cols);
+        let mut panes = Vec::with_capacity(2);
+        if freeze > 0 {
+            panes.push(Pane {
+                floor: 0,
+                ceiling: freeze - 1,
+                first: 0,
+                last: freeze - 1,
+            });
         }
-        if col > self.end {
-            return (Some(self), None);
+        let first = u32::from(self.scroll_left.get()).max(freeze);
+        let last = u32::from(self.scroll_right.get());
+        if first <= last {
+            panes.push(Pane {
+                floor: freeze,
+                ceiling: u32::from(ColIdx::LAST.get()),
+                first,
+                last,
+            });
         }
-        (
-            Some(CenterRun {
-                row: self.row,
-                start: self.start,
-                end: col.offset(-1),
-            }),
-            Some(CenterRun {
-                row: self.row,
-                start: col,
-                end: self.end,
-            }),
-        )
+        panes
     }
+}
+
+fn col_of(index: u32) -> ColIdx {
+    ColIdx::clamped(i64::from(index))
 }
 
 fn follower(cell: &RunCell) -> bool {
@@ -50,70 +90,109 @@ fn starter(cell: &RunCell) -> bool {
     cell.align == HAlign::CenterContinuous && cell.filled && cell.shows && !cell.wrap
 }
 
-// The runs of one row that reach into `lo..=hi`, with their full extent: a run that
-// starts off screen still centres on the whole run, so the start can sit left of `lo`
-// and the end right of `hi`. A run never crosses the freeze line, so a caller with
-// frozen columns splits the runs there.
-pub fn center_runs(
-    row: RowIdx,
-    lo: ColIdx,
-    hi: ColIdx,
-    cell: &impl Fn(ColIdx) -> RunCell,
+// Every run of the window's rows that reaches into view, with its full extent. `filled` is
+// the cheap probe and is always asked first; `cell` is asked only when the answer needs
+// the alignment. Each pane is scanned on its own, so the work follows the screen plus at
+// most `MAX_RUN_COLS` columns on each side.
+pub fn window_runs(
+    window: &RunsWindow,
+    filled: &impl Fn(CellPos) -> bool,
+    cell: &impl Fn(CellPos) -> RunCell,
 ) -> Vec<CenterRun> {
+    let panes = window.panes();
     let mut runs = Vec::new();
-    let mut edge = u32::from(lo.get());
-    if lo.get() > 0 && follower(&cell(lo)) {
-        let mut start = u32::from(lo.get()) - 1;
-        while follower(&cell(ColIdx::clamped(start as i64))) && start > 0 {
-            start -= 1;
-        }
-        let found = ColIdx::clamped(start as i64);
-        if starter(&cell(found)) {
-            let end = extend(found, cell);
-            edge = u32::from(end.get()) + 1;
-            runs.push(CenterRun {
-                row,
-                start: found,
-                end,
-            });
-        }
-    }
-    let mut current = edge.max(u32::from(lo.get()));
-    while current <= u32::from(hi.get()) {
-        let at = ColIdx::clamped(current as i64);
-        if starter(&cell(at)) {
-            let end = extend(at, cell);
-            runs.push(CenterRun {
-                row,
-                start: at,
-                end,
-            });
-            current = u32::from(end.get()) + 1;
-            if current > u32::from(ColIdx::LAST.get()) {
-                break;
-            }
-        } else {
-            current += 1;
+    for row in &window.rows {
+        let row_filled = |col: ColIdx| filled(CellPos::new(*row, col));
+        let row_cell = |col: ColIdx| cell(CellPos::new(*row, col));
+        for pane in &panes {
+            runs.extend(pane_runs(*row, *pane, &row_filled, &row_cell));
         }
     }
     runs
 }
 
-fn extend(from: ColIdx, cell: &impl Fn(ColIdx) -> RunCell) -> ColIdx {
-    let mut end = u32::from(from.get());
-    while end < u32::from(ColIdx::LAST.get()) {
-        let next = ColIdx::clamped(end as i64 + 1);
-        if !follower(&cell(next)) {
+fn pane_runs(
+    row: RowIdx,
+    pane: Pane,
+    filled: &impl Fn(ColIdx) -> bool,
+    cell: &impl Fn(ColIdx) -> RunCell,
+) -> Vec<CenterRun> {
+    let mut runs = Vec::new();
+    let mut next = pane.first;
+    if let Some(start) = reaching_start(pane, filled, cell) {
+        let end = run_end(start, pane.first, pane.ceiling, filled, cell);
+        runs.push(CenterRun {
+            row,
+            start: col_of(start),
+            end: col_of(end),
+        });
+        next = end + 1;
+    }
+    while next <= pane.last {
+        if filled(col_of(next)) && starter(&cell(col_of(next))) {
+            let end = run_end(next, next, pane.ceiling, filled, cell);
+            runs.push(CenterRun {
+                row,
+                start: col_of(next),
+                end: col_of(end),
+            });
+            next = end + 1;
+        } else {
+            next += 1;
+        }
+    }
+    runs
+}
+
+// The first column of a run that starts left of the screen and reaches into it. A starter
+// further left than the cap would be cut before the screen, so the look-back stops there.
+fn reaching_start(
+    pane: Pane,
+    filled: &impl Fn(ColIdx) -> bool,
+    cell: &impl Fn(ColIdx) -> RunCell,
+) -> Option<u32> {
+    let first = col_of(pane.first);
+    if pane.first <= pane.floor || filled(first) || !follower(&cell(first)) {
+        return None;
+    }
+    let reach = pane
+        .first
+        .saturating_sub(u32::from(MAX_RUN_COLS) - 1)
+        .max(pane.floor);
+    let start = (reach..pane.first).rev().find(|col| filled(col_of(*col)))?;
+    let joined = starter(&cell(col_of(start)))
+        && (start + 1..pane.first)
+            .rev()
+            .all(|col| follower(&cell(col_of(col))));
+    joined.then_some(start)
+}
+
+// The last column of the run starting at `start`, given that `start..=known` belong to it.
+fn run_end(
+    start: u32,
+    known: u32,
+    ceiling: u32,
+    filled: &impl Fn(ColIdx) -> bool,
+    cell: &impl Fn(ColIdx) -> RunCell,
+) -> u32 {
+    let limit = (start + u32::from(MAX_RUN_COLS) - 1).min(ceiling);
+    let mut end = known;
+    while end < limit {
+        let next = col_of(end + 1);
+        if filled(next) || !follower(&cell(next)) {
             break;
         }
         end += 1;
     }
-    ColIdx::clamped(end as i64)
+    end
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cell::Cell;
+
+    use super::{CenterRun, MAX_RUN_COLS, Pane, RunCell, RunsWindow, pane_runs, window_runs};
+    use zenkai_types::{CellPos, ColIdx, HAlign, RowIdx};
 
     fn row() -> RowIdx {
         RowIdx::clamped(1)
@@ -142,12 +221,7 @@ mod tests {
     }
 
     fn general_empty() -> RunCell {
-        RunCell {
-            align: HAlign::General,
-            wrap: false,
-            filled: false,
-            shows: false,
-        }
+        RunCell::BLANK
     }
 
     fn general_text() -> RunCell {
@@ -185,12 +259,42 @@ mod tests {
         all
     }
 
+    fn whole_row(first: u16, last: u16) -> Pane {
+        Pane {
+            floor: 0,
+            ceiling: 7,
+            first: u32::from(first),
+            last: u32::from(last),
+        }
+    }
+
     fn runs(slots: &[RunCell], lo: u16, hi: u16) -> Vec<(u16, u16)> {
         let all = cells(slots);
-        center_runs(row(), col(lo), col(hi), &|c| all[usize::from(c.get())])
+        let at = |c: ColIdx| all[usize::from(c.get())];
+        pane_runs(row(), whole_row(lo, hi), &|c| at(c).filled, &at)
             .iter()
             .map(|run| (run.start.get(), run.end.get()))
             .collect()
+    }
+
+    fn window(frozen_cols: u16, left: u16, right: u16) -> RunsWindow {
+        RunsWindow {
+            rows: vec![row()],
+            frozen_cols,
+            scroll_left: col(left),
+            scroll_right: col(right),
+        }
+    }
+
+    // Every column of the sheet styled with the alignment, with text only at `texts`.
+    fn hostile(texts: &[u16]) -> impl Fn(CellPos) -> RunCell + '_ {
+        move |pos: CellPos| {
+            if texts.contains(&pos.col.get()) {
+                text()
+            } else {
+                empty()
+            }
+        }
     }
 
     #[test]
@@ -263,40 +367,95 @@ mod tests {
     }
 
     #[test]
+    fn a_general_empty_cell_between_the_text_and_the_screen_breaks_the_reach() {
+        assert_eq!(runs(&[text(), general_empty(), empty(), empty()], 3, 5), []);
+    }
+
+    #[test]
     fn a_run_extends_past_the_right_edge() {
         assert_eq!(runs(&[text(), empty(), empty(), empty()], 1, 2), [(1, 4)]);
     }
 
     #[test]
-    fn splitting_at_the_freeze_line_cuts_the_run_in_two() {
-        let run = CenterRun {
-            row: row(),
-            start: col(1),
-            end: col(4),
-        };
-        let (left, right) = run.split_at(col(3));
+    fn a_run_does_not_cross_the_freeze_line() {
+        let cell = hostile(&[1]);
+        let filled = |pos: CellPos| cell(pos).filled;
+        let found = window_runs(&window(3, 10, 12), &filled, &cell);
         assert_eq!(
-            left.map(|run| (run.start.get(), run.end.get())),
-            Some((1, 2))
-        );
-        assert_eq!(
-            right.map(|run| (run.start.get(), run.end.get())),
-            Some((3, 4))
+            found,
+            [CenterRun {
+                row: row(),
+                start: col(1),
+                end: col(2),
+            }]
         );
     }
 
     #[test]
-    fn splitting_outside_the_run_leaves_it_whole() {
-        let run = CenterRun {
-            row: row(),
-            start: col(1),
-            end: col(4),
+    fn a_row_styled_across_every_column_gives_a_run_cut_at_the_cap() {
+        let cell = hostile(&[0, 8_000]);
+        let filled = |pos: CellPos| cell(pos).filled;
+        let ends = |left: u16, right: u16| -> Vec<(u16, u16)> {
+            window_runs(&window(0, left, right), &filled, &cell)
+                .iter()
+                .map(|run| (run.start.get(), run.end.get()))
+                .collect()
         };
-        let (left, right) = run.split_at(col(6));
-        assert_eq!(
-            left.map(|run| (run.start.get(), run.end.get())),
-            Some((1, 4))
+        assert_eq!(ends(0, 40), [(0, MAX_RUN_COLS - 1)]);
+        assert_eq!(ends(8_000, 8_040), [(8_000, 8_000 + MAX_RUN_COLS - 1)]);
+        assert_eq!(ends(8_100, 8_140), [(8_000, 8_000 + MAX_RUN_COLS - 1)]);
+        assert_eq!(ends(MAX_RUN_COLS + 10, MAX_RUN_COLS + 50), []);
+    }
+
+    #[test]
+    fn probes_stay_within_the_screen_and_the_cap_on_a_fully_styled_row() {
+        let texts = [8_000];
+        let styled = hostile(&texts);
+        let probes = Cell::new(0usize);
+        let filled = |pos: CellPos| {
+            probes.set(probes.get() + 1);
+            styled(pos).filled
+        };
+        let cell = |pos: CellPos| {
+            probes.set(probes.get() + 1);
+            styled(pos)
+        };
+        window_runs(&window(0, 8_200, 8_240), &filled, &cell);
+        let shown = 41;
+        let cap = usize::from(MAX_RUN_COLS);
+        assert!(
+            probes.get() <= shown * 2 + cap * 4,
+            "{} probes",
+            probes.get()
         );
-        assert_eq!(right, None);
+    }
+
+    #[test]
+    fn frozen_columns_and_a_far_scroll_scan_only_the_two_panes() {
+        let styled = hostile(&[]);
+        let probed = Cell::new((u16::MAX, 0u16, 0usize));
+        let note = |pos: CellPos| {
+            let (low, high, count) = probed.get();
+            let at = pos.col.get();
+            let low = if at >= 2 { low.min(at) } else { low };
+            probed.set((low, high.max(at), count + 1));
+        };
+        let filled = |pos: CellPos| {
+            note(pos);
+            styled(pos).filled
+        };
+        let cell = |pos: CellPos| {
+            note(pos);
+            styled(pos)
+        };
+        let found = window_runs(&window(2, 10_000, 10_030), &filled, &cell);
+        assert!(found.is_empty());
+        let (low, high, count) = probed.get();
+        assert!(low > 10_000 - MAX_RUN_COLS, "probed column {low}");
+        assert!(high <= 10_030 + MAX_RUN_COLS, "probed column {high}");
+        assert!(
+            count <= 2 + 31 + usize::from(MAX_RUN_COLS) * 2,
+            "{count} probes"
+        );
     }
 }
