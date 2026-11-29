@@ -201,6 +201,7 @@ pub enum Alignment {
     Left,
     Center,
     Right,
+    CenterContinuous,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -234,6 +235,7 @@ impl FormatChange {
                 Alignment::Left => HAlign::Left,
                 Alignment::Center => HAlign::Center,
                 Alignment::Right => HAlign::Right,
+                Alignment::CenterContinuous => HAlign::CenterContinuous,
             }),
             FormatChange::Borders(borders) => StyleChange::Borders(match borders {
                 Borders::All => BorderPreset::All,

@@ -172,6 +172,9 @@ fn style_label(change: StyleChange) -> String {
         StyleChange::Align(HAlign::Left) => t!("plan.align_left").to_string(),
         StyleChange::Align(HAlign::Center) => t!("plan.align_center").to_string(),
         StyleChange::Align(HAlign::Right) => t!("plan.align_right").to_string(),
+        StyleChange::Align(HAlign::CenterContinuous) => {
+            t!("plan.align_center_across_selection").to_string()
+        }
         StyleChange::NumberFormat(NumberFormat::General) => t!("plan.format_general").to_string(),
         StyleChange::NumberFormat(NumberFormat::Number) => t!("plan.format_number").to_string(),
         StyleChange::NumberFormat(NumberFormat::Currency) => t!("plan.format_currency").to_string(),
