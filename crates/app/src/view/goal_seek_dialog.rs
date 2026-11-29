@@ -96,6 +96,22 @@ fn value_row(label: &'static str, value: String, theme: &Theme) -> impl IntoElem
         .child(div().flex_1().min_w_0().text_sm().child(value))
 }
 
+fn dialog_panel(theme: &Theme) -> Div {
+    v_flex()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .w(rem_px(DIALOG_WIDTH))
+        .p_4()
+        .gap_3()
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .border_1()
+        .border_color(theme.border)
+        .rounded_lg()
+        .shadow_lg()
+}
+
 // The scrim keeps clicks and the wheel from reaching the sheet behind the dialog.
 fn scrim(panel: impl IntoElement) -> impl IntoElement {
     div()
@@ -138,22 +154,6 @@ impl Workspace {
             ),
             Session::Idle => None,
         }
-    }
-
-    fn goal_seek_panel(&self, theme: &Theme) -> Div {
-        v_flex()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .w(rem_px(DIALOG_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
     }
 
     fn render_goal_seek_entry(
@@ -211,8 +211,7 @@ impl Workspace {
                 (window, theme),
                 || Box::new(ApplyGoalSeek),
             ));
-        let panel = self
-            .goal_seek_panel(theme)
+        let panel = dialog_panel(theme)
             .id("goal-seek-dialog")
             .key_context("GoalSeekDialog")
             .track_focus(&entry.focus)
@@ -285,8 +284,7 @@ impl Workspace {
                 (window, theme),
                 || Box::new(KeepGoalSeek),
             ));
-        let panel = self
-            .goal_seek_panel(theme)
+        let panel = dialog_panel(theme)
             .id("goal-seek-status")
             .key_context("GoalSeekStatus")
             .track_focus(&status.focus)

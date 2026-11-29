@@ -93,7 +93,11 @@ impl Run {
     fn secant(&self) -> Option<f64> {
         let previous = self.previous?;
         let slope = (self.last.miss - previous.miss) / (self.last.input - previous.input);
-        (slope.is_finite() && slope != 0.0).then(|| self.last.input - self.last.miss / slope)
+        if slope.is_finite() && slope != 0.0 {
+            Some(self.last.input - self.last.miss / slope)
+        } else {
+            None
+        }
     }
 
     fn inside(&mut self, one: f64, other: f64) -> f64 {
