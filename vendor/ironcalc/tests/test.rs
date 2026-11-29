@@ -3,7 +3,9 @@
 
 use ironcalc::export::save_to_xlsx;
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
-use ironcalc_base::types::{Color, FontUnderline, HorizontalAlignment, VerticalAlignment};
+use ironcalc_base::types::{
+    Color, FontScheme, FontUnderline, HorizontalAlignment, VerticalAlignment,
+};
 use ironcalc_base::{Model, UserModel, ROW_HEIGHT_FACTOR};
 use std::fs;
 use std::io::Read;
@@ -913,6 +915,20 @@ fn test_default_records_for_missing_lists_use_excels_names() {
     let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
     assert_eq!(workbook.styles.fonts[0].name, "Calibri");
     assert_eq!(workbook.styles.fonts[0].sz, 11.0);
+}
+
+#[test]
+fn test_a_font_without_scheme_is_not_a_theme_font() {
+    let fonts = r#"<fonts count="2"><font><name val="Arial"/></font><font><name val="Calibri"/><scheme val="minor"/></font></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let schemes: Vec<FontScheme> = workbook
+        .styles
+        .fonts
+        .iter()
+        .map(|font| font.scheme.clone())
+        .collect();
+    assert_eq!(schemes, [FontScheme::None, FontScheme::Minor]);
 }
 
 #[test]

@@ -142,7 +142,8 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         // explicit <color rgb="FF000000"/>.
         let mut color: Color = Color::None;
         let mut family = 2;
-        let mut scheme = FontScheme::default();
+        // ECMA-376 §18.8.35 (`scheme`): a font without one is not a theme font.
+        let mut scheme = FontScheme::None;
         for feature in font.children() {
             match feature.tag_name().name() {
                 // Sizes may be fractional (10.5); one that is not a positive number reads as 11.
