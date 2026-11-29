@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- A workbook whose protection locks nothing, such as the empty one openpyxl writes in every
+  file, saves in place with Ctrl+S instead of warning that workbook protection would be lost;
+  a protection that locks the structure, the windows or the revisions, or holds a password,
+  still warns ([#368](https://github.com/EmilioGiordano/Zenkai/issues/368)).
 - Double-clicking the fill handle fills down to the end of the neighbouring column's data
   (the left column, else the right one), stopping above any cell that already holds data
   and skipping rows an AutoFilter hides; the same command is Fill down to the neighbouring
