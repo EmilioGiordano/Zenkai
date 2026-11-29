@@ -147,6 +147,16 @@ fn xnpv_takes_every_day_of_the_workbook_system_and_no_other() {
     assert_eq!(value_at(&model, 4), CellValue::String("#NUM!".to_string()));
 }
 
+// A huge or infinite serial saturates to i64::MAX on the way in; the shift must not overflow.
+#[test]
+fn a_huge_serial_is_out_of_range_in_the_1904_system() {
+    let formulas = ["=YEAR(1E300)", "=TEXT(1E300,\"yyyy\")", "=DAY(B1*1E300)"];
+    for (formula, (in_1900, in_1904)) in formulas.iter().zip(in_both_systems(&formulas)) {
+        assert!(is_error(&in_1900), "{formula}: {in_1900:?}");
+        assert_eq!(in_1900, in_1904, "{formula}");
+    }
+}
+
 // The odd period bonds read these dates through every coupon helper; whatever they give, a
 // price or an error, is the same in both systems.
 #[test]

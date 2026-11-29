@@ -23,7 +23,7 @@ impl DateSystem {
         match self {
             DateSystem::Date1900 => serial,
             DateSystem::Date1904 if serial < 0 => serial,
-            DateSystem::Date1904 => serial + FIRST_1904_DAY_IN_1900,
+            DateSystem::Date1904 => serial.saturating_add(FIRST_1904_DAY_IN_1900),
         }
     }
 
