@@ -140,6 +140,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("end", FormatListEnd, Some("FormatTabStrip")),
         bind("up", FormatListUp, Some("FormatStyleList")),
         bind("down", FormatListDown, Some("FormatStyleList")),
+        bind("pageup", FormatListPageUp, Some("FormatStyleList")),
+        bind("pagedown", FormatListPageDown, Some("FormatStyleList")),
         bind("home", FormatListHome, Some("FormatStyleList")),
         bind("end", FormatListEnd, Some("FormatStyleList")),
         bind("space", ToggleFormatCheck, Some("FormatCheck")),
@@ -150,6 +152,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("right", FormatListRight, Some("FormatColorCard")),
         bind("up", FormatListUp, Some("FormatColorCard")),
         bind("down", FormatListDown, Some("FormatColorCard")),
+        bind("pageup", FormatListPageUp, Some("FormatColorCard")),
+        bind("pagedown", FormatListPageDown, Some("FormatColorCard")),
         bind("home", FormatListHome, Some("FormatColorCard")),
         bind("end", FormatListEnd, Some("FormatColorCard")),
         bind("enter", ApplyFormatColor, Some("FormatColorCard")),
@@ -1303,5 +1307,28 @@ mod tests {
             enter("FormatColorCard"),
             Some(<ApplyFormatColor as Action>::name_for_type())
         );
+    }
+
+    #[test]
+    fn the_format_lists_take_page_keys_where_their_arrows_are_bound() {
+        let bindings = defaults();
+        let action_in = |chord: &str, context: &str| {
+            bindings
+                .iter()
+                .find(|binding| binding.chord.as_str() == chord && binding.context == Some(context))
+                .map(|binding| binding.action.name())
+        };
+        for context in ["FormatStyleList", "FormatColorCard"] {
+            assert_eq!(
+                action_in("pageup", context),
+                Some(<FormatListPageUp as Action>::name_for_type()),
+                "{context}"
+            );
+            assert_eq!(
+                action_in("pagedown", context),
+                Some(<FormatListPageDown as Action>::name_for_type()),
+                "{context}"
+            );
+        }
     }
 }
