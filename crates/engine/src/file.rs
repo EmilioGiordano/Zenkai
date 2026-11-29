@@ -368,6 +368,7 @@ mod tests {
     use std::io::{Cursor, Read};
 
     use super::*;
+    use crate::fill::FillMode;
     use crate::workbook::Engine;
     use zenkai_types::{CellPos, Contents, Range, SheetId};
 
@@ -763,7 +764,8 @@ line 2"
         book.set_inputs(SheetId(0), at(0, 0), &rows).unwrap();
         let source = zenkai_types::Range::new(at(0, 0), at(1, 1));
         let target = zenkai_types::Range::new(at(0, 0), at(4, 1));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         let column = |c| {
             (0..5)
                 .map(|r| book.input(SheetId(0), at(r, c)))
@@ -777,7 +779,8 @@ line 2"
         book.undo().unwrap();
         assert_eq!(book.input(SheetId(0), at(2, 0)), "");
         let right = zenkai_types::Range::new(at(0, 0), at(1, 3));
-        book.extend(SheetId(0), source, right).unwrap();
+        book.extend(SheetId(0), source, right, FillMode::Auto)
+            .unwrap();
         assert_eq!(book.input(SheetId(0), at(0, 2)), "1");
         assert_eq!(book.input(SheetId(0), at(1, 3)), "=C2*10");
         book.undo().unwrap();
@@ -792,6 +795,7 @@ line 2"
             SheetId(0),
             numbers,
             zenkai_types::Range::new(at(0, 5), at(2, 5)),
+            FillMode::Auto,
         )
         .unwrap();
         assert_eq!(book.input(SheetId(0), at(2, 5)), "0.3");
@@ -799,14 +803,16 @@ line 2"
         book.set_inputs(SheetId(0), at(0, 7), &mixed).unwrap();
         let source = zenkai_types::Range::new(at(0, 7), at(1, 7));
         let target = zenkai_types::Range::new(at(0, 7), at(3, 7));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         assert_eq!(book.input(SheetId(0), at(2, 7)), "a");
         assert_eq!(book.input(SheetId(0), at(3, 7)), "1");
         let words = vec![vec!["inf".to_string()], vec!["nan".to_string()]];
         book.set_inputs(SheetId(0), at(0, 9), &words).unwrap();
         let source = zenkai_types::Range::new(at(0, 9), at(1, 9));
         let target = zenkai_types::Range::new(at(0, 9), at(2, 9));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         assert_eq!(book.input(SheetId(0), at(2, 9)), "inf");
     }
 
@@ -869,7 +875,8 @@ line 2"
         book.set_inputs(SheetId(0), at(0, 0), &rows).unwrap();
         let source = zenkai_types::Range::new(at(0, 0), at(0, 3));
         let target = zenkai_types::Range::new(at(0, 0), at(3, 3));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         let row = |r| {
             (0..4)
                 .map(|c| book.cell(SheetId(0), at(r, c)).text)
@@ -892,7 +899,8 @@ line 2"
             .unwrap();
         let source = zenkai_types::Range::new(at(0), at(0));
         let target = zenkai_types::Range::new(at(0), at(3));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         let serials = (0..4)
             .map(|r| book.cell(SheetId(0), at(r)).number)
             .collect::<Vec<_>>();
@@ -923,7 +931,8 @@ line 2"
         let source = zenkai_types::Range::new(at(0), at(1));
         book.set_number_format(SheetId(0), source, format).unwrap();
         let target = zenkai_types::Range::new(at(0), at(3));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         (0..4)
             .map(|r| {
                 let cell = book.cell(SheetId(0), at(r));
@@ -984,7 +993,8 @@ line 2"
         book.set_number_format(SheetId(0), source, "m/d/yyyy")
             .unwrap();
         let target = zenkai_types::Range::new(at(0), at(3));
-        book.extend(SheetId(0), source, target).unwrap();
+        book.extend(SheetId(0), source, target, FillMode::Auto)
+            .unwrap();
         let serials = (0..4)
             .map(|r| book.cell(SheetId(0), at(r)).number)
             .collect::<Vec<_>>();

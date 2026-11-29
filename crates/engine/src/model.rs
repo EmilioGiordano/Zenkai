@@ -216,7 +216,10 @@ pub(crate) fn content_cells_within(sheet_data: &CellStore, area: Range) -> Vec<C
 }
 
 impl CachedModel {
-    pub fn new(model: UserModel<'static>) -> CachedModel {
+    pub fn new(mut model: UserModel<'static>) -> CachedModel {
+        // No other model is kept in sync with this one, and the queue would hold every undo
+        // step a second time for the life of the workbook.
+        model.disable_send_queue();
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),

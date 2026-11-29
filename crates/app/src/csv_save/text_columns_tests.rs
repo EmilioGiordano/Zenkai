@@ -5,7 +5,7 @@ use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, FillMode, Workbook};
 use zenkai_formats::{CsvFormat, CsvWriter, Delimiter, Encoding, LineEnding, TextColumns};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 
@@ -645,6 +645,7 @@ fn clear_formats_keeps_stored_strings_across_sort_fill_and_extend() {
             SheetId(0),
             Range::new(at_pos(1, 0), at_pos(2, 0)),
             Range::new(at_pos(1, 0), at_pos(4, 0)),
+            FillMode::Auto,
         )
         .unwrap();
     assert_text(&workbook, at(3, 0), "00123");
@@ -679,6 +680,7 @@ fn fill_extend_and_copy_paste_in_a_text_column_do_not_warn_of_lost_formatting() 
             SheetId(0),
             Range::single(at_pos(1, 0)),
             Range::new(at_pos(1, 0), at_pos(3, 0)),
+            FillMode::Auto,
         )
         .unwrap();
     let (bytes, options) = saved_as(&request(&path, &csv), workbook);

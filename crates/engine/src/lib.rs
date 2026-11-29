@@ -11,6 +11,7 @@ mod edit_profile;
 mod error;
 mod extended_rules;
 mod file;
+mod fill;
 mod filtered_clear;
 mod fingerprint;
 mod held;
@@ -54,6 +55,7 @@ pub use file::{
     Opened, Unsupported, open_xlsx, open_xlsx_cancellable, open_xlsx_with, scan_unsupported,
     write_atomic,
 };
+pub use fill::{FillDirection, FillMode, FillOutlook, FilledDown};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;

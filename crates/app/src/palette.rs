@@ -238,6 +238,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
                 item(t!("palette.fill_right"), FillRight),
+                item(t!("palette.fill_down_to_data"), FillDownToData),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
                 item(t!("palette.sort_ascending"), SortAscending),

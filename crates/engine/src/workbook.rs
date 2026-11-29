@@ -21,6 +21,7 @@ use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
+use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
@@ -112,7 +113,20 @@ pub trait Engine: Send {
     fn clear_formats(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError>;
     fn clear_all(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError>;
     fn fill(&mut self, sheet: SheetId, target: Range, down: bool) -> Result<(), EngineError>;
-    fn extend(&mut self, sheet: SheetId, source: Range, target: Range) -> Result<(), EngineError>;
+    fn extend(
+        &mut self,
+        sheet: SheetId,
+        source: Range,
+        target: Range,
+        mode: FillMode,
+    ) -> Result<(), EngineError>;
+    fn fill_outlook(&self, sheet: SheetId, source: Range, direction: FillDirection) -> FillOutlook;
+    fn fill_down_to_data(
+        &mut self,
+        sheet: SheetId,
+        source: Range,
+        mode: FillMode,
+    ) -> Result<FilledDown, EngineError>;
     fn fill_with(
         &mut self,
         sheet: SheetId,
@@ -885,10 +899,18 @@ impl Workbook {
         Ok(content_cells_within(&ws.sheet_data, range))
     }
 
-    // What Excel's AutoFill continues along one source line: numbers (two or more),
-    // dates (one or more, a day apart when alone) and text ending in a number ("Item 1").
-    // Anything else repeats.
-    fn series(&self, sheet: SheetId, line: impl Iterator<Item = CellPos>) -> Option<Series> {
+    // What Excel's AutoFill continues along one source line: numbers (two or more, or one
+    // when `mode` asks for a series), dates (one or more, a day apart when alone) and text
+    // ending in a number ("Item 1"). Anything else repeats, and `Copy` repeats everything.
+    fn series(
+        &self,
+        sheet: SheetId,
+        line: impl Iterator<Item = CellPos>,
+        mode: FillMode,
+    ) -> Option<Series> {
+        if mode == FillMode::Copy {
+            return None;
+        }
         let cells: Vec<(String, CellView)> = line
             .map(|pos| (self.input(sheet, pos), self.cell(sheet, pos)))
             .collect();
@@ -929,7 +951,8 @@ impl Workbook {
             })
             .collect::<Option<Vec<_>>>()
         {
-            return (values.len() >= 2).then(|| Series::Numbers(Trend::fit(&values)));
+            return (values.len() >= 2 || mode == FillMode::Series)
+                .then(|| Series::Numbers(Trend::fit_or_step(&values)));
         }
         let parts = cells
             .iter()
@@ -956,6 +979,18 @@ impl Workbook {
             width,
             trend: Trend::fit_or_step(&numbers),
         })
+    }
+
+    // A copied date keeps its date format, which the copied serial alone would lose.
+    fn copied_date_format(
+        &self,
+        sheet: SheetId,
+        line: impl Iterator<Item = CellPos>,
+    ) -> Option<String> {
+        match self.series(sheet, line, FillMode::Auto) {
+            Some(Series::Dates { format, .. }) => Some(format),
+            _ => None,
+        }
     }
 
     // The contents of `rows`, which lie in `range`, reordered by the `key` column with
@@ -1810,10 +1845,7 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         // Refused before anything is written, so a huge selection leaves no partial edit.
         if range.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "filling {} cells at once is not supported",
-                range.cell_count()
-            )));
+            return Err(EngineError::FillTooManyCells);
         }
         // The typed text is extended, not the cell it would produce, so a date, a percent
         // or quoted text fills as typed, as in Excel.
@@ -1860,53 +1892,35 @@ impl Engine for Workbook {
 
     // The fill handle: the cells of `target` past `source` (below it or to its right)
     // repeat the source pattern, formulas shifted, in one undo step.
-    fn extend(&mut self, sheet: SheetId, source: Range, target: Range) -> Result<(), EngineError> {
-        let down = target.end.row > source.end.row;
+    fn extend(
+        &mut self,
+        sheet: SheetId,
+        source: Range,
+        target: Range,
+        mode: FillMode,
+    ) -> Result<(), EngineError> {
+        let Some(direction) = FillDirection::between(source, target) else {
+            return Ok(());
+        };
+        let down = direction == FillDirection::Down;
         let rest = if down {
             Range::new(
                 CellPos::new(source.end.row.offset(1), source.start.col),
                 CellPos::new(target.end.row, source.end.col),
             )
-        } else if target.end.col > source.end.col {
+        } else {
             Range::new(
                 CellPos::new(source.start.row, source.end.col.offset(1)),
                 CellPos::new(source.end.row, target.end.col),
             )
-        } else {
-            return Ok(());
         };
         if rest.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "filling {} cells at once is not supported",
-                rest.cell_count()
-            )));
+            return Err(EngineError::FillTooManyCells);
         }
         self.log_content(sheet, rest);
-        let lines: Vec<Option<Series>> = if down {
-            (source.start.col.get()..=source.end.col.get())
-                .map(|col| {
-                    let line = (source.start.row.get()..=source.end.row.get()).map(|row| {
-                        CellPos::new(
-                            RowIdx::clamped(i64::from(row)),
-                            ColIdx::clamped(i64::from(col)),
-                        )
-                    });
-                    self.series(sheet, line)
-                })
-                .collect()
-        } else {
-            (source.start.row.get()..=source.end.row.get())
-                .map(|row| {
-                    let line = (source.start.col.get()..=source.end.col.get()).map(|col| {
-                        CellPos::new(
-                            RowIdx::clamped(i64::from(row)),
-                            ColIdx::clamped(i64::from(col)),
-                        )
-                    });
-                    self.series(sheet, line)
-                })
-                .collect()
-        };
+        let lines: Vec<Option<Series>> = (0..source_line_count(source, direction))
+            .map(|index| self.series(sheet, source_line(source, direction, index), mode))
+            .collect();
         let (source_rows, source_cols) = (source.rows(), u32::from(source.cols()));
         let lines_to_fill = if down {
             (rest.start.col.get()..=rest.end.col.get())
@@ -1962,6 +1976,12 @@ impl Engine for Workbook {
                 };
                 if let Some(Series::Dates { format, .. }) = series {
                     return Some((line, format.clone()));
+                }
+                if mode == FillMode::Copy
+                    && let Some(format) =
+                        self.copied_date_format(sheet, source_line(source, direction, index as u32))
+                {
+                    return Some((line, format));
                 }
                 let text_formatted = if down {
                     let col = source.start.col.offset(index as i64);
@@ -2037,6 +2057,46 @@ impl Engine for Workbook {
                 self.model.count_copy_edit();
             }
         })
+    }
+
+    fn fill_outlook(&self, sheet: SheetId, source: Range, direction: FillDirection) -> FillOutlook {
+        let lines = 0..source_line_count(source, direction);
+        let continues = |mode| {
+            lines.clone().any(|index| {
+                self.series(sheet, source_line(source, direction, index), mode)
+                    .is_some()
+            })
+        };
+        if continues(FillMode::Auto) {
+            FillOutlook::Series
+        } else if continues(FillMode::Series) {
+            FillOutlook::Copies
+        } else {
+            FillOutlook::CopiesOnly
+        }
+    }
+
+    // The scan for the end of the neighbour's data and the fill share one edit, so a run
+    // far past the visible rows never costs the UI thread anything.
+    fn fill_down_to_data(
+        &mut self,
+        sheet: SheetId,
+        source: Range,
+        mode: FillMode,
+    ) -> Result<FilledDown, EngineError> {
+        let plan = {
+            let contents = self.contents(sheet)?;
+            plan_fill_down(
+                |pos| contents(pos).is_filled(),
+                source,
+                self.used_end(sheet).row,
+            )
+        };
+        if let FilledDown::Filled { last, .. } = plan {
+            let target = Range::new(source.start, CellPos::new(last, source.end.col));
+            self.extend(sheet, source, target, mode)?;
+        }
+        Ok(plan)
     }
 
     fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
@@ -2157,10 +2217,7 @@ impl Engine for Workbook {
             ),
         };
         if rest.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "filling {} cells at once is not supported",
-                rest.cell_count()
-            )));
+            return Err(EngineError::FillTooManyCells);
         }
         self.log_content(sheet, rest);
         let lines: Vec<(Option<CellPos>, Range)> = if down {
@@ -3265,6 +3322,35 @@ impl Trend {
     }
 }
 
+fn source_line_count(source: Range, direction: FillDirection) -> u32 {
+    match direction {
+        FillDirection::Down => u32::from(source.cols()),
+        FillDirection::Right => source.rows(),
+    }
+}
+
+// The cells of the `index`th line of the source, down a column or along a row.
+fn source_line(
+    source: Range,
+    direction: FillDirection,
+    index: u32,
+) -> impl Iterator<Item = CellPos> {
+    let length = match direction {
+        FillDirection::Down => source.rows(),
+        FillDirection::Right => u32::from(source.cols()),
+    };
+    (0..length).map(move |step| match direction {
+        FillDirection::Down => CellPos::new(
+            source.start.row.offset(i64::from(step)),
+            source.start.col.offset(i64::from(index)),
+        ),
+        FillDirection::Right => CellPos::new(
+            source.start.row.offset(i64::from(index)),
+            source.start.col.offset(i64::from(step)),
+        ),
+    })
+}
+
 #[derive(Clone, Debug)]
 enum Series {
     Numbers(Trend),
@@ -3570,7 +3656,8 @@ mod tests {
         let copied = book.copy(sheet, Range::single(a1)).unwrap();
         book.paste(sheet, b2, &copied, false).unwrap();
         book.fill(sheet, rows, true).unwrap();
-        book.extend(sheet, Range::single(a1), rows).unwrap();
+        book.extend(sheet, Range::single(a1), rows, FillMode::Auto)
+            .unwrap();
         book.rename_sheet(sheet, "Renamed").unwrap();
         book.add_sheet().unwrap();
         book.move_sheet(sheet, 1).unwrap();
@@ -3939,7 +4026,7 @@ mod tests {
         assert!(!book.range_has_style(sheet, Range::single(b1)));
 
         book.fill(sheet, Range::single(a2), true).unwrap();
-        book.extend(sheet, Range::single(a2), Range::new(a2, a3))
+        book.extend(sheet, Range::single(a2), Range::new(a2, a3), FillMode::Auto)
             .unwrap();
         let copied = book.copy(sheet, Range::single(a1)).unwrap();
         book.paste(sheet, a3, &copied, false).unwrap();
@@ -3998,6 +4085,7 @@ mod tests {
             sheet,
             Range::single(at(0, 0)),
             Range::new(at(0, 0), at(2, 0)),
+            FillMode::Auto,
         )
         .unwrap();
         for (row, expected) in [(1, "00124"), (2, "00125")] {
@@ -4060,5 +4148,47 @@ mod tests {
         book.set_input(SheetId(0), CellPos::default(), "1").unwrap();
         book.undo().unwrap();
         assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
+    }
+
+    // A first flush equals the second, empty one only when nothing was queued.
+    fn assert_nothing_queued(book: &mut Workbook) {
+        let flushed = book.model.flush_send_queue();
+        assert_eq!(flushed, book.model.flush_send_queue());
+    }
+
+    #[test]
+    fn edits_undo_and_redo_are_held_once_in_the_history_and_never_queued() {
+        let sheet = SheetId(0);
+        let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, at(0, 0), "7").unwrap();
+        book.as_one_undo_step(|book| {
+            book.set_input(sheet, at(1, 0), "=A1*2")?;
+            book.apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
+        })
+        .unwrap();
+        book.paint_format(
+            sheet,
+            Range::single(at(0, 0)),
+            sheet,
+            Range::new(at(0, 1), at(99, 100)),
+        )
+        .unwrap();
+        assert_nothing_queued(&mut book);
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert!(!book.cell(sheet, at(50, 50)).style.bold);
+        assert!(!book.cell(sheet, at(0, 0)).style.bold);
+        assert_eq!(book.input(sheet, at(1, 0)), "");
+        assert_eq!(book.input(sheet, at(0, 0)), "7");
+        assert_nothing_queued(&mut book);
+
+        book.redo().unwrap();
+        book.redo().unwrap();
+        assert_eq!(book.cell(sheet, at(1, 0)).text, "14");
+        assert!(book.cell(sheet, at(0, 0)).style.bold);
+        assert!(book.cell(sheet, at(50, 50)).style.bold);
+        assert_nothing_queued(&mut book);
     }
 }

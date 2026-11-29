@@ -203,6 +203,7 @@ actions!(
         FreezePanes,
         FillDown,
         FillRight,
+        FillDownToData,
         AutoSum,
         AutoSumAverage,
         AutoSumCountNumbers,
