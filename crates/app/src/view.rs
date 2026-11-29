@@ -813,10 +813,11 @@ impl Workspace {
     // A confirmed command has already run when this is called, and a command that opens a
     // dialog has moved focus into it, where ClosePalette would never reach the workspace.
     fn dismiss_palette_after_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.palette.take() else {
-            return;
-        };
-        if state.focus_handle(cx).contains_focused(window, cx) {
+        let palette_held_focus = self
+            .palette
+            .take()
+            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx));
+        if palette_held_focus || window.focused(cx).is_none() {
             let focus = self
                 .csv_preview_focus(cx)
                 .unwrap_or_else(|| self.grid.focus_handle(cx));
