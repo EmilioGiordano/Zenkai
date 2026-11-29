@@ -16,6 +16,7 @@ mod suggestion_placement;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
+pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,

@@ -314,7 +314,8 @@ fn basic_alignment() {
         Some(Alignment {
             horizontal: HorizontalAlignment::Center,
             vertical: VerticalAlignment::Bottom,
-            wrap_text: false
+            wrap_text: false,
+            shrink_to_fit: false
         })
     );
 
@@ -327,7 +328,8 @@ fn basic_alignment() {
         Some(Alignment {
             horizontal: HorizontalAlignment::CenterContinuous,
             vertical: VerticalAlignment::Bottom,
-            wrap_text: false
+            wrap_text: false,
+            shrink_to_fit: false
         })
     );
 
@@ -348,7 +350,8 @@ fn basic_alignment() {
         Some(Alignment {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Distributed,
-            wrap_text: false
+            wrap_text: false,
+            shrink_to_fit: false
         })
     );
 
@@ -361,7 +364,8 @@ fn basic_alignment() {
         Some(Alignment {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Justify,
-            wrap_text: false
+            wrap_text: false,
+            shrink_to_fit: false
         })
     );
 
@@ -377,7 +381,8 @@ fn basic_alignment() {
         Some(Alignment {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Justify,
-            wrap_text: false
+            wrap_text: false,
+            shrink_to_fit: false
         })
     );
 }
@@ -453,7 +458,8 @@ fn basic_wrap_text() {
         Some(Alignment {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
-            wrap_text: true
+            wrap_text: true,
+            shrink_to_fit: false
         })
     );
     model.undo().unwrap();
@@ -468,13 +474,57 @@ fn basic_wrap_text() {
         Some(Alignment {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
-            wrap_text: true
+            wrap_text: true,
+            shrink_to_fit: false
         })
     );
 
     assert_eq!(
         model.update_range_style(&range, "alignment.wrap_text", "True"),
         Err("Invalid value for boolean: 'True'.".to_string())
+    );
+}
+
+#[test]
+fn basic_shrink_to_fit() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    assert_eq!(
+        model.update_range_style(&range, "alignment.shrink_to_fit", "yes"),
+        Err("Invalid value for boolean: 'yes'.".to_string())
+    );
+    model
+        .update_range_style(&range, "alignment.shrink_to_fit", "true")
+        .unwrap();
+    let alignment = model.get_cell_style(0, 1, 1).unwrap().alignment;
+    assert_eq!(
+        alignment,
+        Some(Alignment {
+            horizontal: HorizontalAlignment::General,
+            vertical: VerticalAlignment::Bottom,
+            wrap_text: false,
+            shrink_to_fit: true
+        })
+    );
+    model.undo().unwrap();
+    let alignment = model.get_cell_style(0, 1, 1).unwrap().alignment;
+    assert_eq!(alignment, None);
+    model.redo().unwrap();
+    let alignment = model.get_cell_style(0, 1, 1).unwrap().alignment;
+    assert_eq!(
+        alignment,
+        Some(Alignment {
+            horizontal: HorizontalAlignment::General,
+            vertical: VerticalAlignment::Bottom,
+            wrap_text: false,
+            shrink_to_fit: true
+        })
     );
 }
 

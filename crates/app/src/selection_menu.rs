@@ -25,6 +25,7 @@ pub fn entries(target: MenuTarget) -> Vec<Entry> {
         item(t!("menu.copy"), actions::Copy),
         item(t!("menu.paste"), actions::Paste),
         item(t!("menu.paste_values"), actions::PasteValues),
+        item(t!("menu.paste_special"), actions::PasteSpecial),
         Entry::Separator,
     ];
     if rows {
@@ -120,6 +121,7 @@ mod tests {
                 "Copy",
                 "Paste",
                 "Paste values",
+                "Paste special…",
                 "-",
                 "Insert rows above",
                 "Insert columns to the left",
@@ -145,7 +147,7 @@ mod tests {
     fn the_column_header_menu_adds_width_and_visibility_between_clear_and_sort() {
         let labels = labels(MenuTarget::ColumnHeader);
         assert_eq!(
-            labels[8..19],
+            labels[9..20],
             [
                 "Clear contents",
                 "Clear formats",
@@ -171,7 +173,7 @@ mod tests {
     fn the_row_header_menu_adds_height_and_visibility_between_clear_and_sort() {
         let labels = labels(MenuTarget::RowHeader);
         assert_eq!(
-            labels[8..19],
+            labels[9..20],
             [
                 "Clear contents",
                 "Clear formats",
@@ -220,6 +222,24 @@ mod tests {
                 action_of(target, "Remove duplicates…"),
                 "zenkai::RemoveDuplicates"
             );
+        }
+    }
+
+    #[test]
+    fn paste_special_follows_paste_values_in_every_menu_and_runs_its_action() {
+        for target in [
+            MenuTarget::Cells,
+            MenuTarget::RowHeader,
+            MenuTarget::ColumnHeader,
+        ] {
+            let labels = labels(target);
+            let at = labels
+                .iter()
+                .position(|label| *label == "Paste special…")
+                .unwrap();
+            assert_eq!(labels[at - 1], "Paste values");
+            assert_eq!(labels[at + 1], "-");
+            assert_eq!(action_of(target, "Paste special…"), "zenkai::PasteSpecial");
         }
     }
 

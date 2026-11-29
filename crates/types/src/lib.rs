@@ -237,13 +237,16 @@ impl fmt::Display for Range {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u32);
 
-// Excel's default is bottom.
+// Excel's default is bottom. Justify and Distributed only arrive from a file;
+// the toolbar has no button for them and shows none pressed while they hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VAlign {
     Top,
     Center,
     #[default]
     Bottom,
+    Justify,
+    Distributed,
 }
 
 impl Rgb {
@@ -302,6 +305,7 @@ pub struct CellStyle {
     pub align: HAlign,
     pub valign: VAlign,
     pub wrap: bool,
+    pub shrink: bool,
     pub border_top: bool,
     pub border_left: bool,
     pub border_bottom: bool,
@@ -417,10 +421,12 @@ pub enum StyleChange {
     FontName(FontName),
     FontSize(FontSize),
     Align(HAlign),
+    VAlign(VAlign),
     NumberFormat(NumberFormat),
     FontColor(Option<Rgb>),
     Borders(BorderPreset),
     Wrap(bool),
+    ShrinkToFit(bool),
     Fill(Option<Rgb>),
 }
 

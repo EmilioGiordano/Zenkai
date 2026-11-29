@@ -1,4 +1,4 @@
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, FillMode, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
@@ -32,8 +32,13 @@ fn extend_right_continues_a_number_trend_across_a_row() {
     book.set_inputs(SHEET, pos(0, 0), &rows(&[&["1", "3"]]))
         .unwrap();
     let source = Range::new(pos(0, 0), pos(0, 1));
-    book.extend(SHEET, source, Range::new(pos(0, 0), pos(0, 4)))
-        .unwrap();
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(0, 0), pos(0, 4)),
+        FillMode::Auto,
+    )
+    .unwrap();
     assert_eq!(row_inputs(&book, 0, 5), ["1", "3", "5", "7", "9"]);
 }
 
@@ -43,8 +48,13 @@ fn extend_right_undoes_in_one_step() {
     book.set_inputs(SHEET, pos(0, 0), &rows(&[&["1", "3"]]))
         .unwrap();
     let source = Range::new(pos(0, 0), pos(0, 1));
-    book.extend(SHEET, source, Range::new(pos(0, 0), pos(0, 4)))
-        .unwrap();
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(0, 0), pos(0, 4)),
+        FillMode::Auto,
+    )
+    .unwrap();
     book.undo().unwrap();
     assert_eq!(row_inputs(&book, 0, 5), ["1", "3", "", "", ""]);
 }
@@ -55,8 +65,13 @@ fn extend_right_counts_up_numbered_text() {
     book.set_inputs(SHEET, pos(0, 0), &rows(&[&["Item 1", "Item 2"]]))
         .unwrap();
     let source = Range::new(pos(0, 0), pos(0, 1));
-    book.extend(SHEET, source, Range::new(pos(0, 0), pos(0, 3)))
-        .unwrap();
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(0, 0), pos(0, 3)),
+        FillMode::Auto,
+    )
+    .unwrap();
     assert_eq!(
         row_inputs(&book, 0, 4),
         ["Item 1", "Item 2", "Item 3", "Item 4"]
@@ -69,8 +84,13 @@ fn extend_down_keeps_zero_padding_of_numbered_text() {
     book.set_inputs(SHEET, pos(0, 0), &rows(&[&["Q08"], &["Q09"]]))
         .unwrap();
     let source = Range::new(pos(0, 0), pos(1, 0));
-    book.extend(SHEET, source, Range::new(pos(0, 0), pos(3, 0)))
-        .unwrap();
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(0, 0), pos(3, 0)),
+        FillMode::Auto,
+    )
+    .unwrap();
     assert_eq!(column_inputs(&book, 0, 4), ["Q08", "Q09", "Q10", "Q11"]);
 }
 
@@ -80,8 +100,13 @@ fn extend_repeats_plain_text_with_different_prefixes() {
     book.set_inputs(SHEET, pos(0, 0), &rows(&[&["a1", "b2"]]))
         .unwrap();
     let source = Range::new(pos(0, 0), pos(0, 1));
-    book.extend(SHEET, source, Range::new(pos(0, 0), pos(0, 3)))
-        .unwrap();
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(0, 0), pos(0, 3)),
+        FillMode::Auto,
+    )
+    .unwrap();
     assert_eq!(row_inputs(&book, 0, 4), ["a1", "b2", "a1", "b2"]);
 }
 
@@ -91,8 +116,13 @@ fn extend_to_a_target_that_is_not_past_the_source_changes_nothing() {
     book.set_inputs(SHEET, pos(1, 1), &rows(&[&["1", "2"]]))
         .unwrap();
     let source = Range::new(pos(1, 1), pos(1, 2));
-    book.extend(SHEET, source, Range::new(pos(0, 0), pos(1, 2)))
-        .unwrap();
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(0, 0), pos(1, 2)),
+        FillMode::Auto,
+    )
+    .unwrap();
     assert_eq!(row_inputs(&book, 0, 3), ["", "", ""]);
 }
 

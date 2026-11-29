@@ -26,11 +26,11 @@ const RADIO_SIZE: f32 = 16.0;
 const RADIO_DOT_SIZE: f32 = 8.0;
 const TEXT_CONTRAST: f32 = 4.5;
 
-fn toggled(on: bool) -> Toggled {
+pub(super) fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 
-fn radio_circle(selected: bool, theme: &Theme) -> Div {
+pub(super) fn radio_circle(selected: bool, theme: &Theme) -> Div {
     div()
         .size(rem_px(RADIO_SIZE))
         .flex_none()

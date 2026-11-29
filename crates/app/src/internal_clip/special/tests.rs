@@ -1,0 +1,369 @@
+use proptest::prelude::*;
+use zenkai_engine::{Engine, Orientation, Workbook};
+use zenkai_types::{
+    BorderPreset, CellPos, CellStyle, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId,
+    StyleChange,
+};
+
+use super::{Choice, Content, Merges, Refusal};
+use crate::internal_clip::{CopyOutcome, InternalClip};
+use crate::visible_cells::{CopyScope, CopyShape, layout_hiding};
+
+const SHEET: SheetId = SheetId(0);
+
+fn cell(text: &str) -> CellPos {
+    CellPos::parse_a1(text).unwrap()
+}
+
+fn range(text: &str) -> Range {
+    Range::parse_a1(text).unwrap()
+}
+
+fn choice(content: Content, orientation: Orientation) -> Choice {
+    Choice {
+        content,
+        orientation,
+    }
+}
+
+// B2:C3: quantities in bold blue, totals as currency:  B2 12  C2 =B2*49  B3 30  C3 =B3*19
+fn order_book() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (at, input) in [
+        ("B2", "12"),
+        ("C2", "=B2*49"),
+        ("B3", "30"),
+        ("C3", "=B3*19"),
+    ] {
+        book.set_input(SHEET, cell(at), input).unwrap();
+    }
+    book.apply_style(SHEET, range("B2:B3"), StyleChange::Bold(true))
+        .unwrap();
+    book.apply_style(
+        SHEET,
+        range("B2:B3"),
+        StyleChange::Fill(Some(Rgb(0x1F_4E_79))),
+    )
+    .unwrap();
+    book.apply_style(
+        SHEET,
+        range("C2:C3"),
+        StyleChange::NumberFormat(NumberFormat::Currency),
+    )
+    .unwrap();
+    book
+}
+
+fn copy(book: &mut Workbook, selection: &str, hidden_rows: &[u32], cut: bool) -> InternalClip {
+    let selection = range(selection);
+    let layout = layout_hiding(hidden_rows, &[]);
+    let shape = CopyShape::of(selection, CopyScope::VisibleOnly, &layout);
+    match InternalClip::copy(book, SHEET, selection, shape, cut).unwrap() {
+        CopyOutcome::Copied(clip) => clip,
+        _ => panic!("the copy was refused"),
+    }
+}
+
+fn inputs(book: &Workbook, cells: &[&str]) -> Vec<String> {
+    cells.iter().map(|at| book.input(SHEET, cell(at))).collect()
+}
+
+fn no_merges() -> Merges<'static> {
+    Merges {
+        source: &[],
+        target: &[],
+    }
+}
+
+#[test]
+fn values_paste_the_computed_numbers_and_keep_the_target_formats() {
+    let mut book = order_book();
+    book.apply_style(
+        SHEET,
+        range("F2"),
+        StyleChange::NumberFormat(NumberFormat::Percent),
+    )
+    .unwrap();
+    let clip = copy(&mut book, "B2:C3", &[], false);
+    clip.paste_special(
+        &mut book,
+        SHEET,
+        cell("E2"),
+        choice(Content::Values, Orientation::AsCopied),
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "588", "30", "570"]
+    );
+    assert!(!book.cell(SHEET, cell("E2")).style.bold);
+    assert_eq!(book.cell(SHEET, cell("F2")).style.num_fmt, "0.00%");
+    assert_eq!(
+        book.cell(SHEET, cell("F3")).style.num_fmt,
+        book.cell(SHEET, cell("A1")).style.num_fmt
+    );
+}
+
+#[test]
+fn transposed_values_swap_rows_and_columns() {
+    let mut book = order_book();
+    let clip = copy(&mut book, "B2:C3", &[], false);
+    clip.paste_special(
+        &mut book,
+        SHEET,
+        cell("E2"),
+        choice(Content::Values, Orientation::Transposed),
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "30", "588", "570"]
+    );
+    book.undo().unwrap();
+    assert_eq!(inputs(&book, &["E2", "F2", "E3", "F3"]), ["", "", "", ""]);
+}
+
+#[test]
+fn all_without_transpose_is_the_plain_paste_and_a_cut_moves_its_cells() {
+    let mut book = order_book();
+    let clip = copy(&mut book, "B2:C3", &[], true);
+    clip.paste_special(
+        &mut book,
+        SHEET,
+        cell("E2"),
+        choice(Content::All, Orientation::AsCopied),
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3", "B2", "C3"]),
+        ["12", "=E2*49", "30", "=E3*19", "", ""]
+    );
+}
+
+#[test]
+fn a_copy_with_hidden_rows_pastes_transposed_as_one_row_per_column_in_one_undo_step() {
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = (1..=10)
+        .map(|row| vec![row.to_string(), format!("=A{row}*2")])
+        .collect();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    let clip = copy(&mut book, "A1:B10", &[2, 3, 4], false);
+    assert_eq!(clip.pasted_size(Orientation::Transposed), (2, 7));
+    clip.paste_special(
+        &mut book,
+        SHEET,
+        cell("D1"),
+        choice(Content::Formulas, Orientation::Transposed),
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["D1", "E1", "F1", "G1", "H1", "I1", "J1", "K1"]),
+        ["1", "2", "6", "7", "8", "9", "10", ""]
+    );
+    assert_eq!(
+        inputs(&book, &["D2", "E2", "F2", "J2", "K2"]),
+        ["=D1*2", "=E1*2", "=F1*2", "=J1*2", ""]
+    );
+    book.undo().unwrap();
+    assert_eq!(inputs(&book, &["D1", "J2"]), ["", ""]);
+}
+
+#[test]
+fn formats_paste_leaves_the_target_cells_alone() {
+    let mut book = order_book();
+    book.set_input(SHEET, cell("E2"), "keep").unwrap();
+    let clip = copy(&mut book, "B2:C3", &[], false);
+    clip.paste_special(
+        &mut book,
+        SHEET,
+        cell("E2"),
+        choice(Content::Formats, Orientation::AsCopied),
+    )
+    .unwrap();
+    assert_eq!(book.input(SHEET, cell("E2")), "keep");
+    assert!(book.cell(SHEET, cell("E2")).style.bold);
+    assert_eq!(book.cell(SHEET, cell("F3")).style.num_fmt, "$#,##0.00");
+}
+
+fn two_by_two() -> InternalClip {
+    let mut book = Workbook::new_empty().unwrap();
+    copy(&mut book, "A1:B2", &[], false)
+}
+
+#[test]
+fn a_paste_past_the_last_row_or_column_is_refused_for_every_option() {
+    let clip = two_by_two();
+    for (at, orientation, refused) in [
+        ("XFD1", Orientation::AsCopied, true),
+        ("XFC1", Orientation::AsCopied, false),
+        ("A1048576", Orientation::AsCopied, true),
+        ("A1048575", Orientation::AsCopied, false),
+        ("A1048576", Orientation::Transposed, true),
+        ("D1048575", Orientation::Transposed, false),
+    ] {
+        let outcome = clip.special_refusal(SHEET, cell(at), orientation, no_merges());
+        assert_eq!(
+            outcome,
+            refused.then_some(Refusal::PastSheetEdge),
+            "{at} {orientation:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wide_block_transposed_must_fit_as_a_tall_one() {
+    let mut book = Workbook::new_empty().unwrap();
+    let clip = copy(&mut book, "A1:D1", &[], false);
+    assert_eq!(clip.pasted_size(Orientation::Transposed), (4, 1));
+    assert_eq!(
+        clip.special_refusal(
+            SHEET,
+            cell("F1048574"),
+            Orientation::Transposed,
+            no_merges()
+        ),
+        Some(Refusal::PastSheetEdge)
+    );
+    assert_eq!(
+        clip.special_refusal(
+            SHEET,
+            cell("F1048573"),
+            Orientation::Transposed,
+            no_merges()
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_transposed_paste_over_its_own_source_is_refused_but_not_on_another_sheet() {
+    let clip = two_by_two();
+    let blocked = |sheet: SheetId, at: &str| {
+        clip.special_refusal(sheet, cell(at), Orientation::Transposed, no_merges())
+    };
+    assert_eq!(blocked(SHEET, "B2"), Some(Refusal::TransposeBlocked));
+    assert_eq!(blocked(SHEET, "A1"), Some(Refusal::TransposeBlocked));
+    assert_eq!(blocked(SHEET, "C1"), None);
+    assert_eq!(blocked(SheetId(1), "A1"), None);
+    assert_eq!(
+        clip.special_refusal(SHEET, cell("B2"), Orientation::AsCopied, no_merges()),
+        None
+    );
+}
+
+#[test]
+fn a_transposed_paste_touching_merged_cells_is_refused() {
+    let clip = two_by_two();
+    let target_merge = [range("E5:F5")];
+    let source_merge = [range("A1:B1")];
+    let at = |origin: &str, merges: Merges<'_>, orientation| {
+        clip.special_refusal(SHEET, cell(origin), orientation, merges)
+    };
+    let over_target = Merges {
+        source: &[],
+        target: &target_merge,
+    };
+    assert_eq!(
+        at("D4", over_target, Orientation::Transposed),
+        Some(Refusal::TransposeBlocked)
+    );
+    assert_eq!(at("D4", over_target, Orientation::AsCopied), None);
+    assert_eq!(at("H4", over_target, Orientation::Transposed), None);
+    let from_merged = Merges {
+        source: &source_merge,
+        target: &[],
+    };
+    assert_eq!(
+        at("H4", from_merged, Orientation::Transposed),
+        Some(Refusal::TransposeBlocked)
+    );
+}
+
+fn cell_at(row: u32, col: u16) -> CellPos {
+    CellPos::new(
+        RowIdx::clamped(i64::from(row)),
+        ColIdx::clamped(i64::from(col)),
+    )
+}
+
+fn snapshot(book: &Workbook) -> Vec<(String, String, CellStyle)> {
+    (0..14u32)
+        .flat_map(|row| (0..14u16).map(move |col| (row, col)))
+        .map(|(row, col)| {
+            let at = cell_at(row, col);
+            let view = book.cell(SHEET, at);
+            (book.input(SHEET, at), view.text, view.style)
+        })
+        .collect()
+}
+
+fn input_text() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "",
+        "1",
+        "2.5",
+        "text",
+        "=A1+1",
+        "=B2*2",
+        "=$A$1+C3",
+        "=SUM(A1:B2)",
+    ])
+}
+
+fn style_change() -> impl Strategy<Value = Option<StyleChange>> {
+    prop::sample::select(vec![
+        None,
+        Some(StyleChange::Bold(true)),
+        Some(StyleChange::Fill(Some(Rgb(0x1F_4E_79)))),
+        Some(StyleChange::NumberFormat(NumberFormat::Percent)),
+        Some(StyleChange::Borders(BorderPreset::Bottom)),
+    ])
+}
+
+proptest! {
+    #[test]
+    fn any_paste_special_followed_by_one_undo_leaves_the_sheet_as_it_was(
+        source in prop::collection::vec((input_text(), style_change()), 12),
+        target in prop::collection::vec((input_text(), style_change()), 12),
+        rows in 1u32..=3,
+        cols in 1u16..=4,
+        at_row in 0u32..8,
+        at_col in 0u16..8,
+        content in 0usize..4,
+        transposed in any::<bool>(),
+    ) {
+        let mut book = Workbook::new_empty().unwrap();
+        for (origin, cells) in [(cell_at(0, 0), &source), (cell_at(6, 5), &target)] {
+            for (index, (input, change)) in cells.iter().enumerate() {
+                let index = u32::try_from(index).unwrap();
+                let at = cell_at(
+                    origin.row.get() + index / 4,
+                    origin.col.get() + u16::try_from(index % 4).unwrap(),
+                );
+                book.set_input(SHEET, at, input).unwrap();
+                if let Some(change) = change {
+                    book.apply_style(SHEET, Range::single(at), change.clone()).unwrap();
+                }
+            }
+        }
+        let block = Range::new(cell_at(0, 0), cell_at(rows - 1, cols - 1));
+        let shape = CopyShape::whole(block);
+        let clip = match InternalClip::copy(&mut book, SHEET, block, shape, false).unwrap() {
+            CopyOutcome::Copied(clip) => clip,
+            _ => return Err(TestCaseError::reject("nothing to copy")),
+        };
+        let content =
+            [Content::All, Content::Formulas, Content::Values, Content::Formats][content];
+        let orientation = if transposed {
+            Orientation::Transposed
+        } else {
+            Orientation::AsCopied
+        };
+        let origin = cell_at(at_row, at_col);
+        prop_assume!(clip.special_refusal(SHEET, origin, orientation, no_merges()).is_none());
+        let before = snapshot(&book);
+        clip.paste_special(&mut book, SHEET, origin, choice(content, orientation)).unwrap();
+        book.undo().unwrap();
+        prop_assert_eq!(snapshot(&book), before);
+    }
+}

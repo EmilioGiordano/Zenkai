@@ -52,6 +52,8 @@ pub enum EngineError {
     PaintPatternNotSupported,
     #[error("the paint would change more cells than can be painted at once")]
     PaintTooManyCells,
+    #[error("the fill would change more cells than can be filled at once")]
+    FillTooManyCells,
 }
 
 impl EngineError {

@@ -298,6 +298,7 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
             Some(t!("notice.format_painter_pattern_not_supported"))
         }
         EngineError::PaintTooManyCells => Some(t!("notice.format_painter_too_many_cells")),
+        EngineError::FillTooManyCells => Some(t!("notice.fill_too_many_cells")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
         _ => None,
     }
@@ -536,6 +537,10 @@ mod tests {
             (
                 EngineError::PaintTooManyCells,
                 t!("notice.format_painter_too_many_cells"),
+            ),
+            (
+                EngineError::FillTooManyCells,
+                t!("notice.fill_too_many_cells"),
             ),
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
         ];

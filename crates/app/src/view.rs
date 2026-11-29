@@ -12,14 +12,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
-use zenkai_engine::{Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, save_xlsx,
+};
 use zenkai_grid::{
-    CycleReference, Direction, EditMode, FilterBar, Grid, GridEvent, Hidden, Layout, SheetView,
+    CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
+    SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, Underline, WorkbookId,
+    LineSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, Underline, VAlign,
+    WorkbookId,
 };
 
 mod agent_access;
@@ -34,11 +38,16 @@ mod csv_files;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+mod fill_handle;
 mod filters;
 mod format_painter;
+mod goal_seek;
+mod goal_seek_dialog;
 mod messages;
 mod notice_card;
 mod notices;
+mod paste_special_dialog;
+mod paste_special_render;
 mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
@@ -142,6 +151,7 @@ use lifecycle::Lifecycle;
 use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
+use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
@@ -251,9 +261,14 @@ pub struct Workspace {
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
     refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
+    paste_special: Option<PasteSpecialDialog>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
+    goal_seek: goal_seek::Session,
+    goal_seek_requests: u64,
+    fill_run: Option<fill_handle::FillDownRun>,
+    fill_status: fill_handle::FillStatus,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
     retitle: bool,
     generate: Option<generate::GenerateSession>,
@@ -495,9 +510,14 @@ impl Workspace {
             unhide: None,
             refocus_grid: false,
             size_dialog: None,
+            paste_special: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
             removal: None,
+            goal_seek: goal_seek::Session::default(),
+            goal_seek_requests: 0,
+            fill_run: None,
+            fill_status: fill_handle::FillStatus::default(),
             retitle: false,
             generate: None,
             colors,
@@ -802,14 +822,37 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_palette(&self, cx: &App) -> Option<impl IntoElement> {
+    // A confirmed command has already run when this is called, and a command that opens a
+    // dialog has moved focus into it, where ClosePalette would never reach the workspace.
+    fn dismiss_palette_after_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let palette_held_focus = self
+            .palette
+            .take()
+            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx));
+        if palette_held_focus || window.focused(cx).is_none() {
+            let focus = self
+                .csv_preview_focus(cx)
+                .unwrap_or_else(|| self.grid.focus_handle(cx));
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_palette(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let state = self.palette.as_ref()?;
+        let workspace = cx.entity().downgrade();
         Some(command_overlay(
             palette::groups(&self.recent, self.palette_toggles(cx))
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
-                .on_confirm(|_, window, cx| window.dispatch_action(Box::new(ClosePalette), cx))
+                .on_confirm(move |_, window, cx| {
+                    if let Err(error) = workspace.update(cx, |this, cx| {
+                        this.dismiss_palette_after_command(window, cx)
+                    }) {
+                        tracing::debug!(%error, "the workspace closed before the palette");
+                    }
+                })
                 .on_cancel(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx)),
             "Palette",
             || Box::new(ClosePalette),
@@ -1366,13 +1409,25 @@ impl Workspace {
                 let (row, height) = (*row, *height);
                 self.edit(window, cx, move |wb| wb.set_row_height(sheet, row, height));
             }
-            GridEvent::FillRequested { source, target } => {
+            GridEvent::FillRequested {
+                source,
+                target,
+                gesture,
+            } => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
-                let (source, target) = (*source, *target);
-                self.edit(window, cx, move |wb| wb.extend(sheet, source, target));
+                let (source, target, gesture) = (*source, *target, *gesture);
+                self.edit(window, cx, move |wb| {
+                    let direction = FillDirection::between(source, target);
+                    let mode = fill_handle::mode_for(wb, sheet, source, direction, gesture);
+                    wb.extend(sheet, source, target, mode)
+                });
             }
+            GridEvent::FillDownRequested { source, gesture } => {
+                self.fill_down_to_data(*source, *gesture, window, cx)
+            }
+            GridEvent::FillFeedbackChanged => self.update_fill_hint(cx),
             GridEvent::AutoFitRequested(col) => {
                 let lines = Lines::single(LineAxis::Column, u32::from(col.get()));
                 self.auto_fit(lines, window, cx)
@@ -1531,6 +1586,7 @@ impl Workspace {
                 this.finish_filter_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
+                    this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1546,6 +1602,7 @@ impl Workspace {
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
+                    this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1597,6 +1654,7 @@ impl Workspace {
                 }
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
+                this.finish_fill_down(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -2528,11 +2586,15 @@ impl Workspace {
         };
         let range = self.selection(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
+        let wraps = matches!(change, StyleChange::Wrap(true));
         self.edit(window, cx, move |wb| {
             wb.as_one_undo_step(|wb| {
                 wb.apply_style(sheet, range, change)?;
                 if widens {
                     widen_for_numbers(wb, sheet, range)?;
+                }
+                if wraps {
+                    grow_wrapped_rows(wb, sheet, range)?;
                 }
                 Ok(())
             })
@@ -2935,6 +2997,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
+        self.reset_goal_seek(cx);
         self.reset_grid(window, cx);
     }
 
@@ -3347,7 +3410,6 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
         let active = self.grid.read(cx).selection().active;
         let Some(wrapped) = self
             .documents
@@ -3358,18 +3420,27 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let wrap = !wrapped;
-        self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.apply_style(sheet, range, StyleChange::Wrap(wrap))?;
-                if !wrap {
-                    return Ok(());
-                }
-                grow_wrapped_rows(wb, sheet, range)
-            })
-        });
+        self.style(StyleChange::Wrap(!wrapped), window, cx);
     }
 
+    fn toggle_shrink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        let active = self.grid.read(cx).selection().active;
+        let Some(shrunk) = self
+            .documents
+            .active()
+            .and_then(Document::workbook)
+            .map(|wb| wb.cell(sheet, active).style.shrink)
+        else {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return;
+        };
+        self.style(StyleChange::ShrinkToFit(!shrunk), window, cx);
+    }
+
+    // Selecting the selected vertical alignment changes nothing and adds no undo step.
     // The rows (or columns) the selection touches, as Excel's Hide and Unhide.
     fn hide(&mut self, rows: bool, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
@@ -4012,6 +4083,14 @@ impl Workspace {
                     .text_color(theme.primary)
                     .child(busy),
             );
+        } else if let Some(hint) = self.fill_hint() {
+            left = left.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.foreground)
+                    .child(hint.clone()),
+            );
         } else if let Some(notice) = self.notices.status() {
             let (icon, color) = severity_icon(notice.severity, theme);
             let summary = notice.text.replace('\n', " ");
@@ -4339,6 +4418,8 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_goal_seek_actions(root, cx);
+        let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
@@ -4457,6 +4538,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AlignRight, window, cx| {
                 this.style(StyleChange::Align(HAlign::Right), window, cx)
             }))
+            .on_action(cx.listener(|this, _: &AlignTop, window, cx| {
+                this.style(StyleChange::VAlign(VAlign::Top), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlignMiddle, window, cx| {
+                this.style(StyleChange::VAlign(VAlign::Center), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlignBottom, window, cx| {
+                this.style(StyleChange::VAlign(VAlign::Bottom), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
             }))
@@ -4510,6 +4600,11 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &ToggleWrapText, window, cx| this.toggle_wrap(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleShrinkToFit, window, cx| {
+                    this.toggle_shrink(window, cx)
+                }),
             )
             .on_action(
                 cx.listener(|this, _: &HideRows, window, cx| this.hide(true, true, window, cx)),
@@ -4772,6 +4867,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &GoTo, window, cx| this.open_go_to(window, cx)))
             .on_action(cx.listener(|this, _: &FillDown, window, cx| this.fill(true, window, cx)))
+            .on_action(cx.listener(|this, _: &FillDownToData, window, cx| {
+                let source = this.selection(cx);
+                this.fill_down_to_data(source, FillGesture::Plain, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FillRight, window, cx| this.fill(false, window, cx)))
             .on_action(cx.listener(|this, _: &AutoSum, window, cx| {
                 this.auto_sum(auto_sum::Aggregate::Sum, window, cx)
@@ -5082,7 +5181,9 @@ impl Render for Workspace {
             .children(self.render_tab_color(window, cx))
             .children(self.render_unhide(window, cx))
             .children(self.render_size_dialog(window, cx))
+            .children(self.render_paste_special(window, cx))
             .children(self.render_duplicates(window, cx))
+            .children(self.render_goal_seek(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
