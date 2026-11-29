@@ -8,6 +8,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::notices::{Expiry, Notice, Severity, WARNING_LIFETIME};
 use crate::actions::{CopyNotice, DismissNotice, ShowMessages, ShowWhatsNew, UpdateNow};
+use crate::contrast::readable;
 use crate::interface_scale::rem_px;
 use crate::keymap;
 
@@ -16,6 +17,8 @@ pub(super) const STATUS_BAR_HEIGHT: f32 = 26.0;
 pub(super) const EDGE_GAP: f32 = 12.0;
 const LONG_TEXT_CHARS: usize = 200;
 const LONG_TEXT_LINES: usize = 4;
+// WCAG AA for a graphic: the warning icon must read on a light popover too.
+const WARNING_ICON_CONTRAST: f32 = 3.0;
 
 struct CardText {
     shown: String,
@@ -79,7 +82,15 @@ pub(super) fn severity_title(severity: Severity) -> SharedString {
 pub(super) fn severity_icon(severity: Severity, theme: &Theme) -> (IconName, Hsla) {
     match severity {
         Severity::Info => (IconName::Info, theme.muted_foreground),
-        Severity::Warning => (IconName::TriangleAlert, theme.warning),
+        Severity::Warning => (
+            IconName::TriangleAlert,
+            readable(
+                theme.warning,
+                theme.popover,
+                theme.foreground,
+                WARNING_ICON_CONTRAST,
+            ),
+        ),
         Severity::Error => (IconName::CircleX, theme.danger),
     }
 }
