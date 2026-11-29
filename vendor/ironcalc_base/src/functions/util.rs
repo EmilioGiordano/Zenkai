@@ -10,18 +10,19 @@ use crate::{
     formatter::format::parse_date,
     locale::Locale,
     number_format::to_excel_precision,
+    types::DateSystem,
 };
 
 /// If `s` looks like a date literal in the given locale, return its Excel
 /// serial number as `f64`. Pure numeric strings are rejected here because the
 /// numeric branch in `build_criteria` handles them already, and date parsing
 /// must not shadow the simpler number path.
-fn parse_date_criterion(s: &str, locale: &Locale) -> Option<f64> {
+fn parse_date_criterion(s: &str, locale: &Locale, date_system: DateSystem) -> Option<f64> {
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed.parse::<f64>().is_ok() {
         return None;
     }
-    parse_date(trimmed, locale)
+    parse_date(trimmed, locale, date_system)
         .ok()
         .map(|(serial, _)| serial as f64)
 }
@@ -451,7 +452,11 @@ fn result_is_equal_to_empty(calc_result: &CalcResult) -> bool {
 /// A compiled criterion predicate, as returned by `build_criteria`.
 pub(crate) type Criterion<'c> = Box<dyn Fn(&CalcResult) -> bool + 'c>;
 
-pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> Criterion<'a> {
+pub(crate) fn build_criteria<'a>(
+    value: &'a CalcResult,
+    locale: &'a Locale,
+    date_system: DateSystem,
+) -> Criterion<'a> {
     match value {
         CalcResult::String(s) => {
             if let Some(v) = s.strip_prefix("<=") {
@@ -460,7 +465,7 @@ pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> C
                     Box::new(move |x| result_is_less_or_equal_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale) {
+                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_less_or_equal_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -472,7 +477,7 @@ pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> C
                     Box::new(move |x| result_is_greater_or_equal_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale) {
+                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_greater_or_equal_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -490,7 +495,7 @@ pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> C
                     Box::new(move |x| wildcard.matches(x) == Some(false))
                 } else if v.is_empty() {
                     Box::new(result_is_not_equal_to_empty)
-                } else if let Some(f) = parse_date_criterion(v, locale) {
+                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_not_equal_to_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -502,7 +507,7 @@ pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> C
                     Box::new(move |x| result_is_less_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale) {
+                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_less_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -514,7 +519,7 @@ pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> C
                     Box::new(move |x| result_is_greater_than_number(x, f))
                 } else if v.is_empty() {
                     Box::new(move |_x| false)
-                } else if let Some(f) = parse_date_criterion(v, locale) {
+                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_greater_than_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -535,7 +540,7 @@ pub(crate) fn build_criteria<'a>(value: &'a CalcResult, locale: &'a Locale) -> C
                 } else if v.contains('*') || v.contains('?') {
                     let wildcard = Wildcard::new(v);
                     Box::new(move |x| wildcard.matches(x) == Some(true))
-                } else if let Some(f) = parse_date_criterion(v, locale) {
+                } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                     Box::new(move |x| result_is_equal_to_number(x, f))
                 } else {
                     let target = v.to_lowercase();
@@ -574,7 +579,11 @@ impl MatchKey {
 /// The key every value `build_criteria(criterion)` matches has among its `value_keys`, or
 /// `None` when the criterion can match values without that key. Follows the branches of
 /// `build_criteria`.
-pub(crate) fn criterion_key(criterion: &CalcResult, locale: &Locale) -> Option<MatchKey> {
+pub(crate) fn criterion_key(
+    criterion: &CalcResult,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Option<MatchKey> {
     match criterion {
         CalcResult::Number(target) => MatchKey::number(*target),
         CalcResult::String(s) => {
@@ -590,7 +599,7 @@ pub(crate) fn criterion_key(criterion: &CalcResult, locale: &Locale) -> Option<M
                 || v.contains(['*', '?'])
             {
                 None
-            } else if let Some(f) = parse_date_criterion(v, locale) {
+            } else if let Some(f) = parse_date_criterion(v, locale, date_system) {
                 MatchKey::number(f)
             } else {
                 Some(MatchKey::Text(v.to_lowercase().into()))
@@ -623,6 +632,7 @@ mod tests {
     use crate::expressions::token::Error;
     use crate::expressions::types::CellReferenceIndex;
     use crate::locale::get_locale;
+    use crate::types::DateSystem;
 
     fn texts() -> Vec<CalcResult> {
         [
@@ -716,11 +726,11 @@ mod tests {
         }
         let mut keyed = 0;
         for criterion in &criteria {
-            let Some(key) = criterion_key(criterion, locale) else {
+            let Some(key) = criterion_key(criterion, locale, DateSystem::Date1900) else {
                 continue;
             };
             keyed += 1;
-            let matches = build_criteria(criterion, locale);
+            let matches = build_criteria(criterion, locale, DateSystem::Date1900);
             for value in &values {
                 if matches(value) {
                     assert!(

@@ -102,10 +102,21 @@ pub struct Metadata {
     pub last_modified: String, //"2020-11-20T16:24:35"
 }
 
+/// The day a workbook's date serials count from (`workbookPr date1904` in xlsx).
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum DateSystem {
+    /// Serial 1 is 1 January 1900, and serial 60 Excel's fictitious 29 February 1900.
+    #[default]
+    Date1900,
+    /// Serial 0 is 1 January 1904, as in Excel for Mac before 2011.
+    Date1904,
+}
+
 #[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
 pub struct WorkbookSettings {
     pub tz: String,
     pub locale: String,
+    pub date_system: DateSystem,
 }
 
 /// A Workbook View tracks of the selected sheet for each view

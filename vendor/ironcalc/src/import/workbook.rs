@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use ironcalc_base::types::{DefinedName, SheetState};
+use ironcalc_base::types::{DateSystem, DefinedName, SheetState};
 use roxmltree::Node;
 
 use crate::error::XlsxError;
@@ -17,6 +17,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let doc = roxmltree::Document::parse(&text)?;
+    let date_system = load_date_system(&doc)?;
     let mut defined_names = Vec::new();
     let mut sheets = Vec::new();
     // Get the sheets
@@ -80,12 +81,30 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
     Ok(WorkbookXML {
         worksheets: sheets,
         defined_names,
+        date_system,
     })
+}
+
+// Reading a value it does not know as the 1900 system would shift every date by 1462 days,
+// so such a workbook is refused instead.
+fn load_date_system(doc: &roxmltree::Document) -> Result<DateSystem, XlsxError> {
+    let date1904 = doc
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("workbookPr"))
+        .and_then(|node| node.attribute("date1904"));
+    match date1904 {
+        None | Some("0") | Some("false") => Ok(DateSystem::Date1900),
+        Some("1") | Some("true") => Ok(DateSystem::Date1904),
+        Some(value) => Err(XlsxError::Xml(format!("Unknown date1904 value: {value}"))),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{Cursor, Write};
+
+    use ironcalc_base::types::DateSystem;
 
     use super::load_workbook;
 
@@ -104,5 +123,30 @@ mod tests {
         assert!(load_workbook(&mut archive_with_workbook(workbook)).is_err());
         let inside = workbook.replace("localSheetId=\"1\"", "localSheetId=\"0\"");
         assert!(load_workbook(&mut archive_with_workbook(&inside)).is_ok());
+    }
+
+    #[test]
+    fn workbook_pr_date1904_sets_the_date_system() {
+        let workbook = |properties: &str| {
+            format!("<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{properties}<sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
+        };
+        let date_system = |properties: &str| {
+            load_workbook(&mut archive_with_workbook(&workbook(properties)))
+                .map(|read| read.date_system)
+        };
+        assert_eq!(date_system("").unwrap(), DateSystem::Date1900);
+        assert_eq!(
+            date_system("<workbookPr defaultThemeVersion=\"166925\"/>").unwrap(),
+            DateSystem::Date1900
+        );
+        for off in ["0", "false"] {
+            let properties = format!("<workbookPr date1904=\"{off}\"/>");
+            assert_eq!(date_system(&properties).unwrap(), DateSystem::Date1900);
+        }
+        for on in ["1", "true"] {
+            let properties = format!("<workbookPr date1904=\"{on}\"/>");
+            assert_eq!(date_system(&properties).unwrap(), DateSystem::Date1904);
+        }
+        assert!(date_system("<workbookPr date1904=\"yes\"/>").is_err());
     }
 }

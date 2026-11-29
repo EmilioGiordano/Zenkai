@@ -479,3 +479,41 @@ fn test_today_does_not_match_arbitrary_numbers() {
         "an arbitrary number should not match Today"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The 1904 date system: the same days, as serials 1462 lower
+// ---------------------------------------------------------------------------
+
+fn model_1904() -> crate::Model<'static> {
+    let mut model = new_empty_model();
+    model.workbook.settings.date_system = crate::types::DateSystem::Date1904;
+    model
+}
+
+#[test]
+fn test_today_matches_today_in_a_1904_workbook() {
+    let mut model = model_1904();
+    set_formula(&mut model, 1, "=TODAY()");
+    set_formula(&mut model, 2, "=TODAY()-1");
+    model.evaluate();
+    model
+        .add_conditional_formatting(0, "A1:A2", period_rule(PeriodType::Today))
+        .unwrap();
+    model.evaluate();
+    assert!(is_red(&model, 1));
+    assert!(!is_red(&model, 2));
+}
+
+#[test]
+fn test_between_reads_its_bounds_as_days_of_a_1904_workbook() {
+    // DATE(2025,4,25) is 44310 and DATE(2025,4,30) is 44315 in the 1904 system.
+    for (date1, date2) in [("2025-04-25", "2025-04-30"), ("44310", "44315")] {
+        let mut model = model_1904();
+        set_between_test_dates(&mut model);
+        model
+            .add_conditional_formatting(0, "A1:A5", between_rule(PeriodType::Between, date1, date2))
+            .unwrap();
+        model.evaluate();
+        assert_between_highlights(&model, false);
+    }
+}

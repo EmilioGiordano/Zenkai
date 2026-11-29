@@ -145,6 +145,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   kept file values patch in `ironcalc_base`. Test:
   `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads `workbookPr date1904` (`1`, `true`, `0`, `false`) into
+  `WorkbookSettings::date_system` and refuses any other value, which read as the 1900 system
+  would shift every date by 1462 days; the export writes `<workbookPr date1904="1"/>` for a
+  workbook in the 1904 system (`src/import/workbook.rs`, `src/import/mod.rs`,
+  `src/export/workbook.rs`). Needs the date system patch in `ironcalc_base`. Tests:
+  `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
+  `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -776,6 +784,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `paint_format` patch, which adds `Worksheet::row_styles`. Tests:
   `src/test/user_model/test_remove_duplicates.rs` and the module's own.
 - `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing, with a typed `PaintFormatError` (`PastSheetEdge`, `PatternNotSupported`, `TooManyCells`), blocks past the sheet edge, patterns that cannot cover whole columns or the whole sheet, more than a million changes (a cell style or a row entry each, counted as planned so memory follows the cap) and plans that would look at more than 2^24 positions, snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles` with a change limit, `Worksheet::row_styles` and `Worksheet::column_styles` read from the first entries) for whole-row, whole-column and whole-sheet ranges, walking only source columns while keeping only cells whose style differs from the covering row or column style, skipping rows outside 1 to 1,048,576 that IronCalc's own reader can leave, checking every cell change before writing so a paint, undo or redo applies whole or not at all, and keeping the first of a row's repeated entries in place when it clears its style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). `Area` derives `Debug` and `PartialEq` so the tests can compare painted areas (`src/expressions/types.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
+- Excel's 1904 date system: `WorkbookSettings::date_system` (`DateSystem::Date1900` or
+  `Date1904`, `src/types.rs`), set by the xlsx import. Every conversion in
+  `src/formatter/dates.rs` keeps working on 1900 serials; `DateSystem::to_1900` and
+  `from_1900` move a workbook's serials into that system where they are read and back where
+  a date is returned (a 1904 serial is the 1900 serial of the same day minus 1462, and no
+  1904 serial is negative, so a negative one stays out of range). Number formats
+  (`format_number_with_date_system`; `format_number` keeps the 1900 system), TEXT, typed
+  dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_key` take
+  the date system), every date function, the financial functions that count on a calendar
+  (bonds, ACCRINT, AMORLINC, AMORDEGRC, TBILL*, XNPV, XIRR), and time period rules of conditional
+  formatting read it. As in Excel, a negative date or time of the 1904 system shows its size
+  after a minus sign, a function result before 1 January 1904 is `#NUM!` and a typed date
+  before it stays text. Builds on the early date serial patches (`excel_serial_to_ymd`,
+  `ymd_to_excel_serial`) and the kept SUMIF totals patch, whose criteria it passes the date
+  system; the `date1904` import and export in `ironcalc` need it. Tests: `src/formatter/dates.rs`, `src/formatter/test/test_date_system.rs`,
+  `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
+  in `src/test/test_criteria.rs` and the 1904 tests at the end of
+  `src/test/conditional_formatting/time_period.rs`.
 
 Zenkai-only, not for upstream:
 

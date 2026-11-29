@@ -16,6 +16,7 @@ use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::auto_filter::SortedRuns;
 use crate::column_units;
+use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
 use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
@@ -51,8 +52,6 @@ const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
 const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 // And its row height setter takes points times this factor.
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
-// Excel's last date, 9999-12-31.
-const MAX_DATE_SERIAL: f64 = 2_958_465.0;
 // Excel's own limit for a number format code.
 const MAX_FORMAT_CODE: usize = 255;
 
@@ -889,12 +888,13 @@ impl Workbook {
                 .filter(|value| value.is_finite() && value.abs() < 1e290)
         };
         // Dates first: a date loaded from a file may read back as its bare serial.
+        let last_serial = self.date_system().last_serial();
         let dates = cells
             .iter()
             .map(|(_, view)| {
-                // Excel dates run from serial 0 to 2958465 (9999-12-31).
+                // Excel dates run from serial 0 to the serial of 9999-12-31.
                 view.number
-                    .filter(|serial| (0.0..=MAX_DATE_SERIAL).contains(serial))
+                    .filter(|serial| (0.0..=last_serial).contains(serial))
                     .filter(|_| is_date_format(&view.style.num_fmt))
             })
             .collect::<Option<Vec<f64>>>();
@@ -902,6 +902,7 @@ impl Workbook {
             return Some(Series::Dates {
                 trend: Trend::fit_or_step(&serials),
                 format: cells[0].1.style.num_fmt.clone(),
+                last_serial,
             });
         }
         if let Some(values) = cells
@@ -3243,6 +3244,7 @@ enum Series {
     Dates {
         trend: Trend,
         format: String,
+        last_serial: f64,
     },
     Text {
         prefix: String,
@@ -3261,9 +3263,9 @@ impl Series {
             }
             // Written as the serial and given the source's date format afterwards: no typed
             // text reads back as serial 0, which Excel shows as 1/0/1900.
-            Series::Dates { trend, .. } => {
-                format!("{}", trend.at(step).round().clamp(0.0, MAX_DATE_SERIAL))
-            }
+            Series::Dates {
+                trend, last_serial, ..
+            } => format!("{}", trend.at(step).round().clamp(0.0, *last_serial)),
             Series::Text {
                 prefix,
                 width,
@@ -3366,10 +3368,19 @@ fn split_trailing_number(text: &str) -> Option<(String, u64, usize)> {
     Some((prefix.to_string(), number.parse().ok()?, digits))
 }
 
-pub fn format_preview(value: f64, code: &str) -> Result<String, EngineError> {
+pub fn format_preview(
+    value: f64,
+    code: &str,
+    date_system: DateSystem,
+) -> Result<String, EngineError> {
     check_format_code(code)?;
     let locale = ironcalc::base::locale::get_locale(LOCALE).map_err(rejected)?;
-    let formatted = ironcalc::base::formatter::format::format_number(value, code, locale);
+    let formatted = ironcalc::base::formatter::format::format_number_with_date_system(
+        value,
+        code,
+        locale,
+        date_system.into(),
+    );
     match formatted.error {
         Some(error) => Err(rejected(error)),
         None => Ok(formatted.text),

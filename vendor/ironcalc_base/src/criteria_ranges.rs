@@ -12,7 +12,7 @@ use crate::{
     functions::util::{criterion_key, value_keys, MatchKey},
     locale::Locale,
     model::{CellState, Model},
-    types::Cell,
+    types::{Cell, DateSystem},
 };
 
 // A cell read costs about 500 ns (measured on a 200k-row workbook), so a smaller area is
@@ -158,7 +158,12 @@ impl CriteriaRanges {
     }
 
     // Only valid when nothing but the `changed` cells changed since the last evaluation.
-    pub(crate) fn start_incremental(&mut self, changed: &HashSet<CellKey>, locale: &Locale) {
+    pub(crate) fn start_incremental(
+        &mut self,
+        changed: &HashSet<CellKey>,
+        locale: &Locale,
+        date_system: DateSystem,
+    ) {
         self.forget_indexes();
         self.reading = true;
         if self.kept.len().saturating_mul(changed.len()) > self.delta_work {
@@ -195,7 +200,7 @@ impl CriteriaRanges {
         let kept = &self.kept;
         self.totals.retain(|key, total| {
             refund += total.forget_users(changed);
-            let exact = total.take_out(key, kept, &changed_offsets, locale);
+            let exact = total.take_out(key, kept, &changed_offsets, locale, date_system);
             if !exact {
                 refund += total.bytes();
             }
@@ -353,7 +358,7 @@ impl Model<'_> {
         values: &AreaValues,
         criterion: &CalcResult,
     ) -> Option<(Arc<CriteriaIndex>, MatchKey)> {
-        let key = criterion_key(criterion, self.locale)?;
+        let key = criterion_key(criterion, self.locale, self.workbook.settings.date_system)?;
         let slots = values.kept.as_ref()?;
         let index = self.criteria_ranges.index(values.area, slots)?;
         Some((index, key))
@@ -459,6 +464,7 @@ mod tests {
     use crate::expressions::types::CellReferenceIndex;
     use crate::functions::util::MatchKey;
     use crate::test::util::new_empty_model;
+    use crate::types::DateSystem;
 
     fn reading(bytes: usize) -> CriteriaRanges {
         let mut store = CriteriaRanges::with_budget(bytes);
@@ -659,7 +665,9 @@ mod tests {
         model.criteria_ranges.finish();
         let changed = HashSet::from([(0, 1, 2)]);
         let locale = model.locale;
-        model.criteria_ranges.start_incremental(&changed, locale);
+        model
+            .criteria_ranges
+            .start_incremental(&changed, locale, DateSystem::Date1900);
         model.criteria_ranges.finish();
         assert!(model.criteria_ranges.totals.is_empty());
         assert!(model.criteria_ranges.kept.is_empty());
@@ -708,7 +716,9 @@ mod tests {
         model.criteria_ranges.delta_work = delta_work;
         let changed: HashSet<_> = (1..=changed_rows).map(|row| (0, row, 1)).collect();
         let locale = model.locale;
-        model.criteria_ranges.start_incremental(&changed, locale);
+        model
+            .criteria_ranges
+            .start_incremental(&changed, locale, DateSystem::Date1900);
         model.criteria_ranges.totals.len() == 1
     }
 
