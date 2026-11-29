@@ -253,6 +253,17 @@ fn a_second_run_removes_nothing() {
 }
 
 #[test]
+fn more_key_cells_than_the_budget_are_refused_before_anything_is_read() {
+    let mut model = table(&[&["a"], &["a"]]);
+    let before = cells(&model);
+    let keys: Vec<i32> = (1..=20).collect();
+    let refused = model.remove_duplicate_rows(&area(1, 1, 20, 1_000_001), 0, &keys);
+    assert_eq!(refused, Err(RemoveDuplicatesError::TooManyCells));
+    assert_eq!(cells(&model), before);
+    assert!(!model.can_undo());
+}
+
+#[test]
 fn hidden_rows_are_compared_compacted_and_counted() {
     let mut model = table(&[&["a", "1"], &["a", "2"], &["b", "3"], &["a", "4"]]);
     model.set_rows_hidden(0, 2, 2, true).unwrap();

@@ -41,6 +41,8 @@ pub enum RemoveDuplicatesError {
         /// The number of rows of the array.
         height: i32,
     },
+    /// The rows to compare times the key columns are more than one step allows.
+    TooManyCells,
     /// The model rejected the sheet, the area or the header rows.
     Model(String),
 }
@@ -64,6 +66,9 @@ impl std::fmt::Display for RemoveDuplicatesError {
             RemoveDuplicatesError::ArrayInRange { .. } => {
                 write!(f, "Duplicates cannot be removed from part of an array")
             }
+            RemoveDuplicatesError::TooManyCells => {
+                write!(f, "Too many cells to remove duplicates from at once")
+            }
             RemoveDuplicatesError::Model(message) => write!(f, "{message}"),
         }
     }
@@ -78,6 +83,14 @@ pub struct RemovedRows {
     pub remaining: u32,
     /// Removed rows that sat on a hidden row, hidden by hand or by a filter.
     pub hidden_removed: u32,
+}
+
+// Each key cell takes four bytes, so the keys of one step stay under 80 MB: room for the
+// million rows by six columns a selection reaches, never for the 17 billion cells of a sheet.
+const MAX_KEY_CELLS: u64 = 20_000_000;
+
+fn within_key_budget(rows: i32, key_columns: usize) -> bool {
+    u64::try_from(rows).unwrap_or(0) * key_columns as u64 <= MAX_KEY_CELLS
 }
 
 fn valid_area(area: &Area) -> bool {
@@ -158,6 +171,9 @@ impl UserModel<'_> {
         }
         let first_row = area.row + header_rows;
         let last_row = area.row + area.height - 1;
+        if !within_key_budget(last_row - first_row + 1, key_columns.len()) {
+            return Err(RemoveDuplicatesError::TooManyCells);
+        }
         let keep = first_occurrences(
             &self.key_ids(area.sheet, first_row, last_row, key_columns)?,
             key_width,
@@ -257,6 +273,13 @@ impl UserModel<'_> {
         let mut texts: Vec<HashMap<String, u32>> = vec![HashMap::new(); key_columns.len()];
         let mut formats: HashMap<i32, String> = HashMap::new();
         for row in first_row..=last_row {
+            if !worksheet.sheet_data.has_row(row) {
+                for known in texts.iter_mut() {
+                    let next = known.len() as u32;
+                    ids.push(*known.entry(String::new()).or_insert(next));
+                }
+                continue;
+            }
             for (column, known) in key_columns.iter().zip(texts.iter_mut()) {
                 let shown = match worksheet.cell(row, *column) {
                     None => String::new(),
@@ -491,6 +514,14 @@ mod tests {
 
     fn width(n: usize) -> NonZeroUsize {
         NonZeroUsize::new(n).unwrap()
+    }
+
+    #[test]
+    fn the_key_budget_holds_exactly_twenty_million_key_cells() {
+        assert!(within_key_budget(1_000_000, 20));
+        assert!(!within_key_budget(1_000_001, 20));
+        assert!(within_key_budget(1_000_000, 6));
+        assert!(!within_key_budget(1_048_576, 16_384));
     }
 
     #[test]
