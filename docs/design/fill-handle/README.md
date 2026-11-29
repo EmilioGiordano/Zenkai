@@ -19,8 +19,11 @@ and sheet tabs, which do not change.
   bottom row has data, else the column right of it. The run is the unbroken data from that
   row down; the first empty cell ends it.
 - **The fill never overwrites existing data (lead decision).** It stops at the row above the
-  next filled cell in the fill column, as Excel's double-click does, and the status bar says
-  where it stopped. A drag keeps overwriting, as today.
+  next filled cell in the fill column, and the status bar says where it stopped. A drag
+  keeps overwriting, as today. This follows Reliability, priority 1 in AGENTS.md: a
+  double-click is a guess at the range, and a guess must not destroy data the user did not
+  select. Whether Excel overwrites here is not verified; if it does, this is a deliberate
+  difference, not parity.
 - **After a double-click the selection grows to the filled range and the active cell stays
   where it was; the view does not scroll.** The result can be off screen, so the status bar
   states the last row ("Filled down to row 501.").
