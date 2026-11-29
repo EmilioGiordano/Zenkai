@@ -912,5 +912,21 @@ fn test_default_records_for_missing_lists_use_excels_names() {
     let edited = example_with_style_list_replaced("fonts", "");
     let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
     assert_eq!(workbook.styles.fonts[0].name, "Calibri");
-    assert_eq!(workbook.styles.fonts[0].sz, 11);
+    assert_eq!(workbook.styles.fonts[0].sz, 11.0);
+}
+
+#[test]
+fn test_fractional_font_sizes_survive_a_round_trip() {
+    let fonts = r#"<fonts count="5"><font><sz val="10.5"/></font><font><sz val="NaN"/></font><font><sz val="-3"/></font><font><sz val="inf"/></font><font><sz val="0"/></font></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let sizes: Vec<f64> = workbook.styles.fonts.iter().map(|font| font.sz).collect();
+    assert_eq!(sizes, [10.5, 11.0, 11.0, 11.0, 11.0]);
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    let saved = ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let reloaded = load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap();
+    assert_eq!(reloaded.styles.fonts[0].sz, 10.5);
 }

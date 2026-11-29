@@ -129,7 +129,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         .flat_map(|n| n.children())
         .filter(Node::is_element)
     {
-        let mut sz = 11;
+        let mut sz = 11.0;
         let mut name = "Inter".to_string();
         // NOTE: In Excel you can have simple underline or double underline
         // In IronCalc convert double underline to simple
@@ -147,12 +147,13 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         let mut scheme = FontScheme::default();
         for feature in font.children() {
             match feature.tag_name().name() {
+                // Sizes may be fractional (10.5); one that is not a positive number reads as 11.
                 "sz" => {
                     sz = feature
                         .attribute("val")
-                        .unwrap_or("11")
-                        .parse::<i32>()
-                        .unwrap_or(11);
+                        .and_then(|val| val.parse::<f64>().ok())
+                        .filter(|val| val.is_finite() && *val > 0.0)
+                        .unwrap_or(11.0);
                 }
                 "color" => {
                     color = get_color_indexed(feature, theme, indexed)?;
@@ -427,7 +428,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
     let defaults = Styles::default();
     if fonts.is_empty() {
         fonts.push(Font {
-            sz: 11,
+            sz: 11.0,
             name: "Calibri".to_string(),
             ..Font::default()
         });
