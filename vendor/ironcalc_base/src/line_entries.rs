@@ -432,41 +432,51 @@ impl Worksheet {
             .collect()
     }
 
-    pub(crate) fn plan_row_styles(&self, styles: &[(i32, Option<i32>)]) -> Vec<RowChange> {
+    // `None` when more than `limit` rows would change.
+    pub(crate) fn plan_row_styles(
+        &self,
+        styles: impl IntoIterator<Item = (i32, Option<i32>)>,
+        limit: usize,
+    ) -> Option<Vec<RowChange>> {
         let index = RowIndex::of(&self.rows);
         let default_height = constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR;
-        let mut changes: Vec<RowChange> = styles
-            .iter()
-            .filter(|(row, _)| (1..=LAST_ROW).contains(row))
-            .filter_map(|(row, style)| {
-                let existing = index.first.get(row).map(|entry| (*entry).clone());
-                let new = match (existing, style) {
-                    (Some(mut entry), Some(s)) => {
-                        entry.custom_format = true;
-                        entry.s = *s;
-                        Some(entry)
-                    }
-                    (None, Some(s)) => Some(Row {
-                        r: *row,
-                        height: default_height,
-                        custom_format: true,
-                        custom_height: false,
-                        s: *s,
-                        hidden: false,
-                    }),
-                    (Some(mut entry), None) => {
-                        entry.custom_format = false;
-                        entry.s = 0;
-                        let is_default =
-                            !entry.custom_height && !entry.hidden && entry.height == default_height;
-                        (!is_default).then_some(entry)
-                    }
-                    (None, None) => None,
-                };
-                index.change(*row, new)
-            })
-            .collect();
+        let mut changes: Vec<RowChange> = Vec::new();
+        for (row, style) in styles {
+            if !(1..=LAST_ROW).contains(&row) {
+                continue;
+            }
+            let existing = index.first.get(&row).map(|entry| (*entry).clone());
+            let new = match (existing, style) {
+                (Some(mut entry), Some(s)) => {
+                    entry.custom_format = true;
+                    entry.s = s;
+                    Some(entry)
+                }
+                (None, Some(s)) => Some(Row {
+                    r: row,
+                    height: default_height,
+                    custom_format: true,
+                    custom_height: false,
+                    s,
+                    hidden: false,
+                }),
+                (Some(mut entry), None) => {
+                    entry.custom_format = false;
+                    entry.s = 0;
+                    let is_default =
+                        !entry.custom_height && !entry.hidden && entry.height == default_height;
+                    (!is_default).then_some(entry)
+                }
+                (None, None) => None,
+            };
+            if let Some(change) = index.change(row, new) {
+                if changes.len() == limit {
+                    return None;
+                }
+                changes.push(change);
+            }
+        }
         changes.sort_by_key(|change| change.row);
-        changes
+        Some(changes)
     }
 }
