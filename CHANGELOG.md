@@ -140,6 +140,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   row 1048576) that holds cells is refused instead of opening with cells outside the sheet,
   and an empty row there is dropped. This covers the fallback reader; the fast reader already
   did both ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)).
+- An array formula over a huge range, such as the whole sheet, is refused by the fallback
+  reader instead of hanging while it fills one map entry per cell: like the streaming reader,
+  a formula past 1,000,000 cells and a sheet past 4,000,000 array cells are refused
+  ([#411](https://github.com/EmilioGiordano/Zenkai/issues/411)).
 
 ## [0.1.2]
 
