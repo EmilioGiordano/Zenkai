@@ -7,7 +7,9 @@ use ironcalc::base::types::{
     Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue, Style,
     VerticalAlignment,
 };
-use ironcalc::base::{BorderArea, ClipboardData, Model, Recalculation, UserModel};
+use ironcalc::base::{
+    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
+};
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::column_units;
@@ -1985,10 +1987,12 @@ impl Engine for Workbook {
                 Ok(painted)
             }
             Ok(None) => Ok(painted),
-            Err(error) if error == ironcalc::base::PAST_SHEET_EDGE => {
-                Err(EngineError::PastSheetEdge)
+            Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
+            Err(PaintFormatError::PatternNotSupported) => {
+                Err(EngineError::PaintPatternNotSupported)
             }
-            Err(error) => Err(rejected(error)),
+            Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
+            Err(PaintFormatError::Model(message)) => Err(rejected(message)),
         }
     }
 

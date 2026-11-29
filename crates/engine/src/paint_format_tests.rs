@@ -138,6 +138,34 @@ fn paint_format_refuses_past_sheet_edge_without_mutating() {
 }
 
 #[test]
+fn paint_format_refuses_a_non_uniform_source_onto_whole_columns_without_mutating() {
+    let mut book = Workbook::new_empty().unwrap();
+    let sheet = SheetId(0);
+    book.apply_style(sheet, range("B1"), StyleChange::Bold(true))
+        .unwrap();
+    book.apply_style(sheet, range("B2"), StyleChange::Italic(true))
+        .unwrap();
+    let err = book
+        .paint_format(sheet, range("B1:B2"), sheet, range("D1:D1048576"))
+        .unwrap_err();
+    assert!(matches!(err, EngineError::PaintPatternNotSupported));
+    assert!(!book.cell(sheet, pos("D1")).style.bold);
+}
+
+#[test]
+fn paint_format_refuses_more_than_a_million_cells_without_mutating() {
+    let mut book = Workbook::new_empty().unwrap();
+    let sheet = SheetId(0);
+    book.apply_style(sheet, range("A1"), StyleChange::Bold(true))
+        .unwrap();
+    let err = book
+        .paint_format(sheet, range("A1"), sheet, range("B2:ALN1001"))
+        .unwrap_err();
+    assert!(matches!(err, EngineError::PaintTooManyCells));
+    assert!(!book.cell(sheet, pos("B2")).style.bold);
+}
+
+#[test]
 fn paint_format_leaves_conditional_formatting_merges_and_data_validation_untouched() {
     let mut book = Workbook::new_empty().unwrap();
     let sheet = SheetId(0);
