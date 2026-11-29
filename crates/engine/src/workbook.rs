@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue, Style,
-    VerticalAlignment,
+    Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
+    Style, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -1525,14 +1525,23 @@ impl Workbook {
         }
     }
 
-    fn style_view(&self, style: &Style) -> CellStyle {
-        let align = match style.alignment.as_ref().map(|a| &a.horizontal) {
-            Some(HorizontalAlignment::Left) => HAlign::Left,
-            Some(HorizontalAlignment::Center) => HAlign::Center,
-            Some(HorizontalAlignment::CenterContinuous) => HAlign::CenterContinuous,
-            Some(HorizontalAlignment::Right) => HAlign::Right,
-            _ => HAlign::General,
+    // The alignment `cell` would report, read from the style index alone: no value is
+    // formatted and no style is copied, so a scan over empty cells stays cheap.
+    pub fn h_align(&self, sheet: SheetId, pos: CellPos) -> HAlign {
+        let model = self.model.get_model();
+        // IronCalc fails here only for a sheet that does not exist, which aligns nothing.
+        let Ok(index) = model.get_cell_style_index(sheet.0, row_i32(pos.row), col_i32(pos.col))
+        else {
+            return HAlign::default();
         };
+        let xf = usize::try_from(index)
+            .ok()
+            .and_then(|index| model.workbook.styles.cell_xfs.get(index));
+        h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
+    }
+
+    fn style_view(&self, style: &Style) -> CellStyle {
+        let align = h_align_of(style.alignment.as_ref());
         let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
             Some(VerticalAlignment::Top) => VAlign::Top,
             Some(VerticalAlignment::Center) => VAlign::Center,
@@ -1555,6 +1564,16 @@ impl Workbook {
             border_right: style.border.right.is_some(),
             num_fmt: style.num_fmt.clone(),
         }
+    }
+}
+
+fn h_align_of(alignment: Option<&Alignment>) -> HAlign {
+    match alignment.map(|a| &a.horizontal) {
+        Some(HorizontalAlignment::Left) => HAlign::Left,
+        Some(HorizontalAlignment::Center) => HAlign::Center,
+        Some(HorizontalAlignment::CenterContinuous) => HAlign::CenterContinuous,
+        Some(HorizontalAlignment::Right) => HAlign::Right,
+        _ => HAlign::General,
     }
 }
 
