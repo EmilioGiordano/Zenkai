@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{
-    Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
+    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
 };
 
 use crate::error::EngineError;
@@ -155,6 +155,21 @@ fn hash_formula_value(hasher: &mut DefaultHasher, value: &FormulaValue) {
             std::mem::discriminant(&error.ei).hash(hasher);
             error.o.hash(hasher);
             error.m.hash(hasher);
+            error.stored.hash(hasher);
+        }
+        FormulaValue::Cached(cached) => {
+            std::mem::discriminant(&**cached).hash(hasher);
+            match &**cached {
+                CachedValue::Boolean(v) => v.hash(hasher),
+                CachedValue::Number(v) => v.to_bits().hash(hasher),
+                CachedValue::Text(v) => v.hash(hasher),
+                CachedValue::Error(error) => {
+                    std::mem::discriminant(&error.ei).hash(hasher);
+                    error.o.hash(hasher);
+                    error.m.hash(hasher);
+                    error.stored.hash(hasher);
+                }
+            }
         }
     }
 }

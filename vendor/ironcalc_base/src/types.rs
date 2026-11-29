@@ -272,6 +272,16 @@ pub enum FormulaValue {
     Text(String),
     // Boxed so the common variants keep `Cell` small.
     Error(Box<ErrorValue>),
+    // Kept from an opened file for a formula calling an unknown function; never recalculated.
+    Cached(Box<CachedValue>),
+}
+
+#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+pub enum CachedValue {
+    Boolean(bool),
+    Number(f64),
+    Text(String),
+    Error(ErrorValue),
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
@@ -281,11 +291,98 @@ pub struct ErrorValue {
     pub o: String,
     // Human-readable error message, e.g. "Not implemented function"
     pub m: String,
+    // What a file wrote for a value read as this error that the error does not write back.
+    pub stored: Option<Box<StoredValue>>,
+}
+
+/// The type a file gave a formula value the model reads as an error.
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredKind {
+    Error,
+    SharedString,
+    Date,
+}
+
+/// A formula value as a file wrote it: its type, the text of its `<v>` and its value
+/// metadata index `vm`.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StoredValue {
+    pub kind: StoredKind,
+    pub text: String,
+    pub vm: Option<u32>,
 }
 
 impl FormulaValue {
     pub fn error(ei: Error, o: String, m: String) -> Self {
-        FormulaValue::Error(Box::new(ErrorValue { ei, o, m }))
+        FormulaValue::Error(Box::new(ErrorValue {
+            ei,
+            o,
+            m,
+            stored: None,
+        }))
+    }
+
+    /// A formula value a file wrote as `kind`, with `value` and value metadata `vm`, that the
+    /// model reads as `ei`. What the file wrote is kept whenever `ei` would not write it back.
+    pub fn read_as_error(
+        kind: StoredKind,
+        ei: Error,
+        o: String,
+        value: Option<&str>,
+        vm: Option<&str>,
+    ) -> Self {
+        // A vm that is not an index points nowhere and is not written back.
+        let vm = vm.and_then(|vm| vm.parse::<u32>().ok());
+        let (m, text) = match kind {
+            StoredKind::Error => {
+                let text = value.unwrap_or("#ERROR!");
+                let as_named = vm.is_none() && text == ei.to_string();
+                (text.to_string(), (!as_named).then_some(text))
+            }
+            StoredKind::SharedString | StoredKind::Date => (ei.to_string(), value),
+        };
+        let stored = text.map(|text| {
+            Box::new(StoredValue {
+                kind,
+                text: text.to_string(),
+                vm,
+            })
+        });
+        FormulaValue::Error(Box::new(ErrorValue { ei, o, m, stored }))
+    }
+
+    pub fn is_cached(&self) -> bool {
+        matches!(self, FormulaValue::Cached(_))
+    }
+
+    pub fn freeze(&mut self) -> bool {
+        let cached = match std::mem::replace(self, FormulaValue::Unevaluated) {
+            FormulaValue::Unevaluated => return false,
+            FormulaValue::Boolean(b) => CachedValue::Boolean(b),
+            FormulaValue::Number(n) => CachedValue::Number(n),
+            FormulaValue::Text(s) => CachedValue::Text(s),
+            FormulaValue::Error(error) => CachedValue::Error(*error),
+            already @ FormulaValue::Cached(_) => {
+                *self = already;
+                return true;
+            }
+        };
+        *self = FormulaValue::Cached(Box::new(cached));
+        true
+    }
+
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            FormulaValue::Number(n) => Some(*n),
+            FormulaValue::Cached(cached) => match &**cached {
+                CachedValue::Number(n) => Some(*n),
+                CachedValue::Boolean(_) | CachedValue::Text(_) | CachedValue::Error(_) => None,
+            },
+            FormulaValue::Unevaluated
+            | FormulaValue::Boolean(_)
+            | FormulaValue::Text(_)
+            | FormulaValue::Error(_) => None,
+        }
     }
 }
 

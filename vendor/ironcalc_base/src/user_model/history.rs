@@ -379,6 +379,15 @@ pub(crate) enum Diff {
         row_changes: Vec<RowChange>,
         cell_changes: Vec<CellStyleChange>,
     },
+    // A cell written as it is, such as one keeping a cached value that no input gives back;
+    // `None` is no cell.
+    SetCell {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        new_value: Box<Cell>,
+        old_value: Box<Option<Cell>>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -437,6 +446,9 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
     for diff in diff_list {
         match diff {
             Diff::SetCellValue {
+                sheet, row, column, ..
+            }
+            | Diff::SetCell {
                 sheet, row, column, ..
             } => {
                 cells.areas.push(cell_area(*sheet, *row, *column, 1, 1));

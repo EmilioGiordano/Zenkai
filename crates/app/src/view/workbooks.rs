@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 use zenkai_agent::protected_view::FileOrigin;
-use zenkai_engine::{Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable};
+use zenkai_engine::{Engine, Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
@@ -27,12 +27,24 @@ enum OpenSource {
     ReopenClosed,
 }
 
-// Whether the user asked for the file just now or its tab loaded lazily; only the first is news
-// worth a Protected View card.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// Whether the user asked for the file just now, its tab loaded lazily, or it came back from
+// rest; only the first is news worth a Protected View card, and the last showed its notices
+// when it first loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Opened {
     Requested,
     Lazy,
+    Woken,
+}
+
+// A workbook that rested showed its notices when it first loaded, so coming back from rest
+// is no news even when the memory copy was lost and the work came from its file or a copy.
+fn opened_as(provenance: Provenance, dump_lost: bool) -> Opened {
+    if provenance == Provenance::Dump || dump_lost {
+        Opened::Woken
+    } else {
+        Opened::Lazy
+    }
 }
 
 fn with_time(text: String, started: Option<Instant>) -> String {
@@ -610,12 +622,27 @@ impl Workspace {
         true
     }
 
+    fn unknown_functions_text(&self, opened: Opened) -> Option<String> {
+        if opened == Opened::Woken {
+            return None;
+        }
+        let workbook = self.documents.active()?.workbook()?;
+        document::unknown_functions_notice(workbook.unknown_functions())
+    }
+
+    fn announce_unknown_functions(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        if let Some(text) = self.unknown_functions_text(opened) {
+            self.notify(Severity::Info, text, cx);
+        }
+    }
+
     fn announce_opened(
         &mut self,
         started: Option<Instant>,
         opened: Opened,
         cx: &mut Context<Self>,
     ) {
+        let unknown = self.unknown_functions_text(opened);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -631,8 +658,11 @@ impl Workspace {
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
             let text = with_time(t!("notice.protected_view").to_string(), started);
             self.notify(Severity::Warning, text, cx);
-        } else if let Some(started) = started {
+        } else if let Some(started) = started.filter(|_| unknown.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
+            self.notify(Severity::Info, text, cx);
+        }
+        if let Some(text) = unknown {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -835,21 +865,22 @@ impl Workspace {
         started: Option<Instant>,
         cx: &mut Context<Self>,
     ) {
+        let opened = opened_as(provenance, dump_lost);
         if dump_lost {
             let text = hibernation_lost_text(name, provenance);
             self.notify(Severity::Warning, text, cx);
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
             self.notify(Severity::Warning, text, cx);
+            self.announce_unknown_functions(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
                     self.notify(Severity::Warning, text, cx);
+                    self.announce_unknown_functions(opened, cx);
                 }
-                Provenance::File | Provenance::Dump => {
-                    self.announce_opened(started, Opened::Lazy, cx)
-                }
+                Provenance::File | Provenance::Dump => self.announce_opened(started, opened, cx),
             }
         }
     }
@@ -914,7 +945,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use super::{Arrival, LinkLoad, arrival, changed_while_out_of_memory, read_link};
+    use super::{
+        Arrival, LinkLoad, Opened, arrival, changed_while_out_of_memory, opened_as, read_link,
+    };
     use crate::csv_options::{CsvBinding, CsvOptions};
     use crate::documents::Provenance;
     use crate::entry::{FileSeen, Hibernation, Link, LinkStatus, Rested};
@@ -1362,5 +1395,14 @@ mod tests {
         assert!(file_changed);
         assert!(!dump_lost);
         assert_eq!(text(&file.workbook), "changed elsewhere");
+    }
+
+    #[test]
+    fn only_a_workbook_read_for_the_first_time_is_news() {
+        assert_eq!(opened_as(Provenance::File, false), Opened::Lazy);
+        assert_eq!(opened_as(Provenance::Recovery, false), Opened::Lazy);
+        assert_eq!(opened_as(Provenance::Dump, false), Opened::Woken);
+        assert_eq!(opened_as(Provenance::File, true), Opened::Woken);
+        assert_eq!(opened_as(Provenance::Recovery, true), Opened::Woken);
     }
 }

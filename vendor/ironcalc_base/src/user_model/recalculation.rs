@@ -59,6 +59,9 @@ impl PendingRecalculation {
             match diff {
                 Diff::SetCellValue {
                     sheet, row, column, ..
+                }
+                | Diff::SetCell {
+                    sheet, row, column, ..
                 } => {
                     if let PendingRecalculation::Cells(cells) = self {
                         cells.push((*sheet, *row, *column));

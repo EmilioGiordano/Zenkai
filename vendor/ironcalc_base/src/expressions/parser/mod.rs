@@ -258,6 +258,32 @@ pub enum Node {
     EmptyArgKind,
 }
 
+/// The prefix Excel writes before a function it does not know whose name is one it knows,
+/// as `_xludf.TRUE()` for a `TRUE` typed where no `TRUE` exists.
+pub(crate) const UNKNOWN_FUNCTION_PREFIX: &str = "_xludf.";
+
+/// Whether `language` reads `name` as one of its functions, as the parser does.
+pub(crate) fn is_known_function(language: &Language, name: &str) -> bool {
+    let functions = &language.functions;
+    functions
+        .lookup(name.trim_start_matches("_xlfn._xlws."))
+        .is_some()
+        || functions
+            .lookup(name.trim_start_matches("_xlfn."))
+            .is_some()
+}
+
+/// The name of a function the model does not know, as written in `language`: with
+/// [`UNKNOWN_FUNCTION_PREFIX`] when `language` knows a function by that name, so it does not
+/// read back as that function.
+pub(crate) fn unknown_function_name(language: &Language, name: &str) -> String {
+    if is_known_function(language, name) {
+        format!("{UNKNOWN_FUNCTION_PREFIX}{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 #[derive(Clone)]
 pub struct Parser<'a> {
     lexer: lexer::Lexer<'a>,
@@ -979,8 +1005,13 @@ impl<'a> Parser<'a> {
                             args,
                         };
                     }
+                    let name = name.trim_start_matches("_xlpm.");
+                    let name = match name.strip_prefix(UNKNOWN_FUNCTION_PREFIX) {
+                        Some(unknown) if is_known_function(self.language, unknown) => unknown,
+                        _ => name,
+                    };
                     return Node::NamedFunctionKind {
-                        name: name.trim_start_matches("_xlpm.").to_string(),
+                        name: name.to_string(),
                         args,
                         id: None,
                     };

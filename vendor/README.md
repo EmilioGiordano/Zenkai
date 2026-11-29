@@ -100,6 +100,21 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
   `test_phonetic_runs_are_not_part_of_the_text` in `src/import/shared_strings.rs`,
   `test_phonetic_runs_are_not_part_of_inline_text` in `tests/test.rs`.
+- The xlsx export writes `FormulaValue::Cached` formula cells with their formula, cached
+  `<v>` and `t` attribute unchanged, and model comparison compares cached formula values
+  by their inner value (`src/export/worksheets.rs`, `src/compare.rs`). Needs the unknown
+  function cached values patch in `ironcalc_base`. Test:
+  `cached_unknown_function_values_export_with_their_formula_and_type` in
+  `src/export/test/test_export.rs`.
+- The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
+  through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
+  with its original `t`, text and, when the package written holds the file's metadata part
+  (`ValueMetadata::Kept`, a new argument of `write_worksheet_xml` and `write_rows_xml`), its
+  `vm`; IronCalc's own save writes its own metadata part and drops it
+  (`src/import/worksheets.rs`, `src/export/worksheets.rs`, `src/export/mod.rs`). Needs the
+  kept file values patch in `ironcalc_base`. Test:
+  `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -545,6 +560,78 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of `ironcalc` uses it (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `array_formulas_keep_every_intersection` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- Formula cells whose formula calls a function IronCalc does not know keep their cached
+  value from an opened file (`FormulaValue::Cached(Box<CachedValue>)`, preserving the
+  32-byte `Cell` size) and are never recalculated on open or after later edits, while
+  dependents read the kept value; replacing a cell evaluates normally and undoing restores
+  the kept value and not-recalculable state; `Model::unknown_functions` and
+  `UserModel::unknown_functions` report the deduplicated, uppercase, sorted names found on
+  open; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
+  lowercasing it (`src/unknown_functions.rs`, `src/types.rs`, `src/cell.rs`,
+  `src/cell_store.rs`, `src/model.rs`, `src/incremental.rs`, `src/criteria_ranges.rs`,
+  `src/actions.rs`, `src/new_empty.rs`, `src/open_budget.rs`,
+  `src/expressions/parser/stringify.rs`, `src/user_model/common.rs`). Needs the `CellStore`,
+  incremental recalculation, criteria ranges and `from_reader_with_history` patches. Tests
+  in `src/unknown_functions.rs`.
+- A function the model does not know whose name one it knows shares, such as `TRUE()` typed
+  in Spanish, is written `_xludf.TRUE()`, as Excel writes it, and `_xludf.` before a known
+  name reads back as that unknown function; before, keeping the spelling above made its
+  stored formula text that of the known function, so it took the known function's shared
+  formula (`is_known_function` and `unknown_function_name` in
+  `src/expressions/parser/mod.rs`, `src/expressions/parser/stringify.rs`,
+  `src/expressions/parser/move_formula.rs`, `src/unknown_functions.rs`). Needs the unknown
+  function cached values patch. Tests: `simple_language` and
+  `an_unknown_function_marked_as_one_reads_back_as_unknown` in
+  `src/expressions/parser/tests/test_languages.rs`, `spanish` in
+  `src/test/test_language.rs`.
+- The FORECAST.ETS stubs, which only return `#N/IMPL!`, count as unknown functions, so their
+  cached values are kept, and an `_xll.` add-in prefix is dropped from a reported name
+  (`Function::is_stub` in `src/functions/mod.rs`, `src/unknown_functions.rs`). Needs the
+  unknown function cached values patch. Test:
+  `forecast_ets_stubs_and_xll_add_in_calls_keep_their_cached_values` in
+  `src/unknown_functions.rs`.
+- A formula that calls a defined LAMBDA name whose body reaches an unknown function, through
+  any chain of names, keeps its cached value too. Each name's body is walked once per sheet,
+  without recursion, and a loop of names ends the walk (`src/unknown_functions.rs`). Needs
+  the unknown function cached values patch. Test:
+  `a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value` in
+  `src/unknown_functions.rs`.
+- A cell with a cached value moves as it is when rows or columns are inserted, deleted or
+  moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
+  one block: the anchor keeps its kind, range and value, and the cells of its range are
+  lifted out before the move and put back around the anchor where it lands. A cached
+  dynamic array is kept whole like a CSE array, so a step that would split it is refused.
+  `Model::store_formula` is split out of `set_cell_with_formula` for this. The undo of a
+  row or column delete, and of an array formula entered over cells, keeps the cells of a
+  cached array as they were instead of their style alone, since no evaluation brings them
+  back (`src/actions.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
+  the unknown function cached values patch. Tests:
+  `src/test/user_model/test_cached_arrays.rs`.
+- A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
+  its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
+  The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
+  cell of the array, since no evaluation brings them back
+  (`Model::cached_arrays_reaching_out` and `arrays_inside` in `src/model.rs`,
+  `UserModel::cached_array_restores` in `src/user_model/common.rs`,
+  `src/user_model/clipboard.rs`, `src/actions.rs`). Needs the cached array moves above.
+  Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A cut and paste moves a cell that keeps a cached value, and the cells of a cached array,
+  as they are, with formulas rewritten for where they land; a cut that would split a cached
+  array or drop it onto its own cells is refused. A copy stays a new formula that is
+  evaluated. `Diff::SetCell` records a cell written as it is, and
+  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
+  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
+  `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
+  Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A formula value a file wrote that the model reads as an error keeps what the file wrote
+  (`ErrorValue::stored`: its `t` of `e`, `s` or `d`, the text of its `<v>` and its `vm`)
+  whenever the error would not write it back: an error with no name in the model, such as
+  `#GETTING_DATA`, an error with value metadata, a shared string or a date
+  (`FormulaValue::read_as_error` in `src/types.rs`, `src/open_budget.rs`). Stands on its
+  own; the xlsx export of `ironcalc` writes it for cached values. Test:
+  `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in `ironcalc`'s
+  `src/export/test/test_export.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
 - `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing blocks past the sheet edge (`PAST_SHEET_EDGE`), snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles`) for whole-row, whole-column and whole-sheet ranges, and walking only source columns while keeping only cells whose style differs from the covering row or column style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
 

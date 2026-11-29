@@ -71,10 +71,7 @@ fn stored_number(cell: &Cell) -> Option<f64> {
             SpillValue::Number(v) => Some(v),
             _ => None,
         },
-        cell => match cell.formula_value() {
-            Some(FormulaValue::Number(v)) => Some(*v),
-            _ => None,
-        },
+        cell => cell.formula_value().and_then(FormulaValue::number),
     }
 }
 
