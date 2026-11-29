@@ -31,16 +31,72 @@ use ironcalc_base::{
             stringify::{to_excel_array_string, to_excel_string},
             Node,
         },
+        token::Error,
         types::CellReferenceRC,
         utils::number_to_column,
     },
-    types::{ArrayFormulaCell, ArrayKind, Cell, FormulaValue, Row, SpillValue, Worksheet},
+    types::{
+        ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
+        StoredValue, Worksheet,
+    },
     LAST_COLUMN,
 };
 
 use crate::export::conditional_formatting::get_conditional_formatting_xml;
 
 use super::{escape::escape_xml, xml_constants::XML_DECLARATION};
+
+enum ExportedFormulaValue<'a> {
+    Boolean(bool),
+    Number(f64),
+    Text(&'a str),
+    Error(&'a Error),
+    Stored(&'a StoredValue),
+}
+
+/// Whether the package written holds the value metadata part the `vm` index of a cell
+/// read from it points into: only then is that index written back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueMetadata {
+    Kept,
+    Dropped,
+}
+
+// The type, value metadata attribute and escaped value of a kept value, as the file had them.
+fn stored_parts(stored: &StoredValue, value_metadata: ValueMetadata) -> (&str, String, String) {
+    let t = match stored.kind {
+        StoredKind::Error => "e",
+        StoredKind::SharedString => "s",
+        StoredKind::Date => "d",
+    };
+    let vm = match (value_metadata, stored.vm) {
+        (ValueMetadata::Kept, Some(vm)) => format!(" vm=\"{vm}\""),
+        _ => String::new(),
+    };
+    (t, vm, escape_xml(&stored.text).to_string())
+}
+
+fn exported_formula_value(value: &FormulaValue) -> io::Result<ExportedFormulaValue<'_>> {
+    match value {
+        FormulaValue::Unevaluated => Err(io::Error::other(
+            "Model needs to be evaluated before saving!",
+        )),
+        FormulaValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
+        FormulaValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
+        FormulaValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
+        FormulaValue::Error(error) => Ok(ExportedFormulaValue::Error(&error.ei)),
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Boolean(v) => Ok(ExportedFormulaValue::Boolean(*v)),
+            CachedValue::Number(v) => Ok(ExportedFormulaValue::Number(*v)),
+            CachedValue::Text(v) => Ok(ExportedFormulaValue::Text(v)),
+            // A value the file wrote that has no name in the model goes back as written.
+            CachedValue::Error(error) => Ok(match &error.stored {
+                Some(stored) => ExportedFormulaValue::Stored(stored),
+                None => ExportedFormulaValue::Error(&error.ei),
+            }),
+        },
+    }
+}
 
 fn get_range_str(row: i32, column: i32, width: i32, height: i32) -> Option<String> {
     let column1 = number_to_column(column)?;
@@ -141,6 +197,7 @@ pub fn write_worksheet_xml<W: Write>(
     parsed_formulas: &[(Node, StaticResult)],
     dimension: &str,
     is_sheet_selected: bool,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let mut cols_str: Vec<String> = vec![];
     let mut merged_cells_str: Vec<String> = vec![];
@@ -308,6 +365,7 @@ pub fn write_worksheet_xml<W: Write>(
             &sheet_name,
             *row_index,
             row_style_dict.get(row_index),
+            value_metadata,
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
@@ -359,6 +417,7 @@ fn write_row<W: Write>(
     sheet_name: &str,
     row_index: i32,
     row_style: Option<&Row>,
+    value_metadata: ValueMetadata,
     mut shared_of: impl FnMut(i32, &Cell) -> SharedFormula,
 ) -> io::Result<()> {
     let row_style_str = row_style_attributes(row_style);
@@ -373,6 +432,7 @@ fn write_row<W: Write>(
             cell,
             parsed_formulas,
             shared,
+            value_metadata,
         )?;
     }
     write!(writer, "</row>")
@@ -396,6 +456,7 @@ pub fn write_rows_xml<W: Write>(
     row_styles: &HashMap<i32, &Row>,
     rows: &[i32],
     shared: impl Fn(i32, i32) -> SharedFormula,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let sheet_name = worksheet.get_name();
     for &row_index in rows {
@@ -406,6 +467,7 @@ pub fn write_rows_xml<W: Write>(
             &sheet_name,
             row_index,
             row_styles.get(&row_index).copied(),
+            value_metadata,
             |column_index, _| shared(row_index, column_index),
         )?;
     }
@@ -420,6 +482,7 @@ fn write_cell<W: Write>(
     cell: &Cell,
     parsed_formulas: &[(Node, StaticResult)],
     shared: SharedFormula,
+    value_metadata: ValueMetadata,
 ) -> io::Result<()> {
     let column_name = number_to_column(column_index).unwrap();
     let cell_name = format!("{column_name}{row_index}");
@@ -512,79 +575,45 @@ fn write_cell<W: Write>(
                 "<c r=\"{cell_name}\" t=\"s\"{style}><v>{si}</v></c>"
             )
         }
-        Cell::CellFormula {
-            v: FormulaValue::Unevaluated,
-            ..
-        } => Err(io::Error::other(
-            "Model needs to be evaluated before saving!",
-        )),
-        Cell::CellFormula {
-            f,
-            v: FormulaValue::Boolean(v),
-            s,
-        } => {
-            // <c r="A4" t="b" s="3">
-            //   <f>ISTEXT(A5)</f>
-            //   <v>1</v>
-            // </c>
-            let style = get_cell_style_attribute(*s);
-            let formula = formula_xml(f)?;
-            let b = i32::from(*v);
-            write!(
-                writer,
-                "<c r=\"{cell_name}\" t=\"b\"{style}>{formula}<v>{b}</v></c>"
-            )
-        }
-        Cell::CellFormula {
-            f,
-            v: FormulaValue::Number(v),
-            s,
-        } => {
-            // Note again type is skipped
-            // <c r="C4" s="3">
-            //   <f>A5+C3</f>
-            //   <v>123</v>
-            // </c>
+        Cell::CellFormula { f, v, s } => {
+            let value = exported_formula_value(v)?;
             let formula = formula_xml(f)?;
             let style = get_cell_style_attribute(*s);
-            write!(
-                writer,
-                "<c r=\"{cell_name}\"{style}>{formula}<v>{v}</v></c>"
-            )
-        }
-        Cell::CellFormula {
-            f,
-            v: FormulaValue::Text(v),
-            s,
-        } => {
-            // <c r="C6" t="str" s="5">
-            //   <f>CONCATENATE(A1, A2)</f>
-            //   <v>Hello world!</v>
-            // </c>
-            let formula = formula_xml(f)?;
-            let style = get_cell_style_attribute(*s);
-            let escaped_v = escape_xml(v);
-            write!(
-                writer,
-                "<c r=\"{cell_name}\" t=\"str\"{style}>{formula}<v>{escaped_v}</v></c>"
-            )
-        }
-        Cell::CellFormula {
-            f,
-            v: FormulaValue::Error(error),
-            s,
-        } => {
-            let ei = &error.ei;
-            // <c r="C6" t="e" s="4">
-            //   <f>A1/A3<f/>
-            //   <v>#DIV/0!</v>
-            // </c>
-            let formula = formula_xml(f)?;
-            let style = get_cell_style_attribute(*s);
-            write!(
-                writer,
-                "<c r=\"{cell_name}\" t=\"e\"{style}>{formula}<v>{ei}</v></c>"
-            )
+            match value {
+                ExportedFormulaValue::Boolean(v) => {
+                    let b = i32::from(v);
+                    write!(
+                        writer,
+                        "<c r=\"{cell_name}\" t=\"b\"{style}>{formula}<v>{b}</v></c>"
+                    )
+                }
+                ExportedFormulaValue::Number(v) => {
+                    write!(
+                        writer,
+                        "<c r=\"{cell_name}\"{style}>{formula}<v>{v}</v></c>"
+                    )
+                }
+                ExportedFormulaValue::Text(v) => {
+                    let escaped_v = escape_xml(v);
+                    write!(
+                        writer,
+                        "<c r=\"{cell_name}\" t=\"str\"{style}>{formula}<v>{escaped_v}</v></c>"
+                    )
+                }
+                ExportedFormulaValue::Error(ei) => {
+                    write!(
+                        writer,
+                        "<c r=\"{cell_name}\" t=\"e\"{style}>{formula}<v>{ei}</v></c>"
+                    )
+                }
+                ExportedFormulaValue::Stored(stored) => {
+                    let (t, vm, v) = stored_parts(stored, value_metadata);
+                    write!(
+                        writer,
+                        "<c r=\"{cell_name}\" t=\"{t}\"{style}{vm}>{formula}<v>{v}</v></c>"
+                    )
+                }
+            }
         }
         Cell::SpillCell(spill) => {
             let style = get_cell_style_attribute(spill.s);
@@ -615,80 +644,42 @@ fn write_cell<W: Write>(
         }
         Cell::ArrayFormula(array) => {
             let ArrayFormulaCell { f, s, r, kind, v } = &**array;
-            match v {
-                FormulaValue::Unevaluated => Err(io::Error::other(
-                    "Model needs to be evaluated before saving!",
-                )),
-                // The difference between dynamic and array formulas is that dynamic formulas have cm="1"
-                FormulaValue::Boolean(v) => {
-                    // Dynamic: <c r="D1" s="3" t="b" cm="1">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>TRUE</v>
-                    //          </c>
-                    // CSE:     <c r="D1" s="3" t="b">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>TRUE</v>
-                    //          </c>
-                    let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
-                        return Ok(());
-                    };
-                    let b = i32::from(*v);
+            let value = exported_formula_value(v)?;
+            let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
+                return Ok(());
+            };
+            match value {
+                ExportedFormulaValue::Boolean(v) => {
+                    let b = i32::from(v);
                     write!(
                         writer,
                         r#"<c r="{cell_name}"{style} t="b"{cm}><f t="array" ref="{range}">{formula}</f><v>{b}</v></c>"#
                     )
                 }
-                FormulaValue::Number(v) => {
-                    // Dynamic: <c r="D1" s="3" cm="1">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>123</v>
-                    //          </c>
-                    // CSE:     <c r="D1" s="3">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>123</v>
-                    //          </c>
-                    let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
-                        return Ok(());
-                    };
+                ExportedFormulaValue::Number(v) => {
                     write!(
                         writer,
                         r#"<c r="{cell_name}"{style}{cm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
                     )
                 }
-                FormulaValue::Text(v) => {
-                    // Dynamic: <c r="D1" s="3" t="str" cm="1">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>Hello world!</v>
-                    //          </c>
-                    // CSE:     <c r="D1" s="3" t="str">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>Hello world!</v>
-                    //          </c>
-                    let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
-                        return Ok(());
-                    };
+                ExportedFormulaValue::Text(v) => {
                     let escaped_v = escape_xml(v);
                     write!(
                         writer,
                         r#"<c r="{cell_name}"{style} t="str"{cm}><f t="array" ref="{range}">{formula}</f><v>{escaped_v}</v></c>"#
                     )
                 }
-                FormulaValue::Error(error) => {
-                    // Dynamic: <c r="D1" s="3" t="e" cm="1">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>#N/A!</v>
-                    //          </c>
-                    // CSE:     <c r="D1" s="3" t="e">
-                    //            <f t="array" ref="D1:D5">A1:A5</f>
-                    //            <v>#N/A!</v>
-                    //          </c>
-                    let Some((formula, style, range, cm)) = array_of(f, s, r, kind) else {
-                        return Ok(());
-                    };
-                    let ei = &error.ei;
+                ExportedFormulaValue::Error(ei) => {
                     write!(
                         writer,
                         r#"<c r="{cell_name}"{style} t="e"{cm}><f t="array" ref="{range}">{formula}</f><v>{ei}</v></c>"#
+                    )
+                }
+                ExportedFormulaValue::Stored(stored) => {
+                    let (t, vm, v) = stored_parts(stored, value_metadata);
+                    write!(
+                        writer,
+                        r#"<c r="{cell_name}"{style} t="{t}"{cm}{vm}><f t="array" ref="{range}">{formula}</f><v>{v}</v></c>"#
                     )
                 }
             }

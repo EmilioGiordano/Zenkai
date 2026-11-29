@@ -8,7 +8,7 @@ use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
-use ironcalc::export::{get_package_parts, write_worksheet_xml};
+use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
 use zenkai_xlsx_reader::Written;
 
 use crate::carried_moves::{Counts, Restored};
@@ -365,6 +365,7 @@ pub(crate) fn snapshot(
 pub(crate) fn write_sheet<W: Write + Seek>(
     parts: &mut PartWriter<W>,
     mut job: SheetJob,
+    value_metadata: ValueMetadata,
 ) -> Result<(), EngineError> {
     parts.start_generated(&job.part)?;
     let dimension = prepare(&mut job.sheet, job.settings.as_ref());
@@ -376,6 +377,7 @@ pub(crate) fn write_sheet<W: Write + Seek>(
         &job.formulas,
         &dimension,
         job.selected,
+        value_metadata,
     )
     .map_err(rejected)?;
     buffered.flush().map_err(rejected)?;
@@ -397,7 +399,8 @@ pub(crate) fn write_full<W: Write + Seek>(
     }
     for job in plan.sheets {
         let _span = tracing::debug_span!("save_part", kind = "whole", part = %job.part).entered();
-        write_sheet(&mut parts, job)?;
+        // A full save writes its own metadata part.
+        write_sheet(&mut parts, job, ValueMetadata::Dropped)?;
     }
     parts.finish()
 }

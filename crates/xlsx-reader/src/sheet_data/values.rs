@@ -1,5 +1,5 @@
 use ironcalc::base::expressions::token::{Error, get_error_by_english_name};
-use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue};
+use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, StoredKind};
 
 use super::{CellArray, Scanner, Slot};
 use crate::text::decode_xlsx_escapes;
@@ -29,15 +29,27 @@ impl Scanner<'_, '_> {
             // An empty <v/> is no cached value either, not the number 0.
             "n" if value.is_none_or(str::is_empty) => FormulaValue::Unevaluated,
             "n" => FormulaValue::Number(value.unwrap_or("0").parse::<f64>().unwrap_or(0.0)),
-            "e" => {
-                let name = error_name(value, metadata);
-                FormulaValue::error(
-                    get_error_by_english_name(name).unwrap_or(Error::ERROR),
-                    origin(),
-                    value.unwrap_or("#ERROR!").to_string(),
-                )
-            }
-            "s" | "d" => FormulaValue::error(Error::NIMPL, origin(), Error::NIMPL.to_string()),
+            "e" => FormulaValue::read_as_error(
+                StoredKind::Error,
+                get_error_by_english_name(error_name(value, metadata)).unwrap_or(Error::ERROR),
+                origin(),
+                value,
+                metadata,
+            ),
+            "s" => FormulaValue::read_as_error(
+                StoredKind::SharedString,
+                Error::NIMPL,
+                origin(),
+                value,
+                metadata,
+            ),
+            "d" => FormulaValue::read_as_error(
+                StoredKind::Date,
+                Error::NIMPL,
+                origin(),
+                value,
+                metadata,
+            ),
             "str" => FormulaValue::Text(decode_xlsx_escapes(value.unwrap_or(""))),
             "inlineStr" => FormulaValue::Text(inline.unwrap_or_default()),
             // A formula written without a cached value (openpyxl and other generators)

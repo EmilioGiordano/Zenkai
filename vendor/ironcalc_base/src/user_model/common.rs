@@ -435,7 +435,7 @@ impl<'a> UserModel<'a> {
             views,
             theme,
         };
-        let model = Model::from_workbook(workbook, language_id)?;
+        let model = Model::from_workbook_restored(workbook, language_id)?;
         Ok(UserModel {
             model,
             history: History {
@@ -452,6 +452,12 @@ impl<'a> UserModel<'a> {
     /// Returns the internal model
     pub fn get_model(&self) -> &Model<'_> {
         &self.model
+    }
+
+    /// Unknown function names whose cached values were kept when the workbook was opened,
+    /// deduplicated, uppercase, and sorted.
+    pub fn unknown_functions(&self) -> &[String] {
+        self.model.unknown_functions()
     }
 
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
@@ -712,16 +718,23 @@ impl<'a> UserModel<'a> {
             }),
             old_value => old_value,
         };
+        let mut diff_list = self.cached_array_restores(&Area {
+            sheet,
+            row,
+            column,
+            width: 1,
+            height: 1,
+        })?;
         self.model
             .set_user_input(sheet, row, column, value.to_string())?;
 
-        let mut diff_list = vec![Diff::SetCellValue {
+        diff_list.push(Diff::SetCellValue {
             sheet,
             row,
             column,
             new_value: value.to_string(),
             old_value: Box::new(old_value),
-        }];
+        });
         let style = self.model.get_style_for_cell(sheet, row, column)?;
 
         let line_count = value.split('\n').count() as f64;
@@ -976,6 +989,75 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
+    // only its style is kept; one of a cached array is never evaluated again and is kept whole.
+    fn kept_for_undo(&self, sheet: u32, cell: &Cell) -> Result<Cell, String> {
+        if let Cell::SpillCell(spill) = cell {
+            if !self.model.is_cached_anchor(sheet, spill.a.0, spill.a.1)? {
+                return Ok(Cell::EmptyCell { s: spill.s });
+            }
+        }
+        Ok(cell.clone())
+    }
+
+    // Undo steps that put back the whole of each cached array an edit of `area` clears past
+    // it, since no evaluation brings it back. They go before the edit's own steps, so that
+    // the edit is undone first.
+    pub(crate) fn cached_array_restores(&self, area: &Area) -> Result<Vec<Diff>, String> {
+        let worksheet = self.model.workbook.worksheet(area.sheet)?;
+        Ok(self
+            .model
+            .cached_arrays_reaching_out(area)?
+            .into_iter()
+            .map(|array| Diff::RangeClearContents {
+                sheet: array.sheet,
+                row: array.row,
+                column: array.column,
+                width: array.width,
+                height: array.height,
+                old_value: (array.row..array.row + array.height)
+                    .map(|row| {
+                        (array.column..array.column + array.width)
+                            .map(|column| worksheet.cell(row, column).cloned())
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// Writes each cell as it is, in place of what (`row`, `column`) of `sheet` holds, with
+    /// its formula given as written there, as one undo step. It is for a cell that keeps a
+    /// cached value, which no input would give back, moved by a caller such as a sort.
+    pub fn set_kept_cells(
+        &mut self,
+        sheet: u32,
+        cells: Vec<(i32, i32, String, Cell)>,
+    ) -> Result<(), String> {
+        let mut diff_list = Vec::with_capacity(cells.len());
+        for (row, column, formula, cell) in cells {
+            let old_value = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .cell(row, column)
+                .cloned();
+            let new_value =
+                self.model
+                    .place_cached_cell(sheet, row, column, Some(&formula), cell)?;
+            diff_list.push(Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new_value),
+                old_value: Box::new(old_value),
+            });
+        }
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
     /// Removes cells contents and style
     ///
     /// See also:
@@ -1003,8 +1085,9 @@ impl<'a> UserModel<'a> {
             old_value.push(data_row);
             old_style.push(style_row);
         }
+        let mut diff_list = self.cached_array_restores(range)?;
         self.model.range_clear_all(range)?;
-        let diff_list = vec![Diff::RangeClearAll {
+        diff_list.push(Diff::RangeClearAll {
             sheet,
             row: range.row,
             column: range.column,
@@ -1012,7 +1095,7 @@ impl<'a> UserModel<'a> {
             height: range.height,
             old_value,
             old_style,
-        }];
+        });
 
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
@@ -1040,15 +1123,16 @@ impl<'a> UserModel<'a> {
             }
             old_value.push(data_row);
         }
+        let mut diff_list = self.cached_array_restores(range)?;
         self.model.range_clear_contents(range)?;
-        let diff_list = vec![Diff::RangeClearContents {
+        diff_list.push(Diff::RangeClearContents {
             sheet,
             row: range.row,
             column: range.column,
             width: range.width,
             height: range.height,
             old_value,
-        }];
+        });
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1084,6 +1168,9 @@ impl<'a> UserModel<'a> {
         // Every old value is read before anything is cleared: clearing a dynamic formula
         // also clears its spill, which may lie in a later area.
         let mut diff_list = Vec::with_capacity(areas.len());
+        for area in areas {
+            diff_list.extend(self.cached_array_restores(area)?);
+        }
         for area in areas {
             let worksheet = self.model.workbook.worksheet(area.sheet)?;
             let old_value = (area.row..area.row + area.height)
@@ -1382,20 +1469,13 @@ impl<'a> UserModel<'a> {
                     break;
                 }
             }
-            // SpillCells are transient; save their style as EmptyCell so undo can
-            // restore the style index, letting evaluate() recreate the SpillCell correctly.
             let data = worksheet
                 .sheet_data
                 .row_cells(r)
-                .map(|(k, v)| {
-                    let cell = if let Cell::SpillCell(spill) = v {
-                        Cell::EmptyCell { s: spill.s }
-                    } else {
-                        v.clone()
-                    };
-                    (k, cell)
+                .map(|(k, v)| -> Result<(i32, Cell), String> {
+                    Ok((k, self.kept_for_undo(sheet, v)?))
                 })
-                .collect();
+                .collect::<Result<_, String>>()?;
             old_data.push(RowData {
                 row: row_data,
                 data,
@@ -1447,17 +1527,10 @@ impl<'a> UserModel<'a> {
                 }
             }
 
-            // SpillCells are transient; save their style as EmptyCell so undo can
-            // restore the style index, letting evaluate() recreate the SpillCell correctly.
             let mut data = HashMap::new();
             for row_idx in worksheet.sheet_data.rows() {
                 if let Some(cell) = worksheet.sheet_data.get(row_idx, c) {
-                    let saved = if let Cell::SpillCell(spill) = cell {
-                        Cell::EmptyCell { s: spill.s }
-                    } else {
-                        cell.clone()
-                    };
-                    data.insert(row_idx, saved);
+                    data.insert(row_idx, self.kept_for_undo(sheet, cell)?);
                 }
             }
 
@@ -2495,13 +2568,9 @@ impl<'a> UserModel<'a> {
         for r in row..row + height {
             let mut row_vals = Vec::new();
             for c in column..column + width {
-                let cell = ws.cell(r, c).cloned();
-                // SpillCells are transient, restored by re-evaluation, so store them as empty cells with their style.
-                let cell = match cell {
-                    Some(cell @ Cell::SpillCell { .. }) => Some(Cell::EmptyCell {
-                        s: cell.get_style(),
-                    }),
-                    cell => cell,
+                let cell = match ws.cell(r, c) {
+                    Some(cell) => Some(self.kept_for_undo(sheet, cell)?),
+                    None => None,
                 };
                 row_vals.push(cell);
             }
