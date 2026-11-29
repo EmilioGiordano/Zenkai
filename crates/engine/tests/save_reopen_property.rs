@@ -9,7 +9,7 @@ use std::path::Path;
 use proptest::prelude::*;
 use zenkai_engine::{DateSystem, Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{
-    CellPos, ColIdx, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
+    CellPos, ColIdx, FontSize, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
 };
 
 const SIDE: i64 = 6;
@@ -102,7 +102,7 @@ fn style() -> impl Strategy<Value = StyleChange> {
         any::<bool>().prop_map(StyleChange::Underline),
         any::<bool>().prop_map(StyleChange::Strike),
         any::<bool>().prop_map(StyleChange::Wrap),
-        (8u16..40).prop_map(StyleChange::FontSize),
+        (8u16..40).prop_map(|points| StyleChange::FontSize(FontSize::from_whole_points(points))),
         prop::sample::select(vec![HAlign::Left, HAlign::Center, HAlign::Right])
             .prop_map(StyleChange::Align),
         prop::sample::select(vec![
@@ -137,7 +137,9 @@ fn apply(book: &mut Workbook, op: &Op) {
     // An edit the engine refuses is not part of the state being checked.
     let _ = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
-        Op::Style(a, b, c, d, change) => book.apply_style(SHEET, range(*a, *b, *c, *d), *change),
+        Op::Style(a, b, c, d, change) => {
+            book.apply_style(SHEET, range(*a, *b, *c, *d), change.clone())
+        }
         Op::RowHeight(r, h) => book.set_row_height(SHEET, RowIdx::clamped(*r), f32::from(*h)),
         Op::ColumnWidth(c, w) => book.set_column_width(SHEET, ColIdx::clamped(*c), f32::from(*w)),
         Op::HideRows(a, b, hidden) => book.set_rows_hidden(SHEET, range(*a, 0, *b, 0), *hidden),

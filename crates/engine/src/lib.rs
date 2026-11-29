@@ -13,6 +13,7 @@ mod extended_rules;
 mod file;
 mod filtered_clear;
 mod fingerprint;
+mod fonts;
 mod held;
 mod hibernation;
 mod inputs_plan;

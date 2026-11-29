@@ -818,7 +818,8 @@ line 2"
         let range = zenkai_types::Range::single(a1);
         book.apply_style(SheetId(0), range, zenkai_types::StyleChange::Strike(true))
             .unwrap();
-        book.apply_style(SheetId(0), range, zenkai_types::StyleChange::FontSize(14))
+        let size = zenkai_types::FontSize::from_whole_points(14);
+        book.apply_style(SheetId(0), range, zenkai_types::StyleChange::FontSize(size))
             .unwrap();
         let style = book.cell(SheetId(0), a1).style;
         assert!(style.strike);

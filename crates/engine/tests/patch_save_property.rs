@@ -141,7 +141,7 @@ fn apply(book: &mut Workbook, op: &Op, document: &Path) {
         Op::Set(s, r, c, v) => book.set_input(SheetId(*s), pos(*r, *c), v),
         Op::Style(s, r, c, change) => {
             let at = pos(*r, *c);
-            book.apply_style(SheetId(*s), Range::new(at, at), *change)
+            book.apply_style(SheetId(*s), Range::new(at, at), change.clone())
         }
         Op::InsertRow(s, r) => book.insert_rows(SheetId(*s), RowIdx::clamped(*r), 1),
         Op::DeleteRow(s, r) => book.delete_rows(SheetId(*s), RowIdx::clamped(*r), 1),
