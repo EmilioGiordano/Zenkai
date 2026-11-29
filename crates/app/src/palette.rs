@@ -233,6 +233,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.cut"), Cut),
                 item(t!("palette.paste"), Paste),
                 item(t!("palette.paste_values"), PasteValues),
+                item(t!("palette.paste_special"), PasteSpecial),
                 item(t!("palette.find"), Find),
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
@@ -513,8 +514,9 @@ mod tests {
     use crate::actions::{
         AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
         ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, HideSheet, LockFormatPainter,
-        OpenFilterList, PaintFormat, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
-        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
+        OpenFilterList, PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet,
+        TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
+        ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -612,6 +614,26 @@ mod tests {
         }
         let row = none.row(Toggle::FormulaBar);
         assert!(row.enabled && !row.checked);
+    }
+
+    #[test]
+    fn paste_special_follows_paste_values_in_the_edit_group() {
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let values = names
+            .iter()
+            .position(|name| *name == PasteValues.name())
+            .unwrap();
+        assert_eq!(names[values + 1], PasteSpecial.name());
+        assert_eq!(edit.entries[values + 1].label, "Paste special…");
     }
 
     #[test]
