@@ -82,6 +82,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A dialog picks the columns and whether the first row is a header, data next to a
   selection asks first, and it is one undo step that says how many rows went and how many
   remain ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362)).
+- Align top, Align middle and Align bottom join the toolbar next to the horizontal ones,
+  and Shrink to fit scales the text down to the cell width instead of overflowing into the
+  neighbour or showing `####`. Both save to the file, undo in one step and repeat with F4;
+  Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
+  working with no button pressed
+  ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
 
 ### Safety
 
