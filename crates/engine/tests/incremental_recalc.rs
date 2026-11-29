@@ -210,7 +210,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
         2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
-        2 => (
+        1 => (
             (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS, 1..=COLUMNS),
             0..COLUMNS,
             0..2i32
