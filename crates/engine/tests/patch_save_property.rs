@@ -11,14 +11,16 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use rust_xlsxwriter::{
-    Chart, ChartType, ConditionalFormatCell, ConditionalFormatCellRule, Format, Formula, Image,
-    Note, Table, Workbook as Source,
+    Chart, ChartType, ConditionalFormatCell, ConditionalFormatCellRule, Format, FormatUnderline,
+    Formula, Image, Note, Table, Workbook as Source,
 };
 use zenkai_engine::{
     Engine, EngineError, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
     scan_unsupported,
 };
-use zenkai_types::{CellPos, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange};
+use zenkai_types::{
+    CellPos, ColIdx, FontName, FontSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
+};
 
 mod support;
 use support::cell_xfs;
@@ -49,6 +51,12 @@ fn base_file(path: &Path) {
     }
     data.write_number_with_format(0, 2, 42.0, &bold).unwrap();
     data.write_number_with_format(1, 2, 1234.5, &money).unwrap();
+    let file_font = Format::new()
+        .set_underline(FormatUnderline::DoubleAccounting)
+        .set_font_name("Georgia")
+        .set_font_size(10.5);
+    data.write_string_with_format(2, 2, "kept", &file_font)
+        .unwrap();
     let rule = ConditionalFormatCell::new()
         .set_rule(ConditionalFormatCellRule::GreaterThan(3))
         .set_format(&red);
@@ -119,6 +127,12 @@ fn style_change() -> impl Strategy<Value = StyleChange> {
         .prop_map(StyleChange::NumberFormat),
         prop::option::of(prop::sample::select(vec![0xFF0000, 0x00FF00, 0x123456]))
             .prop_map(|color| StyleChange::Fill(color.map(Rgb))),
+        prop::sample::select(vec!["Arial", "A & <B>"])
+            .prop_map(|name| StyleChange::FontName(FontName::new(name).unwrap())),
+        (2u16..=818).prop_map(|half_points| {
+            StyleChange::FontSize(FontSize::from_points(f64::from(half_points) / 2.0).unwrap())
+        }),
+        any::<bool>().prop_map(StyleChange::Underline),
     ]
 }
 

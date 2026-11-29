@@ -257,9 +257,11 @@ mod tests {
             CellPos::new(RowIdx::clamped(9), ColIdx::default()),
         );
         let worksheet = book.model.get_model().workbook.worksheet(0).unwrap();
-        let records = worksheet.rows.iter().filter(|row| row.r <= 10).count() as u64;
-        // One step per row record, one for the column and one per stored cell.
-        let needed = records + 1 + 10;
+        let row_records = worksheet.rows.iter().filter(|row| row.r <= 10).count() as u64;
+        let column_records = worksheet.cols.iter().filter(|col| col.min <= 1).count() as u64;
+        // One step per row record, one for the column, one per column record that holds it
+        // and one per stored cell.
+        let needed = row_records + 1 + column_records + 10;
         assert!(style_indexes(worksheet, column, needed).is_some());
         assert!(style_indexes(worksheet, column, needed - 1).is_none());
     }
