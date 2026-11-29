@@ -626,3 +626,146 @@ fn incremental_recalculation_matches_a_full_evaluation() {
         steps.get()
     );
 }
+
+// A criteria total is kept from 1024 cells, and a delta from at most an eighth of its cells
+// changing, so one edit at a time over this many rows always qualifies.
+const DELTA_ROWS: i32 = 1100;
+const DELTA_TOTALS_COLUMN: i32 = 5;
+const FORMULA_INPUT: &str = "=B*2";
+
+// One total per function the delta path serves, over equally shaped areas in A, B and C,
+// with criteria that are literal, wildcard, comparison, blank and read from F1.
+const DELTA_TOTALS: [&str; 7] = [
+    "=SUMIF($A$1:$A$1100,\"a\",$B$1:$B$1100)",
+    "=SUMIF($A$1:$A$1100,\">2\",$C$1:$C$1100)",
+    "=COUNTIF($A$1:$A$1100,F1)",
+    "=COUNTIF($B$1:$B$1100,\"<>\")",
+    "=SUMIFS($C$1:$C$1100,$A$1:$A$1100,\"<5\",$B$1:$B$1100,\">=0\")",
+    "=COUNTIFS($A$1:$A$1100,\"a*\",$B$1:$B$1100,\"\")",
+    "=SUMIFS($B$1:$B$1100,$A$1:$A$1100,\"<>b\")",
+];
+
+#[derive(Clone, Debug)]
+struct DeltaEdit {
+    row: i32,
+    column: i32,
+    value: String,
+}
+
+// Values that make a cell start or stop matching the criteria above, and none that a
+// total cannot keep: no error, and no sum that overflows the exact accumulator.
+fn delta_value() -> impl Strategy<Value = String> {
+    prop_oneof![
+        4 => (-3i32..9).prop_map(|n| n.to_string()),
+        2 => prop::sample::select(vec!["0.1", "0.2", "-0.3", "679.8711"]).prop_map(str::to_string),
+        4 => prop::sample::select(vec!["a", "ab", "b", "A", "a1"]).prop_map(str::to_string),
+        1 => Just(String::new()),
+        1 => Just(FORMULA_INPUT.to_string()),
+    ]
+}
+
+// A formula reads the cell to its left, so it only goes in C and no cycle can form.
+fn delta_edit() -> impl Strategy<Value = DeltaEdit> {
+    (1..=DELTA_ROWS, 1..=3, delta_value()).prop_map(|(row, column, value)| {
+        let value = match (value.as_str(), column) {
+            (FORMULA_INPUT, 3) => format!("=B{row}*2"),
+            (FORMULA_INPUT, _) => "7".to_string(),
+            _ => value,
+        };
+        DeltaEdit { row, column, value }
+    })
+}
+
+fn delta_workbook() -> UserModel<'static> {
+    let mut model = UserModel::new_empty("book", "en", "UTC", "en").unwrap();
+    model.pause_evaluation();
+    for row in 1..=DELTA_ROWS {
+        let label = match row % 4 {
+            0 => "a".to_string(),
+            1 => "b".to_string(),
+            2 => (row % 7).to_string(),
+            _ => "ab".to_string(),
+        };
+        model.set_user_input(0, row, 1, &label).unwrap();
+        let amount = format!("{}.{}", row % 97, row % 13);
+        model.set_user_input(0, row, 2, &amount).unwrap();
+        model
+            .set_user_input(0, row, 3, &format!("=B{row}*2"))
+            .unwrap();
+    }
+    model.set_user_input(0, 1, 6, "a").unwrap();
+    for (row, formula) in (1..).zip(DELTA_TOTALS) {
+        model
+            .set_user_input(0, row, DELTA_TOTALS_COLUMN, formula)
+            .unwrap();
+    }
+    model.resume_evaluation();
+    model.evaluate();
+    model
+}
+
+fn delta_totals(model: &UserModel) -> Vec<CellValue> {
+    (1..)
+        .take(DELTA_TOTALS.len())
+        .map(|row| {
+            model
+                .get_model()
+                .get_cell_value_by_index(0, row, DELTA_TOTALS_COLUMN)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
+    let config = Config {
+        cases: 40,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let edits_made = std::cell::Cell::new(0u32);
+    let cases = prop::collection::vec(delta_edit(), 1..8);
+    let result = runner.run(&cases, |edits| {
+        let mut model = delta_workbook();
+        for edit in &edits {
+            let before = model.get_model().criteria_deltas();
+            let unchanged = model.get_cell_content(0, edit.row, edit.column).unwrap() == edit.value;
+            model
+                .set_user_input(0, edit.row, edit.column, &edit.value)
+                .unwrap();
+            if !unchanged {
+                edits_made.set(edits_made.get() + 1);
+                prop_assert_eq!(
+                    model.get_model().last_recalculation(),
+                    Recalculation::Incremental,
+                    "after {:?}",
+                    edit
+                );
+                prop_assert!(
+                    model.get_model().criteria_deltas() > before,
+                    "no total was updated by delta after {:?}",
+                    edit
+                );
+            }
+            let fresh = evaluated_from_scratch(&model);
+            prop_assert_eq!(
+                delta_totals(&model),
+                delta_totals(&fresh),
+                "after {:?}",
+                edit
+            );
+        }
+        Ok(())
+    });
+    if let Err(failure) = result {
+        panic!("{failure}");
+    }
+    writeln!(
+        std::io::stderr(),
+        "{} edits updated criteria totals by delta",
+        edits_made.get()
+    )
+    .unwrap();
+}
