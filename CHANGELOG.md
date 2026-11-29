@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Format Cells has a Font tab (Ctrl+Shift+F, or Ctrl+1 once it was the last tab used) with
+  the installed font names, Regular, Italic, Bold and Bold Italic, sizes from 1 to 409 in
+  half points, underline, strikethrough, font colour and a preview. OK applies only what was
+  changed, on both tabs, so a selection with mixed fonts or number formats keeps them, and
+  one OK is one undo step; a double or accounting underline from the file is kept
+  ([#384](https://github.com/EmilioGiordano/Zenkai/issues/384)).
 - A workbook in the 1904 date system (saved by Excel for Mac with "Use 1904 date system")
   shows its dates as Excel does instead of 4 years and 1 day early: typed dates, DATE,
   TODAY, YEAR, DATEVALUE and every other date function use that system, and saving keeps it
