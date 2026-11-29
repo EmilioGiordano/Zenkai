@@ -12,9 +12,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
-use zenkai_engine::{Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
+use zenkai_engine::{
+    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, save_xlsx,
+};
 use zenkai_grid::{
-    CycleReference, Direction, EditMode, FilterBar, Grid, GridEvent, Hidden, Layout, SheetView,
+    CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
+    SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -34,6 +37,7 @@ mod csv_files;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+mod fill_handle;
 mod filters;
 mod format_painter;
 mod goal_seek;
@@ -258,6 +262,8 @@ pub struct Workspace {
     removal: Option<duplicate_removal::Removal>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
+    fill_run: Option<fill_handle::FillDownRun>,
+    fill_status: fill_handle::FillStatus,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
     retitle: bool,
     generate: Option<generate::GenerateSession>,
@@ -504,6 +510,8 @@ impl Workspace {
             removal: None,
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
+            fill_run: None,
+            fill_status: fill_handle::FillStatus::default(),
             retitle: false,
             generate: None,
             colors,
@@ -1372,13 +1380,25 @@ impl Workspace {
                 let (row, height) = (*row, *height);
                 self.edit(window, cx, move |wb| wb.set_row_height(sheet, row, height));
             }
-            GridEvent::FillRequested { source, target } => {
+            GridEvent::FillRequested {
+                source,
+                target,
+                gesture,
+            } => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
-                let (source, target) = (*source, *target);
-                self.edit(window, cx, move |wb| wb.extend(sheet, source, target));
+                let (source, target, gesture) = (*source, *target, *gesture);
+                self.edit(window, cx, move |wb| {
+                    let direction = FillDirection::between(source, target);
+                    let mode = fill_handle::mode_for(wb, sheet, source, direction, gesture);
+                    wb.extend(sheet, source, target, mode)
+                });
             }
+            GridEvent::FillDownRequested { source, gesture } => {
+                self.fill_down_to_data(*source, *gesture, window, cx)
+            }
+            GridEvent::FillFeedbackChanged => self.update_fill_hint(cx),
             GridEvent::AutoFitRequested(col) => {
                 let lines = Lines::single(LineAxis::Column, u32::from(col.get()));
                 self.auto_fit(lines, window, cx)
@@ -1537,6 +1557,7 @@ impl Workspace {
                 this.finish_filter_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
+                    this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1552,6 +1573,7 @@ impl Workspace {
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
+                    this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1603,6 +1625,7 @@ impl Workspace {
                 }
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
+                this.finish_fill_down(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -4014,6 +4037,14 @@ impl Workspace {
                     .text_color(theme.primary)
                     .child(busy),
             );
+        } else if let Some(hint) = self.fill_hint() {
+            left = left.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.foreground)
+                    .child(hint.clone()),
+            );
         } else if let Some(notice) = self.notices.status() {
             let (icon, color) = severity_icon(notice.severity, theme);
             let summary = notice.text.replace('\n', " ");
@@ -4770,6 +4801,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &GoTo, window, cx| this.open_go_to(window, cx)))
             .on_action(cx.listener(|this, _: &FillDown, window, cx| this.fill(true, window, cx)))
+            .on_action(cx.listener(|this, _: &FillDownToData, window, cx| {
+                let source = this.selection(cx);
+                this.fill_down_to_data(source, FillGesture::Plain, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FillRight, window, cx| this.fill(false, window, cx)))
             .on_action(cx.listener(|this, _: &AutoSum, window, cx| {
                 this.auto_sum(auto_sum::Aggregate::Sum, window, cx)

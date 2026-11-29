@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use rust_xlsxwriter::Workbook as Source;
-use zenkai_engine::{Engine, EngineError, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{Engine, EngineError, FillMode, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SIDE: i64 = 5;
@@ -135,7 +135,7 @@ fn apply(book: &mut Workbook, op: &Op) -> Result<(), EngineError> {
         Op::Extend(s, a, b, c, d) => {
             let target = range(*a, *b, *c, *d);
             let source = Range::new(target.start, target.start);
-            book.extend(sheet_at(book, *s), source, target)
+            book.extend(sheet_at(book, *s), source, target, FillMode::Auto)
         }
         Op::Sort(s, a, b, c, d, descending) => {
             let target = range(*a, *b, *c, *d);
