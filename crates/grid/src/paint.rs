@@ -12,6 +12,7 @@ use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
 
 const CELL_PADDING: f32 = 4.0;
+const SHRINK_PADDING: f32 = 6.0;
 const BASE_FONT_SIZE: f32 = 13.0;
 const DEFAULT_POINTS: f32 = 11.0;
 
@@ -637,9 +638,9 @@ fn paint_cell_text(
             }
         }
     }
-    if cell.style.shrink && !fits(line.width) {
-        let available = (bounds.size.width - px(12.0 * frame.zoom)).max(px(1.0));
-        text_size = px(f32::from(font_size) * shrink_scale(available, line.width));
+    let shrink_room = (bounds.size.width - px(2.0 * SHRINK_PADDING * frame.zoom)).max(px(1.0));
+    if cell.style.shrink && line.width > shrink_room {
+        text_size = px(f32::from(font_size) * shrink_scale(shrink_room, line.width));
         // Text shrunk below a pixel shows nothing, so it is not shaped at all.
         if text_size < px(1.0) {
             return;
