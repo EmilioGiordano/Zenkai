@@ -27,6 +27,7 @@ use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
     walk_within,
 };
+use crate::paste_special::{self, Orientation, PasteContent};
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
@@ -154,6 +155,17 @@ pub trait Engine: Send {
         at: CellPos,
         copied: &Copied,
         cut: bool,
+    ) -> Result<(), EngineError>;
+    // Paste Special for a copy, never a cut: only the content kind asked for, the block
+    // turned over when `orientation` says so. Formulas keep the target's own formats, and
+    // formats keep the target's own content. Refuses a block past the sheet edge.
+    fn paste_special(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        copied: &Copied,
+        content: PasteContent,
+        orientation: Orientation,
     ) -> Result<(), EngineError>;
     fn apply_style(
         &mut self,
@@ -309,11 +321,15 @@ pub struct Workbook {
 #[derive(Clone, Debug)]
 pub struct Copied {
     pub text: String,
-    payload: serde_json::Value,
-    styled: bool,
+    pub(crate) payload: serde_json::Value,
+    pub(crate) styled: bool,
 }
 
-fn select(model: &mut UserModel<'static>, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+pub(crate) fn select(
+    model: &mut UserModel<'static>,
+    sheet: SheetId,
+    range: Range,
+) -> Result<(), EngineError> {
     model.set_selected_sheet(sheet.0).map_err(rejected)?;
     model
         .set_selected_cell(row_i32(range.start.row), col_i32(range.start.col))
@@ -409,8 +425,8 @@ fn profiled(
     })
 }
 
-fn rejected(message: String) -> EngineError {
-    EngineError::Rejected(message)
+pub(crate) fn rejected(message: impl ToString) -> EngineError {
+    EngineError::Rejected(message.to_string())
 }
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
@@ -641,7 +657,7 @@ impl Workbook {
     // What a command wrote or cleared, for a save over a CSV to know which cells are the
     // user's. Logged before the write: a command that fails leaves a cell marked that was not
     // changed, which is written as shown, never lost.
-    fn log_content(&mut self, sheet: SheetId, range: Range) {
+    pub(crate) fn log_content(&mut self, sheet: SheetId, range: Range) {
         match self.sheet_key(sheet) {
             Some(key) => self
                 .model
@@ -2175,6 +2191,17 @@ impl Engine for Workbook {
                     self.model.record_unknown();
                 }
             })
+    }
+
+    fn paste_special(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        copied: &Copied,
+        content: PasteContent,
+        orientation: Orientation,
+    ) -> Result<(), EngineError> {
+        paste_special::paste_special(self, sheet, at, copied, content, orientation)
     }
 
     // Ctrl+D / Ctrl+R: the first row (or column) of the target is extended over the rest

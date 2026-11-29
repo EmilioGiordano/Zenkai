@@ -43,6 +43,8 @@ mod format_painter;
 mod messages;
 mod notice_card;
 mod notices;
+mod paste_special_dialog;
+mod paste_special_render;
 mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
@@ -146,6 +148,7 @@ use lifecycle::Lifecycle;
 use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
+use paste_special_dialog::PasteSpecialDialog;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
@@ -255,6 +258,7 @@ pub struct Workspace {
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
     refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
+    paste_special: Option<PasteSpecialDialog>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
@@ -501,6 +505,7 @@ impl Workspace {
             unhide: None,
             refocus_grid: false,
             size_dialog: None,
+            paste_special: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
             removal: None,
@@ -4399,6 +4404,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
@@ -5155,6 +5161,7 @@ impl Render for Workspace {
             .children(self.render_tab_color(window, cx))
             .children(self.render_unhide(window, cx))
             .children(self.render_size_dialog(window, cx))
+            .children(self.render_paste_special(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())

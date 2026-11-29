@@ -1,0 +1,424 @@
+use proptest::prelude::*;
+use zenkai_types::{
+    BorderPreset, CellPos, CellStyle, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId,
+    StyleChange,
+};
+
+use crate::error::EngineError;
+use crate::paste_special::{Orientation, PasteContent};
+use crate::workbook::{Copied, Engine, Workbook};
+
+const SHEET: SheetId = SheetId(0);
+const BLUE: Rgb = Rgb(0x1F_4E_79);
+const LIGHT_BLUE: Rgb = Rgb(0x2E_75_B6);
+
+fn pos(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn range(a1: &str) -> Range {
+    Range::parse_a1(a1).unwrap()
+}
+
+// B2:C3 holds quantities in bold blue and totals as currency, the block of the design:
+//   B2 12   C2 =B2*49      B3 30   C3 =B3*19
+fn order_book() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in [
+        ("B2", "12"),
+        ("C2", "=B2*49"),
+        ("B3", "30"),
+        ("C3", "=B3*19"),
+    ] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    for quantity in ["B2", "B3"] {
+        book.apply_style(SHEET, range(quantity), StyleChange::Bold(true))
+            .unwrap();
+        book.apply_style(SHEET, range(quantity), StyleChange::Fill(Some(BLUE)))
+            .unwrap();
+    }
+    for total in ["C2", "C3"] {
+        book.apply_style(
+            SHEET,
+            range(total),
+            StyleChange::NumberFormat(NumberFormat::Currency),
+        )
+        .unwrap();
+        book.apply_style(SHEET, range(total), StyleChange::Fill(Some(LIGHT_BLUE)))
+            .unwrap();
+    }
+    book
+}
+
+fn paste(
+    book: &mut Workbook,
+    copied: &Copied,
+    at: &str,
+    content: PasteContent,
+    orientation: Orientation,
+) -> Result<(), EngineError> {
+    book.paste_special(SHEET, pos(at), copied, content, orientation)
+}
+
+fn inputs(book: &Workbook, cells: &[&str]) -> Vec<String> {
+    cells
+        .iter()
+        .map(|cell| book.input(SHEET, pos(cell)))
+        .collect()
+}
+
+fn shown(book: &Workbook, cells: &[&str]) -> Vec<String> {
+    cells
+        .iter()
+        .map(|cell| book.cell(SHEET, pos(cell)).text)
+        .collect()
+}
+
+fn style(book: &Workbook, cell: &str) -> CellStyle {
+    book.cell(SHEET, pos(cell)).style
+}
+
+fn with_existing_targets(book: &mut Workbook) {
+    for (cell, input) in [("E2", "7"), ("F2", "old"), ("E3", "9")] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    book.apply_style(SHEET, range("E2"), StyleChange::Italic(true))
+        .unwrap();
+    book.apply_style(SHEET, range("F2"), StyleChange::Underline(true))
+        .unwrap();
+}
+
+#[test]
+fn all_pastes_formulas_shifted_and_every_format() {
+    let mut book = order_book();
+    with_existing_targets(&mut book);
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "E2",
+        PasteContent::All,
+        Orientation::AsCopied,
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "=E2*49", "30", "=E3*19"]
+    );
+    assert_eq!(
+        shown(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "$588.00", "30", "$570.00"]
+    );
+    assert_eq!(style(&book, "E2"), style(&book, "B2"));
+    assert_eq!(style(&book, "F2"), style(&book, "C2"));
+    assert!(!style(&book, "E2").italic);
+    assert!(!style(&book, "F2").underline);
+}
+
+#[test]
+fn formulas_pastes_the_shifted_formulas_and_keeps_the_target_formats() {
+    let mut book = order_book();
+    with_existing_targets(&mut book);
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "E2",
+        PasteContent::Formulas,
+        Orientation::AsCopied,
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "=E2*49", "30", "=E3*19"]
+    );
+    assert_eq!(
+        shown(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "588", "30", "570"]
+    );
+    let italic = style(&book, "E2");
+    assert!(italic.italic && !italic.bold && italic.fill.is_none());
+    let underlined = style(&book, "F2");
+    assert!(underlined.underline && underlined.fill.is_none());
+    assert_eq!(underlined.num_fmt, style(&book, "F3").num_fmt);
+    assert_eq!(style(&book, "F3").fill, None);
+}
+
+#[test]
+fn formats_pastes_the_styles_and_keeps_the_target_contents() {
+    let mut book = order_book();
+    with_existing_targets(&mut book);
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "E2",
+        PasteContent::Formats,
+        Orientation::AsCopied,
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3"]),
+        ["7", "old", "9", ""]
+    );
+    let first = style(&book, "E2");
+    assert!(first.bold && !first.italic);
+    assert_eq!(first.fill, Some(BLUE));
+    let total = style(&book, "F2");
+    assert_eq!(total.fill, Some(LIGHT_BLUE));
+    assert_eq!(total.num_fmt, "$#,##0.00");
+    assert!(!total.underline);
+    assert_eq!(style(&book, "F3"), style(&book, "C3"));
+    assert_eq!(book.cell(SHEET, pos("E3")).text, "9");
+}
+
+#[test]
+fn a_formats_paste_keeps_a_formula_in_the_target_untouched() {
+    let mut book = order_book();
+    book.set_input(SHEET, pos("E2"), "=A1+B2").unwrap();
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "E2",
+        PasteContent::Formats,
+        Orientation::AsCopied,
+    )
+    .unwrap();
+    assert_eq!(book.input(SHEET, pos("E2")), "=A1+B2");
+}
+
+#[test]
+fn transposing_swaps_rows_and_columns_and_the_offsets_of_relative_references() {
+    let mut book = order_book();
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "E2",
+        PasteContent::All,
+        Orientation::Transposed,
+    )
+    .unwrap();
+    // C2 read the cell one column to its left; its transposed copy at E3 reads the one
+    // cell above it. C3 lands at F3 and reads F2.
+    assert_eq!(
+        inputs(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "30", "=E2*49", "=F2*19"]
+    );
+    assert_eq!(
+        shown(&book, &["E2", "F2", "E3", "F3"]),
+        ["12", "30", "$588.00", "$570.00"]
+    );
+    assert_eq!(style(&book, "E3"), style(&book, "C2"));
+    assert_eq!(style(&book, "F2"), style(&book, "B3"));
+}
+
+#[test]
+fn transposing_leaves_absolute_references_and_mirrors_the_other_ones() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos("C2"), "=A1+B2+$A$1+SUM(A1:B2)")
+        .unwrap();
+    book.set_input(SHEET, pos("B2"), "1").unwrap();
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "E2",
+        PasteContent::Formulas,
+        Orientation::Transposed,
+    )
+    .unwrap();
+    // At C2: A1 is (-1, -2) and B2 is (0, -1). Moved to E3 they are (-2, -1), D1, and
+    // (-1, 0), E2; $A$1 stays; the range corners swap the same way.
+    assert_eq!(book.input(SHEET, pos("E3")), "=D1+E2+$A$1+SUM(D1:E2)");
+}
+
+#[test]
+fn a_single_row_pastes_as_a_column_and_back() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in [("A1", "1"), ("B1", "=A1+1"), ("C1", "=B1+1")] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    let row = book.copy(SHEET, range("A1:C1")).unwrap();
+    paste(
+        &mut book,
+        &row,
+        "A3",
+        PasteContent::All,
+        Orientation::Transposed,
+    )
+    .unwrap();
+    assert_eq!(
+        inputs(&book, &["A3", "A4", "A5", "B3"]),
+        ["1", "=A3+1", "=A4+1", ""]
+    );
+    assert_eq!(shown(&book, &["A3", "A4", "A5"]), ["1", "2", "3"]);
+    let column = book.copy(SHEET, range("A3:A5")).unwrap();
+    paste(
+        &mut book,
+        &column,
+        "D1",
+        PasteContent::All,
+        Orientation::Transposed,
+    )
+    .unwrap();
+    assert_eq!(inputs(&book, &["D1", "E1", "F1"]), ["1", "=D1+1", "=E1+1"]);
+}
+
+#[test]
+fn transposing_swaps_the_border_sides() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos("A1"), "x").unwrap();
+    book.apply_style(
+        SHEET,
+        range("A1"),
+        StyleChange::Borders(BorderPreset::Bottom),
+    )
+    .unwrap();
+    let copied = book.copy(SHEET, range("A1")).unwrap();
+    paste(
+        &mut book,
+        &copied,
+        "C3",
+        PasteContent::All,
+        Orientation::Transposed,
+    )
+    .unwrap();
+    let moved = style(&book, "C3");
+    assert!(moved.border_right && !moved.border_bottom);
+}
+
+#[test]
+fn each_option_is_one_undo_step_and_redo_brings_it_back() {
+    for content in [
+        PasteContent::All,
+        PasteContent::Formulas,
+        PasteContent::Formats,
+    ] {
+        for orientation in [Orientation::AsCopied, Orientation::Transposed] {
+            let mut book = order_book();
+            with_existing_targets(&mut book);
+            let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+            let before = snapshot(&book);
+            paste(&mut book, &copied, "E2", content, orientation).unwrap();
+            let after = snapshot(&book);
+            assert_ne!(before, after, "{content:?} {orientation:?} changed nothing");
+            book.undo().unwrap();
+            assert_eq!(snapshot(&book), before, "{content:?} {orientation:?}");
+            book.redo().unwrap();
+            assert_eq!(snapshot(&book), after, "{content:?} {orientation:?}");
+        }
+    }
+}
+
+#[test]
+fn a_paste_past_the_sheet_edge_is_refused_and_writes_nothing() {
+    let mut book = order_book();
+    let copied = book.copy(SHEET, range("B2:C3")).unwrap();
+    let before = snapshot(&book);
+    for (at, orientation) in [
+        ("XFD1", Orientation::AsCopied),
+        ("A1048576", Orientation::Transposed),
+        ("XFD1", Orientation::Transposed),
+    ] {
+        for content in [
+            PasteContent::All,
+            PasteContent::Formulas,
+            PasteContent::Formats,
+        ] {
+            if content == PasteContent::All && orientation == Orientation::AsCopied {
+                continue;
+            }
+            let outcome = paste(&mut book, &copied, at, content, orientation);
+            assert!(
+                matches!(outcome, Err(EngineError::PastSheetEdge)),
+                "{at} {content:?} {orientation:?}: {outcome:?}"
+            );
+        }
+    }
+    assert_eq!(snapshot(&book), before);
+}
+
+type Snapshot = Vec<(String, String, CellStyle)>;
+
+fn snapshot(book: &Workbook) -> Snapshot {
+    (1..=14u32)
+        .flat_map(|row| (1..=14u16).map(move |col| (row, col)))
+        .map(|(row, col)| {
+            let at = cell_at(row - 1, col - 1);
+            let cell = book.cell(SHEET, at);
+            (book.input(SHEET, at), cell.text, cell.style)
+        })
+        .collect()
+}
+
+fn cell_input() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "",
+        "1",
+        "2.5",
+        "text",
+        "=A1+1",
+        "=B2*2",
+        "=$A$1+C3",
+        "=SUM(A1:B2)",
+        "'=1",
+    ])
+}
+
+fn cell_style() -> impl Strategy<Value = Option<StyleChange>> {
+    prop::sample::select(vec![
+        None,
+        Some(StyleChange::Bold(true)),
+        Some(StyleChange::Italic(true)),
+        Some(StyleChange::Fill(Some(BLUE))),
+        Some(StyleChange::NumberFormat(NumberFormat::Percent)),
+        Some(StyleChange::Borders(BorderPreset::Bottom)),
+    ])
+}
+
+proptest! {
+    #[test]
+    fn a_paste_special_followed_by_undo_leaves_the_sheet_as_it_was(
+        source in prop::collection::vec((cell_input(), cell_style()), 12),
+        target in prop::collection::vec((cell_input(), cell_style()), 12),
+        rows in 1u32..=3,
+        cols in 1u16..=4,
+        at_row in 1u32..=8,
+        at_col in 1u16..=8,
+        which in 0usize..6,
+    ) {
+        let mut book = Workbook::new_empty().unwrap();
+        for (origin, cells) in [(cell_at(0, 0), &source), (cell_at(6, 5), &target)] {
+            for (index, (input, change)) in cells.iter().enumerate() {
+                let index = u32::try_from(index).unwrap();
+                let at = cell_at(
+                    origin.row.get() + index / 4,
+                    origin.col.get() + u16::try_from(index % 4).unwrap(),
+                );
+                book.set_input(SHEET, at, input).unwrap();
+                if let Some(change) = change {
+                    book.apply_style(SHEET, Range::single(at), *change).unwrap();
+                }
+            }
+        }
+        let block = Range::new(cell_at(0, 0), cell_at(rows - 1, cols - 1));
+        let copied = book.copy(SHEET, block).unwrap();
+        let content = [PasteContent::All, PasteContent::Formulas, PasteContent::Formats][which % 3];
+        let orientation = if which < 3 { Orientation::AsCopied } else { Orientation::Transposed };
+        let before = snapshot(&book);
+        let pasted = book.paste_special(SHEET, cell_at(at_row - 1, at_col - 1), &copied, content, orientation);
+        prop_assert!(pasted.is_ok(), "{pasted:?}");
+        book.undo().unwrap();
+        prop_assert_eq!(snapshot(&book), before);
+    }
+}
+
+fn cell_at(row: u32, col: u16) -> CellPos {
+    CellPos::new(
+        RowIdx::clamped(i64::from(row)),
+        ColIdx::clamped(i64::from(col)),
+    )
+}

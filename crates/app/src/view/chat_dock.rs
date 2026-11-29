@@ -58,7 +58,7 @@ impl Workspace {
             MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
             GenerateData, InsertChart, RemoveDuplicates,
             ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
-            ZoomReset, Undo, Redo, PasteValues,
+            ZoomReset, Undo, Redo, PasteValues, PasteSpecial,
             SortAscending, SortDescending, FreezeTopRow, FreezeFirstColumn, FreezePanes,
             InsertRows, DeleteRows, InsertColumns, DeleteColumns, InsertSelection,
             DeleteSelection, HideRows, UnhideRows, AutoFitRowHeight, AutoFitColumnWidth,
