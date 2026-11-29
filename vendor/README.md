@@ -802,6 +802,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
+- `UserModel::disable_send_queue` stops queueing diffs for `flush_send_queue` and drops
+  those not flushed, so a model no other model is kept in sync with holds each undo step
+  once, in its history, instead of a second copy in the queue for as long as it lives; a
+  model starts with the queue on, as upstream (`src/user_model/common.rs`). Stands on its
+  own; it also covers `end_edit_group`, which comes from the edit group patch. Tests in
+  `src/test/user_model/test_diff_queue.rs` (they use the edit group and `paint_format`
+  patches).
 
 Zenkai-only, not for upstream:
 
