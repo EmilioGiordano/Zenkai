@@ -2,7 +2,10 @@ use crate::{
     expressions::types::Area,
     model::Model,
     types::Cell,
-    user_model::history::{Diff, DiffList},
+    user_model::{
+        history::{Diff, DiffList},
+        remove_duplicates::changed_cells,
+    },
 };
 
 pub(crate) enum PendingRecalculation {
@@ -95,6 +98,16 @@ impl PendingRecalculation {
                     old_value,
                     ..
                 } => self.add_cleared(*sheet, *row, *column, old_value),
+                Diff::RemoveDuplicateRows {
+                    sheet,
+                    removed_rows,
+                    old_cells,
+                    ..
+                } => {
+                    if let PendingRecalculation::Cells(cells) = self {
+                        cells.extend(changed_cells(*sheet, removed_rows, old_cells));
+                    }
+                }
                 Diff::SetRowHidden { sheet, row, .. } => self.add_row(model, *sheet, *row),
                 Diff::SetRowEntries { sheet, changes } => {
                     for change in changes.iter().filter(|change| change.changes_visibility()) {

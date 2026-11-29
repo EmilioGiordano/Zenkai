@@ -22,6 +22,14 @@ pub(crate) struct ColumnData {
     pub(crate) data: HashMap<i32, Cell>,
 }
 
+// A cell as it was at `row`, `column`.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct KeptCell {
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    pub(crate) cell: Cell,
+}
+
 // A row's entry before and after an edit that changes many rows; `None` is no entry.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct RowChange {
@@ -368,6 +376,20 @@ pub(crate) enum Diff {
         new_value: Box<Cell>,
         old_value: Box<Option<Cell>>,
     },
+    // The rows of an area that matched an earlier row removed, the rows below moved up
+    // within it and the rows freed at its bottom emptied. The area starts at the first
+    // removed row; `old_cells` holds its cells as they were and `empty_rows` its rows that
+    // were there without a cell. Redo compacts the area again from `removed_rows`.
+    RemoveDuplicateRows {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        removed_rows: Vec<i32>,
+        old_cells: Vec<KeptCell>,
+        empty_rows: Vec<i32>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -468,6 +490,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 ..
             }
             | Diff::RangeClearAll {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
+            }
+            | Diff::RemoveDuplicateRows {
                 sheet,
                 row,
                 column,
