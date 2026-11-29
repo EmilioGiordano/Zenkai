@@ -560,6 +560,41 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of `ironcalc` uses it (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `array_formulas_keep_every_intersection` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- Moving string cells (inserting or deleting rows or columns, `move_columns_action`,
+  `move_rows_action`) keeps them strings, and `extend_to` gives a string cell with the quote
+  prefix style — or any string cell whose text `set_user_input` would retype, such as after
+  Clear Formats drops the quote prefix — as `'text`, so sorting, filling and the fill handle
+  keep it a string too. They read the text back through `set_user_input`, so a text cell
+  holding `00123` became the number 123 and one holding `=1+1` became a formula
+  (`src/actions.rs`, `move_cell`, `move_column_unchecked`, `move_row_unchecked`;
+  `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
+  `test_moving_a_text_cell_keeps_it_text`,
+  `test_moving_columns_and_rows_keeps_text_cells_text`,
+  `test_extending_a_text_cell_gives_text_to_type_again` and
+  `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
+  `src/test/test_actions.rs`.
+- `Model::set_user_input` checks the cell's effective number format (cell style, else row
+  style, else column style) for `@` before leading-apostrophe handling, as Excel does, so
+  typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column
+  keeps it text verbatim and clears any prior `quote_prefix`. `Model::extend_to` omits the
+  leading `'` when the target has effective `@`, and `UserModel::paste_from_clipboard` applies
+  the pasted style before `set_user_input` when either side uses `@`, for literal text only
+  (`ClipboardCell::input`, `Literal` for a string cell; a payload without it keeps the text
+  of an `@` cell as it always did). A formula, number, boolean or error is typed under
+  General first and gets its style after, so a copy or cut
+  of an `@` cell keeps it, as Excel does; the three diffs replay in that order on redo
+  (`src/model.rs`, `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`,
+  `paste_from_clipboard`; `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
+  `input_under_text_format_stays_text` and
+  `leading_apostrophe_under_text_format_stays_literal` in `src/test/test_set_user_input.rs`;
+  the `pasting_*` and `undo_and_redo_of_a_paste_that_sets_the_text_format_first` tests in
+  `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::set_cell_with_string` is public so callers importing known strings (such as CSV
+  Text columns) can store them with their style without a per-cell style lookup
+  (`src/model.rs`). Stands on its own.
+- `number_format::get_num_fmt_str` returns the format code for a `numFmtId` as `&str` without
+  allocating, handling negative ids as `"general"`, and `get_num_fmt` delegates to it
+  (`src/number_format.rs`). Stands on its own.
 - Formula cells whose formula calls a function IronCalc does not know keep their cached
   value from an opened file (`FormulaValue::Cached(Box<CachedValue>)`, preserving the
   32-byte `Cell` size) and are never recalculated on open or after later edits, while

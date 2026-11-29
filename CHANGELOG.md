@@ -49,6 +49,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the corner too; a column of text gets no total, and a selection that would need more than
   20,000 totals changes nothing and says so
   ([#363](https://github.com/EmilioGiordano/Zenkai/issues/363)).
+- The CSV preview lets each column be set to Text (applying Excel's `@` Text format to the
+  column so values typed into it, including new and inserted rows, stay text and the choice
+  travels with column edits and undo), and sets by itself the columns with values that start
+  with 0 or have more than 15 digits, such as `00123` and long IDs, so they open and save
+  exactly as written. Keep everything as text opens every column that way
+  ([#333](https://github.com/EmilioGiordano/Zenkai/issues/333)).
 
 ### Safety
 
