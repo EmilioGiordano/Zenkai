@@ -857,7 +857,14 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
             Ok(s) => {
                 let r = s.parse::<i32>()?;
                 if !is_valid_row(r) {
-                    return Err(XlsxError::Xml(format!("a row index outside the sheet: {r}")));
+                    // An empty row outside the sheet holds nothing to keep, so it is dropped;
+                    // cells there have no place in the sheet, so the file is refused.
+                    if row.children().any(|n| n.is_element()) {
+                        return Err(XlsxError::Xml(format!(
+                            "a row index outside the sheet: {r}"
+                        )));
+                    }
+                    continue;
                 }
                 Some(r)
             }
