@@ -216,6 +216,7 @@ pub struct Workspace {
     diagnostics: bool,
     clipboard_source: Option<Arc<InternalClip>>,
     format_painter: crate::format_painter::FormatPainter,
+    pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
     copy_request: u64,
     chart: Option<ChartPanel>,
@@ -454,6 +455,7 @@ impl Workspace {
             diagnostics: false,
             clipboard_source: None,
             format_painter: crate::format_painter::FormatPainter::Off,
+            pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
             copy_request: 0,
             chart: None,
@@ -1518,11 +1520,14 @@ impl Workspace {
                         let view = this.sheet_view();
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
                     }
+                    this.finish_pending_paints(id, generation, true, cx);
                     this.sync_review_marks(cx);
                     this.refresh_cells(cx);
                     this.refresh_stats(cx);
                     this.refresh_chart();
                     this.forget_find_results();
+                } else {
+                    this.finish_pending_paints(id, generation, false, cx);
                 }
                 this.clear_calculating(cx);
                 this.flush_edits(id, cx);

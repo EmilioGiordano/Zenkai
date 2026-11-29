@@ -1,13 +1,30 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_grid::PainterMode;
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
 use super::{Severity, Workspace};
 use crate::document::Document;
 use crate::format_painter::{Effect, FormatPainter, Input, Source};
 use crate::toolbar::FormatPainterButton;
+
+#[derive(Clone, Copy)]
+enum PaintOutcome {
+    Pending,
+    Succeeded(Range),
+    Failed,
+}
+
+pub(super) struct PendingPaint {
+    id: WorkbookId,
+    generation: u64,
+    source: Source,
+    target_sheet: SheetId,
+    outcome: Arc<Mutex<PaintOutcome>>,
+}
 
 fn dummy_source() -> Source {
     Source {
@@ -166,11 +183,16 @@ impl Workspace {
         if self.prompts.blocks_input() {
             return;
         }
-        let Some(sheet) = self.active_sheet() else {
+        let Some(document) = self.documents.active() else {
             return;
         };
-        if matches!(input, Input::Paint(_)) && self.documents.active().is_some_and(|d| d.read_only)
-        {
+        let (doc_id, generation, sheet, read_only) = (
+            document.id,
+            document.generation(),
+            document.sheet,
+            document.read_only,
+        );
+        if matches!(input, Input::Paint(_)) && read_only {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return;
         }
@@ -201,19 +223,74 @@ impl Workspace {
                 );
             }
             Effect::Paint { source, painted } => {
-                self.last_style = None;
                 let target = target.unwrap_or(painted);
+                let outcome = Arc::new(Mutex::new(PaintOutcome::Pending));
+                let job_outcome = Arc::clone(&outcome);
                 let queued = self.edit_keeping_format_painter(window, cx, move |wb| {
-                    wb.paint_format(source.sheet, source.range, sheet, target)
-                        .map(|_| ())
+                    let result = wb.paint_format(source.sheet, source.range, sheet, target);
+                    let mut slot = job_outcome.lock().unwrap_or_else(PoisonError::into_inner);
+                    *slot = match result {
+                        Ok(actual) => PaintOutcome::Succeeded(actual),
+                        Err(_) => PaintOutcome::Failed,
+                    };
+                    result.map(|_| ())
                 });
                 if queued {
-                    self.grid
-                        .update(cx, |grid, cx| grid.select(painted.start, painted.end, cx));
+                    self.pending_paints.push(PendingPaint {
+                        id: doc_id,
+                        generation,
+                        source,
+                        target_sheet: sheet,
+                        outcome,
+                    });
                 }
-                self.sync_format_painter_grid(cx);
             }
         }
+    }
+
+    pub(super) fn finish_pending_paints(
+        &mut self,
+        id: WorkbookId,
+        generation: u64,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut remaining = Vec::new();
+        for entry in std::mem::take(&mut self.pending_paints) {
+            if entry.id != id {
+                if self
+                    .documents
+                    .get(entry.id)
+                    .is_some_and(|doc| doc.generation() == entry.generation)
+                {
+                    remaining.push(entry);
+                }
+                continue;
+            }
+            if entry.generation != generation {
+                continue;
+            }
+            let outcome = *entry.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+            match outcome {
+                PaintOutcome::Pending => remaining.push(entry),
+                PaintOutcome::Failed => {}
+                PaintOutcome::Succeeded(painted) => {
+                    self.last_style = None;
+                    if self.format_painter.source() == Some(entry.source) {
+                        self.format_painter
+                            .step(Input::PaintSucceeded, dummy_source());
+                        if shown {
+                            self.sync_format_painter_grid(cx);
+                        }
+                    }
+                    if shown && self.active_sheet() == Some(entry.target_sheet) {
+                        self.grid
+                            .update(cx, |grid, cx| grid.select(painted.start, painted.end, cx));
+                    }
+                }
+            }
+        }
+        self.pending_paints = remaining;
     }
 
     pub(super) fn notify_edit_error(&mut self, error: &EngineError, cx: &mut Context<Self>) {

@@ -1,4 +1,5 @@
-use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
+use zenkai_engine::tiled_range;
+use zenkai_types::{Range, SheetId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
@@ -19,6 +20,7 @@ pub enum Input {
     Click(u8),
     Lock,
     Paint(Range),
+    PaintSucceeded,
     Esc { notice_showing: bool },
     UndoRedo,
     StructuralEdit,
@@ -38,31 +40,6 @@ pub enum Effect {
     PastSheetEdge,
     DismissNotice,
     PropagateEsc,
-}
-
-pub fn extent(target_len: u32, source_len: u32) -> u32 {
-    if target_len >= source_len && target_len.is_multiple_of(source_len) {
-        target_len
-    } else {
-        source_len
-    }
-}
-
-pub fn painted_range(source: Range, target: Range) -> Option<Range> {
-    let rows = extent(target.rows(), source.rows());
-    let cols = extent(u32::from(target.cols()), u32::from(source.cols()));
-    let end_row = u64::from(target.start.row.get()) + u64::from(rows) - 1;
-    let end_col = u64::from(target.start.col.get()) + u64::from(cols) - 1;
-    if end_row >= u64::from(MAX_ROWS) || end_col >= u64::from(MAX_COLS) {
-        return None;
-    }
-    Some(Range::new(
-        target.start,
-        CellPos::new(
-            RowIdx::clamped(end_row as i64),
-            ColIdx::clamped(end_col as i64),
-        ),
-    ))
 }
 
 impl FormatPainter {
@@ -118,22 +95,19 @@ impl FormatPainter {
                 *self = FormatPainter::Off;
                 Effect::Disarmed
             }
-            (FormatPainter::Armed(source), Input::Paint(target)) => {
-                match painted_range(source.range, target) {
-                    Some(painted) => {
-                        *self = FormatPainter::Off;
-                        Effect::Paint { source, painted }
-                    }
-                    None => Effect::PastSheetEdge,
-                }
-            }
-            (FormatPainter::Locked(source), Input::Paint(target)) => {
-                match painted_range(source.range, target) {
-                    Some(painted) => Effect::Paint { source, painted },
-                    None => Effect::PastSheetEdge,
-                }
-            }
+            (
+                FormatPainter::Armed(source) | FormatPainter::Locked(source),
+                Input::Paint(target),
+            ) => match tiled_range(source.range, target) {
+                Some(painted) => Effect::Paint { source, painted },
+                None => Effect::PastSheetEdge,
+            },
             (FormatPainter::Off, Input::Paint(_)) => Effect::None,
+            (FormatPainter::Armed(_), Input::PaintSucceeded) => {
+                *self = FormatPainter::Off;
+                Effect::Disarmed
+            }
+            (FormatPainter::Locked(_) | FormatPainter::Off, Input::PaintSucceeded) => Effect::None,
             (FormatPainter::Armed(_) | FormatPainter::Locked(_), Input::Esc { .. }) => {
                 *self = FormatPainter::Off;
                 Effect::Disarmed
@@ -179,9 +153,10 @@ impl FormatPainter {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use zenkai_engine::{tiled_extent, tiled_range};
     use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
-    use super::{Effect, FormatPainter, Input, Source, extent, painted_range};
+    use super::{Effect, FormatPainter, Input, Source};
 
     fn range(a1: &str) -> Range {
         Range::parse_a1(a1).unwrap()
@@ -199,7 +174,7 @@ mod tests {
         source: Range,
         target: Range,
     ) -> Option<Range> {
-        let painted = painted_range(source, target)?;
+        let painted = tiled_range(source, target)?;
         let sh = source.rows() as usize;
         let sw = usize::from(source.cols());
         let sr0 = source.start.row.get() as usize;
@@ -298,6 +273,8 @@ mod tests {
         let mut off = FormatPainter::Off;
         assert_eq!(off.step(Input::Paint(t1), s), Effect::None);
         assert_eq!(off, FormatPainter::Off);
+        assert_eq!(off.step(Input::PaintSucceeded, s), Effect::None);
+        assert_eq!(off, FormatPainter::Off);
 
         let mut armed = FormatPainter::Armed(s);
         assert_eq!(
@@ -307,7 +284,21 @@ mod tests {
                 painted: t1
             }
         );
+        assert_eq!(armed, FormatPainter::Armed(s));
+        assert_eq!(armed.step(Input::PaintSucceeded, s), Effect::Disarmed);
         assert_eq!(armed, FormatPainter::Off);
+
+        // When the engine refuses (e.g. size limit or unsupported pattern), PaintSucceeded is
+        // never dispatched and the painter keeps its prior state.
+        let mut armed_refused = FormatPainter::Armed(s);
+        assert_eq!(
+            armed_refused.step(Input::Paint(t1), s),
+            Effect::Paint {
+                source: s,
+                painted: t1
+            }
+        );
+        assert_eq!(armed_refused, FormatPainter::Armed(s));
 
         let mut locked = FormatPainter::Locked(s);
         assert_eq!(
@@ -318,6 +309,8 @@ mod tests {
             }
         );
         assert_eq!(locked, FormatPainter::Locked(s));
+        assert_eq!(locked.step(Input::PaintSucceeded, s), Effect::None);
+        assert_eq!(locked, FormatPainter::Locked(s));
         assert_eq!(
             locked.step(Input::Paint(t2), s),
             Effect::Paint {
@@ -325,6 +318,7 @@ mod tests {
                 painted: t2
             }
         );
+        assert_eq!(locked.step(Input::PaintSucceeded, s), Effect::None);
         assert_eq!(locked, FormatPainter::Locked(s));
 
         let col_b = source("B1:B1048576");
@@ -334,6 +328,13 @@ mod tests {
             Effect::PastSheetEdge
         );
         assert_eq!(armed_col, FormatPainter::Armed(col_b));
+
+        let mut locked_col = FormatPainter::Locked(col_b);
+        assert_eq!(
+            locked_col.step(Input::Paint(range("D5")), col_b),
+            Effect::PastSheetEdge
+        );
+        assert_eq!(locked_col, FormatPainter::Locked(col_b));
     }
 
     #[test]
@@ -424,42 +425,42 @@ mod tests {
 
     #[test]
     fn tiling_nine_spec_cases() {
-        assert_eq!(extent(4, 2), 4);
-        assert_eq!(extent(3, 2), 2);
-        assert_eq!(extent(1, 2), 2);
-        assert_eq!(extent(2, 3), 3);
+        assert_eq!(tiled_extent(4, 2), 4);
+        assert_eq!(tiled_extent(3, 2), 2);
+        assert_eq!(tiled_extent(1, 2), 2);
+        assert_eq!(tiled_extent(2, 3), 3);
 
         assert_eq!(
-            painted_range(range("A1:B2"), range("D4:G7")),
+            tiled_range(range("A1:B2"), range("D4:G7")),
             Some(range("D4:G7"))
         );
         assert_eq!(
-            painted_range(range("A1"), range("D4:G6")),
+            tiled_range(range("A1"), range("D4:G6")),
             Some(range("D4:G6"))
         );
         assert_eq!(
-            painted_range(range("A1:B2"), range("D4")),
+            tiled_range(range("A1:B2"), range("D4")),
             Some(range("D4:E5"))
         );
         assert_eq!(
-            painted_range(range("A1:C3"), range("D4:E5")),
+            tiled_range(range("A1:C3"), range("D4:E5")),
             Some(range("D4:F6"))
         );
         assert_eq!(
-            painted_range(range("A1:B2"), range("D4:F6")),
+            tiled_range(range("A1:B2"), range("D4:F6")),
             Some(range("D4:E5"))
         );
         assert_eq!(
-            painted_range(range("A1:B2"), range("D4:F7")),
+            tiled_range(range("A1:B2"), range("D4:F7")),
             Some(range("D4:E7"))
         );
         assert_eq!(
-            painted_range(range("B1:B1048576"), range("D1:G1048576")),
+            tiled_range(range("B1:B1048576"), range("D1:G1048576")),
             Some(range("D1:G1048576"))
         );
-        assert_eq!(painted_range(range("B1:B1048576"), range("D5")), None);
+        assert_eq!(tiled_range(range("B1:B1048576"), range("D5")), None);
         assert_eq!(
-            painted_range(range("A2:XFD2"), range("A4:XFD6")),
+            tiled_range(range("A2:XFD2"), range("A4:XFD6")),
             Some(range("A4:XFD6"))
         );
     }
