@@ -397,6 +397,18 @@ impl CachedModel {
         result
     }
 
+    pub(crate) fn write_styles_within<T>(
+        &mut self,
+        sheet: SheetId,
+        area: Range,
+        edit: impl FnOnce(&mut UserModel<'static>) -> T,
+    ) -> T {
+        let evaluations = self.full_evaluations();
+        let result = edit(&mut self.model);
+        self.keep_extents(&[(sheet, area)], CellChange::AddOrRemove, &[], evaluations);
+        result
+    }
+
     // For edits that add or remove no cell, other than the spill of a cleared dynamic array,
     // which a full evaluation follows: clearing values, row and column sizes, hidden lines,
     // frozen panes.
@@ -424,6 +436,10 @@ impl CachedModel {
         };
         let evaluations = self.full_evaluations();
         let result = run(&mut self.model, take);
+        self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.hidden_rows
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)

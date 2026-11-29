@@ -39,6 +39,7 @@ mod find;
 mod focus_ring;
 mod format_category;
 mod format_dialog;
+mod format_painter;
 mod generate_dialog;
 mod go_to;
 mod installation;

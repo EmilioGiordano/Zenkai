@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Format Painter copies cell formatting from the selection onto another range (or onto
+  several ranges when locked by double-clicking the toolbar button or pressing
+  Ctrl+Alt+Shift+C), tiling by Excel's rule as one undo step while leaving values, formulas,
+  conditional formatting, data validation and merges untouched; also works from the keyboard
+  with Ctrl+Shift+C and Enter or Ctrl+Shift+V
+  ([#364](https://github.com/EmilioGiordano/Zenkai/issues/364)).
 - XLOOKUP with a return range of several columns (or rows) spills the matching row (or
   column), as Excel does, instead of `#VALUE!` ([#334](https://github.com/EmilioGiordano/Zenkai/issues/334)).
 - A spilling formula that uses `@`, such as `=B1:B3+@C1:E1`, keeps the `@` when the file is

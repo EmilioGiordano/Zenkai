@@ -9,7 +9,9 @@ use ironcalc::base::types::{
     Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue, Style,
     VerticalAlignment,
 };
-use ironcalc::base::{BorderArea, ClipboardData, Model, Recalculation, UserModel};
+use ironcalc::base::{
+    BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
+};
 use ironcalc::import::load_from_xlsx_bytes;
 
 use crate::auto_filter::SortedRuns;
@@ -138,6 +140,13 @@ pub trait Engine: Send {
         range: Range,
         change: StyleChange,
     ) -> Result<(), EngineError>;
+    fn paint_format(
+        &mut self,
+        source_sheet: SheetId,
+        source: Range,
+        target_sheet: SheetId,
+        target: Range,
+    ) -> Result<Range, EngineError>;
     fn set_scattered_inputs(
         &mut self,
         sheet: SheetId,
@@ -535,6 +544,32 @@ pub(crate) fn area(sheet: SheetId, range: Range) -> Area {
         width: i32::from(range.cols()),
         height: range.rows() as i32,
     }
+}
+
+pub fn tiled_extent(target_len: u32, source_len: u32) -> u32 {
+    if target_len >= source_len && target_len.is_multiple_of(source_len) {
+        target_len
+    } else {
+        source_len
+    }
+}
+
+pub fn tiled_range(source: Range, target: Range) -> Option<Range> {
+    let rows = tiled_extent(target.rows(), source.rows());
+    let cols = tiled_extent(u32::from(target.cols()), u32::from(source.cols()));
+    let end_row = u64::from(target.start.row.get()) + u64::from(rows) - 1;
+    let end_col = u64::from(target.start.col.get()) + u64::from(cols) - 1;
+    if end_row >= u64::from(zenkai_types::MAX_ROWS) || end_col >= u64::from(zenkai_types::MAX_COLS)
+    {
+        return None;
+    }
+    Some(Range::new(
+        target.start,
+        CellPos::new(
+            RowIdx::clamped(end_row as i64),
+            ColIdx::clamped(end_col as i64),
+        ),
+    ))
 }
 
 fn same_entry<T: PartialEq>(items: &[T], a: i32, b: i32) -> bool {
@@ -1374,6 +1409,28 @@ impl Workbook {
 
     pub fn redo_profiled(&mut self) -> Result<EditProfile, EngineError> {
         self.step_profiled(HistoryStep::Redo)
+    }
+
+    pub fn next_undo_is_structural(&self) -> bool {
+        match self.model.sheets_moved_by_undo() {
+            None => true,
+            Some(sheets) if !sheets.is_empty() => true,
+            Some(_) => self
+                .model
+                .undo_cells()
+                .is_some_and(|cells| !cells.sheets.is_empty()),
+        }
+    }
+
+    pub fn next_redo_is_structural(&self) -> bool {
+        match self.model.sheets_moved_by_redo() {
+            None => true,
+            Some(sheets) if !sheets.is_empty() => true,
+            Some(_) => self
+                .model
+                .redo_cells()
+                .is_some_and(|cells| !cells.sheets.is_empty()),
+        }
     }
 
     fn step_history<T>(
@@ -2240,6 +2297,46 @@ impl Engine for Workbook {
             }
         }
         applied
+    }
+
+    fn paint_format(
+        &mut self,
+        source_sheet: SheetId,
+        source: Range,
+        target_sheet: SheetId,
+        target: Range,
+    ) -> Result<Range, EngineError> {
+        let model = self.model.get_model();
+        model
+            .workbook
+            .worksheet(source_sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(source_sheet))?;
+        model
+            .workbook
+            .worksheet(target_sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(target_sheet))?;
+        let painted = tiled_range(source, target).ok_or(EngineError::PastSheetEdge)?;
+        let src_area = area(source_sheet, source);
+        let tgt_area = area(target_sheet, target);
+        let result = self
+            .model
+            .write_styles_within(target_sheet, painted, |model| {
+                model.paint_format(&src_area, &tgt_area)
+            });
+        match result {
+            Ok(Some(_)) => {
+                self.model.count_number_format_edit();
+                self.model.count_style_edit();
+                Ok(painted)
+            }
+            Ok(None) => Ok(painted),
+            Err(PaintFormatError::PastSheetEdge) => Err(EngineError::PastSheetEdge),
+            Err(PaintFormatError::PatternNotSupported) => {
+                Err(EngineError::PaintPatternNotSupported)
+            }
+            Err(PaintFormatError::TooManyCells) => Err(EngineError::PaintTooManyCells),
+            Err(PaintFormatError::Model(message)) => Err(rejected(message)),
+        }
     }
 
     fn set_number_format(

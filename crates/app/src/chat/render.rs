@@ -191,5 +191,8 @@ fn swallow_cell_edits(root: Stateful<Div>) -> Stateful<Div> {
     let root = swallow::<RowHeight>(root);
     let root = swallow::<ColumnWidth>(root);
     let root = swallow::<SelectCurrentRegion>(root);
-    swallow::<SelectVisibleCells>(root)
+    let root = swallow::<SelectVisibleCells>(root);
+    let root = swallow::<FormatPainter>(root);
+    let root = swallow::<LockFormatPainter>(root);
+    swallow::<PaintFormat>(root)
 }
