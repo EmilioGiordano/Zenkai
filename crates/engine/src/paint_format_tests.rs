@@ -91,21 +91,36 @@ fn paint_format_tiles_2x2_onto_4x4_keeps_values_and_undoes_in_one_step() {
 }
 
 #[test]
-fn paint_format_no_op_records_no_undo_step() {
+fn paint_format_no_op_records_no_undo_step_or_format_edit() {
     let mut book = Workbook::new_empty().unwrap();
     let sheet = SheetId(0);
+    let before = book.format_edits();
     book.paint_format(sheet, range("A1:B2"), sheet, range("D4:G7"))
         .unwrap();
     assert!(!book.model.can_undo());
+    assert_eq!(book.format_edits().numbers, before.numbers);
+    assert_eq!(book.format_edits().other, before.other);
 
     book.set_input(sheet, pos("A1"), "hello").unwrap();
     book.apply_style(sheet, range("A1"), StyleChange::Bold(true))
         .unwrap();
+    let after_style = book.format_edits();
     book.paint_format(sheet, range("A1"), sheet, range("A1"))
         .unwrap();
+    assert_eq!(book.format_edits().numbers, after_style.numbers);
+    assert_eq!(book.format_edits().other, after_style.other);
     book.undo().unwrap();
     assert!(!book.cell(sheet, pos("A1")).style.bold);
     assert_eq!(book.input(sheet, pos("A1")), "hello");
+
+    book.apply_style(sheet, range("A1"), StyleChange::Bold(true))
+        .unwrap();
+    let before_paint = book.format_edits();
+    book.paint_format(sheet, range("A1"), sheet, range("C3"))
+        .unwrap();
+    let after_paint = book.format_edits();
+    assert_eq!(after_paint.numbers, before_paint.numbers + 1);
+    assert_eq!(after_paint.other, before_paint.other + 1);
 }
 
 #[test]

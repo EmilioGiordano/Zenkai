@@ -505,7 +505,7 @@ fn area(sheet: SheetId, range: Range) -> Area {
     }
 }
 
-fn tiled_extent(target_len: u32, source_len: u32) -> u32 {
+pub fn tiled_extent(target_len: u32, source_len: u32) -> u32 {
     if target_len >= source_len && target_len.is_multiple_of(source_len) {
         target_len
     } else {
@@ -513,7 +513,7 @@ fn tiled_extent(target_len: u32, source_len: u32) -> u32 {
     }
 }
 
-fn tiled_range(source: Range, target: Range) -> Option<Range> {
+pub fn tiled_range(source: Range, target: Range) -> Option<Range> {
     let rows = tiled_extent(target.rows(), source.rows());
     let cols = tiled_extent(u32::from(target.cols()), u32::from(source.cols()));
     let end_row = u64::from(target.start.row.get()) + u64::from(rows) - 1;
@@ -1955,11 +1955,12 @@ impl Engine for Workbook {
                 model.paint_format(&src_area, &tgt_area)
             });
         match result {
-            Ok(_) => {
+            Ok(Some(_)) => {
                 self.model.count_number_format_edit();
                 self.model.count_style_edit();
                 Ok(painted)
             }
+            Ok(None) => Ok(painted),
             Err(error) if error == ironcalc::base::PAST_SHEET_EDGE => {
                 Err(EngineError::PastSheetEdge)
             }

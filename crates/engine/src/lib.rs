@@ -53,7 +53,9 @@ pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
-pub use workbook::{Copied, Engine, SheetChangeCause, Workbook, format_preview};
+pub use workbook::{
+    Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,
+};
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
     sheet_names_of,
