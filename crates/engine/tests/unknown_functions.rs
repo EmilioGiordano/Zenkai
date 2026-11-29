@@ -379,6 +379,17 @@ fn sorting_moves_cells_that_keep_a_cached_value_and_refuses_cached_arrays() {
     }
 }
 
+// Rows in two more blocks of 16, so an edit in the first block alone is few enough for the
+// save to rewrite that block in place, and edits in all three rewrite the sheet whole.
+const FAR_ROWS: &str =
+    r#"<row r="40"><c r="A40"><v>40</v></c></row><row r="80"><c r="A80"><v>80</v></c></row>"#;
+
+fn edit_every_block(book: &mut Workbook, value: &str) {
+    for cell in ["A1", "A40", "A80"] {
+        book.set_input(SheetId(0), pos(cell), value).unwrap();
+    }
+}
+
 #[test]
 fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
     let sheet = SheetId(0);
@@ -387,7 +398,7 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
     let calc_without_index = r#"<c r="C1" t="e"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
     let date = r#"<c r="D1" t="d"><f>BDT(A1)</f><v>2024-01-31T00:00:00</v></c>"#;
     let xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D2"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{getting_data}{calc}{date}</row><row r="2"><c r="A2"><v>1</v></c></row></sheetData></worksheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D80"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{getting_data}{calc}{date}</row><row r="2"><c r="A2"><v>1</v></c></row>{FAR_ROWS}</sheetData></worksheet>"#
     );
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         let dir = tempfile::tempdir().unwrap();
@@ -403,8 +414,8 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
         let saved = read_sheet1_xml(&path);
         assert!(saved.contains(r#"<c r="A2"><v>7</v></c>"#), "{saved}");
         let calc_as_saved = match reader {
-            // The streaming reader remembers the file's parts, so the edit rewrites its rows in
-            // place, beside the file's own metadata part: the sheet keeps its missing views.
+            // The streaming reader remembers the file's parts, so the edit rewrites its block
+            // in place, beside the file's own metadata part: the sheet keeps its missing views.
             XlsxReader::Fast => {
                 assert!(!saved.contains("<sheetViews>"), "{saved}");
                 calc
@@ -413,6 +424,17 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
             // package with IronCalc's metadata part, which the index does not point into.
             XlsxReader::IronCalc | XlsxReader::Shadow => calc_without_index,
         };
+        for expected in [getting_data, calc_as_saved, date] {
+            assert!(saved.contains(expected), "{expected} in {saved}");
+        }
+
+        // Every block changed: the streaming reader's save writes the sheet whole, still into
+        // the file and beside its metadata part.
+        edit_every_block(&mut book, "5");
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains("<sheetViews>"), "{saved}");
+        assert!(saved.contains(r#"<c r="A80"><v>5</v></c>"#), "{saved}");
         for expected in [getting_data, calc_as_saved, date] {
             assert!(saved.contains(expected), "{expected} in {saved}");
         }
@@ -435,7 +457,7 @@ fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_in
     let calc = r#"<c r="B1" t="e" vm="1"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
     let dropped = r#"<c r="B1" t="e"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
     let xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B1"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{calc}</row></sheetData></worksheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B80"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{calc}</row>{FAR_ROWS}</sheetData></worksheet>"#
     );
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         let dir = tempfile::tempdir().unwrap();
@@ -450,11 +472,18 @@ fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_in
         assert!(saved.contains(dropped), "{saved}");
 
         // The model still holds the index, but the file no longer holds the part it was for.
-        // With the streaming reader this save copies from the file the last one wrote.
+        // With the streaming reader this save copies from the file the last one wrote and
+        // rewrites the first block in place, and the next one the whole sheet.
         book.set_input(sheet, pos("A1"), "11").unwrap();
         save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
         let saved = read_sheet1_xml(&path);
         assert!(saved.contains(r#"<c r="A1"><v>11</v></c>"#), "{saved}");
+        assert!(saved.contains(dropped), "{saved}");
+        assert!(!saved.contains("vm="), "{saved}");
+        edit_every_block(&mut book, "11");
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(r#"<c r="A80"><v>11</v></c>"#), "{saved}");
         assert!(saved.contains(dropped), "{saved}");
         assert!(!saved.contains("vm="), "{saved}");
 
