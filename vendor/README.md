@@ -162,6 +162,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   single underline, and the export writes the kind back (`src/import/styles.rs`,
   `src/export/styles.rs`). Needs the underline kind patch in `ironcalc_base`. Test:
   `test_underline_kinds_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads a font without `<scheme>` as no theme font (`FontScheme::None`),
+  as the schema says, instead of the minor theme font, which the export then wrote and Excel
+  draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
+  its own. Test: `test_a_font_without_scheme_is_not_a_theme_font` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
