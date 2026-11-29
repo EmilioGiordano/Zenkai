@@ -725,6 +725,50 @@ fn test_whitespace_between_column_elements_does_not_count_against_the_bound() {
     assert_eq!(model.worksheets[0].cols.len(), 16_384);
 }
 
+fn sheet_with_only_cells(cells: &str) -> Vec<u8> {
+    example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+        let end = text.find("</sheetData>").unwrap();
+        format!("{}{cells}{}", &text[..start], &text[end..])
+    })
+}
+
+#[test]
+fn test_array_formula_covering_the_whole_sheet_is_refused() {
+    let edited = sheet_with_only_cells(
+        r#"<row r="1"><c r="A1"><f t="array" ref="A1:XFD1048576">1</f></c></row>"#,
+    );
+    let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+    assert!(error.to_string().contains("cells"), "{error}");
+}
+
+#[test]
+fn test_array_formula_of_exactly_one_million_cells_is_accepted() {
+    let edited = sheet_with_only_cells(
+        r#"<row r="1"><c r="A1"><f t="array" ref="A1:A1000000">1</f></c></row>"#,
+    );
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    assert!(matches!(
+        workbook.worksheets[0].cell(1, 1),
+        Some(ironcalc_base::types::Cell::ArrayFormula(_))
+    ));
+}
+
+#[test]
+fn test_array_formulas_claiming_more_than_four_million_cells_are_refused() {
+    let edited = sheet_with_only_cells(concat!(
+        r#"<row r="1">"#,
+        r#"<c r="A1"><f t="array" ref="A1:A750001">1</f></c>"#,
+        r#"<c r="B1"><f t="array" ref="B1:B750001">2</f></c>"#,
+        r#"<c r="C1"><f t="array" ref="C1:C750001">3</f></c>"#,
+        r#"<c r="D1"><f t="array" ref="D1:D750001">4</f></c>"#,
+        r#"<c r="E1"><f t="array" ref="E1:E1000000">5</f></c>"#,
+        r#"</row>"#,
+    ));
+    let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+    assert!(error.to_string().contains("cells"), "{error}");
+}
+
 #[test]
 fn test_styles_without_cell_style_formats() {
     let edited = example_with_part_edited("xl/styles.xml", |text| {
