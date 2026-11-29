@@ -330,6 +330,26 @@ fn too_many_slots_to_restyle_are_refused_before_anything_is_written() {
 }
 
 #[test]
+fn moved_formulas_reuse_their_shared_formula() {
+    let mut model = table(&[
+        &["a", "=A1&1"],
+        &["a", "=A2&1"],
+        &["b", "=A3&1"],
+        &["c", "=A4&1"],
+    ]);
+    let shared = |model: &UserModel| {
+        model.get_model().workbook.worksheets[0]
+            .shared_formulas
+            .len()
+    };
+    let before = shared(&model);
+    dedupe(&mut model, &area(1, 1, 2, 4), &[1]);
+    assert_eq!(shared(&model), before);
+    assert_eq!(column(&model, 2, 4), ["=A1&1", "=A2&1", "=A3&1", ""]);
+    assert_eq!(shown(&model, 2, 4), ["a1", "b1", "c1", ""]);
+}
+
+#[test]
 fn hidden_rows_are_compared_compacted_and_counted() {
     let mut model = table(&[&["a", "1"], &["a", "2"], &["b", "3"], &["a", "4"]]);
     model.set_rows_hidden(0, 2, 2, true).unwrap();

@@ -479,9 +479,10 @@ impl UserModel<'_> {
     pub(super) fn compact_rows(&mut self, block: &Area, removed: &[i32]) -> Result<(), String> {
         self.fold_spills(block)?;
         let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block);
+        let mut known_formulas = None;
         let mut freed = block.row;
         for (source, target) in moves(block, removed) {
-            self.move_row(block, (source, target), &styles)?;
+            self.move_row(block, (source, target), &styles, &mut known_formulas)?;
             freed = target + 1;
         }
         for row in freed..block.row + block.height {
@@ -556,6 +557,7 @@ impl UserModel<'_> {
         block: &Area,
         (source, target): (i32, i32),
         styles: &EmptyStyles,
+        known_formulas: &mut Option<HashMap<String, i32>>,
     ) -> Result<(), String> {
         let sheet = block.sheet;
         let columns = block.column..block.column + block.width;
@@ -593,9 +595,24 @@ impl UserModel<'_> {
                 .collect()
         };
         self.clear_row(block, target)?;
-        for (column, formula, cell) in moved {
+        for (column, formula, mut cell) in moved {
+            if let Some(formula) = formula {
+                let text = formula.strip_prefix('=').unwrap_or(&formula);
+                let hint = cell.get_formula().unwrap_or(-1);
+                let (index, _) = self.model.store_formula_known(
+                    sheet,
+                    target,
+                    column,
+                    text,
+                    hint,
+                    known_formulas,
+                )?;
+                cell.set_formula(index);
+            }
             self.model
-                .place_cached_cell(sheet, target, column, formula.as_deref(), cell)?;
+                .workbook
+                .worksheet_mut(sheet)?
+                .update_cell(target, column, cell)?;
         }
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         for (column, style) in restyled {
