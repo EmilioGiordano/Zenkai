@@ -11,15 +11,20 @@ mod edit_profile;
 mod error;
 mod extended_rules;
 mod file;
+mod fill;
 mod filtered_clear;
 mod fingerprint;
 mod fonts;
+mod goal_seek;
 mod held;
 mod hibernation;
 mod inputs_plan;
 mod model;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_special;
+#[cfg(test)]
+mod paste_special_tests;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
@@ -52,9 +57,12 @@ pub use file::{
     Opened, Unsupported, open_xlsx, open_xlsx_cancellable, open_xlsx_with, scan_unsupported,
     write_atomic,
 };
+pub use fill::{FillDirection, FillMode, FillOutlook, FilledDown};
+pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
+pub use paste_special::{Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
 pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;

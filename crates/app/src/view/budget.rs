@@ -4,6 +4,7 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
+use super::goal_seek::Session;
 use super::lifecycle::Lifecycle;
 use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace};
@@ -161,7 +162,9 @@ impl Workspace {
             && self.tab_color.is_none()
             && self.unhide.is_none()
             && self.size_dialog.is_none()
+            && self.paste_special.is_none()
             && matches!(self.duplicates, Duplicates::Idle)
+            && matches!(self.goal_seek, Session::Idle)
             && self.chart.is_none();
         let wanted = self.documents.wanted();
         let awaiting_approval = self.awaiting_approval();

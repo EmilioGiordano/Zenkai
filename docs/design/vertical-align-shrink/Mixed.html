@@ -1,0 +1,100 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Vertical alignment on a mixed selection, and undo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:22px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
+ol.legend,ul.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+/* Tokens are the code's real values: gpui-component Default Dark / Default Light, apply_high_contrast, secondary_active as derived in the UX review (#212121 dark, #d4d4d4 light, #212121 high contrast). bg=background, bar=title_bar, selected=secondary_active, text=foreground, line=border, accent=selection_accent. */
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--faint:#737373;--line:#262626;--grid:#1b1b1b;--field:#171717;--accent:#4caf7a;--ring:#737373;--hover:#262626;--danger:#d96868}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--panel:#ffffff;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--faint:#737373;--line:#e5e5e5;--grid:#efefef;--field:#f5f5f5;--accent:#217346;--ring:#a3a3a3;--hover:#f5f5f5;--danger:#b3261e}
+.t-hc{--bg:#000000;--bar:#000000;--panel:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--faint:#ffffff;--line:#ffffff;--grid:#999999;--field:#000000;--accent:#ffff00;--ring:#ffff00;--hover:#333333;--danger:#ff6b6b}
+.win{position:relative;width:1280px;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--bar);border-bottom:1px solid var(--line)}
+.btn{position:relative;flex:none;width:32px;height:32px;border-radius:6px;border:1px solid transparent;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.btn.half{width:24px}
+.btn.sel{background:var(--selected)}
+.btn.hover{background:var(--hover)}
+.btn.dis{opacity:.4}
+.btn.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.sep{flex:none;width:1px;height:18px;margin:0 4px;background:var(--line)}
+.flex1{flex:1}
+.fb{height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+.fb .name{width:80px;height:22px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;padding:0 8px;font-size:12px}
+.fb .fx{color:var(--muted);font-style:italic;font-size:12px}
+.grid{position:absolute;left:0;top:67px;right:0}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.hdr.on{background:var(--line);color:var(--accent)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--text)}
+.cell.wrap{white-space:normal;line-height:1.3}
+.cell.spill{overflow:visible;z-index:2}
+.ov{position:absolute;pointer-events:none}
+.tabs{position:absolute;left:0;right:0;bottom:24px;height:28px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;padding:0 8px;gap:12px;font-size:12px;color:var(--muted)}
+.tabs .tab{padding:2px 10px;border-radius:4px;background:var(--selected);color:var(--text)}
+.status{position:absolute;left:0;right:0;bottom:0;height:24px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;justify-content:space-between;padding:0 10px;font-size:12px;color:var(--text)}
+.status .m{color:var(--muted)}
+.tip{position:absolute;padding:5px 9px;border-radius:6px;background:var(--panel);border:1px solid var(--line);color:var(--text);font-size:12px;white-space:nowrap;z-index:6}
+.note{font-size:11.5px;color:#a3a5ab}
+.row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.card{border:1px solid #3a3b3f;border-radius:8px;overflow:hidden}
+.sw{display:flex;flex-direction:column;align-items:center;gap:6px;width:92px;padding:14px 0 8px;color:var(--text);font-size:11px;text-align:center}
+.swrow{display:flex;gap:4px;background:var(--bg);padding:6px 10px;border-radius:8px;border:1px solid var(--line)}
+.cap{font-size:11px;color:var(--muted)}
+.mini{position:relative;background:var(--bg);border:1px solid var(--line)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:7}
+.pal{width:600px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:6px;color:var(--text)}
+.pal .q{padding:6px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.pal .g{padding:4px 10px;font-size:11px;color:var(--muted)}
+.pal .it{display:flex;justify-content:space-between;padding:6px 10px;border-radius:6px}
+.pal .it.on{background:var(--selected);outline:1px solid var(--text)}
+.pal .it.dim{opacity:.4}
+.notice{width:640px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:10px 14px;display:flex;gap:10px;align-items:flex-start;color:var(--text)}
+table.str{border-collapse:collapse;font-size:12px;max-width:1100px;margin-top:8px}
+table.str th,table.str td{border:1px solid #3a3b3f;padding:4px 10px;text-align:left;vertical-align:top}
+table.str th{color:#a3a5ab;font-weight:500;background:#141416}
+table.str td{color:#d6d6d8}
+.pane{padding:10px 12px;background:var(--panel);color:var(--text)}
+</style></head><body><h1>Vertical alignment on a mixed selection, and undo</h1><p class="sub">Dark theme, three 3 x 3 selections. Only the vertical group of the toolbar is drawn.</p><div class="row"><div class="card" style="width:360px"><div class="t-dark pane"><div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="num" style="position:static">1</span><b>A1:C3 selected, active cell A1 is Top</b></div><div class="cap" style="min-height:62px;color:var(--text)">The mixed selection is read from the active cell: A1 is Top, so Align top is pressed. The other cells are not consulted, as in Excel.</div></div><div class="t-dark" style="background:var(--bg)"><div class="tb" style="height:34px;border-top:1px solid var(--line)"><div style="font-size:11px;color:var(--muted);margin-right:6px">Toolbar</div><div class="btn sel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="6" rx="2" />
+  <path d="M2 2h20" />
+</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 12h20" />
+</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="12" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 22h20" />
+</svg></div></div><div style="position:relative;height:160px;border-top:1px solid var(--line)"><div class="grid" style="top:0px"><div class="hdr" style="left:0;top:0;width:44px;height:24px"></div><div class="hdr on" style="left:44px;top:0;width:84px;height:24px;font-size:12px">A</div><div class="hdr on" style="left:128px;top:0;width:84px;height:24px;font-size:12px">B</div><div class="hdr on" style="left:212px;top:0;width:84px;height:24px;font-size:12px">C</div><div class="hdr on" style="left:0;top:24px;width:44px;height:44px;font-size:12px">1</div><div class="hdr on" style="left:0;top:68px;width:44px;height:44px;font-size:12px">2</div><div class="hdr on" style="left:0;top:112px;width:44px;height:44px;font-size:12px">3</div><div class="cell" style="left:44px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:flex-start;padding-top:1px;justify-content:flex-start">A1</div><div class="cell" style="left:128px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">B1</div><div class="cell" style="left:212px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">C1</div><div class="cell" style="left:44px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">A2</div><div class="cell" style="left:128px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">B2</div><div class="cell" style="left:212px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">C2</div><div class="cell" style="left:44px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">A3</div><div class="cell" style="left:128px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:flex-start;padding-top:1px;justify-content:flex-start">B3</div><div class="cell" style="left:212px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">C3</div><div class="ov" data-token="selection" style="left:44px;top:24px;width:252px;height:132px;background:var(--accent);opacity:.14"></div><div class="ov" data-token="accent" style="left:44px;top:24px;width:252px;height:132px;border:2px solid var(--accent)"></div></div></div></div></div><div class="card" style="width:360px"><div class="t-dark pane"><div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="num" style="position:static">2</span><b>Align middle (button or palette)</b></div><div class="cap" style="min-height:62px;color:var(--text)">All nine cells become Middle in one action. The button now shows Align middle pressed.</div></div><div class="t-dark" style="background:var(--bg)"><div class="tb" style="height:34px;border-top:1px solid var(--line)"><div style="font-size:11px;color:var(--muted);margin-right:6px">Toolbar</div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="6" rx="2" />
+  <path d="M2 2h20" />
+</svg></div><div class="btn sel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 12h20" />
+</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="12" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 22h20" />
+</svg></div></div><div style="position:relative;height:160px;border-top:1px solid var(--line)"><div class="grid" style="top:0px"><div class="hdr" style="left:0;top:0;width:44px;height:24px"></div><div class="hdr on" style="left:44px;top:0;width:84px;height:24px;font-size:12px">A</div><div class="hdr on" style="left:128px;top:0;width:84px;height:24px;font-size:12px">B</div><div class="hdr on" style="left:212px;top:0;width:84px;height:24px;font-size:12px">C</div><div class="hdr on" style="left:0;top:24px;width:44px;height:44px;font-size:12px">1</div><div class="hdr on" style="left:0;top:68px;width:44px;height:44px;font-size:12px">2</div><div class="hdr on" style="left:0;top:112px;width:44px;height:44px;font-size:12px">3</div><div class="cell" style="left:44px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">A1</div><div class="cell" style="left:128px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">B1</div><div class="cell" style="left:212px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">C1</div><div class="cell" style="left:44px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">A2</div><div class="cell" style="left:128px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">B2</div><div class="cell" style="left:212px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">C2</div><div class="cell" style="left:44px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">A3</div><div class="cell" style="left:128px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">B3</div><div class="cell" style="left:212px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">C3</div><div class="ov" data-token="selection" style="left:44px;top:24px;width:252px;height:132px;background:var(--accent);opacity:.14"></div><div class="ov" data-token="accent" style="left:44px;top:24px;width:252px;height:132px;border:2px solid var(--accent)"></div></div></div></div></div><div class="card" style="width:360px"><div class="t-dark pane"><div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="num" style="position:static">3</span><b>Ctrl+Z</b></div><div class="cap" style="min-height:62px;color:var(--text)">One undo step puts every cell back to its own alignment, so the mixed state of step 1 returns exactly. Ctrl+Y goes forward again.</div></div><div class="t-dark" style="background:var(--bg)"><div class="tb" style="height:34px;border-top:1px solid var(--line)"><div style="font-size:11px;color:var(--muted);margin-right:6px">Toolbar</div><div class="btn sel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="6" rx="2" />
+  <path d="M2 2h20" />
+</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 12h20" />
+</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="12" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 22h20" />
+</svg></div></div><div style="position:relative;height:160px;border-top:1px solid var(--line)"><div class="grid" style="top:0px"><div class="hdr" style="left:0;top:0;width:44px;height:24px"></div><div class="hdr on" style="left:44px;top:0;width:84px;height:24px;font-size:12px">A</div><div class="hdr on" style="left:128px;top:0;width:84px;height:24px;font-size:12px">B</div><div class="hdr on" style="left:212px;top:0;width:84px;height:24px;font-size:12px">C</div><div class="hdr on" style="left:0;top:24px;width:44px;height:44px;font-size:12px">1</div><div class="hdr on" style="left:0;top:68px;width:44px;height:44px;font-size:12px">2</div><div class="hdr on" style="left:0;top:112px;width:44px;height:44px;font-size:12px">3</div><div class="cell" style="left:44px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:flex-start;padding-top:1px;justify-content:flex-start">A1</div><div class="cell" style="left:128px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">B1</div><div class="cell" style="left:212px;top:24px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">C1</div><div class="cell" style="left:44px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">A2</div><div class="cell" style="left:128px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">B2</div><div class="cell" style="left:212px;top:68px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">C2</div><div class="cell" style="left:44px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:center;justify-content:flex-start">A3</div><div class="cell" style="left:128px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:flex-start;padding-top:1px;justify-content:flex-start">B3</div><div class="cell" style="left:212px;top:112px;width:84px;height:44px;font-size:12.00px;align-items:flex-end;padding-bottom:2px;justify-content:flex-start">C3</div><div class="ov" data-token="selection" style="left:44px;top:24px;width:252px;height:132px;background:var(--accent);opacity:.14"></div><div class="ov" data-token="accent" style="left:44px;top:24px;width:252px;height:132px;border:2px solid var(--accent)"></div></div></div></div></div></div><ol class="legend"><li>The three buttons are a radio group: one is always selected and clicking the selected one again changes nothing (no undo step), so a user cannot switch all three off.</li><li>Empty cells take the setting as well, as in Excel: the format is stored and shows when text is typed. Nothing visible changes and there is no notice.</li><li>The whole selection is limited by the existing rules of format changes (one undo step, same ceiling as bold). Nothing new is added.</li></ol></body></html>

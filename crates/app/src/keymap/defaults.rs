@@ -90,6 +90,23 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-x", Cut, CONTEXT),
         bind("ctrl-v", Paste, CONTEXT),
         bind("ctrl-shift-v", PasteValues, CONTEXT),
+        bind("ctrl-alt-v", PasteSpecial, CONTEXT),
+        bind("escape", ClosePasteSpecial, Some("PasteSpecialDialog")),
+        bind("tab", FocusNextControl, Some("PasteSpecialDialog")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PasteSpecialDialog"),
+        ),
+        bind("up", PasteSpecialUp, Some("PasteSpecialGroup")),
+        bind("down", PasteSpecialDown, Some("PasteSpecialGroup")),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialGroup")),
+        bind(
+            "space",
+            TogglePasteSpecialTranspose,
+            Some("PasteSpecialTranspose"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialTranspose")),
         bind("ctrl-shift-c", FormatPainter, GRID),
         bind("ctrl-alt-shift-c", LockFormatPainter, GRID),
         bind("ctrl-shift-v", PaintFormat, Some("Grid && FormatPainter")),
@@ -223,6 +240,13 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmDuplicateWarning,
             Some("RemoveDuplicatesChoices"),
         ),
+        bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
+        bind("tab", FocusNextControl, Some("GoalSeekDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
+        bind("escape", CloseGoalSeek, Some("GoalSeekStatus")),
+        bind("tab", FocusNextControl, Some("GoalSeekStatus")),
+        bind("shift-tab", FocusPreviousControl, Some("GoalSeekStatus")),
+        bind("escape", CloseGoalSeek, Some("GoalSeekSolving")),
         bind(
             "enter",
             ConfirmCloseDialog,
@@ -1043,6 +1067,7 @@ mod tests {
         };
         for command in [
             <TabColor as Action>::name_for_type(),
+            <FillDownToData as Action>::name_for_type(),
             <HideSheet as Action>::name_for_type(),
             <UnhideSheet as Action>::name_for_type(),
         ] {
@@ -1329,6 +1354,135 @@ mod tests {
                 Some(<FormatListPageDown as Action>::name_for_type()),
                 "{context}"
             );
+        }
+    }
+
+    #[test]
+    fn paste_special_opens_on_ctrl_alt_v_and_its_dialog_has_the_keys_the_design_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        let cases: [(&str, &'static str, &[&str]); 8] = [
+            (
+                "Workspace",
+                <PasteSpecial as Action>::name_for_type(),
+                &["ctrl-alt-v"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <ClosePasteSpecial as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <PasteSpecialUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <PasteSpecialDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialTranspose",
+                <TogglePasteSpecialTranspose as Action>::name_for_type(),
+                &["space"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+        assert_eq!(
+            chords(
+                "PasteSpecialTranspose",
+                <ApplyPasteSpecial as Action>::name_for_type()
+            ),
+            ["enter"]
+        );
+        let on_ctrl_alt_v: Vec<&'static str> = defaults()
+            .into_iter()
+            .filter(|binding| binding.chord.as_str() == "ctrl-alt-v")
+            .map(|binding| binding.action.name())
+            .collect();
+        assert_eq!(on_ctrl_alt_v, [<PasteSpecial as Action>::name_for_type()]);
+    }
+
+    #[test]
+    fn goal_seek_has_no_shortcut_and_every_step_of_its_dialogs_is_reachable_from_the_keyboard() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults()
+                .iter()
+                .any(|binding| binding.action.name() == <GoalSeek as Action>::name_for_type())
+        );
+        let cases: [(&str, &'static str, &[&str]); 7] = [
+            (
+                "GoalSeekDialog",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "GoalSeekDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "GoalSeekDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "GoalSeekStatus",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "GoalSeekStatus",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "GoalSeekStatus",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "GoalSeekSolving",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
         }
     }
 }

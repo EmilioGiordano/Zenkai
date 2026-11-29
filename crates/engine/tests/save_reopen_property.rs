@@ -11,7 +11,7 @@ use rust_xlsxwriter::{Format, FormatUnderline, Workbook as Source};
 use zenkai_engine::{DateSystem, Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{
     CellPos, ColIdx, FontName, FontSize, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId,
-    StyleChange,
+    StyleChange, VAlign,
 };
 
 const SIDE: i64 = 6;
@@ -117,6 +117,15 @@ fn style() -> impl Strategy<Value = StyleChange> {
             .prop_map(|name| StyleChange::FontName(FontName::new(name).unwrap())),
         prop::sample::select(vec![HAlign::Left, HAlign::Center, HAlign::Right])
             .prop_map(StyleChange::Align),
+        prop::sample::select(vec![
+            VAlign::Top,
+            VAlign::Center,
+            VAlign::Bottom,
+            VAlign::Justify,
+            VAlign::Distributed,
+        ])
+        .prop_map(StyleChange::VAlign),
+        any::<bool>().prop_map(StyleChange::ShrinkToFit),
         prop::sample::select(vec![
             NumberFormat::General,
             NumberFormat::Number,
