@@ -352,6 +352,25 @@ fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading(
     }
 }
 
+// The lexer reads `$A:$B` as one range and then `D` and `E` as names, so the columns after
+// the second colon do not move with the cell.
+#[test]
+fn columns_after_a_whole_column_range_keep_each_cells_reading() {
+    let book = Book::new();
+    for (first, second) in [("$A:$B:D", "$A:$B:E"), ("Sheet1!A:B:D", "Sheet1!B:C:E")] {
+        let cells: BTreeMap<(i32, i32), (String, bool)> = BTreeMap::from([
+            ((1, 3), (first.to_string(), false)),
+            ((1, 4), (second.to_string(), false)),
+        ]);
+        let sheet = scanned(&pieces(&cells, 1), book.names());
+        let expected: Vec<String> = cells
+            .iter()
+            .map(|((row, column), (text, array))| fresh_text(&book, text, *row, *column, *array))
+            .collect();
+        assert_eq!(converted_texts(&sheet, &book), expected, "{first} {second}");
+    }
+}
+
 #[test]
 fn a_shape_that_does_not_parse_keeps_each_cells_text() {
     let book = Book::new();
