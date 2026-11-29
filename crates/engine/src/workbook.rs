@@ -369,6 +369,11 @@ fn read_error(error: ironcalc::error::XlsxError) -> EngineError {
         {
             EngineError::TooLarge(message)
         }
+        ironcalc::error::XlsxError::Workbook(message)
+            if message.starts_with(ironcalc::base::open_budget::ARRAY_CAP_REFUSAL_PREFIX) =>
+        {
+            EngineError::refused(message)
+        }
         other => EngineError::InvalidFile(format!("{other:?}")),
     }
 }
@@ -3638,7 +3643,7 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironcalc::base::open_budget::BUDGET_REFUSAL_PREFIX;
+    use ironcalc::base::open_budget::{ARRAY_CAP_REFUSAL_PREFIX, BUDGET_REFUSAL_PREFIX};
     use ironcalc::error::XlsxError;
 
     #[test]
@@ -4012,6 +4017,23 @@ mod tests {
     fn any_other_import_error_stays_an_invalid_file() {
         let error = read_error(XlsxError::Workbook("bad sheet".to_string()));
         assert!(matches!(error, EngineError::InvalidFile(_)));
+    }
+
+    #[test]
+    fn array_cap_refusals_reach_the_user_as_refusals() {
+        let over_single = format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers 1000001 cells, more than the 1000000 supported"
+        );
+        let over_sheet = format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet Sheet1 claim more than 4000000 cells"
+        );
+        for message in [over_single, over_sheet] {
+            let error = read_error(XlsxError::Workbook(message.clone()));
+            assert!(
+                matches!(&error, EngineError::Unsafe(text) if *text == message),
+                "{error}"
+            );
+        }
     }
 
     #[test]
