@@ -89,6 +89,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A dialog picks the columns and whether the first row is a header, data next to a
   selection asks first, and it is one undo step that says how many rows went and how many
   remain ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362)).
+- Running Row height… or Column width… (and every other dialog-opening command) from the
+  command palette closes the palette as the dialog opens, so the dialog keeps the
+  focus and Esc or the next click no longer lands on a stale palette
+  ([#370](https://github.com/EmilioGiordano/Zenkai/issues/370),
+  [#387](https://github.com/EmilioGiordano/Zenkai/issues/387)).
 
 ### Safety
 
