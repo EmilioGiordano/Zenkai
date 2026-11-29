@@ -133,21 +133,160 @@ impl Plan {
         columns.saturating_add(rows) + usize::from(self.grand.is_some())
     }
 
-    // Column totals left to right, then row totals top to bottom, then the grand total.
-    fn candidates(self) -> Vec<Total> {
+    // The last row and column any source reaches, so the number scan stops there.
+    fn reach(&self) -> Option<(u32, u16)> {
+        let columns = self
+            .columns
+            .as_ref()
+            .map(|plan| (*plan.source_rows.end(), *plan.cols.end()));
+        let rows = self
+            .rows
+            .as_ref()
+            .map(|plan| (*plan.rows.end(), *plan.source_cols.end()));
+        let grand = self
+            .grand
+            .as_ref()
+            .map(|total| (total.source.end.row.get(), total.source.end.col.get()));
+        [columns, rows, grand]
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+    }
+
+    // Column totals left to right, then row totals top to bottom, then the grand total;
+    // a total whose source holds no number is left out.
+    fn candidates(self, numbers: &Numbers) -> Vec<Total> {
         let columns = self.columns.into_iter().flat_map(|plan| {
-            plan.cols.map(move |col| Total {
-                target: at(plan.target_row, col),
-                source: span(*plan.source_rows.start(), col, *plan.source_rows.end(), col),
-            })
+            let last = *plan.source_rows.end();
+            plan.cols
+                .filter(move |col| numbers.column_holds(*col, last))
+                .map(move |col| Total {
+                    target: at(plan.target_row, col),
+                    source: span(*plan.source_rows.start(), col, last, col),
+                })
         });
         let rows = self.rows.into_iter().flat_map(|plan| {
-            plan.rows.map(move |row| Total {
-                target: at(row, plan.target_col),
-                source: span(row, *plan.source_cols.start(), row, *plan.source_cols.end()),
-            })
+            let last = *plan.source_cols.end();
+            plan.rows
+                .filter(move |row| numbers.row_holds(*row, last))
+                .map(move |row| Total {
+                    target: at(row, plan.target_col),
+                    source: span(row, *plan.source_cols.start(), row, last),
+                })
         });
-        columns.chain(rows).chain(self.grand).collect()
+        let grand = self.grand.filter(|total| {
+            numbers.block_holds(total.source.end.row.get(), total.source.end.col.get())
+        });
+        columns.chain(rows).chain(grand).collect()
+    }
+}
+
+// Where the first number of each column (its row) and of each row (its column) is, found in
+// one pass over the cells the sources cover. Every source then answers in constant time.
+struct Numbers {
+    top: u32,
+    left: u16,
+    columns: Vec<Option<u32>>,
+    rows: Vec<Option<u16>>,
+}
+
+impl Numbers {
+    fn scan(
+        plan: &Plan,
+        (top, left): (u32, u16),
+        used_end: CellPos,
+        is_number: &dyn Fn(CellPos) -> bool,
+    ) -> Numbers {
+        let mut numbers = Numbers {
+            top,
+            left,
+            columns: Vec::new(),
+            rows: Vec::new(),
+        };
+        let Some((reach_row, reach_col)) = plan.reach() else {
+            return numbers;
+        };
+        let bottom = reach_row.min(used_end.row.get());
+        let right = reach_col.min(used_end.col.get());
+        if bottom < top || right < left {
+            return numbers;
+        }
+        let want_rows = plan.rows.is_some();
+        let want_columns = plan.columns.is_some() || plan.grand.is_some();
+        numbers.columns = vec![None; usize::from(right - left) + 1];
+        if want_rows {
+            numbers.rows = vec![None; usize::try_from(bottom - top).map_or(usize::MAX, |n| n + 1)];
+        }
+        let mut pending: Vec<u16> = if want_columns {
+            (left..=right).collect()
+        } else {
+            Vec::new()
+        };
+        for row in top..=bottom {
+            let mut read_to = left;
+            if want_rows {
+                for col in left..=right {
+                    read_to = col + 1;
+                    if is_number(at(row, col)) {
+                        numbers.note(row, col);
+                        break;
+                    }
+                }
+            }
+            pending.retain(|&col| {
+                if numbers.column_first(col).is_some() {
+                    return false;
+                }
+                if col >= read_to && is_number(at(row, col)) {
+                    numbers.note(row, col);
+                    return false;
+                }
+                true
+            });
+            if !want_rows && pending.is_empty() {
+                break;
+            }
+        }
+        numbers
+    }
+
+    fn note(&mut self, row: u32, col: u16) {
+        if let Some(first) = self.columns.get_mut(usize::from(col - self.left)) {
+            first.get_or_insert(row);
+        }
+        let index = usize::try_from(row - self.top).unwrap_or(usize::MAX);
+        if let Some(first) = self.rows.get_mut(index) {
+            first.get_or_insert(col);
+        }
+    }
+
+    fn column_first(&self, col: u16) -> Option<u32> {
+        self.columns
+            .get(usize::from(col - self.left))
+            .copied()
+            .flatten()
+    }
+
+    fn column_holds(&self, col: u16, up_to_row: u32) -> bool {
+        self.column_first(col).is_some_and(|row| row <= up_to_row)
+    }
+
+    fn row_holds(&self, row: u32, up_to_col: u16) -> bool {
+        let index = usize::try_from(row - self.top).unwrap_or(usize::MAX);
+        self.rows
+            .get(index)
+            .copied()
+            .flatten()
+            .is_some_and(|col| col <= up_to_col)
+    }
+
+    fn block_holds(&self, up_to_row: u32, up_to_col: u16) -> bool {
+        let width = usize::from(up_to_col.saturating_sub(self.left)) + 1;
+        self.columns
+            .iter()
+            .take(width)
+            .flatten()
+            .any(|&row| row <= up_to_row)
     }
 }
 
@@ -249,11 +388,13 @@ pub fn totals(
     if plan.count() > MAX_TOTALS {
         return Err(TooManyTotals);
     }
-    Ok(plan
-        .candidates()
-        .into_iter()
-        .filter(|total| holds(total.source, used_end, &is_number))
-        .collect())
+    let numbers = Numbers::scan(
+        &plan,
+        (selection.start.row.get(), selection.start.col.get()),
+        used_end,
+        &is_number,
+    );
+    Ok(plan.candidates(&numbers))
 }
 
 pub fn write_totals(
@@ -293,7 +434,7 @@ pub fn inferred_source(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashSet;
 
     use proptest::prelude::*;
@@ -716,6 +857,87 @@ mod tests {
                 .all(|p| p.row <= used_end.row && p.col <= used_end.col)
         );
         assert!(read.iter().all(|p| selection.contains(*p)));
+    }
+
+    fn square(side: u16) -> Range {
+        Range::new(at(0, 0), at(u32::from(side) - 1, side - 1))
+    }
+
+    #[test]
+    fn a_sparse_block_is_scanned_once_whatever_the_number_of_totals() {
+        let side = 2_000u16;
+        let number_row = u32::from(side) - 2;
+        let reads = Cell::new(0usize);
+        let found = totals(
+            square(side),
+            everything_used(),
+            |_| false,
+            |p| {
+                reads.set(reads.get() + 1);
+                p.row.get() == number_row && p.col.get() < side - 1
+            },
+        )
+        .unwrap();
+        let row_totals = found
+            .iter()
+            .filter(|total| total.target.col.get() == side - 1 && total.target.row.get() < 1_999)
+            .count();
+        assert_eq!(row_totals, 1);
+        assert_eq!(found.len(), usize::from(side - 1) + 1 + 1);
+        assert!(reads.get() <= usize::from(side) * usize::from(side));
+    }
+
+    #[test]
+    fn a_block_without_numbers_is_scanned_once_and_totals_nothing() {
+        let side = 2_000u16;
+        let reads = Cell::new(0usize);
+        let found = totals(
+            square(side),
+            everything_used(),
+            |_| false,
+            |_| {
+                reads.set(reads.get() + 1);
+                false
+            },
+        );
+        assert_eq!(found, Ok(vec![]));
+        assert!(reads.get() <= usize::from(side) * usize::from(side));
+    }
+
+    #[test]
+    fn a_block_full_of_numbers_is_answered_after_a_few_reads() {
+        let side = 2_000u16;
+        let reads = Cell::new(0usize);
+        let found = totals(
+            square(side),
+            everything_used(),
+            |_| false,
+            |_| {
+                reads.set(reads.get() + 1);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(found.len(), usize::from(side) * 2 - 1);
+        assert!(reads.get() < 10_000);
+    }
+
+    #[test]
+    fn the_scan_never_reads_more_than_the_clipped_selection() {
+        let used_end = at(99, 49);
+        let whole = Range::new(at(0, 0), at(MAX_ROWS - 1, MAX_COLS - 1));
+        let reads = Cell::new(0usize);
+        let found = totals(
+            whole,
+            used_end,
+            |_| false,
+            |_| {
+                reads.set(reads.get() + 1);
+                false
+            },
+        );
+        assert_eq!(found, Ok(vec![]));
+        assert!(reads.get() <= 100 * 50);
     }
 
     #[test]
