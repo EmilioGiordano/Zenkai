@@ -2207,7 +2207,13 @@ impl Render for Grid {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_hover(cx.listener(|g, hovered: &bool, _, cx| {
-                if !hovered && g.pointer.take().is_some() && g.painter != PainterMode::Off {
+                if *hovered {
+                    return;
+                }
+                if g.fill_target.is_none() {
+                    g.change_fill(cx, |grid| grid.fill_hover = false);
+                }
+                if g.pointer.take().is_some() && g.painter != PainterMode::Off {
                     cx.notify();
                 }
             }))
