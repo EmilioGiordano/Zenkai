@@ -32,6 +32,9 @@ use super::{
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
 
+// Excel's tallest row, in points.
+const MAX_ROW_HEIGHT: f64 = 409.5;
+
 pub(crate) struct Sheet {
     pub(crate) name: String,
     pub(crate) sheet_id: u32,
@@ -877,7 +880,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         let height = match row.attribute("ht") {
             Some(s) => {
                 has_height_attribute = true;
-                s.parse::<f64>().unwrap_or(default_row_height)
+                match s.parse::<f64>() {
+                    Ok(ht) if ht.is_finite() => ht.clamp(0.0, MAX_ROW_HEIGHT),
+                    _ => default_row_height,
+                }
             }
             None => {
                 has_height_attribute = false;
