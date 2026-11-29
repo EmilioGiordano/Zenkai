@@ -131,7 +131,6 @@ impl Workspace {
                     .label(t!("paste_special.transpose"))
                     .disabled(cut)
                     .tab_stop(false)
-                    .focus_ring(false)
                     .on_click(cx.listener(|this, _: &bool, window, cx| {
                         this.click_paste_special_transpose(window, cx)
                     })),
