@@ -399,6 +399,23 @@ fn paint_format_refuses_by_the_cells_it_changes_not_by_the_painted_area() {
     assert!(!model.get_cell_style(0, 1, 3).unwrap().font.b);
 }
 
+#[test]
+fn paint_format_counts_row_entries_in_the_change_cap() {
+    let mut model = new_empty_user_model();
+    let source = area(0, 2, 1, LAST_COLUMN, 1);
+    model.update_range_style(&source, "font.i", "true").unwrap();
+    let err = model
+        .paint_format(&source, &area(0, 3, 1, LAST_COLUMN, 1_000_001))
+        .unwrap_err();
+    assert_eq!(err, PaintFormatError::TooManyCells);
+    assert!(!model.get_cell_style(0, 3, 1).unwrap().font.i);
+
+    let rows = area(0, 3, 1, LAST_COLUMN, 1_000_000);
+    assert_eq!(model.paint_format(&source, &rows).unwrap(), Some(rows));
+    assert!(model.get_cell_style(0, 1_000_002, 1).unwrap().font.i);
+    assert!(!model.get_cell_style(0, 1_000_003, 1).unwrap().font.i);
+}
+
 fn line_entries_and_cells(model: &UserModel, sheet: u32) -> (Vec<Col>, Vec<Row>, CellStore) {
     let ws = model.model.workbook.worksheet(sheet).unwrap();
     (ws.cols.clone(), ws.rows.clone(), ws.sheet_data.clone())
