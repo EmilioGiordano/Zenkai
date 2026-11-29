@@ -262,7 +262,7 @@ fn a_step_that_would_split_a_cached_array_is_refused() {
 }
 
 #[test]
-fn deleting_the_rows_of_cached_arrays_drops_them_and_undo_brings_them_back() {
+fn deleting_the_rows_or_columns_of_cached_arrays_drops_them_and_undo_brings_them_back() {
     let mut model = cached_arrays();
     // The SUM over the deleted rows keeps its #REF! after the undo.
     let in_arrays = |cells: BTreeMap<(i32, i32), Cell>| {
@@ -273,6 +273,13 @@ fn deleting_the_rows_of_cached_arrays_drops_them_and_undo_brings_them_back() {
     };
     let before = in_arrays(cells(&model));
     model.delete_rows(0, 3, 9).unwrap();
+    let data = &model.get_model().workbook.worksheets[0].sheet_data;
+    assert!((3..12).all(|row| (3..8).all(|column| data.get(row, column).is_none())));
+    model.undo().unwrap();
+    assert_eq!(in_arrays(cells(&model)), before);
+    assert_arrays_at(&model, SPILL, CSE, "A1");
+
+    model.delete_columns(0, SPILL.1, 5).unwrap();
     let data = &model.get_model().workbook.worksheets[0].sheet_data;
     assert!((3..12).all(|row| (3..8).all(|column| data.get(row, column).is_none())));
     model.undo().unwrap();
