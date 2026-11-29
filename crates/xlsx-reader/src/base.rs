@@ -156,7 +156,8 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
             None => edits.push((node.range(), list(&names))),
         },
         // CT_Workbook puts definedNames right after these, which follow sheets; elements of
-        // other namespaces are not part of that order and are stepped over.
+        // other namespaces are not part of that order and are stepped over, but one that
+        // wraps these (mc:AlternateContent) stands for them.
         None => {
             let before = std::iter::successors(sheets.next_sibling(), |node| node.next_sibling())
                 .take_while(|node| {
@@ -175,9 +176,16 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
 }
 
 fn follows_sheets(node: &roxmltree::Node) -> bool {
-    ["functionGroups", "externalReferences"]
-        .iter()
-        .any(|name| node.has_tag_name((MAIN_NAMESPACE, *name)))
+    fn is_listed(node: &roxmltree::Node) -> bool {
+        ["functionGroups", "externalReferences"]
+            .iter()
+            .any(|name| node.has_tag_name((MAIN_NAMESPACE, *name)))
+    }
+    if node.is_element() && node.tag_name().namespace() != Some(MAIN_NAMESPACE) {
+        node.descendants().any(|inner| is_listed(&inner))
+    } else {
+        is_listed(node)
+    }
 }
 
 impl BasePackage {
@@ -561,6 +569,25 @@ mod tests {
             filter_names(&foreign_before_references, &[0], NAME_0),
             format!(
                 r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><foo:sheets/><externalReferences/><definedNames>{NAME_0}</definedNames></workbook>"#
+            )
+        );
+
+        let wrapped_references = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><externalReferences/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&wrapped_references, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><externalReferences/></mc:Choice></mc:AlternateContent><definedNames>{NAME_0}</definedNames><calcPr/></workbook>"#
+            )
+        );
+        let wrapper_without_references = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><calcPr/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&wrapper_without_references, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><definedNames>{NAME_0}</definedNames><mc:AlternateContent><mc:Choice><calcPr/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
             )
         );
 
