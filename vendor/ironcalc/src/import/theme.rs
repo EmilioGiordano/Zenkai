@@ -3,6 +3,7 @@ use std::io::Read;
 use ironcalc_base::types::Theme;
 use roxmltree::Node;
 
+use super::util::parse_rgb;
 use crate::error::XlsxError;
 
 /// Reads the theme part at `path`. Returns `Theme::default()` if the workbook
@@ -107,18 +108,7 @@ fn read_color(slot: &Node) -> Option<String> {
 }
 
 fn format_hex(raw: &str) -> Option<String> {
-    let trimmed = raw.trim_start_matches('#');
-    // Byte length, not chars: `get` returns `None` off a char boundary instead of panicking.
-    let rgb = if trimmed.len() == 8 {
-        trimmed.get(2..)?
-    } else {
-        trimmed
-    };
-    if rgb.len() == 6 && rgb.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(format!("#{}", rgb.to_ascii_uppercase()))
-    } else {
-        None
-    }
+    parse_rgb(raw.trim_start_matches('#'))
 }
 
 #[cfg(test)]
@@ -151,7 +141,7 @@ mod tests {
     fn format_hex_rejects_multibyte_and_non_hex() {
         assert_eq!(format_hex("FF112233"), Some("#112233".to_string()));
         assert_eq!(format_hex("112233"), Some("#112233".to_string()));
-        assert_eq!(format_hex("#aéaaaa"), None);
+        assert_eq!(format_hex("#aéaaaaa"), None);
         assert_eq!(format_hex("ZZZZZZZZ"), None);
         assert_eq!(format_hex("FFF"), None);
         assert_eq!(format_hex(""), None);

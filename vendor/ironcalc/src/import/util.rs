@@ -40,11 +40,6 @@ pub(super) fn get_color(node: Node, theme: &Theme) -> Result<Color, XlsxError> {
     get_color_indexed(node, theme, None)
 }
 
-/// Like [`get_color`], but resolves an `indexed="n"` colour against the workbook's
-/// `<colors><indexedColors>` palette override (OOXML §18.8.27) when the file supplies one.
-/// `indexed` is that override as `#RRGGBB` strings positioned by index; `None` (the common
-/// case, no override) keeps the legacy default indexed palette. An out-of-range or malformed
-/// override entry also falls back to the default palette.
 pub(super) fn parse_rgb(raw: &str) -> Option<String> {
     // Byte length, not chars: `get` returns `None` off a char boundary instead of panicking.
     let body = if raw.len() == 8 { raw.get(2..)? } else { raw };
@@ -55,6 +50,11 @@ pub(super) fn parse_rgb(raw: &str) -> Option<String> {
     }
 }
 
+/// Like [`get_color`], but resolves an `indexed="n"` colour against the workbook's
+/// `<colors><indexedColors>` palette override (OOXML §18.8.27) when the file supplies one.
+/// `indexed` is that override as `#RRGGBB` strings positioned by index; `None` (the common
+/// case, no override) keeps the legacy default indexed palette. An out-of-range or malformed
+/// override entry also falls back to the default palette.
 pub(super) fn get_color_indexed(
     node: Node,
     _theme: &Theme,
@@ -197,7 +197,6 @@ mod tests {
         assert_eq!(parse_rgb("112233"), Some("#112233".to_string()));
         assert_eq!(parse_rgb("ff112233"), Some("#112233".to_string()));
         // Eight bytes with a multibyte character: no panic, no colour.
-        assert_eq!(parse_rgb("#aéaaaa"), None);
         assert_eq!(parse_rgb("aéaaaaa"), None);
         // Not hex, short, empty: no colour, like any other invalid colour.
         assert_eq!(parse_rgb("ZZZZZZZZ"), None);
