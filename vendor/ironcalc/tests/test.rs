@@ -770,6 +770,18 @@ fn test_array_formulas_claiming_more_than_four_million_cells_are_refused() {
 }
 
 #[test]
+fn test_backwards_array_formula_range_is_refused() {
+    for cells in [
+        r#"<row r="5"><c r="A5"><f t="array" ref="A5:A1">1</f></c></row>"#,
+        r#"<row r="1"><c r="B1"><f t="array" ref="B1:A1">1</f></c></row>"#,
+    ] {
+        let error =
+            load_from_xlsx_bytes(&sheet_with_only_cells(cells), "home", "en", "UTC").unwrap_err();
+        assert!(error.to_string().contains("runs backwards"), "{error}");
+    }
+}
+
+#[test]
 fn test_styles_without_cell_style_formats() {
     let edited = example_with_part_edited("xl/styles.xml", |text| {
         let start = text.find("<cellStyleXfs").unwrap();
