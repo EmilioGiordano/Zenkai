@@ -750,7 +750,7 @@ mod indexed_color_tests {
             Color::Rgb("#112233".to_string())
         );
         // A multibyte rgb (eight bytes, split char boundary) reads as no colour, not a panic.
-        assert_eq!(resolve(r##"<c rgb="#aéaaaa"/>"##), Color::None);
+        assert_eq!(resolve(r##"<c rgb="aéaaaaa"/>"##), Color::None);
         // Other invalid rgb values read as no colour too.
         assert_eq!(resolve(r#"<c rgb="ZZZZZZZZ"/>"#), Color::None);
         assert_eq!(resolve(r#"<c rgb="FFF"/>"#), Color::None);

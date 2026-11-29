@@ -155,7 +155,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/export/test/test_export.rs`.
 - The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
   the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
-  byte 2, which panicked on a tab colour or style colour like `rgb="#aéaaaa"`; any other
+  byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
   value reads as no colour, like the other invalid colours (`src/import/util.rs`,
   `src/import/styles.rs`, and the theme `srgbClr`/`sysClr` values in
   `src/import/theme.rs`). Stands on its own. Tests:

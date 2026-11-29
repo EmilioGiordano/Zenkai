@@ -918,7 +918,7 @@ fn test_default_records_for_missing_lists_use_excels_names() {
 const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <fonts count="1">
-    <font><sz val="11"/><color rgb="#aéaaaa"/><name val="Calibri"/></font>
+    <font><sz val="11"/><color rgb="aéaaaaa"/><name val="Calibri"/></font>
   </fonts>
   <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
@@ -928,7 +928,7 @@ const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r##"<?xml version="1.0" encoding=
 </styleSheet>"##;
 
 fn with_multibyte_tab_color(text: String) -> String {
-    const TAB: &str = r##"<tabColor rgb="#aéaaaa"/>"##;
+    const TAB: &str = r##"<tabColor rgb="aéaaaaa"/>"##;
     if let Some(start) = text.find("<tabColor") {
         let end = start + text[start..].find('>').unwrap() + 1;
         return format!("{}{TAB}{}", &text[..start], &text[end..]);
