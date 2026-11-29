@@ -20,6 +20,7 @@ enum Atom {
     Range(i32, i32, i32, i32),
     FixedStartRange(i32, i32),
     OtherSheet(i32, i32),
+    OnSheet(&'static str, Box<Atom>),
     Columns(i32, bool, i32),
     Literal(&'static str),
     Function(&'static str, Vec<Atom>),
@@ -59,9 +60,9 @@ const LITERALS: [&str; 31] = [
     "-",
 ];
 
-fn atom() -> impl Strategy<Value = Atom> {
+fn reference() -> impl Strategy<Value = Atom> {
     let offset = -3..4i32;
-    let leaf = prop_oneof![
+    prop_oneof![
         (offset.clone(), offset.clone()).prop_map(|(r, c)| Atom::Relative(r, c)),
         (1..9i32, 1..9i32).prop_map(|(r, c)| Atom::Absolute(r, c)),
         (1..9i32, offset.clone()).prop_map(|(r, c)| Atom::MixedRow(r, c)),
@@ -73,10 +74,22 @@ fn atom() -> impl Strategy<Value = Atom> {
         )
             .prop_map(|(a, b, c, d)| Atom::Range(a, b, c, d)),
         (1..20i32, offset.clone()).prop_map(|(r, c)| Atom::FixedStartRange(r, c)),
-        (offset.clone(), offset.clone()).prop_map(|(r, c)| Atom::OtherSheet(r, c)),
         (offset.clone(), any::<bool>(), offset)
             .prop_map(|(a, fixed, b)| Atom::Columns(a, fixed, b)),
-        prop::sample::select(LITERALS.to_vec()).prop_map(Atom::Literal),
+    ]
+}
+
+fn atom() -> impl Strategy<Value = Atom> {
+    let offset = -3..4i32;
+    let leaf = prop_oneof![
+        6 => reference(),
+        1 => (offset.clone(), offset).prop_map(|(r, c)| Atom::OtherSheet(r, c)),
+        2 => (
+            prop::sample::select(vec!["'Other Sheet'", "Sheet1"]),
+            reference()
+        )
+            .prop_map(|(sheet, inner)| Atom::OnSheet(sheet, Box::new(inner))),
+        1 => prop::sample::select(LITERALS.to_vec()).prop_map(Atom::Literal),
     ];
     leaf.prop_recursive(3, 12, 3, |inner| {
         (
@@ -111,6 +124,7 @@ fn render(atom: &Atom, row: i32, column: i32) -> Option<String> {
         }
         Atom::FixedStartRange(r, c) => format!("$A${r}:{}", cell(row, column + c)?),
         Atom::OtherSheet(r, c) => format!("'Other Sheet'!{}", cell(row + r, column + c)?),
+        Atom::OnSheet(sheet, inner) => format!("{sheet}!{}", render(inner, row, column)?),
         Atom::Columns(a, fixed, b) => {
             let left = number_to_column(column + a)?;
             let dollar = if *fixed { "$" } else { "" };
