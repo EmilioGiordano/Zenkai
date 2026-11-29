@@ -353,6 +353,15 @@ impl Worksheet {
             .collect())
     }
 
+    pub(crate) fn row_styles(&self) -> HashMap<i32, i32> {
+        RowIndex::of(&self.rows)
+            .first
+            .into_iter()
+            .filter(|(_, entry)| entry.custom_format)
+            .map(|(row, entry)| (row, entry.s))
+            .collect()
+    }
+
     pub(crate) fn plan_column_styles_cleared(&self, first: i32, last: i32) -> Option<Vec<Col>> {
         let (first, last) = (first.max(1), last.min(LAST_COLUMN));
         if first > last {

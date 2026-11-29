@@ -89,44 +89,6 @@ fn painted_area(source: &Area, target: &Area) -> Result<Area, PaintFormatError> 
     })
 }
 
-// IronCalc reads the first row entry that names a row; keep the first entry's custom format.
-fn row_styles_map(ws: &Worksheet) -> HashMap<i32, Option<i32>> {
-    let mut map = HashMap::new();
-    for row in &ws.rows {
-        map.entry(row.r)
-            .or_insert_with(|| row.custom_format.then_some(row.s));
-    }
-    map
-}
-
-// First-entry-wins column styles for columns `first..=last`, defaulting to 0.
-fn col_styles_in(ws: &Worksheet, first: i32, last: i32) -> Vec<i32> {
-    let len = (last - first + 1) as usize;
-    let mut styles = vec![0; len];
-    let mut next: Vec<usize> = (0..=len).collect();
-    fn find(next: &mut [usize], mut at: usize) -> usize {
-        while next[at] != at {
-            next[at] = next[next[at]];
-            at = next[at];
-        }
-        at
-    }
-    for col in &ws.cols {
-        let from = col.min.max(first);
-        let to = col.max.min(last);
-        if from > to {
-            continue;
-        }
-        let mut at = find(&mut next, (from - first) as usize);
-        while at < len && first + at as i32 <= to {
-            styles[at] = col.style.unwrap_or(0);
-            next[at] = at + 1;
-            at = find(&mut next, at + 1);
-        }
-    }
-    styles
-}
-
 fn plan_cell_change(
     ws: &Worksheet,
     row: i32,
@@ -181,21 +143,23 @@ fn uniform_columns(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
     if i64::from(source.height) * i64::from(source.width) > MAX_PAINT_CELLS {
         return None;
     }
-    let rows = row_styles_map(src_ws);
-    let cols = col_styles_in(src_ws, source.column, source.column + source.width - 1);
+    let rows = src_ws.row_styles();
+    let cols = src_ws
+        .column_styles(source.column, source.column + source.width - 1)
+        .ok()?;
     let mut first_row = Vec::with_capacity(source.width as usize);
     for dc in 0..source.width {
         let style = src_ws
             .sheet_data
             .get(source.row, source.column + dc)
             .map(Cell::get_style)
-            .or_else(|| rows.get(&source.row).copied().flatten())
+            .or_else(|| rows.get(&source.row).copied())
             .unwrap_or(cols[dc as usize]);
         first_row.push(style);
     }
     for dr in 1..source.height {
         let r = source.row + dr;
-        let row_style = rows.get(&r).copied().flatten();
+        let row_style = rows.get(&r).copied();
         for dc in 0..source.width {
             let style = src_ws
                 .sheet_data
@@ -215,12 +179,14 @@ fn uniform_rows(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
     if i64::from(source.height) * i64::from(source.width) > MAX_PAINT_CELLS {
         return None;
     }
-    let rows = row_styles_map(src_ws);
-    let cols = col_styles_in(src_ws, source.column, source.column + source.width - 1);
+    let rows = src_ws.row_styles();
+    let cols = src_ws
+        .column_styles(source.column, source.column + source.width - 1)
+        .ok()?;
     let mut first_col = Vec::with_capacity(source.height as usize);
     for dr in 0..source.height {
         let r = source.row + dr;
-        let row_style = rows.get(&r).copied().flatten();
+        let row_style = rows.get(&r).copied();
         let expected = src_ws
             .sheet_data
             .get(r, source.column)
@@ -272,39 +238,31 @@ fn plan_whole_sheet(
     source: &Area,
     tgt_ws: &Worksheet,
 ) -> Result<PaintPlan, PaintFormatError> {
-    let tgt_row_styles = row_styles_map(tgt_ws);
+    let tgt_row_styles = tgt_ws.row_styles();
     if source.row == 1
         && source.height == LAST_ROW
         && source.column == 1
         && source.width == LAST_COLUMN
     {
-        let src_col_styles = col_styles_in(src_ws, 1, LAST_COLUMN);
-        let src_row_styles = row_styles_map(src_ws);
+        let src_col_styles = src_ws.column_styles(1, LAST_COLUMN)?;
+        let src_row_styles = src_ws.row_styles();
         let desired_cols: Vec<Option<i32>> = src_col_styles
             .iter()
             .map(|&s| (s != 0).then_some(s))
             .collect();
         let new_cols = tgt_ws.plan_column_styles(1, LAST_COLUMN, &desired_cols);
         let mut all_rows: BTreeSet<i32> = BTreeSet::new();
-        for (&r, s) in &src_row_styles {
-            if s.is_some() {
-                all_rows.insert(r);
-            }
-        }
-        for (&r, s) in &tgt_row_styles {
-            if s.is_some() {
-                all_rows.insert(r);
-            }
-        }
+        all_rows.extend(src_row_styles.keys());
+        all_rows.extend(tgt_row_styles.keys());
         let row_updates: Vec<(i32, Option<i32>)> = all_rows
             .iter()
-            .map(|&r| (r, src_row_styles.get(&r).copied().flatten()))
+            .map(|&r| (r, src_row_styles.get(&r).copied()))
             .collect();
         let row_changes = tgt_ws.plan_row_styles(&row_updates);
         let mut src_cells: HashMap<(i32, i32), i32> = HashMap::new();
         let mut coords: BTreeSet<(i32, i32)> = BTreeSet::new();
         let inherited_at = |r: i32, c: i32| {
-            let row_style = src_row_styles.get(&r).copied().flatten();
+            let row_style = src_row_styles.get(&r).copied();
             let col_style = src_col_styles[(c - 1) as usize];
             row_style.unwrap_or(col_style)
         };
@@ -347,10 +305,8 @@ fn plan_whole_sheet(
             })
             .collect();
         let new_cols = tgt_ws.plan_column_styles(1, LAST_COLUMN, &desired_cols);
-        let row_updates: Vec<(i32, Option<i32>)> = tgt_row_styles
-            .iter()
-            .filter_map(|(&r, s)| s.map(|_| (r, None)))
-            .collect();
+        let row_updates: Vec<(i32, Option<i32>)> =
+            tgt_row_styles.keys().map(|&r| (r, None)).collect();
         let row_changes = tgt_ws.plan_row_styles(&row_updates);
         let mut cell_changes = Vec::new();
         for (r, c, _) in tgt_ws.sheet_data.iter() {
@@ -368,8 +324,8 @@ fn plan_whole_sheet(
     }
     if source.row == 1 && source.height == LAST_ROW {
         let sw = source.width;
-        let src_col_styles = col_styles_in(src_ws, source.column, source.column + sw - 1);
-        let src_row_styles = row_styles_map(src_ws);
+        let src_col_styles = src_ws.column_styles(source.column, source.column + sw - 1)?;
+        let src_row_styles = src_ws.row_styles();
         let mut src_cells: HashMap<(i32, i32), i32> = HashMap::new();
         let mut src_cell_rows: BTreeSet<i32> = BTreeSet::new();
         visit_columns_cells(src_ws, source.column, sw, |r, c, cell| {
@@ -377,7 +333,6 @@ fn plan_whole_sheet(
             let inherited = src_row_styles
                 .get(&r)
                 .copied()
-                .flatten()
                 .unwrap_or(src_col_styles[dc as usize]);
             let style = cell.get_style();
             if style != inherited {
@@ -396,25 +351,17 @@ fn plan_whole_sheet(
             .collect();
         let new_cols = tgt_ws.plan_column_styles(1, LAST_COLUMN, &desired_cols);
         let mut all_rows: BTreeSet<i32> = BTreeSet::new();
-        for (&r, s) in &src_row_styles {
-            if s.is_some() {
-                all_rows.insert(r);
-            }
-        }
-        for (&r, s) in &tgt_row_styles {
-            if s.is_some() {
-                all_rows.insert(r);
-            }
-        }
+        all_rows.extend(src_row_styles.keys());
+        all_rows.extend(tgt_row_styles.keys());
         let row_updates: Vec<(i32, Option<i32>)> = all_rows
             .iter()
-            .map(|&r| (r, src_row_styles.get(&r).copied().flatten()))
+            .map(|&r| (r, src_row_styles.get(&r).copied()))
             .collect();
         let row_changes = tgt_ws.plan_row_styles(&row_updates);
         let mut cell_changes = Vec::new();
         let mut visited: BTreeSet<(i32, i32)> = BTreeSet::new();
         for &r in &src_cell_rows {
-            let row_style = src_row_styles.get(&r).copied().flatten();
+            let row_style = src_row_styles.get(&r).copied();
             for c in 1..=LAST_COLUMN {
                 let dc = (c - 1) % sw;
                 let col_style = src_col_styles[dc as usize];
@@ -429,7 +376,7 @@ fn plan_whole_sheet(
                 continue;
             }
             let dc = (c - 1) % sw;
-            let row_style = src_row_styles.get(&r).copied().flatten();
+            let row_style = src_row_styles.get(&r).copied();
             let col_style = src_col_styles[dc as usize];
             let inherited = row_style.unwrap_or(col_style);
             plan_cell_change(tgt_ws, r, c, inherited, inherited, &mut cell_changes);
@@ -457,15 +404,14 @@ fn plan_whole_columns(
     let tc0 = painted.column;
     let (src_col_styles, src_row_styles, src_cells) =
         if source.row == 1 && source.height == LAST_ROW {
-            let col_styles = col_styles_in(src_ws, source.column, source.column + sw - 1);
-            let row_styles = row_styles_map(src_ws);
+            let col_styles = src_ws.column_styles(source.column, source.column + sw - 1)?;
+            let row_styles = src_ws.row_styles();
             let mut cells: HashMap<(i32, i32), i32> = HashMap::new();
             visit_columns_cells(src_ws, source.column, sw, |r, c, cell| {
                 let dc = c - source.column;
                 let inherited = row_styles
                     .get(&r)
                     .copied()
-                    .flatten()
                     .unwrap_or(col_styles[dc as usize]);
                 let style = cell.get_style();
                 if style != inherited {
@@ -487,25 +433,17 @@ fn plan_whole_columns(
         .map(|&s| (s != 0).then_some(s))
         .collect();
     let new_cols = tgt_ws.plan_column_styles(tc0, tc0 + tw - 1, &desired_col_opts);
-    let tgt_row_styles = row_styles_map(tgt_ws);
+    let tgt_row_styles = tgt_ws.row_styles();
 
     let mut touched_rows: BTreeSet<i32> = BTreeSet::new();
     for &(r, _) in src_cells.keys() {
         touched_rows.insert(r);
     }
-    for (&r, s) in &src_row_styles {
-        if s.is_some() {
-            touched_rows.insert(r);
-        }
-    }
-    for (&r, s) in &tgt_row_styles {
-        if s.is_some() {
-            touched_rows.insert(r);
-        }
-    }
+    touched_rows.extend(src_row_styles.keys());
+    touched_rows.extend(tgt_row_styles.keys());
     visit_columns_cells(tgt_ws, tc0, tw, |r, c, cell| {
         let dc = (c - tc0) % sw;
-        let src_row_style = src_row_styles.get(&r).copied().flatten();
+        let src_row_style = src_row_styles.get(&r).copied();
         let desired = src_cells
             .get(&(r, dc))
             .copied()
@@ -521,8 +459,8 @@ fn plan_whole_columns(
 
     let mut cell_changes = Vec::new();
     for r in touched_rows {
-        let src_row_style = src_row_styles.get(&r).copied().flatten();
-        let tgt_row_style = tgt_row_styles.get(&r).copied().flatten();
+        let src_row_style = src_row_styles.get(&r).copied();
+        let tgt_row_style = tgt_row_styles.get(&r).copied();
         for dtc in 0..tw {
             let c = tc0 + dtc;
             let dc = dtc % sw;
@@ -553,11 +491,11 @@ fn plan_whole_rows(
     let tr0 = painted.row;
     let (src_row_styles, src_col_styles, src_cells) =
         if source.column == 1 && source.width == LAST_COLUMN {
-            let row_map = row_styles_map(src_ws);
+            let row_map = src_ws.row_styles();
             let row_styles: Vec<Option<i32>> = (0..sh)
-                .map(|dr| row_map.get(&(source.row + dr)).copied().flatten())
+                .map(|dr| row_map.get(&(source.row + dr)).copied())
                 .collect();
-            let col_styles = col_styles_in(src_ws, 1, LAST_COLUMN);
+            let col_styles = src_ws.column_styles(1, LAST_COLUMN)?;
             let mut cells: HashMap<(i32, i32), i32> = HashMap::new();
             for dr in 0..sh {
                 let row_style = row_styles[dr as usize];
@@ -581,7 +519,7 @@ fn plan_whole_rows(
         .map(|dtr| (tr0 + dtr, src_row_styles[(dtr % sh) as usize]))
         .collect();
     let row_changes = tgt_ws.plan_row_styles(&row_updates);
-    let tgt_col_styles = col_styles_in(tgt_ws, 1, LAST_COLUMN);
+    let tgt_col_styles = tgt_ws.column_styles(1, LAST_COLUMN)?;
 
     let mut touched_cols: BTreeSet<i32> = BTreeSet::new();
     for &(_, c) in src_cells.keys() {
@@ -644,12 +582,12 @@ fn plan_finite(
     }
     let sh = source.height;
     let sw = source.width;
-    let src_row_styles = row_styles_map(src_ws);
-    let src_col_styles = col_styles_in(src_ws, source.column, source.column + sw - 1);
+    let src_row_styles = src_ws.row_styles();
+    let src_col_styles = src_ws.column_styles(source.column, source.column + sw - 1)?;
     let mut source_styles = Vec::with_capacity((sh as usize) * (sw as usize));
     for dr in 0..sh {
         let r = source.row + dr;
-        let row_style = src_row_styles.get(&r).copied().flatten();
+        let row_style = src_row_styles.get(&r).copied();
         for dc in 0..sw {
             let c = source.column + dc;
             let style = src_ws
@@ -662,12 +600,13 @@ fn plan_finite(
         }
     }
 
-    let tgt_row_styles = row_styles_map(tgt_ws);
-    let tgt_col_styles = col_styles_in(tgt_ws, painted.column, painted.column + painted.width - 1);
+    let tgt_row_styles = tgt_ws.row_styles();
+    let tgt_col_styles =
+        tgt_ws.column_styles(painted.column, painted.column + painted.width - 1)?;
     let mut cell_changes = Vec::new();
     for dr in 0..painted.height {
         let r = painted.row + dr;
-        let row_style = tgt_row_styles.get(&r).copied().flatten();
+        let row_style = tgt_row_styles.get(&r).copied();
         let src_row_offset = ((dr % sh) as usize) * (sw as usize);
         for dc in 0..painted.width {
             let c = painted.column + dc;
