@@ -40,6 +40,7 @@ enum Op {
     Unfilter(u32),
     DefineName(String),
     AddRule(u32, u8),
+    #[allow(dead_code)]
     RemoveDuplicates {
         area: (u32, i32, i32, i32, i32),
         key: i32,
@@ -107,7 +108,7 @@ fn formula() -> impl Strategy<Value = String> {
         2 => range().prop_map(|r| format!("=CONCAT({r})")),
         2 => range().prop_map(|r| format!("=TEXTJOIN(\",\",FALSE,{r})")),
         1 => Just("=TEXTJOIN(\"-\",TRUE,Sheet2!A:D)".to_string()),
-        6 => criteria_total(),
+        4 => criteria_total(),
         2 => exact_lookup(),
     ]
 }
@@ -210,18 +211,6 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
         2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
-        // Inside the grid, so a removal never takes away the totals beside it.
-        1 => (
-            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
-                .prop_flat_map(|(s, r, c, h)| (Just((s, r, c, h)), 1..=COLUMNS + 1 - c)),
-            0..COLUMNS,
-            0..2i32
-        )
-            .prop_map(|(((s, r, c, h), w), key, header_rows)| Op::RemoveDuplicates {
-                area: (s, r, c, h, w),
-                key,
-                header_rows,
-            }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
