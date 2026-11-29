@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use zenkai_engine::{Engine, SaveTarget, Workbook, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId, ValueKind};
+use zenkai_types::{CellPos, ColIdx, Contents, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 const COPILOT_CELL: &str =
     r#"<c r="B1" t="str"><f>COPILOT(&quot;x&quot;,A1)</f><v>Summary</v></c>"#;
@@ -376,6 +376,98 @@ fn sorting_moves_cells_that_keep_a_cached_value_and_refuses_cached_arrays() {
         let range = Range::new(pos("C3"), pos("D11"));
         assert!(book.sort(sheet, range, ColIdx::clamped(3), true).is_err());
         assert_arrays_at(&book, pos("C3"), pos("F3"));
+    }
+}
+
+#[test]
+fn a_filtered_sort_moves_cells_that_keep_a_cached_value_and_leaves_hidden_rows_put() {
+    let sheet = SheetId(0);
+    let data: String = [
+        ("9", r#"<c r="B1"><v>9</v></c>"#),
+        ("3", r#"<c r="B2"><f>BDP(A2)</f><v>30</v></c>"#),
+        ("1", r#"<c r="B3"><f>BDP(A3)</f><v>10</v></c>"#),
+        ("2", r#"<c r="B4"><f>BDP(A4)</f><v>20</v></c>"#),
+        ("0", r#"<c r="B5"><f>BDP(A5)</f><v>5</v></c>"#),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, (key, cell))| {
+        let row = index + 1;
+        format!(r#"<row r="{row}"><c r="A{row}"><v>{key}</v></c>{cell}</row>"#)
+    })
+    .collect();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B5"/><sheetData>{data}</sheetData></worksheet>"#
+    );
+    let column = |book: &Workbook, letter: &str| {
+        (2..=5)
+            .map(|row| book.cell(sheet, pos(&format!("{letter}{row}"))).text)
+            .collect::<Vec<_>>()
+    };
+    let hidden = |book: &Workbook| {
+        let mut rows: Vec<u32> = book
+            .sizes(sheet)
+            .rows
+            .iter()
+            .filter(|(_, height)| *height == 0.0)
+            .map(|(row, _)| row.get() + 1)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    };
+    let key = ColIdx::clamped(0);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filtered-sort.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        book.toggle_auto_filter(sheet, Range::new(pos("A1"), pos("B5")))
+            .unwrap();
+        let shown = ["3", "1", "0"].map(str::to_string).to_vec();
+        book.set_column_filter(
+            sheet,
+            key,
+            Some(ShownValues {
+                values: shown,
+                blanks: false,
+            }),
+        )
+        .unwrap();
+        assert_eq!(hidden(&book), [4]);
+        assert_eq!(column(&book, "A"), ["3", "1", "2", "0"]);
+        assert_eq!(column(&book, "B"), ["30", "10", "20", "5"]);
+
+        // Row 4 is hidden: it keeps its key and its cached value, and the shown rows' cached
+        // values travel with their keys.
+        let sorted = |book: &Workbook| {
+            assert_eq!(column(book, "A"), ["0", "1", "2", "3"]);
+            assert_eq!(column(book, "B"), ["5", "10", "20", "30"]);
+            assert_eq!(book.input(sheet, pos("B2")), "=BDP(A2)");
+            assert_eq!(book.input(sheet, pos("B4")), "=BDP(A4)");
+            assert_eq!(book.input(sheet, pos("B5")), "=BDP(A5)");
+            assert_eq!(hidden(book), [4]);
+        };
+        let original = |book: &Workbook| {
+            assert_eq!(column(book, "A"), ["3", "1", "2", "0"]);
+            assert_eq!(column(book, "B"), ["30", "10", "20", "5"]);
+            assert_eq!(hidden(book), [4]);
+        };
+
+        book.sort_filter(sheet, key, false).unwrap();
+        sorted(&book);
+        book.undo().unwrap();
+        original(&book);
+        book.redo().unwrap();
+        sorted(&book);
+        book.undo().unwrap();
+        original(&book);
+
+        book.sort(sheet, Range::new(pos("A2"), pos("B5")), key, false)
+            .unwrap();
+        sorted(&book);
+        book.undo().unwrap();
+        original(&book);
     }
 }
 

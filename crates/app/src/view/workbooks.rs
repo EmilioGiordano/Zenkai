@@ -215,7 +215,12 @@ fn read_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Optio
         return Some(LinkLoad::Missing);
     };
     let loaded = if files::opens_as_itself(path) {
-        csv_io::load_csv(path, link.csv.as_ref().and_then(|binding| binding.options))
+        csv_io::load_csv(
+            path,
+            link.csv
+                .as_ref()
+                .and_then(|binding| binding.options.clone()),
+        )
     } else {
         files::load_workbook(path, reader, cancel)
     };
@@ -402,8 +407,9 @@ impl Workspace {
             self.show_empty(window, cx);
             return;
         };
+        self.filter_list = None;
         self.forget_find_results();
-        let sheet = self.sheet_view();
+        let sheet = self.shown_sheet_view();
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);
@@ -418,6 +424,8 @@ impl Workspace {
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stats = None;
+        self.filter_list = None;
+        self.filter_bar = None;
         self.forget_find_results();
         window.set_window_title(&self.window_title());
         window.focus(&self.focus, cx);
@@ -939,7 +947,7 @@ mod tests {
 
     use zenkai_agent::protected_view::FileOrigin;
     use zenkai_engine::{Engine, SaveTarget, Stamp, Workbook, XlsxReader};
-    use zenkai_formats::{DateOrder, DecimalMark, Delimiter, Encoding, LineEnding};
+    use zenkai_formats::{DateOrder, DecimalMark, Delimiter, Encoding, LineEnding, TextColumns};
     use zenkai_grid::ViewState;
     use zenkai_types::{CellPos, SheetId, WorkbookId};
 
@@ -1139,8 +1147,9 @@ mod tests {
             line_ending: LineEnding::Crlf,
             decimal_mark: DecimalMark::Comma,
             date_order: DateOrder::MonthFirst,
+            text: TextColumns::default(),
         };
-        csv_link(&mut setup, options);
+        csv_link(&mut setup, options.clone());
         let (file, provenance, _) = loaded(read(&setup.link));
         assert_eq!(provenance, Provenance::File);
         assert_eq!(text(&file.workbook), "1.5");

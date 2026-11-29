@@ -21,7 +21,6 @@ pub enum Unsupported {
     Hyperlinks,
     DataValidation,
     ExternalLinks,
-    AutoFilter,
     SheetProtection,
     Outline,
     PageBreaks,
@@ -38,6 +37,7 @@ pub enum Unsupported {
     DataModel,
     WorkbookProtection,
     PrinterSettings,
+    DamagedFilter,
 }
 
 impl Unsupported {
@@ -52,7 +52,6 @@ impl Unsupported {
             Unsupported::Hyperlinks => "hyperlinks",
             Unsupported::DataValidation => "data validation",
             Unsupported::ExternalLinks => "links to other workbooks",
-            Unsupported::AutoFilter => "filters (AutoFilter)",
             Unsupported::SheetProtection => "sheet protection",
             Unsupported::Outline => "row and column grouping",
             Unsupported::PageBreaks => "manual page breaks",
@@ -69,6 +68,7 @@ impl Unsupported {
             Unsupported::DataModel => "data model (Power Pivot)",
             Unsupported::WorkbookProtection => "workbook protection",
             Unsupported::PrinterSettings => "printer settings",
+            Unsupported::DamagedFilter => "a damaged filter",
         }
     }
 }
@@ -136,7 +136,7 @@ pub fn open_xlsx_cancellable(
     let held = &read.unsupported;
     let workbook = tracing::info_span!("open_workbook_build").in_scope(|| {
         preflight::run_with_engine_stack(|| {
-            Workbook::from_file(read.book, settings, file, known, held)
+            Workbook::from_file(read.book, settings, file, known, held, cancel.as_ref())
         })
     })?;
     Ok(Opened {

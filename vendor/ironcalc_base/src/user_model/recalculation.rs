@@ -109,6 +109,19 @@ impl PendingRecalculation {
                     }
                 }
                 Diff::SetRowHidden { sheet, row, .. } => self.add_row(model, *sheet, *row),
+                Diff::FlipRowsHidden { sheet, rows, .. } => {
+                    for row in rows {
+                        self.add_row(model, *sheet, *row);
+                    }
+                }
+                // SUBTOTAL skips a row its filter hides even when it counts rows hidden by
+                // hand, so the rows that enter or leave the filter's list change what reads
+                // their cells.
+                Diff::SetAutoFilter { sheet, flipped, .. } => {
+                    for row in &flipped.filtered {
+                        self.add_row(model, *sheet, *row);
+                    }
+                }
                 Diff::SetRowEntries { sheet, changes } => {
                     for change in changes.iter().filter(|change| change.changes_visibility()) {
                         self.add_row(model, *sheet, change.row);

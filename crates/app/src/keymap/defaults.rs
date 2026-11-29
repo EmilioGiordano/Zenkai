@@ -35,7 +35,7 @@ fn bind(keys: &'static str, action: impl Action, context: Option<&'static str>) 
 }
 
 pub fn defaults() -> Vec<Binding> {
-    [
+    let defaults = [
         bind("up", MoveUp, GRID),
         bind("down", MoveDown, GRID),
         bind("left", MoveLeft, GRID),
@@ -299,8 +299,31 @@ pub fn defaults() -> Vec<Binding> {
         bind("tab", FocusNextControl, Some("UnhideDialog")),
         bind("shift-tab", FocusPreviousControl, Some("UnhideDialog")),
         bind("ctrl-g", GoTo, CONTEXT),
-        bind("enter", ConfirmCsvImport, Some("CsvPreview")),
+        bind("enter", ConfirmCsvImport, Some("CsvPreview && !CsvControl")),
         bind("escape", CancelCsvImport, Some("CsvPreview")),
+        bind("tab", FocusNextControl, Some("CsvPreview")),
+        bind("shift-tab", FocusPreviousControl, Some("CsvPreview")),
+        bind("left", CsvColumnLeft, Some("CsvPreview && !CsvRadios")),
+        bind("right", CsvColumnRight, Some("CsvPreview && !CsvRadios")),
+        bind("home", CsvColumnFirst, Some("CsvPreview")),
+        bind("end", CsvColumnLast, Some("CsvPreview")),
+        bind("pageup", CsvColumnPageBack, Some("CsvPreview")),
+        bind("pagedown", CsvColumnPageForward, Some("CsvPreview")),
+        bind("up", ScrollCsvPreviewUp, Some("CsvPreview && !CsvRadios")),
+        bind(
+            "down",
+            ScrollCsvPreviewDown,
+            Some("CsvPreview && !CsvRadios"),
+        ),
+        bind(
+            "space",
+            SwitchColumnFormat,
+            Some("CsvPreview && !CsvControl"),
+        ),
+        bind("left", SwitchColumnFormat, Some("CsvRadios")),
+        bind("right", SwitchColumnFormat, Some("CsvRadios")),
+        bind("up", SwitchColumnFormat, Some("CsvRadios")),
+        bind("down", SwitchColumnFormat, Some("CsvRadios")),
         bind("f5", GoTo, CONTEXT),
         bind("ctrl-d", FillDown, CONTEXT),
         bind("ctrl-r", FillRight, CONTEXT),
@@ -392,7 +415,35 @@ pub fn defaults() -> Vec<Binding> {
         bind("tab", FocusNextControl, Some("GenerateDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GenerateDialog")),
         bind("ctrl-j", ToggleAgentChat, CONTEXT),
+        bind("ctrl-alt-j", FocusAgentChat, CONTEXT),
         bind("ctrl-shift-l", FocusAgentChat, CONTEXT),
+        bind("ctrl-shift-l", ToggleAutoFilter, GRID),
+        bind("alt-down", OpenFilterList, GRID),
+        bind("escape", CloseFilterList, Some("FilterList")),
+        bind("escape", CloseFilterList, Some("FilterList > Input")),
+        bind("alt-up", DismissFilterList, Some("FilterList")),
+        bind("alt-up", DismissFilterList, Some("FilterList > Input")),
+        bind("escape", CancelFilter, Some("Workspace && Filtering")),
+        bind("up", FilterListUp, Some("FilterList")),
+        bind("up", FilterListUp, Some("FilterList > Input")),
+        bind("down", FilterListDown, Some("FilterList")),
+        bind("down", FilterListDown, Some("FilterList > Input")),
+        bind("home", FilterListHome, Some("FilterRows")),
+        bind("end", FilterListEnd, Some("FilterRows")),
+        bind("pageup", FilterListPageUp, Some("FilterRows")),
+        bind("pagedown", FilterListPageDown, Some("FilterRows")),
+        bind("space", FilterListToggle, Some("FilterRows")),
+        bind("space", FilterListConfirm, Some("FilterButtons")),
+        bind("enter", FilterListConfirm, Some("FilterList")),
+        bind("enter", FilterListConfirm, Some("FilterList > Input")),
+        bind("tab", FilterListNextStop, Some("FilterList")),
+        bind("tab", FilterListNextStop, Some("FilterList > Input")),
+        bind("shift-tab", FilterListPreviousStop, Some("FilterList")),
+        bind(
+            "shift-tab",
+            FilterListPreviousStop,
+            Some("FilterList > Input"),
+        ),
         bind("ctrl-alt-w", CycleChatLayout, CONTEXT),
         bind("ctrl-alt-f", ToggleChatFullWindow, CONTEXT),
         bind("ctrl-alt-right", WidenSidebar, CONTEXT),
@@ -446,7 +497,39 @@ pub fn defaults() -> Vec<Binding> {
     ]
     .into_iter()
     .flatten()
+    .chain(csv_preview_mnemonics());
+    // Tooltips and the palette show an action's first chord, so the macOS one goes first.
+    macos_defaults().into_iter().chain(defaults).collect()
+}
+
+// Excel for Mac turns the filter on and off with Cmd+Shift+F.
+fn macos_defaults() -> Vec<Binding> {
+    if cfg!(target_os = "macos") {
+        bind("cmd-shift-f", ToggleAutoFilter, GRID)
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+// Excel for Mac has no Alt keys in this dialog, and Option types characters there.
+#[cfg(not(target_os = "macos"))]
+fn csv_preview_mnemonics() -> Vec<Binding> {
+    let preview = Some("CsvPreview");
+    [
+        bind("alt-g", SetColumnGeneral, preview),
+        bind("alt-t", SetColumnText, preview),
+        bind("alt-k", ToggleKeepAllAsText, preview),
+    ]
+    .into_iter()
+    .flatten()
     .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn csv_preview_mnemonics() -> Vec<Binding> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -457,11 +540,80 @@ mod tests {
 
     #[test]
     fn every_default_shortcut_parses() {
+        // The Alt keys of the CSV preview come after the marker, as only some systems have them.
         let written = include_str!("defaults.rs")
+            .split("// Excel for Mac has no Alt keys")
+            .next()
+            .unwrap_or_default()
             .lines()
+            .take_while(|line| !line.starts_with("fn macos_defaults"))
             .filter(|line| line.starts_with("        bind("))
             .count();
-        assert_eq!(defaults().len(), written);
+        assert_eq!(
+            defaults().len(),
+            written + macos_defaults().len() + csv_preview_mnemonics().len()
+        );
+    }
+
+    #[test]
+    fn the_csv_preview_has_its_alt_keys_where_the_system_has_them() {
+        let preview_keys: Vec<(String, &str)> = defaults()
+            .into_iter()
+            .filter(|binding| binding.context == Some("CsvPreview"))
+            .map(|binding| (binding.chord.as_str().to_string(), binding.action.name()))
+            .filter(|(chord, _)| chord.starts_with("alt-"))
+            .collect();
+        if cfg!(target_os = "macos") {
+            assert!(preview_keys.is_empty());
+        } else {
+            assert_eq!(
+                preview_keys,
+                [
+                    (
+                        "alt-g".to_string(),
+                        <SetColumnGeneral as Action>::name_for_type()
+                    ),
+                    (
+                        "alt-t".to_string(),
+                        <SetColumnText as Action>::name_for_type()
+                    ),
+                    (
+                        "alt-k".to_string(),
+                        <ToggleKeepAllAsText as Action>::name_for_type()
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn the_column_keys_of_the_csv_preview_work_from_the_radios_too() {
+        for (chord, action) in [
+            ("home", <CsvColumnFirst as Action>::name_for_type()),
+            ("end", <CsvColumnLast as Action>::name_for_type()),
+            ("pageup", <CsvColumnPageBack as Action>::name_for_type()),
+            (
+                "pagedown",
+                <CsvColumnPageForward as Action>::name_for_type(),
+            ),
+        ] {
+            let context = defaults()
+                .into_iter()
+                .find(|binding| binding.chord.as_str() == chord && binding.action.name() == action)
+                .and_then(|binding| binding.context);
+            assert_eq!(context, Some("CsvPreview"), "{chord}");
+        }
+    }
+    #[test]
+    fn enter_opens_the_csv_preview_only_where_no_control_takes_it() {
+        let enter = defaults()
+            .into_iter()
+            .find(|binding| {
+                binding.chord.as_str() == "enter"
+                    && binding.action.name() == <ConfirmCsvImport as Action>::name_for_type()
+            })
+            .and_then(|binding| binding.context);
+        assert_eq!(enter, Some("CsvPreview && !CsvControl"));
     }
 
     #[test]
@@ -590,6 +742,145 @@ mod tests {
         assert!(bound("alt-enter", &InsertLineBreak));
         assert!(bound("enter", &ConfirmDown));
         assert!(bound("ctrl-end", &SheetEnd));
+    }
+
+    fn bound_to(chord: &str, context: &str) -> Option<&'static str> {
+        defaults()
+            .into_iter()
+            .find(|binding| binding.chord.as_str() == chord && binding.context == Some(context))
+            .map(|binding| binding.action.name())
+    }
+
+    #[test]
+    fn ctrl_shift_l_filters_in_the_grid_and_still_focuses_the_chat_elsewhere() {
+        assert_eq!(
+            bound_to("ctrl-shift-l", "Grid"),
+            Some(<ToggleAutoFilter as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("ctrl-shift-l", "Workspace"),
+            Some(<FocusAgentChat as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_chat_also_answers_to_ctrl_alt_j_in_every_context() {
+        assert_eq!(
+            bound_to("ctrl-alt-j", "Workspace"),
+            Some(<FocusAgentChat as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_first_chord_shown_for_the_chat_and_the_filter_is_the_one_to_press_here() {
+        let first = |action: &str| {
+            defaults()
+                .into_iter()
+                .find(|binding| binding.action.name() == action)
+                .map(|binding| binding.chord.as_str().to_string())
+        };
+        assert_eq!(
+            first(<FocusAgentChat as Action>::name_for_type()).as_deref(),
+            Some("ctrl-alt-j")
+        );
+        let filter = if cfg!(target_os = "macos") {
+            "cmd-shift-f"
+        } else {
+            "ctrl-shift-l"
+        };
+        assert_eq!(
+            first(<ToggleAutoFilter as Action>::name_for_type()).as_deref(),
+            Some(filter)
+        );
+    }
+
+    #[test]
+    fn alt_down_opens_the_filter_list_and_alt_up_or_escape_close_it() {
+        assert_eq!(
+            bound_to("alt-down", "Grid"),
+            Some(<OpenFilterList as Action>::name_for_type())
+        );
+        let close = Some(<CloseFilterList as Action>::name_for_type());
+        assert_eq!(
+            bound_to("alt-up", "FilterList"),
+            Some(<DismissFilterList as Action>::name_for_type())
+        );
+        assert_eq!(bound_to("escape", "FilterList"), close);
+        assert_eq!(bound_to("escape", "FilterList > Input"), close);
+    }
+
+    #[test]
+    fn escape_cancels_a_filter_being_applied_only_in_the_filtering_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Filtering"),
+            Some(<CancelFilter as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("escape", "Workspace"),
+            Some(<DismissNotice as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_filter_list_keys_reach_their_actions_from_the_list_and_from_search() {
+        for context in ["FilterList", "FilterList > Input"] {
+            assert_eq!(
+                bound_to("up", context),
+                Some(<FilterListUp as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("down", context),
+                Some(<FilterListDown as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("enter", context),
+                Some(<FilterListConfirm as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("tab", context),
+                Some(<FilterListNextStop as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("shift-tab", context),
+                Some(<FilterListPreviousStop as Action>::name_for_type())
+            );
+        }
+        assert_eq!(
+            bound_to("space", "FilterRows"),
+            Some(<FilterListToggle as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("space", "FilterButtons"),
+            Some(<FilterListConfirm as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("home", "FilterRows"),
+            Some(<FilterListHome as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("end", "FilterRows"),
+            Some(<FilterListEnd as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FilterRows"),
+            Some(<FilterListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FilterRows"),
+            Some(<FilterListPageDown as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn macos_turns_the_filter_on_with_cmd_shift_f() {
+        let bindings: Vec<Binding> = bind("cmd-shift-f", ToggleAutoFilter, GRID)
+            .into_iter()
+            .collect();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(
+            macos_defaults().len(),
+            usize::from(cfg!(target_os = "macos"))
+        );
     }
 
     #[test]

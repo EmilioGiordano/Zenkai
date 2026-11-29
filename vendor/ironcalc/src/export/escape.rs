@@ -18,6 +18,8 @@ fn escape_char(c: char) -> Value {
         '"' => Value::Str("&quot;"),
         '\'' => Value::Str("&apos;"),
         '&' => Value::Str("&amp;"),
+        // An attribute value read back turns a raw tab, like a raw line break, into a space.
+        '\t' => Value::Str("&#x9;"),
         '\n' => Value::Str("&#xA;"),
         '\r' => Value::Str("&#xD;"),
         _ => Value::Char(c),
@@ -59,7 +61,7 @@ fn starts_xlsx_escape_pattern(bytes: &[u8]) -> bool {
 pub fn escape_xml(s: &'_ str) -> Cow<'_, str> {
     // Fast path: if no special characters, return borrowed slice.
     let needs_escape = s.char_indices().any(|(i, c)| {
-        matches!(c, '<' | '>' | '"' | '\'' | '&' | '\n' | '\r')
+        matches!(c, '<' | '>' | '"' | '\'' | '&' | '\t' | '\n' | '\r')
             || needs_xlsx_escape(c)
             || (c == '_' && starts_xlsx_escape_pattern(&s.as_bytes()[i..]))
     });
@@ -111,6 +113,11 @@ mod tests {
     }
 
     // --- export output ---
+
+    #[test]
+    fn test_white_space_an_attribute_would_lose_is_encoded() {
+        assert_eq!(escape_xml("a\tb\nc\rd").as_ref(), "a&#x9;b&#xA;c&#xD;d");
+    }
 
     #[test]
     fn test_control_chars_encoded() {

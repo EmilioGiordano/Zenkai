@@ -357,10 +357,10 @@ mod tests {
     fn a_rebound_command_keeps_the_keys_of_its_dialogs() {
         let model = Model::build();
         let effective = model.effective(&overrides_from(
-            json!({ "zenkai::DenyAgentChange": ["ctrl-alt-j"] }),
+            json!({ "zenkai::DenyAgentChange": ["ctrl-alt-q"] }),
         ));
         let bound = bound(&effective, "zenkai::DenyAgentChange");
-        assert!(bound.contains(&("ctrl-alt-j".to_string(), WORKSPACE)));
+        assert!(bound.contains(&("ctrl-alt-q".to_string(), WORKSPACE)));
         assert!(!bound.contains(&("alt-n".to_string(), WORKSPACE)));
         assert!(bound.contains(&("enter".to_string(), Some("AgentApproval"))));
         assert!(bound.contains(&("escape".to_string(), Some("AgentApproval"))));

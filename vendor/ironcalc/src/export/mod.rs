@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod _rels;
+pub(crate) mod auto_filter;
 mod conditional_formatting;
 mod doc_props;
 mod dxfs_styles;
@@ -24,6 +25,7 @@ use ironcalc_base::expressions::utils::number_to_column;
 use ironcalc_base::types::Workbook;
 use ironcalc_base::{get_milliseconds_since_epoch, Model};
 
+pub use self::auto_filter::get_filter_database_xml;
 pub use self::shared_strings::get_shared_string_item_xml;
 pub use self::styles::{get_style_items_xml, StyleItemCounts, StyleItems};
 pub use self::worksheets::{

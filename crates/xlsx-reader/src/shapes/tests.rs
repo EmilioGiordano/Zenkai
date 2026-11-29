@@ -329,6 +329,69 @@ fn a_formula_filled_over_a_block_keeps_one_job() {
     }
 }
 
+// The lexer reads the reference `D5` from `D5D5` after a sheet, so the same text at two
+// cells reads a different cell in each.
+#[test]
+fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading() {
+    let book = Book::new();
+    let atoms = [(Atom::OtherSheet(0, 0), ""), (Atom::Relative(0, 0), "+")];
+    let text = formula(&atoms, 5, 4).unwrap();
+    let cells: BTreeMap<(i32, i32), (String, bool)> = [(5, 6), (6, 5)]
+        .into_iter()
+        .map(|place| (place, (text.clone(), false)))
+        .collect();
+    for rows_per_piece in [1, 3] {
+        let sheet = scanned(&pieces(&cells, rows_per_piece), book.names());
+        let expected: Vec<String> = cells
+            .keys()
+            .map(|(row, column)| fresh_text(&book, &text, *row, *column, false))
+            .collect();
+        assert_eq!(expected[0], "'Other Sheet'!R[0]C[-2]");
+        assert_eq!(expected[1], "'Other Sheet'!R[-1]C[-1]");
+        assert_eq!(converted_texts(&sheet, &book), expected, "{rows_per_piece}");
+    }
+}
+
+// The lexer reads `$A:$B` as one range and then `D` and `E` as names, so the columns after
+// the second colon do not move with the cell.
+#[test]
+fn columns_after_a_whole_column_range_keep_each_cells_reading() {
+    let book = Book::new();
+    for (first, second) in [("$A:$B:D", "$A:$B:E"), ("Sheet1!A:B:D", "Sheet1!B:C:E")] {
+        let cells: BTreeMap<(i32, i32), (String, bool)> = BTreeMap::from([
+            ((1, 3), (first.to_string(), false)),
+            ((1, 4), (second.to_string(), false)),
+        ]);
+        let sheet = scanned(&pieces(&cells, 1), book.names());
+        let expected: Vec<String> = cells
+            .iter()
+            .map(|((row, column), (text, array))| fresh_text(&book, text, *row, *column, *array))
+            .collect();
+        assert_eq!(converted_texts(&sheet, &book), expected, "{first} {second}");
+    }
+}
+
+// The lexer reads `#N/A` as one error, so `A1` after it is a number glued to it, not a cell.
+#[test]
+fn text_after_an_error_literal_keeps_each_cells_reading() {
+    let book = Book::new();
+    for (first, second, places) in [
+        ("#N/A1", "#N/A2", [(1, 3), (2, 3)]),
+        ("#N/A:B", "#N/B:C", [(1, 3), (1, 4)]),
+    ] {
+        let cells: BTreeMap<(i32, i32), (String, bool)> = BTreeMap::from([
+            (places[0], (first.to_string(), false)),
+            (places[1], (second.to_string(), false)),
+        ]);
+        let sheet = scanned(&pieces(&cells, 1), book.names());
+        let expected: Vec<String> = cells
+            .iter()
+            .map(|((row, column), (text, array))| fresh_text(&book, text, *row, *column, *array))
+            .collect();
+        assert_eq!(converted_texts(&sheet, &book), expected, "{first} {second}");
+    }
+}
+
 #[test]
 fn a_shape_that_does_not_parse_keeps_each_cells_text() {
     let book = Book::new();

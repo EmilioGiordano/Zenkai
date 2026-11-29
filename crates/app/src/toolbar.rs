@@ -239,6 +239,7 @@ fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement 
 pub fn render(
     style: &CellStyle,
     colors: &ColorPickers,
+    filtered: bool,
     autosum_focus: &AutoSumFocus,
     window: &Window,
     cx: &App,
@@ -412,6 +413,17 @@ pub fn render(
             t!("toolbar.format_date"),
             FormatDate,
         ))
+        .child(separator(cx))
+        .child(
+            tool(
+                cx,
+                "filter",
+                IconName::Funnel,
+                t!("toolbar.filter"),
+                ToggleAutoFilter,
+            )
+            .selected(filtered),
+        )
         .child(autosum(autosum_focus, window, cx))
         .child(tool(
             cx,

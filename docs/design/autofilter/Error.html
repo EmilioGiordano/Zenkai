@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>AutoFilter list error, dark</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0c;font-family:'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;font-size:13px}
+.board{margin:0 0 24px 0}
+.cap{color:#9a9ca3;font-size:12px;line-height:1.5;padding:8px 2px;max-width:960px}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font-size:13px}
+.abs{position:absolute}
+.row{display:flex;align-items:center}
+.ico{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+svg.f{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+.hdrcell{position:absolute;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;background:var(--header);border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.rowhdr{position:absolute;left:0;width:48px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;background:var(--header);border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.rowhdr.filt{color:var(--blue)}
+.rowhdr.sel{background:var(--border);color:var(--selacc)}
+.cell{position:absolute;display:flex;align-items:flex-end;padding:0 4px 2px;white-space:nowrap;overflow:hidden;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);font-variant-numeric:tabular-nums}
+.cell.num{justify-content:flex-end}
+.cell.h{background:#2f5597;color:#fff;font-weight:600}
+.fbtn{position:absolute;display:flex;align-items:center;justify-content:center;border-radius:2px;background:var(--secondary);border:1px solid var(--border);color:var(--muted)}
+.fbtn svg{fill:currentColor;stroke:none}
+.fbtn svg.f{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+.fbtn.hover{background:var(--accent);color:var(--fg)}
+.fbtn.on{color:var(--blue);border-color:var(--blue)}
+.fbtn.open{background:var(--accent);color:var(--fg);border-color:var(--fg)}
+.fbtn.on.open{color:var(--blue);border-color:var(--fg)}
+.fbtn.on.hover{color:var(--blue)}
+.dd{position:absolute;width:264px;background:var(--pop);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px 0;font-size:13px}
+.mi{height:28px;margin:0 6px;padding:0 8px;border-radius:6px;display:flex;align-items:center;gap:8px;position:relative}
+.mi.hv{background:var(--accent)}
+.mi.dis{opacity:.5}
+.sep{height:1px;background:var(--border);margin:4px 0}
+.search{margin:6px 8px;height:28px;border:1px solid var(--inputb);border-radius:6px;display:flex;align-items:center;gap:6px;padding:0 8px;color:var(--muted);position:relative}
+.search.dis{opacity:.5}
+.search .t{color:var(--fg);flex:1;white-space:nowrap;overflow:hidden}
+.search .ph{flex:1}
+.list{margin:0 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;position:relative}
+.li{height:24px;display:flex;align-items:center;gap:8px;padding:0 10px;position:relative;white-space:nowrap}
+.li .lb{overflow:hidden;text-overflow:ellipsis;flex:1}
+.li.hv{background:var(--accent)}
+.cb{width:14px;height:14px;border:1.5px solid var(--muted);border-radius:3px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--primfg)}
+.cb.on,.cb.mix{background:var(--primary);border-color:var(--primary)}
+.cb svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.note{height:20px;margin:0 8px;padding:2px 2px 0;font-size:12px;color:var(--muted)}
+.foot{display:flex;gap:8px;padding:4px 8px 4px}
+.btn{height:28px;min-width:72px;padding:0 14px;border-radius:6px;background:var(--secondary);color:var(--secfg);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;position:relative}
+.btn.pri{background:var(--primary);border-color:var(--primary);color:var(--primfg);font-weight:600}
+.btn.dis{opacity:.5}
+.rg{box-shadow:0 0 0 2px var(--surf),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
+.rgi{box-shadow:inset 0 0 0 1px var(--fg),inset 0 0 0 3px var(--ring)}
+.scroll{position:absolute;right:2px;width:6px;border-radius:3px;background:var(--muted);opacity:.7}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;background:var(--status);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+.status.f .l{color:var(--fg)}
+.tabs{position:absolute;left:0;right:0;bottom:26px;height:30px;background:var(--status);border-top:1px solid var(--border);display:flex;align-items:center;gap:4px;padding:0 10px;font-size:12px;color:var(--muted)}
+.tab{height:22px;padding:0 12px;display:flex;align-items:center;border-radius:6px}
+.tab.a{background:var(--bg);color:var(--fg)}
+.tip{position:absolute;background:var(--pop);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;box-shadow:var(--shadow);white-space:nowrap}
+.badge{position:absolute;width:18px;height:18px;border-radius:9px;background:#5b8def;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:5}
+.pill{display:flex;gap:8px;align-items:center;padding:8px 16px;border-radius:6px;border:1px solid var(--border);background:var(--pop);box-shadow:var(--shadow)}
+.spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--border);border-top-color:var(--primary);flex:none}
+.legend{font-size:12px;color:var(--muted);line-height:1.8}
+kbd{font:inherit;font-size:11.5px;padding:1px 6px;border:1px solid var(--border);border-radius:4px;color:var(--fg);background:var(--secondary)}
+.card{position:absolute;right:12px;bottom:38px;width:420px;padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--pop);color:var(--fg);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:8px}
+.gb{height:24px;padding:0 8px;border-radius:6px;display:flex;align-items:center;gap:4px;color:var(--fg);font-size:12px}
+</style></head><body>
+<!-- Shipped palette tokens per css var (gpui-component 0.7.1 default-theme.json for Zenkai Dark and Light, theme.rs apply_high_contrast for high contrast) -- bg: background; header: table_head; border: border; grid: border @0.6 (grid gridline); fg: foreground; muted: muted_foreground; pop: popover; accent: accent (hover, selected tool); inputb: input; primary: primary; primfg: primary_foreground; secondary: secondary; secfg: secondary_foreground; ring: ring; danger: danger; warning: warning; status: status_bar; overlay: overlay; selacc: selection_accent (grid); sel: selection_accent @0.14 (HC 0.3); blue: NEW filter_blue. NEW filter_blue is the one token this design adds. Focus ring = 2px gap in popover, 2px ring, 1px foreground outside (inset on list rows). -->
+<div class="board"><div class="win" data-theme="dark" style="--bg:#0a0a0a;--header:#0f0f0f;--border:#262626;--grid:rgba(38,38,38,.6);--fg:#fafafa;--muted:#a3a3a3;--pop:#0a0a0a;--accent:#262626;--inputb:#2f2f2f;--primary:#fafafa;--primfg:#171717;--secondary:#262626;--secfg:#fafafa;--ring:#737373;--danger:#f87171;--warning:#facc15;--status:#171717;--overlay:rgba(0,0,0,.2);--selacc:#4caf7a;--sel:rgba(76,175,122,.14);--blue:#6ab0f3;--surf:var(--pop);--shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);width:960px;height:576px;font-family:'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif"><div class="hdrcell" style="left:0;top:0;width:48px;height:22px"></div>
+<div class="hdrcell" style="left:48px;top:0;width:84px;height:22px;">A</div>
+<div class="hdrcell" style="left:132px;top:0;width:84px;height:22px;">B</div>
+<div class="hdrcell" style="left:216px;top:0;width:112px;height:22px;">C</div>
+<div class="hdrcell" style="left:328px;top:0;width:150px;height:22px;background:var(--border);color:var(--selacc);">D</div>
+<div class="hdrcell" style="left:478px;top:0;width:72px;height:22px;">E</div>
+<div class="hdrcell" style="left:550px;top:0;width:104px;height:22px;">F</div>
+<div class="hdrcell" style="left:654px;top:0;width:80px;height:22px;">G</div>
+<div class="hdrcell" style="left:734px;top:0;width:80px;height:22px;">H</div>
+<div class="hdrcell" style="left:814px;top:0;width:80px;height:22px;">I</div>
+<div class="hdrcell" style="left:894px;top:0;width:80px;height:22px;">J</div>
+<div class="rowhdr" style="top:22px;height:20px">1</div>
+<div class="cell h" style="left:48px;top:22px;width:84px;height:20px;padding-right:22px;"><span style="overflow:hidden;text-overflow:ellipsis">Order ID</span></div>
+<div class="cell h" style="left:132px;top:22px;width:84px;height:20px;padding-right:22px;"><span style="overflow:hidden;text-overflow:ellipsis">Region</span></div>
+<div class="cell h" style="left:216px;top:22px;width:112px;height:20px;padding-right:22px;"><span style="overflow:hidden;text-overflow:ellipsis">Rep</span></div>
+<div class="cell h" style="left:328px;top:22px;width:150px;height:20px;padding-right:22px;"><span style="overflow:hidden;text-overflow:ellipsis">Product</span></div>
+<div class="cell h" style="left:478px;top:22px;width:72px;height:20px;padding-right:22px;"><span style="overflow:hidden;text-overflow:ellipsis">Units</span></div>
+<div class="cell h" style="left:550px;top:22px;width:104px;height:20px;padding-right:22px;"><span style="overflow:hidden;text-overflow:ellipsis">Revenue</span></div>
+<div class="cell" style="left:654px;top:22px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:22px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:22px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:22px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:42px;height:20px">2</div>
+<div class="cell" style="left:48px;top:42px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10412</span></div>
+<div class="cell" style="left:132px;top:42px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">North</span></div>
+<div class="cell" style="left:216px;top:42px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Marta Ibanez</span></div>
+<div class="cell" style="left:328px;top:42px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Laptop 14"</span></div>
+<div class="cell num" style="left:478px;top:42px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">12</span></div>
+<div class="cell num" style="left:550px;top:42px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$14,388.00</span></div>
+<div class="cell" style="left:654px;top:42px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:42px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:42px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:42px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:62px;height:20px">3</div>
+<div class="cell" style="left:48px;top:62px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10413</span></div>
+<div class="cell" style="left:132px;top:62px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">South</span></div>
+<div class="cell" style="left:216px;top:62px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Tomas Weber</span></div>
+<div class="cell" style="left:328px;top:62px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Monitor 27"</span></div>
+<div class="cell num" style="left:478px;top:62px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">8</span></div>
+<div class="cell num" style="left:550px;top:62px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$3,192.00</span></div>
+<div class="cell" style="left:654px;top:62px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:62px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:62px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:62px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:82px;height:20px">4</div>
+<div class="cell" style="left:48px;top:82px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10414</span></div>
+<div class="cell" style="left:132px;top:82px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">East</span></div>
+<div class="cell" style="left:216px;top:82px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Priya Raman</span></div>
+<div class="cell" style="left:328px;top:82px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Laptop 16"</span></div>
+<div class="cell num" style="left:478px;top:82px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">5</span></div>
+<div class="cell num" style="left:550px;top:82px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$8,995.00</span></div>
+<div class="cell" style="left:654px;top:82px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:82px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:82px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:82px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:102px;height:20px">5</div>
+<div class="cell" style="left:48px;top:102px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10415</span></div>
+<div class="cell" style="left:132px;top:102px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">West</span></div>
+<div class="cell" style="left:216px;top:102px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Lucas Ferreira</span></div>
+<div class="cell" style="left:328px;top:102px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Dock USB-C</span></div>
+<div class="cell num" style="left:478px;top:102px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">20</span></div>
+<div class="cell num" style="left:550px;top:102px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$3,980.00</span></div>
+<div class="cell" style="left:654px;top:102px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:102px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:102px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:102px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr sel" style="top:122px;height:20px">6</div>
+<div class="cell" style="left:48px;top:122px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10416</span></div>
+<div class="cell" style="left:132px;top:122px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">North</span></div>
+<div class="cell" style="left:216px;top:122px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Priya Raman</span></div>
+<div class="cell" style="left:328px;top:122px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Laptop Stand</span></div>
+<div class="cell num" style="left:478px;top:122px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">30</span></div>
+<div class="cell num" style="left:550px;top:122px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$1,470.00</span></div>
+<div class="cell" style="left:654px;top:122px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:122px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:122px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:122px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:142px;height:20px">7</div>
+<div class="cell" style="left:48px;top:142px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10417</span></div>
+<div class="cell" style="left:132px;top:142px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:142px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Tomas Weber</span></div>
+<div class="cell" style="left:328px;top:142px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Monitor 27"</span></div>
+<div class="cell num" style="left:478px;top:142px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">3</span></div>
+<div class="cell num" style="left:550px;top:142px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$1,197.00</span></div>
+<div class="cell" style="left:654px;top:142px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:142px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:142px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:142px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:162px;height:20px">8</div>
+<div class="cell" style="left:48px;top:162px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10418</span></div>
+<div class="cell" style="left:132px;top:162px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">East</span></div>
+<div class="cell" style="left:216px;top:162px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Marta Ibanez</span></div>
+<div class="cell" style="left:328px;top:162px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Keyboard</span></div>
+<div class="cell num" style="left:478px;top:162px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">40</span></div>
+<div class="cell num" style="left:550px;top:162px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$2,360.00</span></div>
+<div class="cell" style="left:654px;top:162px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:162px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:162px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:162px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:182px;height:20px">9</div>
+<div class="cell" style="left:48px;top:182px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10419</span></div>
+<div class="cell" style="left:132px;top:182px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">West</span></div>
+<div class="cell" style="left:216px;top:182px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Lucas Ferreira</span></div>
+<div class="cell" style="left:328px;top:182px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Laptop 14"</span></div>
+<div class="cell num" style="left:478px;top:182px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">7</span></div>
+<div class="cell num" style="left:550px;top:182px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$8,393.00</span></div>
+<div class="cell" style="left:654px;top:182px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:182px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:182px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:182px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:202px;height:20px">10</div>
+<div class="cell" style="left:48px;top:202px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10420</span></div>
+<div class="cell" style="left:132px;top:202px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">South</span></div>
+<div class="cell" style="left:216px;top:202px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Priya Raman</span></div>
+<div class="cell" style="left:328px;top:202px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Dock USB-C</span></div>
+<div class="cell num" style="left:478px;top:202px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">15</span></div>
+<div class="cell num" style="left:550px;top:202px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$2,985.00</span></div>
+<div class="cell" style="left:654px;top:202px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:202px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:202px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:202px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:222px;height:20px">11</div>
+<div class="cell" style="left:48px;top:222px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10421</span></div>
+<div class="cell" style="left:132px;top:222px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">North</span></div>
+<div class="cell" style="left:216px;top:222px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Tomas Weber</span></div>
+<div class="cell" style="left:328px;top:222px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Monitor 27"</span></div>
+<div class="cell num" style="left:478px;top:222px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">10</span></div>
+<div class="cell num" style="left:550px;top:222px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$3,990.00</span></div>
+<div class="cell" style="left:654px;top:222px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:222px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:222px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:222px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:242px;height:20px">12</div>
+<div class="cell" style="left:48px;top:242px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10422</span></div>
+<div class="cell" style="left:132px;top:242px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">East</span></div>
+<div class="cell" style="left:216px;top:242px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Lucas Ferreira</span></div>
+<div class="cell" style="left:328px;top:242px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Laptop 16"</span></div>
+<div class="cell num" style="left:478px;top:242px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">4</span></div>
+<div class="cell num" style="left:550px;top:242px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$7,196.00</span></div>
+<div class="cell" style="left:654px;top:242px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:242px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:242px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:242px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:262px;height:20px">13</div>
+<div class="cell" style="left:48px;top:262px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10423</span></div>
+<div class="cell" style="left:132px;top:262px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">West</span></div>
+<div class="cell" style="left:216px;top:262px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Marta Ibanez</span></div>
+<div class="cell" style="left:328px;top:262px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Keyboard</span></div>
+<div class="cell num" style="left:478px;top:262px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">25</span></div>
+<div class="cell num" style="left:550px;top:262px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$1,475.00</span></div>
+<div class="cell" style="left:654px;top:262px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:262px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:262px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:262px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:282px;height:20px">14</div>
+<div class="cell" style="left:48px;top:282px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10424</span></div>
+<div class="cell" style="left:132px;top:282px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">South</span></div>
+<div class="cell" style="left:216px;top:282px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Marta Ibanez</span></div>
+<div class="cell" style="left:328px;top:282px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Laptop Stand</span></div>
+<div class="cell num" style="left:478px;top:282px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">18</span></div>
+<div class="cell num" style="left:550px;top:282px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$882.00</span></div>
+<div class="cell" style="left:654px;top:282px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:282px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:282px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:282px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:302px;height:20px">15</div>
+<div class="cell" style="left:48px;top:302px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">SO-10425</span></div>
+<div class="cell" style="left:132px;top:302px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">North</span></div>
+<div class="cell" style="left:216px;top:302px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Priya Raman</span></div>
+<div class="cell" style="left:328px;top:302px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">Keyboard</span></div>
+<div class="cell num" style="left:478px;top:302px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">12</span></div>
+<div class="cell num" style="left:550px;top:302px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis">$708.00</span></div>
+<div class="cell" style="left:654px;top:302px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:302px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:302px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:302px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:322px;height:20px">16</div>
+<div class="cell" style="left:48px;top:322px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:322px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:322px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:322px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:322px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:322px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:322px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:322px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:322px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:322px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:342px;height:20px">17</div>
+<div class="cell" style="left:48px;top:342px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:342px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:342px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:342px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:342px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:342px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:342px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:342px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:342px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:342px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:362px;height:20px">18</div>
+<div class="cell" style="left:48px;top:362px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:362px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:362px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:362px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:362px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:362px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:362px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:362px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:362px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:362px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:382px;height:20px">19</div>
+<div class="cell" style="left:48px;top:382px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:382px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:382px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:382px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:382px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:382px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:382px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:382px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:382px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:382px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:402px;height:20px">20</div>
+<div class="cell" style="left:48px;top:402px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:402px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:402px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:402px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:402px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:402px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:402px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:402px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:402px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:402px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:422px;height:20px">21</div>
+<div class="cell" style="left:48px;top:422px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:422px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:422px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:422px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:422px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:422px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:422px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:422px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:422px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:422px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:442px;height:20px">22</div>
+<div class="cell" style="left:48px;top:442px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:442px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:442px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:442px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:442px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:442px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:442px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:442px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:442px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:442px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:462px;height:20px">23</div>
+<div class="cell" style="left:48px;top:462px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:462px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:462px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:462px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:462px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:462px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:462px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:462px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:462px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:462px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="rowhdr" style="top:482px;height:20px">24</div>
+<div class="cell" style="left:48px;top:482px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:132px;top:482px;width:84px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:216px;top:482px;width:112px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:328px;top:482px;width:150px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:478px;top:482px;width:72px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:550px;top:482px;width:104px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:654px;top:482px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:734px;top:482px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:814px;top:482px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="cell" style="left:894px;top:482px;width:80px;height:20px;"><span style="overflow:hidden;text-overflow:ellipsis"></span></div>
+<div class="abs" style="left:328px;top:122px;width:150px;height:20px;background:var(--sel);border:2px solid var(--selacc)"></div>
+<div class="abs" style="left:328px;top:122px;width:150px;height:20px;border:2px solid var(--selacc)"></div>
+<div class="fbtn " style="left:114px;top:24px;width:16px;height:16px"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 3.2h7L5 7.4z"/></svg></div>
+<div class="fbtn open" style="left:198px;top:24px;width:16px;height:16px"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 3.2h7L5 7.4z"/></svg></div>
+<div class="fbtn " style="left:310px;top:24px;width:16px;height:16px"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 3.2h7L5 7.4z"/></svg></div>
+<div class="fbtn " style="left:460px;top:24px;width:16px;height:16px"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 3.2h7L5 7.4z"/></svg></div>
+<div class="fbtn " style="left:532px;top:24px;width:16px;height:16px"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 3.2h7L5 7.4z"/></svg></div>
+<div class="fbtn " style="left:636px;top:24px;width:16px;height:16px"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 3.2h7L5 7.4z"/></svg></div><div class="dd" style="left:4px;top:44px" role="dialog" aria-label="Filter list, Region">
+<div class="mi"><svg class="ico" viewBox="0 0 16 16"><path d="M3 2.5v11M1 11.5l2 2 2-2"/><text x="7.5" y="7.2" font-size="6.6" font-weight="700" fill="currentColor" stroke="none">A</text><text x="7.5" y="14.2" font-size="6.6" font-weight="700" fill="currentColor" stroke="none">Z</text></svg><span>Sort A to Z</span></div>
+<div class="mi"><svg class="ico" viewBox="0 0 16 16"><path d="M3 2.5v11M1 11.5l2 2 2-2"/><text x="7.5" y="7.2" font-size="6.6" font-weight="700" fill="currentColor" stroke="none">Z</text><text x="7.5" y="14.2" font-size="6.6" font-weight="700" fill="currentColor" stroke="none">A</text></svg><span>Sort Z to A</span></div>
+<div class="sep"></div>
+<div class="mi dis"><svg class="ico" viewBox="0 0 16 16"><path d="M2 3h12l-4.6 5.6V13l-2.8-1.6V8.6z"/><path d="M10.5 10.5l3.5 3.5M14 10.5L10.5 14"/></svg><span>Clear filter from &quot;Region&quot;</span></div>
+<div class="sep"></div>
+<div class="search dis"><svg class="ico" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><span class="ph">Search</span></div>
+<div class="list" style="height:218px" role="listbox" aria-multiselectable="true">
+<div style="position:absolute;inset:0;padding:16px;display:flex;flex-direction:column;gap:10px;align-items:flex-start;justify-content:center"><div class="row" style="gap:8px"><span style="color:var(--danger);display:flex"><svg class="ico" viewBox="0 0 16 16"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.6v.1"/></svg></span><b>Could not read this column</b></div><div style="color:var(--muted);line-height:1.5">Zenkai could not read the values of &quot;Region&quot;. Try again; if it keeps failing, close this list and reopen the file.</div><div class="btn rg" style="min-width:64px;height:26px">Retry</div></div>
+</div>
+<div class="note"></div>
+<div class="foot"><div class="btn pri dis">OK</div><div class="btn">Cancel</div></div>
+</div><div class="tabs"><div class="tab a">Orders</div><div class="tab">Targets</div><div class="tab">+</div></div><div class="status"><span class="l">Ready</span><span>100%</span></div></div></div>
+<div class="board"><div class="cap">Error (dark): title in foreground, danger only on the icon; the body names the column by its header text (a blank header reads Column B). Search disabled; Retry takes focus (ring).</div></div>
+</body></html>

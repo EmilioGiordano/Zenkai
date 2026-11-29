@@ -100,6 +100,36 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
   `test_phonetic_runs_are_not_part_of_the_text` in `src/import/shared_strings.rs`,
   `test_phonetic_runs_are_not_part_of_inline_text` in `tests/test.rs`.
+- The xlsx import reads a sheet's `<autoFilter>` into `Worksheet::auto_filter`: its range,
+  each `<filterColumn>` with its value list (`<filters>`, with `blank`) or, for any other
+  rule (custom, dynamic, colour, top 10, icon), the rule's XML rebuilt as text and kept,
+  extension lists and nested elements included, its `<sortState>`, dropped alone when it
+  lies outside the sheet, and the `<extLst>` of the filter and of its sort. Only elements
+  of the main namespace are read. Every other namespace of a rebuilt fragment gets one
+  prefix, the file's when free, declared once on each root using it, and the rebuilt
+  fragments of a filter never take more than its bytes in the file plus 4 KB for those
+  declarations; a rule past that is dropped. Capped in columns (a duplicate `colId` is
+  found with one flag per column), values and sort conditions. `is_auto_filter_damaged`
+  says whether the reader drops part of a sheet's `<autoFilter>` (a range outside the
+  sheet, a column, a rule, values, a sort or an unknown child), for the caller to report.
+  The rows a filter with criteria hides are counted as hidden by it, and by its kept rules
+  when it has some. The export writes the filter back right after `</sheetData>`, values
+  escaped (`src/import/auto_filter.rs`, `src/import/mod.rs`, `src/import/worksheets.rs`,
+  `src/export/auto_filter.rs`, `src/export/worksheets.rs`). Needs the AutoFilter model of
+  the `ironcalc_base` patch. Tests: the module tests of `src/import/auto_filter.rs` and
+  `an_auto_filter_round_trips_with_the_rows_it_hides` in `src/export/test/test_export.rs`.
+- The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
+  reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
+  its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
+- The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
+  sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
+  drops the file's own one for a filtered sheet so it is never written twice
+  (`src/export/auto_filter.rs`, `src/export/workbook.rs`, `src/import/mod.rs`). Needs the
+  AutoFilter import and export above. Test:
+  `a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter` in
+  `src/export/test/test_export.rs`. `get_filter_database_xml`, which writes those names, is
+  public so a caller that copies the workbook part from an existing file can put in the
+  names a moved filter needs (`src/export/auto_filter.rs`, `src/export/mod.rs`).
 - The xlsx export writes `FormulaValue::Cached` formula cells with their formula, cached
   `<v>` and `t` attribute unchanged, and model comparison compares cached formula values
   by their inner value (`src/export/worksheets.rs`, `src/compare.rs`). Needs the unknown
@@ -184,6 +214,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Hiding or showing rows recalculates what reads them, for SUBTOTAL
   (`src/user_model/common.rs`, `src/user_model/undo_redo.rs`). Needs the incremental
   recalculation: it records the row's cells as edited.
+- A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
+  sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
+  and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`
+  as one undoable diff that stores each side without its lists of rows and the rows it
+  moves in or out of them, with `set_scattered_rows_hidden` hiding or showing any set of
+  rows as one diff that stores only the rows it flips. Inserting or deleting rows and
+  columns moves the filter, its rows and its sort, in a diff of its own after the move's so
+  undo and redo restore it exactly; a filtered row the move leaves the filter no longer
+  lists (the new header, or every row once the last criterion or the filter goes) is shown
+  in the same step. A row shown by hand, one at a time or through `set_rows_hidden_in_bulk`,
+  leaves the filter's list in the same step. Deleting a sheet and undoing brings its filter
+  back (`src/auto_filter.rs`, `src/types.rs`, `src/model.rs`,
+  `src/user_model/common.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`).
+  `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
+  is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
+  whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
+  above: both diffs record the rows whose cells SUBTOTAL must read again
+  (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
+- SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
+  rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
+  `src/test/user_model/test_filtered_subtotal.rs`.
 - Hiding or showing a sheet leaves nothing to recalculate: a sheet's visibility changes no
   value, so `Diff::SetSheetState` no longer makes the next evaluation a full one
   (`src/user_model/recalculation.rs`). Needs the incremental recalculation. Test:
@@ -396,6 +447,35 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undo step, storing the style index once and each cell's old one (8 bytes) instead of a
   full style per cell (new `Diff::FillStyle`). Stands on its own (`src/user_model/fill_style.rs`).
   Tests: `src/test/user_model/test_fill_style.rs`.
+- `UserModel::fill_style_index` does the same with a style index the caller read earlier, so a
+  format a later edit cleared can be put back, and refuses an index the workbook's styles lack;
+  `fill_style` now reads its source's index and calls it. Needs the `fill_style` patch above
+  (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
+  and `fill_style_index_rejects_a_style_the_workbook_lacks` in
+  `src/test/user_model/test_fill_style.rs`.
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+  `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
+  entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
+  and after, and `Diff::SetColumnEntries`, the column entries before and after), where the
+  per-line setters scan the entries for every line. Each edit changes the first entry of a
+  row or column where it stands, the one IronCalc reads, and keeps the entries it does not
+  touch in order, so undo restores them exactly; hiding and showing a column keep its width
+  and custom flag, and showing drops an entry left with nothing to say. A call that changes
+  nothing is still one undo step, as with the per-line setters. A change of visibility
+  recalculates what reads the rows; the AutoFilter patch above also takes rows shown in bulk
+  out of the filter. The bitcode encoding of the history changes. Needs the patch that
+  recalculates what reads rows hidden or shown (`src/line_entries.rs`,
+  `src/user_model/common.rs`, `history.rs`, `undo_redo.rs`, `recalculation.rs`). Tests:
+  `src/test/user_model/test_line_entries.rs`.
+- `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
+  columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
+  the formats of whole columns in time that follows the sheet's entries and cells, where
+  `range_clear_formatting` reads the style of every row entry and data row once per column;
+  a column keeps its width and whether it is hidden, which `delete_column_style` drops.
+  `Worksheet::column_styles` gives the style each column of a range takes from its first
+  entry, in one pass. Needs the bulk row and column entry edits (`src/line_entries.rs`,
+  `src/user_model/common.rs`). Tests: `clearing_column_styles_*` and `clearing_row_styles_*`
+  in `src/test/user_model/test_line_entries.rs`.
 - `UserModel::is_evaluation_paused` says whether evaluation is paused, by a pause or an open
   edit group, so a caller that pauses it for a batch of edits can leave it as it found it.
   Stands on its own (`src/user_model/common.rs`). Test: `evaluation_is_paused_by_a_pause_or_a_group`
@@ -560,6 +640,41 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   of `ironcalc` uses it (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
   `array_formulas_keep_every_intersection` in
   `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- Moving string cells (inserting or deleting rows or columns, `move_columns_action`,
+  `move_rows_action`) keeps them strings, and `extend_to` gives a string cell with the quote
+  prefix style — or any string cell whose text `set_user_input` would retype, such as after
+  Clear Formats drops the quote prefix — as `'text`, so sorting, filling and the fill handle
+  keep it a string too. They read the text back through `set_user_input`, so a text cell
+  holding `00123` became the number 123 and one holding `=1+1` became a formula
+  (`src/actions.rs`, `move_cell`, `move_column_unchecked`, `move_row_unchecked`;
+  `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
+  `test_moving_a_text_cell_keeps_it_text`,
+  `test_moving_columns_and_rows_keeps_text_cells_text`,
+  `test_extending_a_text_cell_gives_text_to_type_again` and
+  `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
+  `src/test/test_actions.rs`.
+- `Model::set_user_input` checks the cell's effective number format (cell style, else row
+  style, else column style) for `@` before leading-apostrophe handling, as Excel does, so
+  typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column
+  keeps it text verbatim and clears any prior `quote_prefix`. `Model::extend_to` omits the
+  leading `'` when the target has effective `@`, and `UserModel::paste_from_clipboard` applies
+  the pasted style before `set_user_input` when either side uses `@`, for literal text only
+  (`ClipboardCell::input`, `Literal` for a string cell; a payload without it keeps the text
+  of an `@` cell as it always did). A formula, number, boolean or error is typed under
+  General first and gets its style after, so a copy or cut
+  of an `@` cell keeps it, as Excel does; the three diffs replay in that order on redo
+  (`src/model.rs`, `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`,
+  `paste_from_clipboard`; `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
+  `input_under_text_format_stays_text` and
+  `leading_apostrophe_under_text_format_stays_literal` in `src/test/test_set_user_input.rs`;
+  the `pasting_*` and `undo_and_redo_of_a_paste_that_sets_the_text_format_first` tests in
+  `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::set_cell_with_string` is public so callers importing known strings (such as CSV
+  Text columns) can store them with their style without a per-cell style lookup
+  (`src/model.rs`). Stands on its own.
+- `number_format::get_num_fmt_str` returns the format code for a `numFmtId` as `&str` without
+  allocating, handling negative ids as `"general"`, and `get_num_fmt` delegates to it
+  (`src/number_format.rs`). Stands on its own.
 - Formula cells whose formula calls a function IronCalc does not know keep their cached
   value from an opened file (`FormulaValue::Cached(Box<CachedValue>)`, preserving the
   32-byte `Cell` size) and are never recalculated on open or after later edits, while

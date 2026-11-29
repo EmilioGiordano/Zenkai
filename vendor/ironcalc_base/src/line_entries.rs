@@ -340,4 +340,51 @@ impl Worksheet {
         }
         self.cols_with_slots(first, last, &slots)
     }
+
+    /// Index 0 is column `first`.
+    pub fn column_styles(&self, first: i32, last: i32) -> Result<Vec<i32>, String> {
+        if first < 1 || last > LAST_COLUMN || first > last {
+            return Err(format!("Invalid column range {first}:{last}"));
+        }
+        Ok(self
+            .column_slots(first, last)
+            .iter()
+            .map(|slot| slot.as_ref().and_then(|col| col.style).unwrap_or(0))
+            .collect())
+    }
+
+    pub(crate) fn plan_column_styles_cleared(&self, first: i32, last: i32) -> Option<Vec<Col>> {
+        let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+        if first > last {
+            return None;
+        }
+        let mut slots = self.column_slots(first, last);
+        for slot in slots.iter_mut() {
+            *slot = slot.take().and_then(|mut col| {
+                col.style = None;
+                (col.hidden || !col.has_default_width()).then_some(col)
+            });
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    pub(crate) fn plan_row_styles_cleared(&self, rows: &[i32]) -> Vec<RowChange> {
+        let index = RowIndex::of(&self.rows);
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        rows.dedup();
+        rows.into_iter()
+            .filter_map(|row| {
+                let entry = index.first.get(&row)?;
+                index.change(
+                    row,
+                    Some(Row {
+                        custom_format: false,
+                        s: 0,
+                        ..(*entry).clone()
+                    }),
+                )
+            })
+            .collect()
+    }
 }

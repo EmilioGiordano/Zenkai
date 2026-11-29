@@ -1297,6 +1297,23 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
+    /// Gives the sheet an AutoFilter, or removes it with `None`. The rows it lists as
+    /// filtered are not hidden or shown here.
+    pub fn set_auto_filter(
+        &mut self,
+        sheet: u32,
+        auto_filter: Option<AutoFilter>,
+    ) -> Result<(), String> {
+        if auto_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.is_valid())
+        {
+            return Err("Invalid AutoFilter".to_string());
+        }
+        self.workbook.worksheet_mut(sheet)?.auto_filter = auto_filter;
+        Ok(())
+    }
+
     /// Sets the sizes of the rows and columns of the sheet that have no entry of their own
     pub fn set_default_sizes(&mut self, sheet: u32, sizes: DefaultSizes) -> Result<(), String> {
         let worksheet = self.workbook.worksheet_mut(sheet)?;
@@ -1800,6 +1817,17 @@ impl<'a> Model<'a> {
         // Parsing every formula past this point can hang the machine on a file
         // bigger than its budget; the estimate above refuses first.
         let open_allowance = OpenAllowance::checked(&workbook, budget_bytes)?;
+        // A workbook decoded from bytes has not been through the xlsx import's checks.
+        if let Some(sheet) = workbook
+            .worksheets
+            .iter()
+            .find(|sheet| sheet.auto_filter.as_ref().is_some_and(|f| !f.is_valid()))
+        {
+            return Err(format!(
+                "Error parsing workbook: the AutoFilter of sheet '{}' lies outside it",
+                sheet.name
+            ));
+        }
         let parsed_formulas = Vec::new();
         let worksheets = &workbook.worksheets;
 
@@ -2054,11 +2082,27 @@ impl<'a> Model<'a> {
         let cell = self.workbook.worksheet(sheet)?.cell(row, column);
         let result = match cell {
             Some(cell) => match cell.get_formula() {
-                None => cell.get_localized_text(
-                    &self.workbook.shared_strings,
-                    self.locale,
-                    self.language,
-                ),
+                None => {
+                    let text = cell.get_localized_text(
+                        &self.workbook.shared_strings,
+                        self.locale,
+                        self.language,
+                    );
+                    // The result is typed into the target, so "00123" or "=1+1" needs a leading
+                    // `'`, except under an `@` target, which keeps any leading `'` verbatim.
+                    let target_is_text = self
+                        .get_cell_style_index(sheet, target_row, target_column)
+                        .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
+                    let quoted = !target_is_text
+                        && matches!(cell, Cell::SharedString { .. })
+                        && (self.workbook.styles.style_is_quote_prefix(cell.get_style())
+                            || self.text_would_retype(&text));
+                    if quoted {
+                        format!("'{text}")
+                    } else {
+                        text
+                    }
+                }
                 Some(i) => {
                     let (formula, _static_result) =
                         &self.parsed_formulas[sheet as usize][i as usize];
@@ -2546,8 +2590,19 @@ impl<'a> Model<'a> {
             return Ok(());
         }
 
-        // If value starts with "'" then we force the style to be quote_prefix
         let style_index = self.get_cell_style_index(sheet, row, column)?;
+        if self.workbook.styles.style_is_text_format(style_index) {
+            let new_style_index = if self.workbook.styles.style_is_quote_prefix(style_index) {
+                self.workbook
+                    .styles
+                    .get_style_without_quote_prefix(style_index)?
+            } else {
+                style_index
+            };
+            self.set_cell_with_string(sheet, row, column, &value, new_style_index)?;
+            return Ok(());
+        }
+        // If value starts with "'" then we force the style to be quote_prefix
         if let Some(new_value) = value.strip_prefix('\'') {
             let new_style = self
                 .workbook
@@ -2574,16 +2629,10 @@ impl<'a> Model<'a> {
                     &mut UnitsStyles::new(),
                 )?;
             } else {
-                // The list of currencies is '$', '€' and the local currency
-                let mut currencies = vec!["$", "€"];
-                let currency = &self.locale.currency.symbol;
-                if !currencies.iter().any(|e| e == currency) {
-                    currencies.push(currency);
-                }
-
                 //  We try to parse as number
+                let (currencies, currencies_len) = self.currencies();
                 if let Ok((v, number_format)) =
-                    parse_formatted_number(&value, &currencies, self.locale)
+                    parse_formatted_number(&value, &currencies[..currencies_len], self.locale)
                 {
                     if let Some(num_fmt) = number_format {
                         // Should not apply the format in the following cases:
@@ -2625,6 +2674,33 @@ impl<'a> Model<'a> {
             }
         }
         Ok(())
+    }
+
+    fn currencies(&self) -> ([&str; 3], usize) {
+        let currency = self.locale.currency.symbol.as_str();
+        if currency == "$" || currency == "€" {
+            (["$", "€", ""], 2)
+        } else {
+            (["$", "€", currency], 3)
+        }
+    }
+
+    // Whether `set_user_input` would store `value` as something other than that exact string.
+    fn text_would_retype(&self, value: &str) -> bool {
+        if value.is_empty() {
+            return false;
+        }
+        if value.starts_with('\'')
+            || self.formula_without_prefix(value).is_some()
+            || value.eq_ignore_ascii_case("true")
+            || value.eq_ignore_ascii_case("false")
+            || (value.starts_with('#')
+                && get_error_by_name(&value.to_uppercase(), self.language).is_some())
+        {
+            return true;
+        }
+        let (currencies, len) = self.currencies();
+        parse_formatted_number(value, &currencies[..len], self.locale).is_ok()
     }
 
     // The number format a formula inherits from the cells it reads.
@@ -2885,7 +2961,8 @@ impl<'a> Model<'a> {
         Ok(formula_index)
     }
 
-    pub(crate) fn set_cell_with_string(
+    /// Stores `value` as a string cell with `style` without parsing or looking up the cell's style.
+    pub fn set_cell_with_string(
         &mut self,
         sheet: u32,
         row: i32,

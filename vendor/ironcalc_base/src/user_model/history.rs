@@ -3,10 +3,12 @@ use std::collections::HashMap;
 use bitcode::{Decode, Encode};
 
 use crate::{
+    auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
     expressions::types::Area,
     types::{
-        Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme, Worksheet,
+        AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
+        Worksheet,
     },
 };
 
@@ -260,6 +262,20 @@ pub(crate) enum Diff {
         old_value: bool,
         new_value: bool,
     },
+    // Each side without its lists of rows, which `flipped` gives as changes, so a step
+    // never stores every hidden row twice, nor the criteria when only the rows change.
+    SetAutoFilter {
+        sheet: u32,
+        frames: FilterFrames,
+        flipped: FlippedRows,
+    },
+    // The rows whose hidden flag the step flips. `created` lists those of them that had no
+    // entry and got the one hiding a row gives, which undo removes again.
+    FlipRowsHidden {
+        sheet: u32,
+        rows: Vec<i32>,
+        created: Vec<i32>,
+    },
     SetTheme {
         old_value: Box<Theme>,
         new_value: Box<Theme>,
@@ -394,6 +410,35 @@ pub(crate) enum Diff {
 }
 
 pub(crate) type DiffList = Vec<Diff>;
+
+impl Diff {
+    /// The step from the sheet's filter `old` to `new`.
+    pub(crate) fn auto_filter_set(
+        sheet: u32,
+        old: Option<&AutoFilter>,
+        new: Option<&AutoFilter>,
+    ) -> Diff {
+        Diff::SetAutoFilter {
+            sheet,
+            frames: FilterFrames::between(old, new),
+            flipped: FlippedRows::between(old, new),
+        }
+    }
+
+    /// Whether every AutoFilter the diff holds is valid.
+    pub(crate) fn filters_are_valid(&self) -> bool {
+        match self {
+            Diff::SetAutoFilter {
+                frames, flipped, ..
+            } => frames.are_valid() && flipped.is_valid(),
+            Diff::DeleteSheet { old_data, .. } => old_data
+                .auto_filter
+                .as_ref()
+                .is_none_or(AutoFilter::is_valid),
+            _ => true,
+        }
+    }
+}
 
 // The indices of the sheets whose rows or columns the list inserts or deletes. A list that
 // also adds, removes or moves sheets changes what an index means, so it answers None.
@@ -543,6 +588,8 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::SetRowEntries { .. }
             | Diff::SetColumnEntries { .. }
             | Diff::SetShowRowColHeaders { .. }
+            | Diff::SetAutoFilter { .. }
+            | Diff::FlipRowsHidden { .. }
             | Diff::AddConditionalFormatting { .. }
             | Diff::DeleteConditionalFormatting { .. }
             | Diff::UpdateConditionalFormatting { .. }

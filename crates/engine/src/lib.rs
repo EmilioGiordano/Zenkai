@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod auto_filter;
 mod carried_moves;
 mod column_units;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod edit_profile;
 mod error;
 mod extended_rules;
 mod file;
+mod filtered_clear;
 mod fingerprint;
 mod held;
 mod hibernation;
