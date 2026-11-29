@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
-use zenkai_types::{CellPos, ColIdx, HAlign, Range, Rgb, RowIdx, VAlign, ValueKind};
+use zenkai_types::{CellPos, ColIdx, HAlign, Range, Rgb, RowIdx, Underline, VAlign, ValueKind};
 
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
 use crate::grid::{EditMode, Editor, GridCell};
@@ -568,7 +568,7 @@ fn text_run(frame: &Frame, cell: &GridCell, len: usize, color: Hsla) -> TextRun 
         font,
         color,
         background_color: None,
-        underline: cell.style.underline.then(|| UnderlineStyle {
+        underline: (cell.style.underline != Underline::None).then(|| UnderlineStyle {
             thickness: px(1.0),
             color: Some(color),
             wavy: false,

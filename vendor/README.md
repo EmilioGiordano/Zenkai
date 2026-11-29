@@ -153,6 +153,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads a fractional font size (`<sz val="10.5"/>`) instead of reading it
+  as 11, and one that is not a positive finite number as 11; the export writes it as read
+  (`src/import/styles.rs`). Needs the fractional font size patch in `ironcalc_base`. Test:
+  `test_fractional_font_sizes_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads the kind of an underline (`<u val="double"/>`, `singleAccounting`,
+  `doubleAccounting`, `none`) instead of reading every `<u>`, `val="none"` included, as a
+  single underline, and the export writes the kind back (`src/import/styles.rs`,
+  `src/export/styles.rs`). Needs the underline kind patch in `ironcalc_base`. Test:
+  `test_underline_kinds_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads a font without `<scheme>` as no theme font (`FontScheme::None`),
+  as the schema says, instead of the minor theme font, which the export then wrote and Excel
+  draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
+  its own. Test: `test_a_font_without_scheme_is_not_a_theme_font` in `tests/test.rs`.
+- The xlsx import reads a font size outside Excel's range, 1 to 409 points, as the nearest
+  end of it, so a size such as `1e308` no longer overflows the automatic row height to
+  infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
+  `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
 - The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
   returns an error for one that holds cells, instead of opening its cells and row entry
   under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
@@ -814,6 +831,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
+- `Font::sz` is an `f64`, so a size such as 10.5 points is kept; the `font.size` style path
+  takes one and refuses a size that is not a finite number of at least 1 (`src/types.rs`,
+  `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own. Tests:
+  `fractional_font_size` and `font_size_errors` in `src/test/user_model/test_styles.rs`.
+- `Font::u` is a `FontUnderline` (none, single, double, single accounting, double
+  accounting) instead of a flag, so a style change that does not touch the underline keeps
+  its kind; the `font.u` style path takes the kind names, and `true` and `false` still mean
+  single and none (`src/types.rs`, `src/user_model/common.rs`, `src/styles.rs`). Stands on
+  its own; the serde form of `u` is now the kind name. Test: `underline_kinds` in
+  `src/test/user_model/test_styles.rs`.
+- The `font.name` style path sets a font's typeface and drops its theme scheme, which would
+  otherwise make Excel draw the theme's font (`src/user_model/common.rs`). Stands on its
+  own. Test: `font_name` in `src/test/user_model/test_styles.rs`.
+- The `font.size_delta` style path stops at Excel's range, 1 to 409 points, as Excel's grow
+  and shrink font buttons do, instead of refusing a size below 1 and taking any size above
+  409, which overflowed the automatic row height (`src/constants.rs`,
+  `src/user_model/common.rs`). Needs the fractional font size patch. Test:
+  `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
+- `Worksheet::set_row_height` refuses a height that is not finite, as it refuses a negative
+  one, so no infinite or NaN height is stored and saved (`src/worksheet.rs`). Stands on its
+  own. Test: `test_set_row_height` in `src/test/test_general.rs`.
 - `UserModel::disable_send_queue` stops queueing diffs for `flush_send_queue` and drops
   those not flushed, so a model no other model is kept in sync with holds each undo step
   once, in its history, instead of a second copy in the queue for as long as it lives; a

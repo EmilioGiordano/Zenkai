@@ -14,6 +14,7 @@ mod file;
 mod fill;
 mod filtered_clear;
 mod fingerprint;
+mod fonts;
 mod goal_seek;
 mod held;
 mod hibernation;

@@ -2,11 +2,13 @@
 
 pub mod aside;
 mod filter;
+mod font;
 mod go_to;
 
 pub use filter::{
     ColumnCriteria, FilterItem, FilterList, FilterView, MAX_FILTER_ITEMS, ShownValues,
 };
+pub use font::{FontName, FontSize, FontSummary, MAX_FONT_NAME_CHARS, Underline, Uniform};
 pub use go_to::{DefinedName, GoToTarget, parse_go_to};
 
 use std::fmt;
@@ -294,8 +296,9 @@ impl Contents {
 pub struct CellStyle {
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Underline,
     pub strike: bool,
+    pub font_name: String,
     pub font_size: Option<f32>,
     pub font_color: Option<Rgb>,
     pub fill: Option<Rgb>,
@@ -408,13 +411,15 @@ pub enum BorderPreset {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// `Underline(true)` sets a single underline, replacing any other kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StyleChange {
     Bold(bool),
     Italic(bool),
     Underline(bool),
     Strike(bool),
-    FontSize(u16),
+    FontName(FontName),
+    FontSize(FontSize),
     Align(HAlign),
     VAlign(VAlign),
     NumberFormat(NumberFormat),

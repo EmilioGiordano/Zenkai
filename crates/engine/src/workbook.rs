@@ -22,6 +22,7 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
+use crate::fonts::underline_of;
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
@@ -35,7 +36,7 @@ use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, FilterList, FilterView, HAlign, LineAxis, LineChange, LineOp, LineSize,
+    DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
     MAX_ROW_POINTS, Range, Rgb, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
     SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
@@ -1569,7 +1570,7 @@ impl Workbook {
         self.model.walked_end(sheet)
     }
 
-    fn resolve(&self, color: &Color) -> Option<Rgb> {
+    pub(crate) fn resolve(&self, color: &Color) -> Option<Rgb> {
         match color {
             Color::None => None,
             other => Rgb::parse_hex(&self.model.resolve_color(other)),
@@ -1598,9 +1599,11 @@ impl Workbook {
             shrink: style.alignment.as_ref().is_some_and(|a| a.shrink_to_fit),
             bold: style.font.b,
             italic: style.font.i,
-            underline: style.font.u,
+            underline: underline_of(style.font.u),
             strike: style.font.strike,
-            font_size: (style.font.sz > 0).then_some(style.font.sz as f32),
+            font_name: style.font.name.clone(),
+            // A file may hold any size; the grid draws the nearest one Excel allows.
+            font_size: Some(FontSize::nearest(style.font.sz).points() as f32),
             font_color: self.resolve(&style.font.color),
             fill: self.resolve(&style.fill.color),
             align,
@@ -2412,6 +2415,7 @@ impl Engine for Workbook {
             }
             return applied;
         }
+        let number_format = matches!(change, StyleChange::NumberFormat(_));
         let (path, value) = match change {
             StyleChange::Bold(on) => ("font.b", flag(on)),
             StyleChange::Italic(on) => ("font.i", flag(on)),
@@ -2419,8 +2423,8 @@ impl Engine for Workbook {
             StyleChange::Strike(on) => ("font.strike", flag(on)),
             StyleChange::Wrap(on) => ("alignment.wrap_text", flag(on)),
             StyleChange::ShrinkToFit(on) => ("alignment.shrink_to_fit", flag(on)),
-            // Excel's font sizes run from 1 to 409 points.
-            StyleChange::FontSize(points) => ("font.size", points.clamp(1, 409).to_string()),
+            StyleChange::FontName(name) => ("font.name", name.as_str().to_string()),
+            StyleChange::FontSize(size) => ("font.size", size.to_string()),
             StyleChange::Borders(preset) => {
                 let applied = self.apply_borders(sheet, range, preset);
                 if applied.is_ok() {
@@ -2456,7 +2460,7 @@ impl Engine for Workbook {
         let target = self.formattable(sheet, range)?;
         let applied = self.apply_style_path(sheet, target, path, &value);
         if applied.is_ok() {
-            if matches!(change, StyleChange::NumberFormat(_)) {
+            if number_format {
                 self.model.count_number_format_edit();
             } else {
                 self.model.count_style_edit();

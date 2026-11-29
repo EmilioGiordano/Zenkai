@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
+use crate::types::{Color, FontUnderline};
 
 use crate::constants::{DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::Area;
@@ -19,7 +19,7 @@ fn column_width() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(!style.font.i);
     assert!(!style.font.b);
-    assert!(!style.font.u);
+    assert_eq!(style.font.u, FontUnderline::None);
     assert!(!style.font.strike);
     // Default font has no color set — see Font::default() in types.rs.
     assert_eq!(style.font.color, Color::None);

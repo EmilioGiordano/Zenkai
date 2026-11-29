@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId,
-    StyleChange,
+    StyleChange, Underline,
 };
 
 use crate::error::EngineError;
@@ -113,7 +113,7 @@ fn all_pastes_formulas_shifted_and_every_format() {
     assert_eq!(style(&book, "E2"), style(&book, "B2"));
     assert_eq!(style(&book, "F2"), style(&book, "C2"));
     assert!(!style(&book, "E2").italic);
-    assert!(!style(&book, "F2").underline);
+    assert_eq!(style(&book, "F2").underline, Underline::None);
 }
 
 #[test]
@@ -140,7 +140,8 @@ fn formulas_pastes_the_shifted_formulas_and_keeps_the_target_formats() {
     let italic = style(&book, "E2");
     assert!(italic.italic && !italic.bold && italic.fill.is_none());
     let underlined = style(&book, "F2");
-    assert!(underlined.underline && underlined.fill.is_none());
+    assert_eq!(underlined.underline, Underline::Single);
+    assert!(underlined.fill.is_none());
     assert_eq!(underlined.num_fmt, style(&book, "F3").num_fmt);
     assert_eq!(style(&book, "F3").fill, None);
 }
@@ -168,7 +169,7 @@ fn formats_pastes_the_styles_and_keeps_the_target_contents() {
     let total = style(&book, "F2");
     assert_eq!(total.fill, Some(LIGHT_BLUE));
     assert_eq!(total.num_fmt, "$#,##0.00");
-    assert!(!total.underline);
+    assert_eq!(total.underline, Underline::None);
     assert_eq!(style(&book, "F3"), style(&book, "C3"));
     assert_eq!(book.cell(SHEET, pos("E3")).text, "9");
 }
@@ -400,7 +401,7 @@ proptest! {
                 );
                 book.set_input(SHEET, at, input).unwrap();
                 if let Some(change) = change {
-                    book.apply_style(SHEET, Range::single(at), *change).unwrap();
+                    book.apply_style(SHEET, Range::single(at), change.clone()).unwrap();
                 }
             }
         }

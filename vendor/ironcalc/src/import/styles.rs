@@ -2,7 +2,8 @@ use std::{collections::HashMap, io::Read};
 
 use ironcalc_base::types::{
     Alignment, Border, BorderItem, BorderStyle, CellStyleXfs, CellStyles, CellXfs, Color, Dxf,
-    DxfFont, Fill, Font, FontScheme, HorizontalAlignment, NumFmt, Styles, Theme, VerticalAlignment,
+    DxfFont, Fill, Font, FontScheme, FontUnderline, HorizontalAlignment, NumFmt, Styles, Theme,
+    VerticalAlignment,
 };
 use roxmltree::Node;
 
@@ -12,6 +13,10 @@ use super::util::{get_attribute, get_bool, get_bool_false, get_color_indexed, ge
 
 // Excel allows at most 64,000 cell formats, so no real file references a style format past it.
 const MAX_PADDED_CELL_STYLE_XFS: i32 = 64_000;
+
+// Excel's font sizes run from 1 to 409 points.
+const MIN_FONT_SIZE: f64 = 1.0;
+const MAX_FONT_SIZE: f64 = 409.0;
 
 /// Reads the workbook's `<colors><indexedColors>` palette override (OOXML §18.8.27) from the
 /// styleSheet root as `#RRGGBB` strings positioned by index. Returns `None` when the file
@@ -129,12 +134,9 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         .flat_map(|n| n.children())
         .filter(Node::is_element)
     {
-        let mut sz = 11;
+        let mut sz = 11.0;
         let mut name = "Inter".to_string();
-        // NOTE: In Excel you can have simple underline or double underline
-        // In IronCalc convert double underline to simple
-        // This in excel is u with a value of "double"
-        let mut u = false;
+        let mut u = FontUnderline::None;
         let mut b = false;
         let mut i = false;
         let mut strike = false;
@@ -144,21 +146,32 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         // explicit <color rgb="FF000000"/>.
         let mut color: Color = Color::None;
         let mut family = 2;
-        let mut scheme = FontScheme::default();
+        // ECMA-376 §18.8.35 (`scheme`): a font without one is not a theme font.
+        let mut scheme = FontScheme::None;
         for feature in font.children() {
             match feature.tag_name().name() {
+                // Sizes may be fractional (10.5); one that is not a positive number reads as 11
+                // and one outside Excel's range as its nearest end.
                 "sz" => {
                     sz = feature
                         .attribute("val")
-                        .unwrap_or("11")
-                        .parse::<i32>()
-                        .unwrap_or(11);
+                        .and_then(|val| val.parse::<f64>().ok())
+                        .filter(|val| val.is_finite() && *val > 0.0)
+                        .map_or(11.0, |val| val.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE));
                 }
                 "color" => {
                     color = get_color_indexed(feature, theme, indexed)?;
                 }
+                // ECMA-376 §18.4.13 (`u`): without `val` the underline is single.
                 "u" => {
-                    u = true;
+                    u = match feature.attribute("val") {
+                        None | Some("single") => FontUnderline::Single,
+                        Some("double") => FontUnderline::Double,
+                        Some("singleAccounting") => FontUnderline::SingleAccounting,
+                        Some("doubleAccounting") => FontUnderline::DoubleAccounting,
+                        Some("none") => FontUnderline::None,
+                        Some(_) => FontUnderline::Single,
+                    };
                 }
                 "b" => {
                     b = true;
@@ -429,7 +442,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
     let defaults = Styles::default();
     if fonts.is_empty() {
         fonts.push(Font {
-            sz: 11,
+            sz: 11.0,
             name: "Calibri".to_string(),
             ..Font::default()
         });

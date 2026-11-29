@@ -125,6 +125,15 @@ fn test_set_row_height() {
 
     worksheet.set_row_height(6, 0.0).unwrap();
     assert_eq!(worksheet.row_height(6).unwrap(), 0.0);
+
+    for height in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let result = worksheet.set_row_height(7, height);
+        assert_eq!(
+            result,
+            Err(format!("Can not set a height that is not finite: {height}"))
+        );
+    }
+    assert_eq!(worksheet.row_height(7).unwrap(), DEFAULT_ROW_HEIGHT);
 }
 
 #[test]
