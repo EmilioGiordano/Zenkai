@@ -33,10 +33,16 @@ pub(super) fn write_fill_key(
     }
     let mut previous = Word::Other;
     let mut after_colon = false;
+    let mut closed_range = false;
     let mut at = 0;
     while at < bytes.len() {
         let byte = bytes[at];
         if byte == b'"' || byte == b'\'' {
+            // A quote opens a sheet name only before `!`, and the lexer reads one glued to
+            // a word differently.
+            if after_colon || (byte == b'\'' && at > 0 && is_word_byte(bytes[at - 1])) {
+                return false;
+            }
             let start = at;
             at += 1;
             loop {
@@ -48,6 +54,9 @@ pub(super) fn write_fill_key(
                 }
             }
             at += 1;
+            if (byte == b'\'') != (bytes.get(at) == Some(&b'!')) {
+                return false;
+            }
             key.extend_from_slice(&bytes[start..at]);
             previous = Word::Other;
             continue;
@@ -125,6 +134,7 @@ pub(super) fn write_fill_key(
                     _ => return false,
                 }
             }
+            closed_range = after_colon;
             after_colon = false;
             previous = kind;
             continue;
@@ -134,8 +144,18 @@ pub(super) fn write_fill_key(
         if !byte.is_ascii() || matches!(byte, b'[' | b']' | b'\\' | b'?') {
             return false;
         }
+        // A sheet name is a word or a quoted name, and a reference follows it.
+        if byte == b'!'
+            && !(at > 0
+                && (is_word_byte(bytes[at - 1]) || bytes[at - 1] == b'\'')
+                && bytes.get(at + 1).is_some_and(|&next| is_word_byte(next)))
+        {
+            return false;
+        }
         if byte == b':' {
-            if at == 0 || !is_word_byte(bytes[at - 1]) {
+            // A colon after a whole range reads as the range operator on names or on
+            // references that the scan does not follow.
+            if at == 0 || !is_word_byte(bytes[at - 1]) || closed_range {
                 return false;
             }
             after_colon = true;
@@ -308,6 +328,25 @@ mod tests {
             "'Other Sheet'!D5D5+",
             "Sheet1!A1B",
             "Sheet1!AB",
+            "$A:$B:D",
+            "Sheet1!A:B:D",
+            "A1:B2:C3",
+            "A:B:C:D",
+            "Sheet1:Sheet3!A1",
+            "'a!b'!A1:B2:C3",
+            "'S'!(A1)",
+            "'S' !A1",
+            "'S'+A1",
+            "A1'S'!B2",
+            "\"S\"!A1",
+            "Sheet1 !A1",
+            "Sheet1!",
+            "[1]Sheet1!A1",
+            "A1:\"x\"",
+            "A1:Sheet1!B2",
+            "A1:OFFSET(B1,1,1)",
+            "R1C1:A1",
+            "A$:B",
         ] {
             assert_eq!(key(refused, 2), None, "{refused}");
         }
