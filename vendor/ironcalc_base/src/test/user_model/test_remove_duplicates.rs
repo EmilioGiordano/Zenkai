@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::expressions::types::Area;
 use crate::test::user_model::test_cached_arrays::cells;
 use crate::types::{ArrayKind, Cell, FormulaValue};
-use crate::{Model, RemoveDuplicatesError, RemovedRows, UserModel, LAST_COLUMN};
+use crate::{Model, Recalculation, RemoveDuplicatesError, RemovedRows, UserModel, LAST_COLUMN};
 
 fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
     Area {
@@ -640,4 +640,38 @@ fn a_dynamic_anchor_kind_is_kept_when_it_moves() {
         Some(Cell::ArrayFormula(array)) => assert_eq!(array.kind, ArrayKind::Dynamic),
         other => panic!("no dynamic anchor at B2: {other:?}"),
     }
+}
+
+#[test]
+fn a_removal_and_the_edit_after_it_update_a_kept_criteria_total_by_delta() {
+    let mut model = UserModel::new_empty("dedupe", "en", "UTC", "en").unwrap();
+    model.pause_evaluation();
+    for (row, (key, amount)) in (1..).zip([(3, 10), (3, 20), (4, 30), (5, 40), (5, 50), (1, 60)]) {
+        model.set_user_input(0, row, 1, &key.to_string()).unwrap();
+        model
+            .set_user_input(0, row, 2, &amount.to_string())
+            .unwrap();
+    }
+    model
+        .set_user_input(0, 1, 4, "=SUMIF($A$1:$A$1100,\">2\",$B$1:$B$1100)")
+        .unwrap();
+    model.resume_evaluation();
+    model.evaluate();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 4).unwrap(), "150");
+
+    let before = model.get_model().criteria_deltas();
+    assert_eq!(
+        dedupe(&mut model, &area(1, 1, 2, 6), &[1]),
+        removed(2, 4, 0)
+    );
+    assert_eq!(
+        model.get_model().last_recalculation(),
+        Recalculation::Incremental
+    );
+    assert_eq!(model.get_model().criteria_deltas(), before + 1);
+    assert_eq!(model.get_formatted_cell_value(0, 1, 4).unwrap(), "80");
+
+    model.set_user_input(0, 1, 2, "15").unwrap();
+    assert_eq!(model.get_model().criteria_deltas(), before + 2);
+    assert_eq!(model.get_formatted_cell_value(0, 1, 4).unwrap(), "85");
 }
