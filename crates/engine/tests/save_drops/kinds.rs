@@ -421,3 +421,78 @@ fn workbook_protection_and_custom_views_are_dropped_only_by_a_full_save() {
     );
     kept_by_each_path(&path, None);
 }
+
+fn with_workbook_protection(dir: &Path, protection: &str) -> PathBuf {
+    let path = source(dir, |_| {});
+    let protection = format!("{protection}<bookViews>");
+    with_part_replaced(
+        &path,
+        WORKBOOK_PART,
+        &[("<bookViews>", protection.as_str())],
+    );
+    path
+}
+
+// openpyxl writes an empty <workbookProtection/> in every workbook; like a lock set to false
+// it locks nothing, so a save that drops it loses nothing.
+#[test]
+fn workbook_protection_is_a_loss_only_when_it_locks_something() {
+    let hash_only = concat!(
+        r#"<workbookProtection workbookAlgorithmName="SHA-512" "#,
+        r#"workbookHashValue="aGFzaA==" workbookSaltValue="c2FsdA==" "#,
+        r#"workbookSpinCount="100000"/>"#
+    );
+    let cases = [
+        ("<workbookProtection/>", false),
+        (
+            r#"<workbookProtection lockStructure="false" lockWindows="0" lockRevision="false"/>"#,
+            false,
+        ),
+        (r#"<workbookProtection lockStructure="1"/>"#, true),
+        (hash_only, true),
+    ];
+    for (protection, locks) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = with_workbook_protection(dir.path(), protection);
+        let found = warned_on_open(&path);
+        assert_eq!(
+            found.contains(&Unsupported::WorkbookProtection),
+            locks,
+            "{protection}"
+        );
+        let whole = saved_after(&path, Edit::RenameSheet);
+        let lost: Vec<&str> = whole.dropped.iter().map(|kind| kind.label()).collect();
+        assert_eq!(lost.contains(&"workbook protection"), locks, "{protection}");
+        assert_eq!(whole.dropped, found);
+    }
+}
+
+#[test]
+fn a_workbook_with_an_empty_protection_saves_in_place_keeping_every_cell() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_workbook_protection(dir.path(), "<workbookProtection/>");
+    assert!(warned_on_open(&path).is_empty());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.set_input(SheetId(0), pos("D10"), "5").unwrap();
+    let patched = save(&book, &path);
+    assert!(patched.dropped.is_empty(), "{:?}", patched.dropped);
+    assert!(scan(&patched.bytes).is_empty());
+    book.rename_sheet(SheetId(1), "Renamed").unwrap();
+    let whole = save(&book, &path);
+    assert!(whole.dropped.is_empty(), "{:?}", whole.dropped);
+
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    let names: Vec<String> = reopened.sheets().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["Held", "Renamed"]);
+    assert_eq!(reopened.input(SheetId(0), pos("C3")), "8");
+    assert_eq!(reopened.input(SheetId(0), pos("D10")), "5");
+    for sheet in [SheetId(0), SheetId(1)] {
+        for column in ["A", "B", "C", "D", "E"] {
+            for row in 1..=12 {
+                let at = pos(&format!("{column}{row}"));
+                assert_eq!(reopened.input(sheet, at), book.input(sheet, at), "{at:?}");
+                assert_eq!(reopened.cell(sheet, at).text, book.cell(sheet, at).text);
+            }
+        }
+    }
+}

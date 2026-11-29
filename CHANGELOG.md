@@ -9,6 +9,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Goal Seek (palette, Data group) finds the value of one number that brings a formula to a
+  target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
+  changing cell, then a status with the target and the current value. It tries up to 100
+  values with Excel's 0.001 tolerance without touching the workbook, so Cancel leaves it
+  as it was and OK writes the value as one undo step
+  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381)).
+- Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells
+  copied in Zenkai as All, Formulas, Values or Formats, optionally Transposed, as one undo
+  step. Formulas keep the target's formats, Formats keep the target's contents, Values paste
+  the computed values only, and a transposed formula reads the cells its original read with
+  the row and column offsets swapped. After a Cut only All is offered. A paste past the sheet
+  edge or a transposed one over its own source or merged cells is refused with a notice
+  ([#383](https://github.com/EmilioGiordano/Zenkai/issues/383)).
+- A workbook whose protection locks nothing, such as the empty one openpyxl writes in every
+  file, saves in place with Ctrl+S instead of warning that workbook protection would be lost;
+  a protection that locks the structure, the windows or the revisions, or holds a password,
+  still warns ([#368](https://github.com/EmilioGiordano/Zenkai/issues/368)).
 - Double-clicking the fill handle fills down to the end of the neighbouring column's data
   (the left column, else the right one), stopping above any cell that already holds data
   and skipping rows an AutoFilter hides; the same command is Fill down to the neighbouring
@@ -89,6 +106,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A dialog picks the columns and whether the first row is a header, data next to a
   selection asks first, and it is one undo step that says how many rows went and how many
   remain ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362)).
+- Running Row height… or Column width… (and every other dialog-opening command) from the
+  command palette closes the palette as the dialog opens, so the dialog keeps the
+  focus and Esc or the next click no longer lands on a stale palette
+  ([#370](https://github.com/EmilioGiordano/Zenkai/issues/370),
+  [#387](https://github.com/EmilioGiordano/Zenkai/issues/387)).
+- Every edit's undo step is kept in memory once instead of twice, so a large Format Painter
+  paint or Remove Duplicates no longer holds a second copy of its changes for as long as the
+  workbook is open ([#376](https://github.com/EmilioGiordano/Zenkai/issues/376)).
+- Align top, Align middle and Align bottom join the toolbar next to the horizontal ones,
+  and Shrink to fit scales the text down to the cell width instead of overflowing into the
+  neighbour or showing `####`. Both save to the file, undo in one step and repeat with F4;
+  Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
+  working with no button pressed
+  ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
 
 ### Safety
 

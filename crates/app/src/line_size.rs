@@ -54,7 +54,7 @@ impl Separator {
         }
     }
 
-    fn symbol(self) -> char {
+    pub(crate) fn symbol(self) -> char {
         match self {
             Separator::Dot => '.',
             Separator::Comma => ',',

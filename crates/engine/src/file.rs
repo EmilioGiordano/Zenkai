@@ -1085,6 +1085,93 @@ line 2"
     }
 
     #[test]
+    fn vertical_alignment_and_shrink_apply_save_and_undo_in_one_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        let a1 = zenkai_types::Range::single(CellPos::default());
+        for valign in [
+            zenkai_types::VAlign::Top,
+            zenkai_types::VAlign::Center,
+            zenkai_types::VAlign::Bottom,
+            zenkai_types::VAlign::Justify,
+            zenkai_types::VAlign::Distributed,
+        ] {
+            book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::VAlign(valign))
+                .unwrap();
+            assert_eq!(
+                book.cell(SheetId(0), CellPos::default()).style.valign,
+                valign
+            );
+        }
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(true))
+            .unwrap();
+        let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "b").unwrap();
+        let style = reopened.cell(SheetId(0), CellPos::default()).style;
+        assert_eq!(style.valign, zenkai_types::VAlign::Distributed);
+        assert!(style.shrink);
+        assert!(!style.wrap);
+
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::Wrap(true))
+            .unwrap();
+        let style = book.cell(SheetId(0), CellPos::default()).style;
+        assert!(style.wrap);
+        assert!(!style.shrink);
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(true))
+            .unwrap();
+        let style = book.cell(SheetId(0), CellPos::default()).style;
+        assert!(style.shrink);
+        assert!(!style.wrap);
+        book.undo().unwrap();
+        let style = book.cell(SheetId(0), CellPos::default()).style;
+        assert!(style.wrap);
+        assert!(!style.shrink);
+        book.redo().unwrap();
+        let style = book.cell(SheetId(0), CellPos::default()).style;
+        assert!(style.shrink);
+        assert!(!style.wrap);
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::Wrap(true))
+            .unwrap();
+        book.undo().unwrap();
+        let style = book.cell(SheetId(0), CellPos::default()).style;
+        assert!(style.shrink);
+        assert!(!style.wrap);
+        book.apply_style(
+            SheetId(0),
+            a1,
+            zenkai_types::StyleChange::ShrinkToFit(false),
+        )
+        .unwrap();
+        let style = book.cell(SheetId(0), CellPos::default()).style;
+        assert!(!style.shrink);
+        assert!(!style.wrap);
+    }
+
+    #[test]
+    fn f4_repeats_shrink_and_wrap_in_one_undo_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        let b2 = Range::single(CellPos::parse_a1("B2").unwrap());
+        book.apply_style(SheetId(0), b2, zenkai_types::StyleChange::Wrap(true))
+            .unwrap();
+        let recorded = zenkai_types::StyleChange::ShrinkToFit(true);
+        book.apply_style(SheetId(0), b2, recorded).unwrap();
+        let at = CellPos::parse_a1("B2").unwrap();
+        assert!(book.cell(SheetId(0), at).style.shrink);
+        assert!(!book.cell(SheetId(0), at).style.wrap);
+        book.undo().unwrap();
+        assert!(!book.cell(SheetId(0), at).style.shrink);
+        assert!(book.cell(SheetId(0), at).style.wrap);
+        book.redo().unwrap();
+        assert!(book.cell(SheetId(0), at).style.shrink);
+        assert!(!book.cell(SheetId(0), at).style.wrap);
+        let recorded = zenkai_types::StyleChange::Wrap(true);
+        book.apply_style(SheetId(0), b2, recorded).unwrap();
+        assert!(book.cell(SheetId(0), at).style.wrap);
+        assert!(!book.cell(SheetId(0), at).style.shrink);
+        book.undo().unwrap();
+        assert!(book.cell(SheetId(0), at).style.shrink);
+        assert!(!book.cell(SheetId(0), at).style.wrap);
+    }
+
+    #[test]
     fn hidden_rows_and_columns_have_no_size_and_unhide() {
         let mut book = Workbook::new_empty().unwrap();
         let rows = zenkai_types::Range::parse_a1("A2:A3").unwrap();
