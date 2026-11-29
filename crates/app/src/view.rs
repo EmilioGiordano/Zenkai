@@ -3399,9 +3399,9 @@ impl Workspace {
             return;
         };
         let (sheet, generation) = (document.sheet, document.generation());
-        let view = document
+        let (view, date_system) = document
             .workbook()
-            .map(|wb| wb.cell(sheet, active))
+            .map(|wb| (wb.cell(sheet, active), wb.date_system()))
             .unwrap_or_default();
         let code = view.style.num_fmt.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(code));
@@ -3415,6 +3415,7 @@ impl Workspace {
         self.format_dialog = Some(FormatDialog {
             code: input,
             sample: view.number.unwrap_or(1234.5678),
+            date_system,
             range: self.selection(cx),
             sheet,
             generation,
@@ -3433,7 +3434,7 @@ impl Workspace {
         let range = dialog.range;
         // A fixed in-range sample: a date code is valid even when the active cell holds
         // a number no date can show, as Excel accepts it and shows ####.
-        if let Err(error) = zenkai_engine::format_preview(1234.5678, &code) {
+        if let Err(error) = zenkai_engine::format_preview(1234.5678, &code, dialog.date_system) {
             self.notify(
                 Severity::Warning,
                 t!("notice.invalid_number_format", error = error),
@@ -3476,7 +3477,7 @@ impl Workspace {
     fn render_format_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let dialog = self.format_dialog.as_ref()?;
         let code = dialog.code.read(cx).value().to_string();
-        let preview = zenkai_engine::format_preview(dialog.sample, &code)
+        let preview = zenkai_engine::format_preview(dialog.sample, &code, dialog.date_system)
             .unwrap_or_else(|_| t!("format.invalid_preview").to_string());
         let input = dialog.code.clone();
         let on_category = move |code: &'static str, window: &mut Window, cx: &mut App| {

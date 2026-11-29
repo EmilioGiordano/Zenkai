@@ -3,6 +3,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
+use zenkai_engine::DateSystem;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
@@ -13,6 +14,8 @@ use crate::interface_scale::rem_px;
 pub struct FormatDialog {
     pub code: Entity<InputState>,
     pub sample: f64,
+    // The sample is a serial of the workbook's date system when the code shows a date.
+    pub date_system: DateSystem,
     pub range: Range,
     pub sheet: SheetId,
     pub generation: u64,

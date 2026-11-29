@@ -1113,10 +1113,22 @@ line 2"
 
     #[test]
     fn format_preview_matches_excel_codes() {
+        use crate::date_system::DateSystem::{Date1900, Date1904};
         use crate::workbook::format_preview;
-        assert_eq!(format_preview(1234.5, "#,##0.00").unwrap(), "1,234.50");
-        assert_eq!(format_preview(0.256, "0.0%").unwrap(), "25.6%");
-        assert!(format_preview(1.0, &"0".repeat(256)).is_err());
+        assert_eq!(
+            format_preview(1234.5, "#,##0.00", Date1900).unwrap(),
+            "1,234.50"
+        );
+        assert_eq!(format_preview(0.256, "0.0%", Date1900).unwrap(), "25.6%");
+        assert!(format_preview(1.0, &"0".repeat(256), Date1900).is_err());
+        assert_eq!(
+            format_preview(42_369.0, "yyyy-mm-dd", Date1904).unwrap(),
+            "2020-01-01"
+        );
+        assert_eq!(
+            format_preview(43_831.0, "yyyy-mm-dd", Date1900).unwrap(),
+            "2020-01-01"
+        );
     }
 
     #[test]
