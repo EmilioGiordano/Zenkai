@@ -50,7 +50,7 @@ impl Workspace {
         let offered = dialog.state.offers(content);
         let ring = selected && dialog.group_focus.is_focused(window);
         h_flex()
-            .id(label)
+            .id(("paste-special-option", content as usize))
             .role(Role::RadioButton)
             .aria_label(label)
             .aria_toggled(toggled(selected))
