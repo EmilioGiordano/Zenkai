@@ -32,6 +32,10 @@ use super::{
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
 
+// Match the streaming reader's limits.
+const MAX_FORMULA_AREA: u64 = 1_000_000;
+const MAX_ARRAY_CELLS_PER_SHEET: u64 = 4_000_000;
+
 pub(crate) struct Sheet {
     pub(crate) name: String,
     pub(crate) sheet_id: u32,
@@ -850,6 +854,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
     // Cells part of an array formula
     let mut array_cell = HashMap::new();
+    let mut array_cells_claimed: u64 = 0;
 
     for row in sheet_data_nodes.children().filter(|n| n.is_element()) {
         // This is the row number 1-indexed
@@ -1132,6 +1137,23 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                             return Err(XlsxError::Xml(
                                 "The first cell of the range of an array formula must be the anchor cell".to_string(),
                             ));
+                        }
+                        let area = if row2 >= row1 && column2 >= column1 {
+                            (row2 as u64 - row1 as u64 + 1)
+                                * (column2 as u64 - column1 as u64 + 1)
+                        } else {
+                            0
+                        };
+                        if area > MAX_FORMULA_AREA {
+                            return Err(XlsxError::Workbook(format!(
+                                "an array formula covers {area} cells, more than the {MAX_FORMULA_AREA} supported"
+                            )));
+                        }
+                        array_cells_claimed = array_cells_claimed.saturating_add(area);
+                        if array_cells_claimed > MAX_ARRAY_CELLS_PER_SHEET {
+                            return Err(XlsxError::Workbook(format!(
+                                "the array formulas of sheet {sheet_name} claim more than {MAX_ARRAY_CELLS_PER_SHEET} cells"
+                            )));
                         }
                         for r in row1..=row2 {
                             for c in column1..=column2 {
