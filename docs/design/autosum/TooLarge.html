@@ -27,24 +27,24 @@ h1{font-size:15px;margin:0 0 4px}p.n{margin:4px 0 12px;color:var(--note);font-si
 </head>
 <body>
 <h1>Selection too large for AutoSum (Zenkai Dark)</h1>
-<p class="n">Issue #363. Select All (Ctrl+A) on an empty sheet, then any AutoSum function: the bottom row and the right column are both empty, so the block rule would write about 1,065,000 formulas. Nothing is written and no undo step is added; the standard warning card appears above the status bar (existing card: 420 max width, padding 12, radius 8, popover surface, warning icon, Copy and Close buttons). It closes by itself like every warning, and the card's own text wraps to two lines at this width. The card shows notice.autosum_too_large verbatim: it names the 20,000-candidate limit and the remedy, "Select a smaller range, or enter one formula and fill it down." Candidates are counted before totals without numbers are dropped, so nothing that works today starts failing (16,384 columns). Finding that the selection is too large must not block the UI thread: see the spec, section 6.4.</p>
+<p class="n">Issue #363. Select All (Ctrl+A) on an empty sheet, then any AutoSum function: the bottom row and the right column are both empty, so the block rule would write about 1,065,000 formulas. Nothing is written and no undo step is added; the standard warning card appears above the status bar (existing card: 420 max width, padding 12, radius 8, popover surface, warning icon, Copy and Close buttons). It closes by itself like every warning, and the card's own text wraps to three lines at this width. The card shows notice.autosum_too_large verbatim: it names both limits, 20,000 totals and 5,000,000 cells read, and the remedy, "Select a smaller range, or enter one formula and fill it down." Candidates and cells to read are counted before anything is read or totals without numbers are dropped, so nothing that works today starts failing (16,384 columns). Finding that the selection is too large must not block the UI thread: see the spec, section 6.4.</p>
 
 <div class="win">
  <div class="sel"></div>
  <div class="hd"><div class="c"></div><div>A</div><div>B</div><div>C</div><div>D</div><div>E</div><div>F</div><div>G</div><div>H</div><div>I</div><div>J</div><div>K</div><div>L</div><div>M</div><div>N</div></div>
  <div class="rows"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div><div>8</div><div>9</div><div>10</div><div>11</div><div>12</div><div>13</div></div>
  <div class="sb"><span>Ready</span><span></span></div>
- <div class="card" role="alert" data-token="popover / border / warning" aria-label="Warning: AutoSum totals at most 20,000 rows and columns at once. Select a smaller range, or enter one formula and fill it down.">
+ <div class="card" role="alert" data-token="popover / border / warning" aria-label="Warning: Nothing was changed. AutoSum totals at most 20,000 rows plus columns at once, over at most 5,000,000 cells. Select a smaller range, or enter one formula and fill it down.">
   <div class="h">
    <svg style="color:var(--warn)" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
    <b>Warning</b>
    <div class="gb"><svg viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>Copy</div>
    <div class="gb i"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></div>
   </div>
-  <p>AutoSum totals at most 20,000 rows and columns at once. Select a smaller range, or enter one formula and fill it down.</p>
+  <p>Nothing was changed. AutoSum totals at most 20,000 rows plus columns at once, over at most 5,000,000 cells. Select a smaller range, or enter one formula and fill it down.</p>
  </div>
 </div>
-<p class="n">Strings: en "AutoSum totals at most 20,000 rows and columns at once. Select a smaller range, or enter one formula and fill it down."; es "Autosuma calcula como máximo 20.000 filas y columnas a la vez. Selecciona un rango más pequeño o escribe una fórmula y rellénala hacia abajo." Severity Warning (same as "Select whole rows or columns to insert or delete."). Focus does not move to the card; the grid keeps it.</p>
+<p class="n">Strings: en "Nothing was changed. AutoSum totals at most 20,000 rows plus columns at once, over at most 5,000,000 cells. Select a smaller range, or enter one formula and fill it down."; es "No se ha cambiado nada. Autosuma calcula como máximo 20.000 filas más columnas a la vez, sobre un máximo de 5.000.000 de celdas. Selecciona un rango más pequeño o escribe una fórmula y rellénala hacia abajo." Severity Warning (same as "Select whole rows or columns to insert or delete."). Focus does not move to the card; the grid keeps it.</p>
 
 <h1 style="margin-top:28px">Nothing to write</h1>
 <p class="n">A multi-cell selection whose totals would fall off the sheet (for example numbers in the last row with no empty row below, or in the last column) writes nothing, adds no undo step and shows no card, exactly as today. The same goes for any case whose total count is zero.</p>
