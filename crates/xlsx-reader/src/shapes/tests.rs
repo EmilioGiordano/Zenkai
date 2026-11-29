@@ -371,6 +371,27 @@ fn columns_after_a_whole_column_range_keep_each_cells_reading() {
     }
 }
 
+// The lexer reads `#N/A` as one error, so `A1` after it is a number glued to it, not a cell.
+#[test]
+fn text_after_an_error_literal_keeps_each_cells_reading() {
+    let book = Book::new();
+    for (first, second, places) in [
+        ("#N/A1", "#N/A2", [(1, 3), (2, 3)]),
+        ("#N/A:B", "#N/B:C", [(1, 3), (1, 4)]),
+    ] {
+        let cells: BTreeMap<(i32, i32), (String, bool)> = BTreeMap::from([
+            (places[0], (first.to_string(), false)),
+            (places[1], (second.to_string(), false)),
+        ]);
+        let sheet = scanned(&pieces(&cells, 1), book.names());
+        let expected: Vec<String> = cells
+            .iter()
+            .map(|((row, column), (text, array))| fresh_text(&book, text, *row, *column, *array))
+            .collect();
+        assert_eq!(converted_texts(&sheet, &book), expected, "{first} {second}");
+    }
+}
+
 #[test]
 fn a_shape_that_does_not_parse_keeps_each_cells_text() {
     let book = Book::new();
