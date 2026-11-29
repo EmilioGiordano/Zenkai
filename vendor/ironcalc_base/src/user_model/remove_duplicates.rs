@@ -135,40 +135,23 @@ struct EmptyStyles {
 }
 
 impl EmptyStyles {
-    fn of(worksheet: &Worksheet, block: &Area) -> EmptyStyles {
+    fn of(worksheet: &Worksheet, block: &Area) -> Result<EmptyStyles, String> {
         let rows_in_block = block.row..block.row + block.height;
-        let mut first_entries = HashMap::new();
-        for entry in worksheet
-            .rows
-            .iter()
-            .filter(|entry| rows_in_block.contains(&entry.r))
-        {
-            first_entries
-                .entry(entry.r)
-                .or_insert(entry.custom_format.then_some(entry.s));
-        }
-        let rows: HashMap<i32, i32> = first_entries
+        let rows: HashMap<i32, i32> = worksheet
+            .row_styles()
             .into_iter()
-            .filter_map(|(row, style)| Some((row, style?)))
+            .filter(|(row, _)| rows_in_block.contains(row))
             .collect();
         let columns = if rows.is_empty() {
             Vec::new()
         } else {
-            (block.column..block.column + block.width)
-                .map(|column| {
-                    worksheet
-                        .cols
-                        .iter()
-                        .find(|entry| entry.min <= column && column <= entry.max)
-                        .map_or(0, |entry| entry.style.unwrap_or(0))
-                })
-                .collect()
+            worksheet.column_styles(block.column, block.column + block.width - 1)?
         };
-        EmptyStyles {
+        Ok(EmptyStyles {
             rows,
             columns,
             first_column: block.column,
-        }
+        })
     }
 
     fn row(&self, row: i32) -> Option<i32> {
@@ -437,7 +420,7 @@ impl UserModel<'_> {
     // it moves, counted without visiting a slot.
     fn restyled_slots(&self, block: &Area, removed: &[i32]) -> Result<u64, String> {
         let worksheet = self.model.workbook.worksheet(block.sheet)?;
-        let styles = EmptyStyles::of(worksheet, block);
+        let styles = EmptyStyles::of(worksheet, block)?;
         let columns = block.column..block.column + block.width;
         Ok(moves(block, removed)
             .filter(|(source, target)| styles.row(*source) != styles.row(*target))
@@ -482,7 +465,7 @@ impl UserModel<'_> {
     // before anything is written over it.
     pub(super) fn compact_rows(&mut self, block: &Area, removed: &[i32]) -> Result<(), String> {
         self.fold_spills(block)?;
-        let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block);
+        let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block)?;
         let mut known_formulas = None;
         let mut freed = block.row;
         for (source, target) in moves(block, removed) {
