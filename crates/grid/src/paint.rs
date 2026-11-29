@@ -640,6 +640,10 @@ fn paint_cell_text(
     if cell.style.shrink && !fits(line.width) {
         let available = (bounds.size.width - px(12.0 * frame.zoom)).max(px(1.0));
         text_size = px(f32::from(font_size) * shrink_scale(available, line.width));
+        // Text shrunk below a pixel shows nothing, so it is not shaped at all.
+        if text_size < px(1.0) {
+            return;
+        }
         line = shape(text_size, shown, window);
     } else if cell.kind == ValueKind::Number && !fits(line.width) {
         // Excel never truncates a number: one that still does not fit shows as #### instead.
@@ -770,6 +774,11 @@ fn paint_wrapped_text(
         for line in &lines {
             if y > bounds.origin.y + bounds.size.height {
                 break;
+            }
+            let line_bottom = y + line.size(line_height).height;
+            if line_bottom < bounds.origin.y {
+                y = line_bottom;
+                continue;
             }
             let origin = point(bounds.origin.x + padding, y);
             if let Err(error) = line.paint(
