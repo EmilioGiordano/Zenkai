@@ -438,6 +438,26 @@ impl<'a> UserModel<'a> {
                 } => {
                     self.model.set_show_row_col_headers(*sheet, *old_value)?;
                 }
+                Diff::SetAutoFilter {
+                    sheet,
+                    frames,
+                    flipped,
+                } => {
+                    needs_evaluation = true;
+                    let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
+                    let filter = flipped.applied(frames.before(current), current);
+                    self.model.set_auto_filter(*sheet, filter)?;
+                }
+                Diff::FlipRowsHidden {
+                    sheet,
+                    rows,
+                    created,
+                } => {
+                    needs_evaluation = true;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.flip_rows_hidden(rows);
+                    worksheet.remove_row_entries(created);
+                }
                 Diff::SetTheme {
                     old_value,
                     new_value: _,
@@ -514,6 +534,7 @@ impl<'a> UserModel<'a> {
                     worksheet.show_grid_lines = old_data.show_grid_lines;
                     worksheet.default_sizes = old_data.default_sizes;
                     worksheet.show_row_col_headers = old_data.show_row_col_headers;
+                    worksheet.auto_filter = old_data.auto_filter.clone();
                     worksheet.frozen_columns = old_data.frozen_columns;
                     worksheet.frozen_rows = old_data.frozen_rows;
                     worksheet.state = old_data.state.clone();
@@ -1035,6 +1056,26 @@ impl<'a> UserModel<'a> {
                     new_value,
                 } => {
                     self.model.set_show_row_col_headers(*sheet, *new_value)?;
+                }
+                Diff::SetAutoFilter {
+                    sheet,
+                    frames,
+                    flipped,
+                } => {
+                    needs_evaluation = true;
+                    let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
+                    let filter = flipped.applied(frames.after(current), current);
+                    self.model.set_auto_filter(*sheet, filter)?;
+                }
+                Diff::FlipRowsHidden {
+                    sheet,
+                    rows,
+                    created,
+                } => {
+                    needs_evaluation = true;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.add_default_rows(created);
+                    worksheet.flip_rows_hidden(rows);
                 }
                 Diff::SetTheme {
                     old_value: _,

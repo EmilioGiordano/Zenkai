@@ -35,7 +35,7 @@ fn bind(keys: &'static str, action: impl Action, context: Option<&'static str>) 
 }
 
 pub fn defaults() -> Vec<Binding> {
-    [
+    let defaults = [
         bind("up", MoveUp, GRID),
         bind("down", MoveDown, GRID),
         bind("left", MoveLeft, GRID),
@@ -359,7 +359,35 @@ pub fn defaults() -> Vec<Binding> {
         bind("tab", FocusNextControl, Some("GenerateDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GenerateDialog")),
         bind("ctrl-j", ToggleAgentChat, CONTEXT),
+        bind("ctrl-alt-j", FocusAgentChat, CONTEXT),
         bind("ctrl-shift-l", FocusAgentChat, CONTEXT),
+        bind("ctrl-shift-l", ToggleAutoFilter, GRID),
+        bind("alt-down", OpenFilterList, GRID),
+        bind("escape", CloseFilterList, Some("FilterList")),
+        bind("escape", CloseFilterList, Some("FilterList > Input")),
+        bind("alt-up", DismissFilterList, Some("FilterList")),
+        bind("alt-up", DismissFilterList, Some("FilterList > Input")),
+        bind("escape", CancelFilter, Some("Workspace && Filtering")),
+        bind("up", FilterListUp, Some("FilterList")),
+        bind("up", FilterListUp, Some("FilterList > Input")),
+        bind("down", FilterListDown, Some("FilterList")),
+        bind("down", FilterListDown, Some("FilterList > Input")),
+        bind("home", FilterListHome, Some("FilterRows")),
+        bind("end", FilterListEnd, Some("FilterRows")),
+        bind("pageup", FilterListPageUp, Some("FilterRows")),
+        bind("pagedown", FilterListPageDown, Some("FilterRows")),
+        bind("space", FilterListToggle, Some("FilterRows")),
+        bind("space", FilterListConfirm, Some("FilterButtons")),
+        bind("enter", FilterListConfirm, Some("FilterList")),
+        bind("enter", FilterListConfirm, Some("FilterList > Input")),
+        bind("tab", FilterListNextStop, Some("FilterList")),
+        bind("tab", FilterListNextStop, Some("FilterList > Input")),
+        bind("shift-tab", FilterListPreviousStop, Some("FilterList")),
+        bind(
+            "shift-tab",
+            FilterListPreviousStop,
+            Some("FilterList > Input"),
+        ),
         bind("ctrl-alt-w", CycleChatLayout, CONTEXT),
         bind("ctrl-alt-f", ToggleChatFullWindow, CONTEXT),
         bind("ctrl-alt-right", WidenSidebar, CONTEXT),
@@ -413,8 +441,20 @@ pub fn defaults() -> Vec<Binding> {
     ]
     .into_iter()
     .flatten()
-    .chain(csv_preview_mnemonics())
-    .collect()
+    .chain(csv_preview_mnemonics());
+    // Tooltips and the palette show an action's first chord, so the macOS one goes first.
+    macos_defaults().into_iter().chain(defaults).collect()
+}
+
+// Excel for Mac turns the filter on and off with Cmd+Shift+F.
+fn macos_defaults() -> Vec<Binding> {
+    if cfg!(target_os = "macos") {
+        bind("cmd-shift-f", ToggleAutoFilter, GRID)
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 // Excel for Mac has no Alt keys in this dialog, and Option types characters there.
@@ -450,9 +490,13 @@ mod tests {
             .next()
             .unwrap_or_default()
             .lines()
+            .take_while(|line| !line.starts_with("fn macos_defaults"))
             .filter(|line| line.starts_with("        bind("))
             .count();
-        assert_eq!(defaults().len(), written + csv_preview_mnemonics().len());
+        assert_eq!(
+            defaults().len(),
+            written + macos_defaults().len() + csv_preview_mnemonics().len()
+        );
     }
 
     #[test]
@@ -642,6 +686,145 @@ mod tests {
         assert!(bound("alt-enter", &InsertLineBreak));
         assert!(bound("enter", &ConfirmDown));
         assert!(bound("ctrl-end", &SheetEnd));
+    }
+
+    fn bound_to(chord: &str, context: &str) -> Option<&'static str> {
+        defaults()
+            .into_iter()
+            .find(|binding| binding.chord.as_str() == chord && binding.context == Some(context))
+            .map(|binding| binding.action.name())
+    }
+
+    #[test]
+    fn ctrl_shift_l_filters_in_the_grid_and_still_focuses_the_chat_elsewhere() {
+        assert_eq!(
+            bound_to("ctrl-shift-l", "Grid"),
+            Some(<ToggleAutoFilter as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("ctrl-shift-l", "Workspace"),
+            Some(<FocusAgentChat as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_chat_also_answers_to_ctrl_alt_j_in_every_context() {
+        assert_eq!(
+            bound_to("ctrl-alt-j", "Workspace"),
+            Some(<FocusAgentChat as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_first_chord_shown_for_the_chat_and_the_filter_is_the_one_to_press_here() {
+        let first = |action: &str| {
+            defaults()
+                .into_iter()
+                .find(|binding| binding.action.name() == action)
+                .map(|binding| binding.chord.as_str().to_string())
+        };
+        assert_eq!(
+            first(<FocusAgentChat as Action>::name_for_type()).as_deref(),
+            Some("ctrl-alt-j")
+        );
+        let filter = if cfg!(target_os = "macos") {
+            "cmd-shift-f"
+        } else {
+            "ctrl-shift-l"
+        };
+        assert_eq!(
+            first(<ToggleAutoFilter as Action>::name_for_type()).as_deref(),
+            Some(filter)
+        );
+    }
+
+    #[test]
+    fn alt_down_opens_the_filter_list_and_alt_up_or_escape_close_it() {
+        assert_eq!(
+            bound_to("alt-down", "Grid"),
+            Some(<OpenFilterList as Action>::name_for_type())
+        );
+        let close = Some(<CloseFilterList as Action>::name_for_type());
+        assert_eq!(
+            bound_to("alt-up", "FilterList"),
+            Some(<DismissFilterList as Action>::name_for_type())
+        );
+        assert_eq!(bound_to("escape", "FilterList"), close);
+        assert_eq!(bound_to("escape", "FilterList > Input"), close);
+    }
+
+    #[test]
+    fn escape_cancels_a_filter_being_applied_only_in_the_filtering_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Filtering"),
+            Some(<CancelFilter as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("escape", "Workspace"),
+            Some(<DismissNotice as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_filter_list_keys_reach_their_actions_from_the_list_and_from_search() {
+        for context in ["FilterList", "FilterList > Input"] {
+            assert_eq!(
+                bound_to("up", context),
+                Some(<FilterListUp as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("down", context),
+                Some(<FilterListDown as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("enter", context),
+                Some(<FilterListConfirm as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("tab", context),
+                Some(<FilterListNextStop as Action>::name_for_type())
+            );
+            assert_eq!(
+                bound_to("shift-tab", context),
+                Some(<FilterListPreviousStop as Action>::name_for_type())
+            );
+        }
+        assert_eq!(
+            bound_to("space", "FilterRows"),
+            Some(<FilterListToggle as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("space", "FilterButtons"),
+            Some(<FilterListConfirm as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("home", "FilterRows"),
+            Some(<FilterListHome as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("end", "FilterRows"),
+            Some(<FilterListEnd as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FilterRows"),
+            Some(<FilterListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FilterRows"),
+            Some(<FilterListPageDown as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn macos_turns_the_filter_on_with_cmd_shift_f() {
+        let bindings: Vec<Binding> = bind("cmd-shift-f", ToggleAutoFilter, GRID)
+            .into_iter()
+            .collect();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(
+            macos_defaults().len(),
+            usize::from(cfg!(target_os = "macos"))
+        );
     }
 
     #[test]

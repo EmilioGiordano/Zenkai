@@ -316,6 +316,7 @@ pub fn render(
     colors: &ColorPickers,
     painter: FormatPainterButton,
     on_painter_click: impl Fn(&u8, &mut Window, &mut App) + 'static,
+    filtered: bool,
     autosum_focus: &AutoSumFocus,
     window: &Window,
     cx: &App,
@@ -491,6 +492,17 @@ pub fn render(
             t!("toolbar.format_date"),
             FormatDate,
         ))
+        .child(separator(cx))
+        .child(
+            tool(
+                cx,
+                "filter",
+                IconName::Funnel,
+                t!("toolbar.filter"),
+                ToggleAutoFilter,
+            )
+            .selected(filtered),
+        )
         .child(autosum(autosum_focus, window, cx))
         .child(tool(
             cx,

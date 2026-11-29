@@ -33,10 +33,16 @@ pub(super) fn write_fill_key(
     }
     let mut previous = Word::Other;
     let mut after_colon = false;
+    let mut closed_range = false;
     let mut at = 0;
     while at < bytes.len() {
         let byte = bytes[at];
         if byte == b'"' || byte == b'\'' {
+            // A quote opens a sheet name only before `!`, and the lexer reads one glued to
+            // a word differently.
+            if after_colon || (byte == b'\'' && at > 0 && is_word_byte(bytes[at - 1])) {
+                return false;
+            }
             let start = at;
             at += 1;
             loop {
@@ -48,6 +54,9 @@ pub(super) fn write_fill_key(
                 }
             }
             at += 1;
+            if (byte == b'\'') != (bytes.get(at) == Some(&b'!')) {
+                return false;
+            }
             key.extend_from_slice(&bytes[start..at]);
             previous = Word::Other;
             continue;
@@ -58,6 +67,7 @@ pub(super) fn write_fill_key(
                 at += 1;
             }
             let word = &text[start..at];
+            let after_bang = start > 0 && bytes[start - 1] == b'!';
             let next = bytes.get(at).copied();
             let kind = if !matches!(next, Some(b'(' | b'!')) {
                 word_kind(word)
@@ -88,6 +98,9 @@ pub(super) fn write_fill_key(
                     write_offset(key, range_column, absolute, column);
                 }
                 Word::Column { absolute: true, .. } => return false,
+                // After a sheet the lexer reads a reference from the start of the word and
+                // drops the rest, as in `Sheet1!D5D5`, so only a clean reference is scanned.
+                Word::Column { .. } | Word::Other if after_bang => return false,
                 Word::Column { .. } | Word::Other => key.extend_from_slice(word.as_bytes()),
             }
             if after_colon {
@@ -121,17 +134,53 @@ pub(super) fn write_fill_key(
                     _ => return false,
                 }
             }
+            closed_range = after_colon;
             after_colon = false;
             previous = kind;
             continue;
         }
-        // The lexer ends a reference at `\` or `?` and the parser drops what follows, so
-        // `Q1\x` reads as the cell Q1.
-        if !byte.is_ascii() || matches!(byte, b'[' | b']' | b'\\' | b'?') {
+        // Only the one-byte tokens that read no byte after them are copied. Every other
+        // byte starts a token the scan does not mirror: `#` reads an error name (`#N/A1`
+        // is the error and a number) or a spill, `{` an array, `[` a table or workbook,
+        // and `\` and `?` end a reference that the parser reads up to them (`Q1\x` is Q1).
+        if !matches!(
+            byte,
+            b' ' | b'\t'
+                | b'\n'
+                | b'\r'
+                | 0x0b
+                | 0x0c
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'('
+                | b')'
+                | b'='
+                | b';'
+                | b','
+                | b'^'
+                | b'%'
+                | b'&'
+                | b'<'
+                | b'>'
+                | b':'
+                | b'!'
+        ) {
+            return false;
+        }
+        // A sheet name is a word or a quoted name, and a reference follows it.
+        if byte == b'!'
+            && !(at > 0
+                && (is_word_byte(bytes[at - 1]) || bytes[at - 1] == b'\'')
+                && bytes.get(at + 1).is_some_and(|&next| is_word_byte(next)))
+        {
             return false;
         }
         if byte == b':' {
-            if at == 0 || !is_word_byte(bytes[at - 1]) {
+            // A colon after a whole range reads as the range operator on names or on
+            // references that the scan does not follow.
+            if at == 0 || !is_word_byte(bytes[at - 1]) || closed_range {
                 return false;
             }
             after_colon = true;
@@ -153,8 +202,14 @@ fn is_word_byte(byte: u8) -> bool {
 
 // The lexer reads a number from the start of `1A1` and then the reference A1.
 fn is_number(word: &str) -> bool {
-    let (mantissa, exponent) = word.split_once(['e', 'E']).unwrap_or((word, ""));
-    mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    let (mantissa, exponent) = match word.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) if !exponent.is_empty() => (mantissa, exponent),
+        Some(_) => return false,
+        None => (word, ""),
+    };
+    mantissa.bytes().any(|b| b.is_ascii_digit())
+        && mantissa.bytes().filter(|b| *b == b'.').count() <= 1
+        && mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         && exponent.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -285,6 +340,19 @@ mod tests {
     }
 
     #[test]
+    fn fill_keys_keep_the_tokens_the_lexer_reads_one_byte_at_a_time() {
+        for (first, second) in [
+            ("A2%+1E5-1.5E5", "A3%+1E5-1.5E5"),
+            ("A2 + B2\t*(C2)", "A3 + B3\t*(C3)"),
+            ("A2<=B2<>C2>=1;2,3^2&\"x\"", "A3<=B3<>C3>=1;2,3^2&\"x\""),
+        ] {
+            let top = key(first, 2);
+            assert!(top.is_some(), "{first}");
+            assert_eq!(top, key(second, 3), "{second}");
+        }
+    }
+
+    #[test]
     fn fill_keys_refuse_what_the_scan_cannot_read_like_the_lexer() {
         for refused in [
             "SUM(3:5)",
@@ -301,6 +369,45 @@ mod tests {
             "A1?",
             "1A1",
             "B$2(1)",
+            "'Other Sheet'!D5D5+",
+            "Sheet1!A1B",
+            "Sheet1!AB",
+            "$A:$B:D",
+            "Sheet1!A:B:D",
+            "A1:B2:C3",
+            "A:B:C:D",
+            "Sheet1:Sheet3!A1",
+            "'a!b'!A1:B2:C3",
+            "'S'!(A1)",
+            "'S' !A1",
+            "'S'+A1",
+            "A1'S'!B2",
+            "\"S\"!A1",
+            "Sheet1 !A1",
+            "Sheet1!",
+            "[1]Sheet1!A1",
+            "A1:\"x\"",
+            "A1:Sheet1!B2",
+            "A1:OFFSET(B1,1,1)",
+            "R1C1:A1",
+            "A$:B",
+            "#N/A1",
+            "#N/B:C",
+            "#N/A:B",
+            "A1#",
+            "#REF!+A1",
+            "@A1",
+            "{1,2;3,4}",
+            "{A1}",
+            "1E+A1",
+            "1E-5",
+            "1.2.3+A1",
+            ".+A1",
+            "A1~",
+            "A1|B1",
+            "A1`",
+            "A1\u{1}",
+            "A1\u{7f}",
         ] {
             assert_eq!(key(refused, 2), None, "{refused}");
         }

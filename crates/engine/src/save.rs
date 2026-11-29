@@ -14,12 +14,12 @@ use zenkai_xlsx_reader::Written;
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
 use crate::file::{Unsupported, create_temp, remove_temp};
-use crate::fingerprint::{SheetPrint, book_print};
+use crate::fingerprint::{SheetPrint, book_print, filter_areas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::save_parts::PartWriter;
 use crate::save_patch::{PatchPlan, Patched, patch_plan, write_patch};
-use crate::save_sheet::{SheetWriter, prepare};
+use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
     Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
     selected_sheet, sheet_prints,
@@ -235,6 +235,7 @@ fn full_contents(
         strings: Strings::Aligned(data.book.shared_strings.len()),
         styles: StylesBase::written(&data.book.styles)?,
         book,
+        filters: filter_areas(data.book),
         sheets,
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,
@@ -369,7 +370,8 @@ pub(crate) fn write_sheet<W: Write + Seek>(
 ) -> Result<(), EngineError> {
     parts.start_generated(&job.part)?;
     let dimension = prepare(&mut job.sheet, job.settings.as_ref());
-    let mut sheet_writer = SheetWriter::new(&mut *parts, job.settings.as_ref());
+    let properties = sheet_properties(job.settings.as_ref(), &job.sheet);
+    let mut sheet_writer = SheetWriter::new(&mut *parts, job.settings.as_ref(), properties);
     let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, &mut sheet_writer);
     write_worksheet_xml(
         &mut buffered,

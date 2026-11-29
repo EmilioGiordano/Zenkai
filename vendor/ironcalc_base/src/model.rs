@@ -1297,6 +1297,23 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
+    /// Gives the sheet an AutoFilter, or removes it with `None`. The rows it lists as
+    /// filtered are not hidden or shown here.
+    pub fn set_auto_filter(
+        &mut self,
+        sheet: u32,
+        auto_filter: Option<AutoFilter>,
+    ) -> Result<(), String> {
+        if auto_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.is_valid())
+        {
+            return Err("Invalid AutoFilter".to_string());
+        }
+        self.workbook.worksheet_mut(sheet)?.auto_filter = auto_filter;
+        Ok(())
+    }
+
     /// Sets the sizes of the rows and columns of the sheet that have no entry of their own
     pub fn set_default_sizes(&mut self, sheet: u32, sizes: DefaultSizes) -> Result<(), String> {
         let worksheet = self.workbook.worksheet_mut(sheet)?;
@@ -1800,6 +1817,17 @@ impl<'a> Model<'a> {
         // Parsing every formula past this point can hang the machine on a file
         // bigger than its budget; the estimate above refuses first.
         let open_allowance = OpenAllowance::checked(&workbook, budget_bytes)?;
+        // A workbook decoded from bytes has not been through the xlsx import's checks.
+        if let Some(sheet) = workbook
+            .worksheets
+            .iter()
+            .find(|sheet| sheet.auto_filter.as_ref().is_some_and(|f| !f.is_valid()))
+        {
+            return Err(format!(
+                "Error parsing workbook: the AutoFilter of sheet '{}' lies outside it",
+                sheet.name
+            ));
+        }
         let parsed_formulas = Vec::new();
         let worksheets = &workbook.worksheets;
 

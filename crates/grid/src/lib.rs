@@ -4,6 +4,7 @@ mod actions;
 mod autocomplete;
 mod cell_cache;
 mod fill_handle;
+mod filter_button;
 mod formula_refs;
 mod general;
 mod grid;
@@ -15,9 +16,12 @@ mod suggestion_placement;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
+pub use filter_button::FilterBar;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
     MenuTarget, PainterMode, Selection, SheetView, ViewState, step, typed_preview,
 };
 pub use layout::Layout;
-pub use paint::{HighContrast, PENDING_COLOR, frozen_divider, selection_accent};
+pub use paint::{
+    HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
+};

@@ -245,7 +245,7 @@ mod tests {
         let model = Model::build();
         let (overrides, problems) = validate(
             &model,
-            &raw(&[("zenkai::Nonsense", keys(&["ctrl-alt-j"]))]),
+            &raw(&[("zenkai::Nonsense", keys(&["ctrl-alt-q"]))]),
             &[],
             &Overrides::default(),
         );
@@ -262,7 +262,7 @@ mod tests {
         let (overrides, problems) = validate(
             &model,
             &raw(&[
-                (BOLD, keys(&["ctrl-alt-j", "ctrl-bogus"])),
+                (BOLD, keys(&["ctrl-alt-q", "ctrl-bogus"])),
                 (ITALIC, keys(&["ctrl-k ctrl-i"])),
             ]),
             &[],
@@ -279,8 +279,8 @@ mod tests {
         let (overrides, problems) = validate(
             &model,
             &raw(&[
-                (BOLD, Value::from("ctrl-alt-j")),
-                (ITALIC, keys(&["ctrl-alt-j"])),
+                (BOLD, Value::from("ctrl-alt-q")),
+                (ITALIC, keys(&["ctrl-alt-q"])),
             ]),
             &[],
             &Overrides::default(),
@@ -334,8 +334,8 @@ mod tests {
         let (overrides, problems) = validate(
             &model,
             &raw(&[
-                (SIDEBAR, keys(&["ctrl-alt-j"])),
-                (ITALIC, keys(&["ctrl-alt-j"])),
+                (SIDEBAR, keys(&["ctrl-alt-q"])),
+                (ITALIC, keys(&["ctrl-alt-q"])),
             ]),
             &[],
             &Overrides::default(),
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn an_approval_for_other_keys_does_not_cover_the_file() {
         let model = Model::build();
-        let entry = raw(&[("zenkai::DeleteSpace", keys(&["ctrl-alt-j"]))]);
+        let entry = raw(&[("zenkai::DeleteSpace", keys(&["ctrl-alt-q"]))]);
         let mut approved = Overrides::default();
         approved.insert("zenkai::DeleteSpace", Override::Keys(chords(&["ctrl-k"])));
         let (overrides, problems) = validate(&model, &entry, &[], &approved);

@@ -289,20 +289,21 @@ impl Workspace {
     }
 
     pub(super) fn notify_edit_error(&mut self, error: &EngineError, cx: &mut Context<Self>) {
-        match paint_refusal_notice(error) {
+        match warning_notice(error) {
             Some(text) => self.notify(Severity::Warning, text, cx),
             None => self.notify(Severity::Error, error.to_string(), cx),
         }
     }
 }
 
-fn paint_refusal_notice(error: &EngineError) -> Option<&'static str> {
+fn warning_notice(error: &EngineError) -> Option<&'static str> {
     match error {
         EngineError::PastSheetEdge => Some(t!("notice.format_painter_past_sheet_edge")),
         EngineError::PaintPatternNotSupported => {
             Some(t!("notice.format_painter_pattern_not_supported"))
         }
         EngineError::PaintTooManyCells => Some(t!("notice.format_painter_too_many_cells")),
+        EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
         _ => None,
     }
 }
@@ -356,9 +357,7 @@ mod tests {
     use zenkai_i18n::t;
     use zenkai_types::{Range, SheetId, WorkbookId};
 
-    use super::{
-        PaintOutcome, PendingPaint, Resolution, paint_refusal_notice, resolve_pending_paint,
-    };
+    use super::{PaintOutcome, PendingPaint, Resolution, resolve_pending_paint, warning_notice};
     use crate::format_painter::{FormatPainter, Source};
 
     const DOCUMENT: WorkbookId = WorkbookId(1);
@@ -529,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn every_paint_refusal_has_its_own_localized_notice() {
+    fn every_edit_refusal_has_its_own_localized_notice() {
         let cases = [
             (
                 EngineError::PastSheetEdge,
@@ -543,12 +542,13 @@ mod tests {
                 EngineError::PaintTooManyCells,
                 t!("notice.format_painter_too_many_cells"),
             ),
+            (EngineError::FilteredPaste, t!("filter.paste_refused")),
         ];
         for (error, notice) in cases {
-            let shown = paint_refusal_notice(&error).unwrap();
+            let shown = warning_notice(&error).unwrap();
             assert_eq!(shown, notice);
             assert_ne!(shown, error.to_string());
         }
-        assert!(paint_refusal_notice(&EngineError::Cancelled).is_none());
+        assert!(warning_notice(&EngineError::Cancelled).is_none());
     }
 }
