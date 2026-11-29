@@ -3376,19 +3376,6 @@ impl Workspace {
     }
 
     // Selecting the selected vertical alignment changes nothing and adds no undo step.
-    fn set_valign(&mut self, valign: VAlign, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.grid.read(cx).selection().active;
-        let current = self
-            .documents
-            .active()
-            .and_then(|document| Some((document.workbook()?, document.sheet)))
-            .is_some_and(|(wb, sheet)| wb.cell(sheet, active).style.valign == valign);
-        if current {
-            return;
-        }
-        self.style(StyleChange::VAlign(valign), window, cx);
-    }
-
     // The rows (or columns) the selection touches, as Excel's Hide and Unhide.
     fn hide(&mut self, rows: bool, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
@@ -4472,13 +4459,13 @@ impl Render for Workspace {
                 this.style(StyleChange::Align(HAlign::Right), window, cx)
             }))
             .on_action(cx.listener(|this, _: &AlignTop, window, cx| {
-                this.set_valign(VAlign::Top, window, cx)
+                this.style(StyleChange::VAlign(VAlign::Top), window, cx)
             }))
             .on_action(cx.listener(|this, _: &AlignMiddle, window, cx| {
-                this.set_valign(VAlign::Center, window, cx)
+                this.style(StyleChange::VAlign(VAlign::Center), window, cx)
             }))
             .on_action(cx.listener(|this, _: &AlignBottom, window, cx| {
-                this.set_valign(VAlign::Bottom, window, cx)
+                this.style(StyleChange::VAlign(VAlign::Bottom), window, cx)
             }))
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
