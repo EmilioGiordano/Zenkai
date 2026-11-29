@@ -51,20 +51,30 @@ maintainer additions.
 
 ## Validation on the maintainer's machine
 
-The development machine cannot build several branches at once, so work branches are never
-compiled locally: no `cargo` (build, check, test, clippy, fmt), no benchmark. This replaces
-the contributor commands in `AGENTS.md` for the maintainer's own branches.
+The development machine cannot build several branches at once, and the user works on it
+while agents run. Work branches are never built or fully tested locally: no `cargo build`, no
+full `cargo test`, no benchmark. This replaces the contributor commands in `AGENTS.md` for the
+maintainer's own branches.
 
 - Branches are validated statically: self-review of every changed signature, call site,
   import and `match` against the code rules, tests written for the change, and the
   reviewers' static passes.
-- Implementers may run `rustfmt --check` on the touched files only.
-- The per-branch build is the PR's GitHub CI (`ci.yml`). The implementer's report lists
-  what could not be verified without compiling and the commands staging must run.
+- Implementers never run `cargo`; they may run `rustfmt --check` on the touched files only.
+- Before every push of a work branch, the lead runs a quick check in its worktree and fixes
+  any red before pushing:
+  - `cargo check -p <touched crates> --all-targets` and the same `cargo clippy` with
+    `-- -D warnings`; `--manifest-path vendor/<crate>/Cargo.toml` when the push touches a
+    vendor crate;
+  - `cargo test` only for the test files or modules the push changed.
+- That check runs with `-j 2` and `--target-dir C:/yien-compiled/zenkai/check`, one `cargo`
+  process at a time, never alongside a staging build or a measurement. The shared target
+  dir's lock makes a second process wait instead of running beside the first.
+- The per-branch build is still the PR's GitHub CI (`ci.yml`) on three systems. The
+  implementer's report lists what could not be verified without compiling.
 - A red unrelated to the diff is noted on the PR in one line, naming the branch that fixes
   it, and is never fixed inside that PR.
 
-Local builds happen only in staging, once per batch: one `cargo` process at a time, `-j 4`,
+Full local builds happen only in staging, once per batch: one `cargo` process at a time, `-j 4`,
 and no heavy measurement alongside a build. The repo lives in OneDrive, so every build sets
 `target-dir` under `C:/yien-compiled/zenkai/`; a target dir inside OneDrive is never allowed.
 
