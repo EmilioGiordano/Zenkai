@@ -341,9 +341,6 @@ impl Worksheet {
         self.cols_with_slots(first, last, &slots)
     }
 
-    /// The entries of the sheet's columns after columns `first` to `last` take `styles`
-    /// (one per column, `None` or `Some(0)` clearing the column style), keeping widths and
-    /// hidden flags untouched. `None` when nothing changes.
     pub(crate) fn plan_column_styles(
         &self,
         first: i32,
@@ -379,8 +376,6 @@ impl Worksheet {
         self.cols_with_slots(first, last, &slots)
     }
 
-    /// The changes that give each listed row its row style (`Some(s)` sets `custom_format`
-    /// and `s`; `None` clears them), keeping heights and hidden flags untouched.
     pub(crate) fn plan_row_styles(&self, styles: &[(i32, Option<i32>)]) -> Vec<RowChange> {
         let index = RowIndex::of(&self.rows);
         let default_height = constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR;

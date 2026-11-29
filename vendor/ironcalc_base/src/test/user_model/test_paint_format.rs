@@ -51,7 +51,7 @@ fn paint_format_tiles_2x2_onto_4x4_in_one_undo_step_and_keeps_values() {
     let painted = model
         .paint_format(&area(0, 1, 1, 2, 2), &area(0, 4, 4, 4, 4))
         .unwrap();
-    assert_eq!(painted, area(0, 4, 4, 4, 4));
+    assert_eq!(painted, Some(area(0, 4, 4, 4, 4)));
     assert_eq!(model.get_formatted_cell_value(0, 4, 4).unwrap(), "42");
     assert_eq!(model.get_cell_content(0, 5, 5).unwrap(), "=D4*2");
     for dr in 0..4 {
@@ -143,9 +143,12 @@ fn paint_format_snapshots_source_when_ranges_overlap() {
 #[test]
 fn paint_format_that_changes_nothing_records_no_undo_step() {
     let mut model = new_empty_user_model();
-    model
-        .paint_format(&area(0, 1, 1, 2, 2), &area(0, 4, 4, 4, 4))
-        .unwrap();
+    assert_eq!(
+        model
+            .paint_format(&area(0, 1, 1, 2, 2), &area(0, 4, 4, 4, 4))
+            .unwrap(),
+        None
+    );
     assert!(!model.can_undo());
 
     model
@@ -154,9 +157,12 @@ fn paint_format_that_changes_nothing_records_no_undo_step() {
     model.set_user_input(0, 1, 1, "x").unwrap();
     let undo_before = model.can_undo();
     assert!(undo_before);
-    model
-        .paint_format(&area(0, 1, 1, 1, 1), &area(0, 1, 1, 1, 1))
-        .unwrap();
+    assert_eq!(
+        model
+            .paint_format(&area(0, 1, 1, 1, 1), &area(0, 1, 1, 1, 1))
+            .unwrap(),
+        None
+    );
     // Undoing once reverts the user input, not a no-op paint.
     model.undo().unwrap();
     assert_eq!(model.get_cell_content(0, 1, 1).unwrap(), "");
@@ -187,7 +193,7 @@ fn paint_format_handles_whole_columns_and_whole_rows_with_line_styles() {
     let painted = model
         .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 1, 4, 4, LAST_ROW))
         .unwrap();
-    assert_eq!(painted, area(0, 1, 4, 4, LAST_ROW));
+    assert_eq!(painted, Some(area(0, 1, 4, 4, LAST_ROW)));
     assert!(model.get_cell_style(0, 1, 4).unwrap().font.b);
     assert!(model.get_cell_style(0, LAST_ROW, 7).unwrap().font.b);
     assert_eq!(model.get_column_width(0, 4).unwrap(), width_before);
@@ -214,7 +220,7 @@ fn paint_format_handles_whole_columns_and_whole_rows_with_line_styles() {
             &area(0, 4, 1, LAST_COLUMN, 3),
         )
         .unwrap();
-    assert_eq!(painted_rows, area(0, 4, 1, LAST_COLUMN, 3));
+    assert_eq!(painted_rows, Some(area(0, 4, 1, LAST_COLUMN, 3)));
     assert!(model.get_cell_style(0, 4, 1).unwrap().font.i);
     assert!(model.get_cell_style(0, 6, LAST_COLUMN).unwrap().font.i);
     model.undo().unwrap();
@@ -237,4 +243,120 @@ fn paint_format_survives_history_serialization() {
     assert!(!restored.get_cell_style(0, 2, 2).unwrap().font.b);
     restored.redo().unwrap();
     assert!(restored.get_cell_style(0, 2, 2).unwrap().font.b);
+}
+
+#[test]
+fn paint_format_whole_column_with_many_unstyled_values_and_few_styled_cells() {
+    let mut model = new_empty_user_model();
+    {
+        let ws = model.model.workbook.worksheet_mut(0).unwrap();
+        for r in 1..=LAST_ROW {
+            ws.set_cell_with_number(r, 2, f64::from(r), 0).unwrap();
+        }
+        for r in 1..=50 {
+            ws.set_cell_with_number(r, 1, f64::from(r), 0).unwrap();
+        }
+    }
+    model
+        .update_range_style(&area(0, 5, 2, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 500_000, 2, 1, 1), "font.i", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, LAST_ROW, 2, 1, 1), "num_fmt", "0.00%")
+        .unwrap();
+
+    let painted = model
+        .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 1, 4, 2, LAST_ROW))
+        .unwrap();
+    assert_eq!(painted, Some(area(0, 1, 4, 2, LAST_ROW)));
+    assert!(model.get_cell_style(0, 5, 4).unwrap().font.b);
+    assert!(model.get_cell_style(0, 5, 5).unwrap().font.b);
+    assert!(model.get_cell_style(0, 500_000, 4).unwrap().font.i);
+    assert_eq!(
+        model.get_cell_style(0, LAST_ROW, 5).unwrap().num_fmt,
+        "0.00%"
+    );
+    assert!(!model.get_cell_style(0, 1, 4).unwrap().font.b);
+    assert_eq!(model.get_formatted_cell_value(0, 1, 2).unwrap(), "1");
+    assert_eq!(
+        model.get_cell_content(0, LAST_ROW, 2).unwrap(),
+        LAST_ROW.to_string()
+    );
+    {
+        let ws = model.model.workbook.worksheet(0).unwrap();
+        assert!(ws.cell(1, 4).is_none());
+        assert!(ws.cell(10, 4).is_none());
+        assert!(ws.cell(5, 4).is_some());
+    }
+
+    // Painting the whole column onto itself is a no-op even with >1M unstyled values.
+    assert_eq!(
+        model
+            .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 1, 2, 1, LAST_ROW))
+            .unwrap(),
+        None
+    );
+
+    model.undo().unwrap();
+    assert!(!model.get_cell_style(0, 5, 4).unwrap().font.b);
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(5, 4)
+        .is_none());
+
+    // Whole-sheet paint keeps only styled cells when >1M unstyled values are present.
+    model.new_sheet().unwrap();
+    let sheet_paint = model
+        .paint_format(
+            &area(0, 1, 1, LAST_COLUMN, LAST_ROW),
+            &area(1, 1, 1, LAST_COLUMN, LAST_ROW),
+        )
+        .unwrap();
+    assert_eq!(sheet_paint, Some(area(1, 1, 1, LAST_COLUMN, LAST_ROW)));
+    assert!(model.get_cell_style(1, 5, 2).unwrap().font.b);
+    assert!(model.get_cell_style(1, 500_000, 2).unwrap().font.i);
+    assert_eq!(
+        model.get_cell_style(1, LAST_ROW, 2).unwrap().num_fmt,
+        "0.00%"
+    );
+    assert_eq!(
+        model
+            .model
+            .workbook
+            .worksheet(1)
+            .unwrap()
+            .sheet_data
+            .row_count(),
+        3
+    );
+}
+
+#[test]
+fn paint_format_finite_source_onto_whole_columns_respects_uniformity_and_limit() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 2), "font.b", "true")
+        .unwrap();
+    let uniform = model
+        .paint_format(&area(0, 1, 1, 1, 2), &area(0, 1, 4, 2, LAST_ROW))
+        .unwrap();
+    assert_eq!(uniform, Some(area(0, 1, 4, 2, LAST_ROW)));
+    assert!(model.get_cell_style(0, 1, 4).unwrap().font.b);
+    assert!(model.get_cell_style(0, LAST_ROW, 5).unwrap().font.b);
+
+    // Non-uniform finite source whose height divides LAST_ROW cannot tile within budget.
+    model
+        .update_range_style(&area(0, 2, 1, 1, 1), "font.i", "true")
+        .unwrap();
+    let err = model
+        .paint_format(&area(0, 1, 1, 1, 2), &area(0, 1, 6, 1, LAST_ROW))
+        .unwrap_err();
+    assert!(!err.is_empty());
+    assert!(!model.get_cell_style(0, 1, 6).unwrap().font.b);
+    assert!(!model.get_cell_style(0, 2, 6).unwrap().font.i);
 }

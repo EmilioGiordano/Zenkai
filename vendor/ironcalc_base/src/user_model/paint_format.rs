@@ -138,7 +138,6 @@ impl PaintPlan {
     }
 }
 
-// Returns per-column styles if every row in `source` has the exact same style per column.
 fn uniform_columns(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
     if i64::from(source.height) * i64::from(source.width) > MAX_PAINT_CELLS {
         return None;
@@ -173,7 +172,6 @@ fn uniform_columns(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
     Some(first_row)
 }
 
-// Returns per-row styles if every column in `source` has the exact same style per row.
 fn uniform_rows(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
     if i64::from(source.height) * i64::from(source.width) > MAX_PAINT_CELLS {
         return None;
@@ -204,6 +202,30 @@ fn uniform_rows(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
         first_col.push(expected);
     }
     Some(first_col)
+}
+
+fn visit_columns_cells<'a>(
+    ws: &'a Worksheet,
+    first_col: i32,
+    width: i32,
+    mut visit: impl FnMut(i32, i32, &'a Cell),
+) {
+    let last_col = first_col + width - 1;
+    for r in ws.sheet_data.rows() {
+        if (width as usize) <= ws.sheet_data.row_len(r) {
+            for c in first_col..=last_col {
+                if let Some(cell) = ws.sheet_data.get(r, c) {
+                    visit(r, c, cell);
+                }
+            }
+        } else {
+            for (c, cell) in ws.sheet_data.row_cells(r) {
+                if (first_col..=last_col).contains(&c) {
+                    visit(r, c, cell);
+                }
+            }
+        }
+    }
 }
 
 fn plan_whole_sheet(
@@ -240,23 +262,35 @@ fn plan_whole_sheet(
             .map(|&r| (r, src_row_styles.get(&r).copied().flatten()))
             .collect();
         let row_changes = tgt_ws.plan_row_styles(&row_updates);
+        let mut src_cells: HashMap<(i32, i32), i32> = HashMap::new();
         let mut coords: BTreeSet<(i32, i32)> = BTreeSet::new();
-        for (r, c, _) in src_ws.sheet_data.iter() {
-            coords.insert((r, c));
+        let inherited_at = |r: i32, c: i32| {
+            let row_style = src_row_styles.get(&r).copied().flatten();
+            let col_style = src_col_styles[(c - 1) as usize];
+            row_style.unwrap_or(col_style)
+        };
+        for (r, c, cell) in src_ws.sheet_data.iter() {
+            let inherited = inherited_at(r, c);
+            let style = cell.get_style();
+            if style != inherited {
+                src_cells.insert((r, c), style);
+                coords.insert((r, c));
+            }
         }
-        for (r, c, _) in tgt_ws.sheet_data.iter() {
-            coords.insert((r, c));
+        for (r, c, cell) in tgt_ws.sheet_data.iter() {
+            let inherited = inherited_at(r, c);
+            let desired = src_cells.get(&(r, c)).copied().unwrap_or(inherited);
+            if cell.get_style() != desired {
+                coords.insert((r, c));
+            }
+        }
+        if (coords.len() as i64) > MAX_PAINT_CELLS {
+            return Err("Painting this many styled cells at once is not supported".to_string());
         }
         let mut cell_changes = Vec::new();
         for (r, c) in coords {
-            let row_style = src_row_styles.get(&r).copied().flatten();
-            let col_style = src_col_styles[(c - 1) as usize];
-            let inherited = row_style.unwrap_or(col_style);
-            let desired = src_ws
-                .sheet_data
-                .get(r, c)
-                .map(Cell::get_style)
-                .unwrap_or(inherited);
+            let inherited = inherited_at(r, c);
+            let desired = src_cells.get(&(r, c)).copied().unwrap_or(inherited);
             plan_cell_change(tgt_ws, r, c, desired, inherited, &mut cell_changes);
         }
         return Ok(PaintPlan {
@@ -284,6 +318,9 @@ fn plan_whole_sheet(
             let desired = pattern[((c - 1) as usize) % sw];
             plan_cell_change(tgt_ws, r, c, desired, desired, &mut cell_changes);
         }
+        if (cell_changes.len() as i64) > MAX_PAINT_CELLS {
+            return Err("Painting this many styled cells at once is not supported".to_string());
+        }
         return Ok(PaintPlan {
             new_cols,
             row_changes,
@@ -296,12 +333,19 @@ fn plan_whole_sheet(
         let src_row_styles = row_styles_map(src_ws);
         let mut src_cells: HashMap<(i32, i32), i32> = HashMap::new();
         let mut src_cell_rows: BTreeSet<i32> = BTreeSet::new();
-        for (r, c, cell) in src_ws.sheet_data.iter() {
-            if c >= source.column && c < source.column + sw {
-                src_cells.insert((r, c - source.column), cell.get_style());
+        visit_columns_cells(src_ws, source.column, sw, |r, c, cell| {
+            let dc = c - source.column;
+            let inherited = src_row_styles
+                .get(&r)
+                .copied()
+                .flatten()
+                .unwrap_or(src_col_styles[dc as usize]);
+            let style = cell.get_style();
+            if style != inherited {
+                src_cells.insert((r, dc), style);
                 src_cell_rows.insert(r);
             }
-        }
+        });
         if (src_cell_rows.len() as i64) * i64::from(LAST_COLUMN) > MAX_PAINT_CELLS {
             return Err("Painting this pattern onto the whole sheet is not supported".to_string());
         }
@@ -351,6 +395,9 @@ fn plan_whole_sheet(
             let inherited = row_style.unwrap_or(col_style);
             plan_cell_change(tgt_ws, r, c, inherited, inherited, &mut cell_changes);
         }
+        if (cell_changes.len() as i64) > MAX_PAINT_CELLS {
+            return Err("Painting this many styled cells at once is not supported".to_string());
+        }
         return Ok(PaintPlan {
             new_cols,
             row_changes,
@@ -374,11 +421,18 @@ fn plan_whole_columns(
             let col_styles = col_styles_in(src_ws, source.column, source.column + sw - 1);
             let row_styles = row_styles_map(src_ws);
             let mut cells: HashMap<(i32, i32), i32> = HashMap::new();
-            for (r, c, cell) in src_ws.sheet_data.iter() {
-                if c >= source.column && c < source.column + sw {
-                    cells.insert((r, c - source.column), cell.get_style());
+            visit_columns_cells(src_ws, source.column, sw, |r, c, cell| {
+                let dc = c - source.column;
+                let inherited = row_styles
+                    .get(&r)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(col_styles[dc as usize]);
+                let style = cell.get_style();
+                if style != inherited {
+                    cells.insert((r, dc), style);
                 }
-            }
+            });
             (col_styles, row_styles, cells)
         } else if let Some(col_styles) = uniform_columns(src_ws, source) {
             (col_styles, HashMap::new(), HashMap::new())
@@ -410,11 +464,18 @@ fn plan_whole_columns(
             touched_rows.insert(r);
         }
     }
-    for (r, c, _) in tgt_ws.sheet_data.iter() {
-        if c >= tc0 && c < tc0 + tw {
+    visit_columns_cells(tgt_ws, tc0, tw, |r, c, cell| {
+        let dc = (c - tc0) % sw;
+        let src_row_style = src_row_styles.get(&r).copied().flatten();
+        let desired = src_cells
+            .get(&(r, dc))
+            .copied()
+            .or(src_row_style)
+            .unwrap_or(src_col_styles[dc as usize]);
+        if cell.get_style() != desired {
             touched_rows.insert(r);
         }
-    }
+    });
     if (touched_rows.len() as i64) * i64::from(tw) > MAX_PAINT_CELLS {
         return Err("Painting this many styled cells at once is not supported".to_string());
     }
@@ -460,8 +521,13 @@ fn plan_whole_rows(
             let col_styles = col_styles_in(src_ws, 1, LAST_COLUMN);
             let mut cells: HashMap<(i32, i32), i32> = HashMap::new();
             for dr in 0..sh {
+                let row_style = row_styles[dr as usize];
                 for (c, cell) in src_ws.sheet_data.row_cells(source.row + dr) {
-                    cells.insert((dr, c), cell.get_style());
+                    let inherited = row_style.unwrap_or(col_styles[(c - 1) as usize]);
+                    let style = cell.get_style();
+                    if style != inherited {
+                        cells.insert((dr, c), style);
+                    }
                 }
             }
             (row_styles, col_styles, cells)
@@ -488,8 +554,18 @@ fn plan_whole_rows(
         }
     }
     for dtr in 0..th {
-        for c in tgt_ws.sheet_data.row_columns(tr0 + dtr) {
-            touched_cols.insert(c);
+        let r = tr0 + dtr;
+        let dr = dtr % sh;
+        let row_style = src_row_styles[dr as usize];
+        for (c, cell) in tgt_ws.sheet_data.row_cells(r) {
+            let desired = src_cells
+                .get(&(dr, c))
+                .copied()
+                .or(row_style)
+                .unwrap_or(src_col_styles[(c - 1) as usize]);
+            if cell.get_style() != desired {
+                touched_cols.insert(c);
+            }
         }
     }
     if i64::from(th) * (touched_cols.len() as i64) > MAX_PAINT_CELLS {
@@ -569,11 +645,8 @@ fn plan_finite(
 }
 
 impl UserModel<'_> {
-    /// Copies the full cell styles of `source` onto `target` following Excel's tiling rule
-    /// (replacing target styles while leaving values, formulas, conditional formatting,
-    /// merges, sizes and hidden flags untouched) in a single undo step, and returns the
-    /// painted area. Records no undo step when nothing changes.
-    pub fn paint_format(&mut self, source: &Area, target: &Area) -> Result<Area, String> {
+    /// Copies cell styles from `source` onto `target` in one undo step; `None` when nothing changed.
+    pub fn paint_format(&mut self, source: &Area, target: &Area) -> Result<Option<Area>, String> {
         let painted = painted_area(source, target)?;
         let plan = {
             let src_ws = self.model.workbook.worksheet(source.sheet)?;
@@ -588,15 +661,18 @@ impl UserModel<'_> {
             }
         };
         if plan.is_empty() {
-            return Ok(painted);
+            return Ok(None);
         }
-        let old_cols = plan.new_cols.as_ref().map(|_| {
-            self.model
-                .workbook
-                .worksheet(painted.sheet)
-                .map(|ws| ws.cols.clone())
-                .unwrap_or_default()
-        });
+        let old_cols = plan
+            .new_cols
+            .as_ref()
+            .map(|_| {
+                self.model
+                    .workbook
+                    .worksheet(painted.sheet)
+                    .map(|ws| ws.cols.clone())
+            })
+            .transpose()?;
         self.apply_paint_format(
             painted.sheet,
             plan.new_cols.as_deref(),
@@ -615,7 +691,7 @@ impl UserModel<'_> {
             row_changes: plan.row_changes,
             cell_changes: plan.cell_changes,
         }]);
-        Ok(painted)
+        Ok(Some(painted))
     }
 
     pub(super) fn apply_paint_format(
