@@ -2,7 +2,10 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
-    expressions::types::Area,
+    expressions::{
+        types::Area,
+        utils::{is_valid_column_number, is_valid_row},
+    },
     types::{Cell, Col, Worksheet},
     user_model::history::{CellStyleChange, Diff, RowChange},
     UserModel,
@@ -209,6 +212,12 @@ fn uniform_rows(src_ws: &Worksheet, source: &Area) -> Option<Vec<i32>> {
     Some(first_col)
 }
 
+// A file read by IronCalc's own reader can hold rows outside the sheet; a paint never reads
+// or writes them.
+fn cells_in_sheet(ws: &Worksheet) -> impl Iterator<Item = (i32, i32, &Cell)> {
+    ws.sheet_data.iter().filter(|(row, ..)| is_valid_row(*row))
+}
+
 fn visit_columns_cells<'a>(
     ws: &'a Worksheet,
     first_col: i32,
@@ -216,7 +225,7 @@ fn visit_columns_cells<'a>(
     mut visit: impl FnMut(i32, i32, &'a Cell),
 ) {
     let last_col = first_col + width - 1;
-    for r in ws.sheet_data.rows() {
+    for r in ws.sheet_data.rows().filter(|&r| is_valid_row(r)) {
         if (width as usize) <= ws.sheet_data.row_len(r) {
             for c in first_col..=last_col {
                 if let Some(cell) = ws.sheet_data.get(r, c) {
@@ -266,7 +275,7 @@ fn plan_whole_sheet(
             let col_style = src_col_styles[(c - 1) as usize];
             row_style.unwrap_or(col_style)
         };
-        for (r, c, cell) in src_ws.sheet_data.iter() {
+        for (r, c, cell) in cells_in_sheet(src_ws) {
             let inherited = inherited_at(r, c);
             let style = cell.get_style();
             if style != inherited {
@@ -274,7 +283,7 @@ fn plan_whole_sheet(
                 coords.insert((r, c));
             }
         }
-        for (r, c, cell) in tgt_ws.sheet_data.iter() {
+        for (r, c, cell) in cells_in_sheet(tgt_ws) {
             let inherited = inherited_at(r, c);
             let desired = src_cells.get(&(r, c)).copied().unwrap_or(inherited);
             if cell.get_style() != desired {
@@ -309,7 +318,7 @@ fn plan_whole_sheet(
             tgt_row_styles.keys().map(|&r| (r, None)).collect();
         let row_changes = tgt_ws.plan_row_styles(&row_updates);
         let mut cell_changes = Vec::new();
-        for (r, c, _) in tgt_ws.sheet_data.iter() {
+        for (r, c, _) in cells_in_sheet(tgt_ws) {
             let desired = pattern[((c - 1) as usize) % sw];
             plan_cell_change(tgt_ws, r, c, desired, desired, &mut cell_changes);
         }
@@ -371,7 +380,7 @@ fn plan_whole_sheet(
                 plan_cell_change(tgt_ws, r, c, desired, inherited, &mut cell_changes);
             }
         }
-        for (r, c, _) in tgt_ws.sheet_data.iter() {
+        for (r, c, _) in cells_in_sheet(tgt_ws) {
             if visited.contains(&(r, c)) {
                 continue;
             }
@@ -684,6 +693,17 @@ impl UserModel<'_> {
         cell_changes: &[CellStyleChange],
         undo: bool,
     ) -> Result<(), String> {
+        // Checked before anything is written, so no change below can fail and a paint, its
+        // undo or its redo applies whole or not at all.
+        if let Some(change) = cell_changes
+            .iter()
+            .find(|change| !is_valid_row(change.row) || !is_valid_column_number(change.column))
+        {
+            return Err(format!(
+                "Cell at row {} and column {} is outside the sheet",
+                change.row, change.column
+            ));
+        }
         let ws = self.model.workbook.worksheet_mut(sheet)?;
         if let Some(cols) = cols {
             ws.cols = cols.to_vec();

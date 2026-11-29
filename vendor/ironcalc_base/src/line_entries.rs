@@ -357,7 +357,7 @@ impl Worksheet {
         RowIndex::of(&self.rows)
             .first
             .into_iter()
-            .filter(|(_, entry)| entry.custom_format)
+            .filter(|(row, entry)| entry.custom_format && (1..=LAST_ROW).contains(row))
             .map(|(row, entry)| (row, entry.s))
             .collect()
     }

@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::{
+    cell_store::CellStore,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::types::Area,
     test::user_model::util::new_empty_user_model,
-    types::Color,
-    PaintFormatError,
+    types::{Cell, Col, Color, Row},
+    PaintFormatError, UserModel,
 };
 
 fn area(sheet: u32, row: i32, column: i32, width: i32, height: i32) -> Area {
@@ -372,4 +373,65 @@ fn paint_format_refuses_more_than_the_cell_limit_without_mutating() {
         .unwrap_err();
     assert_eq!(err, PaintFormatError::TooManyCells);
     assert!(!model.get_cell_style(0, 2, 2).unwrap().font.b);
+}
+
+fn line_entries_and_cells(model: &UserModel, sheet: u32) -> (Vec<Col>, Vec<Row>, CellStore) {
+    let ws = model.model.workbook.worksheet(sheet).unwrap();
+    (ws.cols.clone(), ws.rows.clone(), ws.sheet_data.clone())
+}
+
+#[test]
+fn paint_format_leaves_rows_outside_the_sheet_alone_and_applies_whole() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 2, 1, LAST_ROW), "font.b", "true")
+        .unwrap();
+    model.new_sheet().unwrap();
+    for sheet in [0, 1] {
+        let ws = model.model.workbook.worksheet_mut(sheet).unwrap();
+        ws.sheet_data.insert(0, 2, Cell::EmptyCell { s: 0 });
+        ws.sheet_data.insert(0, 4, Cell::EmptyCell { s: 0 });
+        ws.rows.push(Row {
+            r: 0,
+            height: 15.0,
+            custom_format: true,
+            custom_height: false,
+            s: 0,
+            hidden: false,
+        });
+    }
+
+    let before = line_entries_and_cells(&model, 0);
+    let painted = model
+        .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 1, 4, 2, LAST_ROW))
+        .unwrap();
+    assert_eq!(painted, Some(area(0, 1, 4, 2, LAST_ROW)));
+    assert!(model.get_cell_style(0, 1, 4).unwrap().font.b);
+    assert!(model.get_cell_style(0, LAST_ROW, 5).unwrap().font.b);
+    {
+        let ws = model.model.workbook.worksheet(0).unwrap();
+        assert_eq!(ws.sheet_data.get(0, 4).map(Cell::get_style), Some(0));
+        assert!(ws.sheet_data.get(0, 5).is_none());
+        assert_eq!(ws.rows, before.1);
+    }
+    model.undo().unwrap();
+    assert_eq!(line_entries_and_cells(&model, 0), before);
+
+    let before = line_entries_and_cells(&model, 1);
+    let painted = model
+        .paint_format(
+            &area(0, 1, 1, LAST_COLUMN, LAST_ROW),
+            &area(1, 1, 1, LAST_COLUMN, LAST_ROW),
+        )
+        .unwrap();
+    assert_eq!(painted, Some(area(1, 1, 1, LAST_COLUMN, LAST_ROW)));
+    assert!(model.get_cell_style(1, 7, 2).unwrap().font.b);
+    {
+        let ws = model.model.workbook.worksheet(1).unwrap();
+        assert_eq!(ws.sheet_data.get(0, 2).map(Cell::get_style), Some(0));
+        assert_eq!(ws.sheet_data.get(0, 4).map(Cell::get_style), Some(0));
+        assert_eq!(ws.rows, before.1);
+    }
+    model.undo().unwrap();
+    assert_eq!(line_entries_and_cells(&model, 1), before);
 }
