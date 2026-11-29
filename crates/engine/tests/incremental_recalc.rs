@@ -782,3 +782,128 @@ fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
     )
     .unwrap();
 }
+
+const FALLBACK_ROWS: i32 = 6;
+const FALLBACK_TOTAL: &str = "=SUMIF($A$1:$A$1100,\"a\",$C$1:$C$1100)";
+const HUGE: &str = "1.7e308";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Amount {
+    Number,
+    Huge,
+    Error,
+    Other,
+}
+
+impl Amount {
+    fn of(input: &str) -> Amount {
+        match input {
+            HUGE => Amount::Huge,
+            "x" | "" => Amount::Other,
+            _ if input.starts_with('=') => Amount::Error,
+            _ => Amount::Number,
+        }
+    }
+}
+
+// Every row matches the criterion, so each edit of C reaches the one total. An error in the
+// sum area, or two values whose sum overflows, cannot be kept in a total.
+fn keeps_a_total(amounts: &[Amount]) -> bool {
+    let huge = amounts
+        .iter()
+        .filter(|&&amount| amount == Amount::Huge)
+        .count();
+    huge < 2 && !amounts.contains(&Amount::Error)
+}
+
+fn fallback_value() -> impl Strategy<Value = (i32, String)> {
+    let value = prop_oneof![
+        4 => prop::sample::select(vec!["0.1", "-0.3", "679.8711", "5"]),
+        3 => Just(HUGE),
+        3 => prop::sample::select(vec!["=1/0", "=NA()"]),
+        1 => prop::sample::select(vec!["x", ""]),
+    ];
+    (1..=FALLBACK_ROWS, value).prop_map(|(row, value)| (row, value.to_string()))
+}
+
+fn fallback_workbook() -> UserModel<'static> {
+    let mut model = UserModel::new_empty("book", "en", "UTC", "en").unwrap();
+    model.pause_evaluation();
+    for row in 1..=DELTA_ROWS {
+        model.set_user_input(0, row, 1, "a").unwrap();
+        model.set_user_input(0, row, 3, "1.5").unwrap();
+    }
+    model.set_user_input(0, 1, 5, FALLBACK_TOTAL).unwrap();
+    model.resume_evaluation();
+    model.evaluate();
+    model
+}
+
+fn fallback_total(model: &UserModel) -> CellValue {
+    model.get_model().get_cell_value_by_index(0, 1, 5).unwrap()
+}
+
+#[test]
+fn criteria_totals_that_cannot_be_kept_are_read_in_full_and_match_a_full_evaluation() {
+    let config = Config {
+        cases: 100,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let by_delta = std::cell::Cell::new(0u32);
+    let in_full = std::cell::Cell::new(0u32);
+    let cases = prop::collection::vec(fallback_value(), 1..16);
+    let result = runner.run(&cases, |edits| {
+        let mut model = fallback_workbook();
+        let mut amounts = vec![Amount::Number; FALLBACK_ROWS as usize];
+        for (row, value) in &edits {
+            let before = model.get_model().criteria_deltas();
+            let unchanged = model.get_cell_content(0, *row, 3).unwrap() == *value;
+            let kept_before = keeps_a_total(&amounts);
+            model.set_user_input(0, *row, 3, value).unwrap();
+            amounts[*row as usize - 1] = Amount::of(value);
+            if !unchanged {
+                prop_assert_eq!(
+                    model.get_model().last_recalculation(),
+                    Recalculation::Incremental,
+                    "after {} in C{}",
+                    value,
+                    row
+                );
+                let by_delta_now = kept_before && keeps_a_total(&amounts);
+                let expected = before + u64::from(by_delta_now);
+                prop_assert_eq!(
+                    model.get_model().criteria_deltas(),
+                    expected,
+                    "after {} in C{}, expecting a delta: {}",
+                    value,
+                    row,
+                    by_delta_now
+                );
+                let counter = if by_delta_now { &by_delta } else { &in_full };
+                counter.set(counter.get() + 1);
+            }
+            let fresh = evaluated_from_scratch(&model);
+            prop_assert_eq!(
+                fallback_total(&model),
+                fallback_total(&fresh),
+                "after {} in C{}",
+                value,
+                row
+            );
+        }
+        Ok(())
+    });
+    if let Err(failure) = result {
+        panic!("{failure}");
+    }
+    writeln!(
+        std::io::stderr(),
+        "{} edits updated the total by delta; {} read it in full",
+        by_delta.get(),
+        in_full.get()
+    )
+    .unwrap();
+}
