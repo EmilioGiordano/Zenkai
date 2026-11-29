@@ -107,7 +107,7 @@ fn formula() -> impl Strategy<Value = String> {
         2 => range().prop_map(|r| format!("=CONCAT({r})")),
         2 => range().prop_map(|r| format!("=TEXTJOIN(\",\",FALSE,{r})")),
         1 => Just("=TEXTJOIN(\"-\",TRUE,Sheet2!A:D)".to_string()),
-        4 => criteria_total(),
+        6 => criteria_total(),
         2 => exact_lookup(),
     ]
 }
