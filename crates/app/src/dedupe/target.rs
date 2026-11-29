@@ -231,7 +231,7 @@ mod tests {
     fn data_two_cells_away_does_not_touch() {
         let filled = ["B2", "C2", "B3", "C3", "E2"];
         assert_eq!(
-            run("B2:C3", "B2", "E2", &filled, &[]),
+            run("B2:C3", "B2", "E3", &filled, &[]),
             Target::Ready(range("B2:C3"))
         );
     }
