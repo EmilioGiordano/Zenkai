@@ -19,6 +19,7 @@ mod inputs_plan;
 mod model;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_special;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
@@ -54,6 +55,7 @@ pub use file::{
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
+pub use paste_special::{Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
 pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
