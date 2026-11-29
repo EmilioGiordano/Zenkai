@@ -828,6 +828,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The `font.name` style path sets a font's typeface and drops its theme scheme, which would
   otherwise make Excel draw the theme's font (`src/user_model/common.rs`). Stands on its
   own. Test: `font_name` in `src/test/user_model/test_styles.rs`.
+- The `font.size_delta` style path stops at Excel's range, 1 to 409 points, as Excel's grow
+  and shrink font buttons do, instead of refusing a size below 1 and taking any size above
+  409, which overflowed the automatic row height (`src/constants.rs`,
+  `src/user_model/common.rs`). Needs the fractional font size patch. Test:
+  `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
 
 Zenkai-only, not for upstream:
 
