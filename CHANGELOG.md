@@ -9,6 +9,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells
+  copied in Zenkai as All, Formulas, Values or Formats, optionally Transposed, as one undo
+  step. Formulas keep the target's formats, Formats keep the target's contents, Values paste
+  the computed values only, and a transposed formula reads the cells its original read with
+  the row and column offsets swapped. After a Cut only All is offered. A paste past the sheet
+  edge or a transposed one over its own source or merged cells is refused with a notice
+  ([#383](https://github.com/EmilioGiordano/Zenkai/issues/383)).
 - A workbook in the 1904 date system (saved by Excel for Mac with "Use 1904 date system")
   shows its dates as Excel does instead of 4 years and 1 day early: typed dates, DATE,
   TODAY, YEAR, DATEVALUE and every other date function use that system, and saving keeps it
