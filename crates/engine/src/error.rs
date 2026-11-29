@@ -44,6 +44,8 @@ pub enum EngineError {
     MergedCells(Range),
     #[error("the array in {0} can only move whole")]
     ArrayInRange(Range),
+    #[error("the range has too many cells to remove duplicates from at once")]
+    DuplicateKeysTooLarge,
 }
 
 impl EngineError {

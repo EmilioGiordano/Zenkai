@@ -221,6 +221,20 @@ fn no_column_a_column_outside_the_range_or_an_unknown_sheet_is_refused() {
     assert_eq!(inputs(&book, 0, 2), ["a", ""]);
 }
 
+// Twenty key columns over a million and one rows is twenty key cells past the budget.
+#[test]
+fn more_key_cells_than_the_budget_are_refused_and_nothing_changes() {
+    let mut book = typed(&[&["a"], &["a"]]);
+    let before = snapshot(&book, 6, 4);
+    let keys: Vec<ColIdx> = (0..20).map(ColIdx::clamped).collect();
+    let target = Range::new(pos(0, 0), pos(1_000_000, 19));
+    let refused = book.remove_duplicate_rows(SHEET, target, HeaderRow::Absent, &keys);
+    assert!(matches!(refused, Err(EngineError::DuplicateKeysTooLarge)));
+    assert_eq!(snapshot(&book, 6, 4), before);
+    book.undo().unwrap();
+    assert_eq!(inputs(&book, 0, 2), ["a", ""]);
+}
+
 #[test]
 fn merged_cells_are_refused_naming_the_first_merge() {
     let mut source = rust_xlsxwriter::Workbook::new();
