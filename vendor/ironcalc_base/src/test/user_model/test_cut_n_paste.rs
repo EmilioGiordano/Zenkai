@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used)]
 use crate::cell::CellValue;
-use crate::types::Color;
+use crate::types::{Cell, Color};
 
 use crate::expressions::types::Area;
 use crate::test::user_model::util::new_empty_user_model;
 use crate::test::util::new_empty_model;
-use crate::UserModel;
+use crate::{ClipboardData, UserModel};
 
 #[test]
 fn cun_n_paste_same_area() {
@@ -877,6 +877,58 @@ fn pasting_a_quoted_literal_from_a_text_cell_gets_no_extra_apostrophe() {
             let pasted = model.get_cell_style(0, TARGET.0, TARGET.1).unwrap();
             assert_eq!(pasted.num_fmt, "@", "{case}");
             assert!(pasted.quote_prefix, "{case}");
+        }
+    }
+}
+
+#[test]
+fn pasting_an_error_value_from_a_text_cell_stays_an_error() {
+    for text_target in [false, true] {
+        for is_cut in [false, true] {
+            let mut model = text_format_paste_model("#DIV/0!", true, text_target, false);
+            let source_cell = model.model.workbook.worksheet(0).unwrap().cell(1, 3);
+            assert!(matches!(source_cell, Some(Cell::ErrorCell { .. })));
+            paste_source_onto_target(&mut model, is_cut);
+
+            let case = format!("target @ {text_target}, cut {is_cut}");
+            let pasted = model.model.workbook.worksheet(0).unwrap().cell(2, 3);
+            assert!(matches!(pasted, Some(Cell::ErrorCell { .. })), "{case}");
+            assert_eq!(num_fmt_at(&model, TARGET), "@", "{case}");
+        }
+    }
+}
+
+// A clipboard payload from before the cells recorded what they hold has no `input` field.
+#[test]
+fn pasting_a_legacy_payload_from_a_text_cell_keeps_the_text() {
+    for input in ["00123", "TRUE", "=1+1"] {
+        for text_target in [false, true] {
+            for is_cut in [false, true] {
+                let mut model = text_format_paste_model(input, true, text_target, true);
+                model.set_selected_cell(SOURCE.0, SOURCE.1).unwrap();
+                let clipboard = model.copy_to_clipboard().unwrap();
+                let mut payload = serde_json::to_value(&clipboard.data).unwrap();
+                for row in payload.as_object_mut().unwrap().values_mut() {
+                    for cell in row.as_object_mut().unwrap().values_mut() {
+                        assert!(cell.as_object_mut().unwrap().remove("input").is_some());
+                    }
+                }
+                let legacy: ClipboardData = serde_json::from_value(payload).unwrap();
+                model.set_selected_cell(TARGET.0, TARGET.1).unwrap();
+                let range = (SOURCE.0, SOURCE.1, SOURCE.0, SOURCE.1);
+                model
+                    .paste_from_clipboard(0, range, &legacy, is_cut)
+                    .unwrap();
+
+                let case = format!("{input}, target @ {text_target}, cut {is_cut}");
+                assert_eq!(
+                    value_at(&model, TARGET),
+                    CellValue::String(input.to_string()),
+                    "{case}"
+                );
+                assert_eq!(model.model.get_cell_formula(0, 2, 3), Ok(None), "{case}");
+                assert_eq!(num_fmt_at(&model, TARGET), "@", "{case}");
+            }
         }
     }
 }
