@@ -621,8 +621,6 @@ const DELTA_ROWS: i32 = 1100;
 const DELTA_TOTALS_COLUMN: i32 = 5;
 const FORMULA_INPUT: &str = "=B*2";
 
-// One total per function the delta path serves, over equally shaped areas in A, B and C,
-// with criteria that are literal, wildcard, comparison, blank and read from F1.
 const DELTA_TOTALS: [&str; 7] = [
     "=SUMIF($A$1:$A$1100,\"a\",$B$1:$B$1100)",
     "=SUMIF($A$1:$A$1100,\">2\",$C$1:$C$1100)",
