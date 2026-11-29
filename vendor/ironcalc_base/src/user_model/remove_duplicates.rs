@@ -280,7 +280,11 @@ impl UserModel<'_> {
         }
         let hidden_removed = self.hidden_among(area.sheet, &removed_rows)?;
         let (old_cells, empty_rows) = self.block_cells(&block)?;
-        self.compact_rows(&block, &removed_rows)?;
+        // All or nothing: a write that fails puts back what was there, before any undo step.
+        if let Err(error) = self.compact_rows(&block, &removed_rows) {
+            self.restore_rows(&block, &old_cells, &empty_rows)?;
+            return Err(error.into());
+        }
         let removed = removed_rows.len() as u32;
         self.push_diff_list(vec![Diff::RemoveDuplicateRows {
             sheet: block.sheet,
