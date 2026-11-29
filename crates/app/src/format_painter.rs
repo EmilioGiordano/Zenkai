@@ -17,8 +17,8 @@ pub enum FormatPainter {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
-    Click(u8),
-    Lock,
+    Click { count: u8, selection: Source },
+    Lock(Source),
     Paint(Range),
     PaintSucceeded,
     Esc,
@@ -58,38 +58,44 @@ impl FormatPainter {
             .map(|source| source.range)
     }
 
-    pub fn step(&mut self, input: Input, selection: Source) -> Effect {
+    pub fn step(&mut self, input: Input) -> Effect {
         match (*self, input) {
-            (FormatPainter::Off, Input::Click(1)) => {
+            (
+                FormatPainter::Off,
+                Input::Click {
+                    count: 1,
+                    selection,
+                },
+            ) => {
                 *self = FormatPainter::Armed(selection);
                 Effect::Armed {
                     clear_clipboard: true,
                 }
             }
-            (FormatPainter::Armed(_) | FormatPainter::Locked(_), Input::Click(1)) => {
+            (FormatPainter::Armed(_) | FormatPainter::Locked(_), Input::Click { count: 1, .. }) => {
                 *self = FormatPainter::Off;
                 Effect::Disarmed
             }
-            (_, Input::Click(count)) if count >= 2 => {
+            (_, Input::Click { count, selection }) if count >= 2 => {
                 *self = FormatPainter::Locked(selection);
                 Effect::Armed {
                     clear_clipboard: true,
                 }
             }
-            (_, Input::Click(_)) => Effect::None,
-            (FormatPainter::Off, Input::Lock) => {
+            (_, Input::Click { .. }) => Effect::None,
+            (FormatPainter::Off, Input::Lock(selection)) => {
                 *self = FormatPainter::Locked(selection);
                 Effect::Armed {
                     clear_clipboard: true,
                 }
             }
-            (FormatPainter::Armed(source), Input::Lock) => {
+            (FormatPainter::Armed(source), Input::Lock(_)) => {
                 *self = FormatPainter::Locked(source);
                 Effect::Armed {
                     clear_clipboard: true,
                 }
             }
-            (FormatPainter::Locked(_), Input::Lock) => {
+            (FormatPainter::Locked(_), Input::Lock(_)) => {
                 *self = FormatPainter::Off;
                 Effect::Disarmed
             }
@@ -156,6 +162,10 @@ mod tests {
         }
     }
 
+    fn click(count: u8, selection: Source) -> Input {
+        Input::Click { count, selection }
+    }
+
     fn tile_in_memory<T: Clone>(
         grid: &mut [Vec<T>],
         source: Range,
@@ -186,7 +196,7 @@ mod tests {
         let mut p = FormatPainter::Off;
 
         assert_eq!(
-            p.step(Input::Click(1), s1),
+            p.step(click(1, s1)),
             Effect::Armed {
                 clear_clipboard: true
             }
@@ -195,23 +205,23 @@ mod tests {
         assert_eq!(p.marquee_for(SheetId(0)), Some(s1.range));
         assert_eq!(p.marquee_for(SheetId(1)), None);
 
-        assert_eq!(p.step(Input::Click(1), s2), Effect::Disarmed);
+        assert_eq!(p.step(click(1, s2)), Effect::Disarmed);
         assert_eq!(p, FormatPainter::Off);
 
         assert_eq!(
-            p.step(Input::Lock, s1),
+            p.step(Input::Lock(s1)),
             Effect::Armed {
                 clear_clipboard: true
             }
         );
         assert_eq!(p, FormatPainter::Locked(s1));
 
-        assert_eq!(p.step(Input::Lock, s2), Effect::Disarmed);
+        assert_eq!(p.step(Input::Lock(s2)), Effect::Disarmed);
         assert_eq!(p, FormatPainter::Off);
 
-        p.step(Input::Click(1), s1);
+        p.step(click(1, s1));
         assert_eq!(
-            p.step(Input::Lock, s2),
+            p.step(Input::Lock(s2)),
             Effect::Armed {
                 clear_clipboard: true
             }
@@ -225,29 +235,29 @@ mod tests {
         let s2 = source("C3:D4");
 
         let mut p = FormatPainter::Off;
-        p.step(Input::Click(1), s1);
+        p.step(click(1, s1));
         assert_eq!(p, FormatPainter::Armed(s1));
-        p.step(Input::Click(2), s1);
+        p.step(click(2, s1));
         assert_eq!(p, FormatPainter::Locked(s1));
 
-        p.step(Input::Click(1), s1);
+        p.step(click(1, s1));
         assert_eq!(p, FormatPainter::Off);
-        p.step(Input::Click(2), s1);
+        p.step(click(2, s1));
         assert_eq!(p, FormatPainter::Locked(s1));
-        p.step(Input::Click(1), s1);
+        p.step(click(1, s1));
         assert_eq!(p, FormatPainter::Off);
 
-        p.step(Input::Click(1), s1);
+        p.step(click(1, s1));
         assert_eq!(p, FormatPainter::Armed(s1));
-        p.step(Input::Click(1), s1);
+        p.step(click(1, s1));
         assert_eq!(p, FormatPainter::Off);
-        p.step(Input::Click(2), s1);
+        p.step(click(2, s1));
         assert_eq!(p, FormatPainter::Locked(s1));
 
         let mut p = FormatPainter::Armed(s1);
-        p.step(Input::Click(1), s2);
+        p.step(click(1, s2));
         assert_eq!(p, FormatPainter::Off);
-        p.step(Input::Click(2), s2);
+        p.step(click(2, s2));
         assert_eq!(p, FormatPainter::Locked(s2));
     }
 
@@ -258,28 +268,28 @@ mod tests {
         let t2 = range("H1:I2");
 
         let mut off = FormatPainter::Off;
-        assert_eq!(off.step(Input::Paint(t1), s), Effect::None);
+        assert_eq!(off.step(Input::Paint(t1)), Effect::None);
         assert_eq!(off, FormatPainter::Off);
-        assert_eq!(off.step(Input::PaintSucceeded, s), Effect::None);
+        assert_eq!(off.step(Input::PaintSucceeded), Effect::None);
         assert_eq!(off, FormatPainter::Off);
 
         let mut armed = FormatPainter::Armed(s);
         assert_eq!(
-            armed.step(Input::Paint(t1), s),
+            armed.step(Input::Paint(t1)),
             Effect::Paint {
                 source: s,
                 painted: t1
             }
         );
         assert_eq!(armed, FormatPainter::Armed(s));
-        assert_eq!(armed.step(Input::PaintSucceeded, s), Effect::Disarmed);
+        assert_eq!(armed.step(Input::PaintSucceeded), Effect::Disarmed);
         assert_eq!(armed, FormatPainter::Off);
 
         // When the engine refuses (e.g. size limit or unsupported pattern), PaintSucceeded is
         // never dispatched and the painter keeps its prior state.
         let mut armed_refused = FormatPainter::Armed(s);
         assert_eq!(
-            armed_refused.step(Input::Paint(t1), s),
+            armed_refused.step(Input::Paint(t1)),
             Effect::Paint {
                 source: s,
                 painted: t1
@@ -289,36 +299,36 @@ mod tests {
 
         let mut locked = FormatPainter::Locked(s);
         assert_eq!(
-            locked.step(Input::Paint(t1), s),
+            locked.step(Input::Paint(t1)),
             Effect::Paint {
                 source: s,
                 painted: t1
             }
         );
         assert_eq!(locked, FormatPainter::Locked(s));
-        assert_eq!(locked.step(Input::PaintSucceeded, s), Effect::None);
+        assert_eq!(locked.step(Input::PaintSucceeded), Effect::None);
         assert_eq!(locked, FormatPainter::Locked(s));
         assert_eq!(
-            locked.step(Input::Paint(t2), s),
+            locked.step(Input::Paint(t2)),
             Effect::Paint {
                 source: s,
                 painted: t2
             }
         );
-        assert_eq!(locked.step(Input::PaintSucceeded, s), Effect::None);
+        assert_eq!(locked.step(Input::PaintSucceeded), Effect::None);
         assert_eq!(locked, FormatPainter::Locked(s));
 
         let col_b = source("B1:B1048576");
         let mut armed_col = FormatPainter::Armed(col_b);
         assert_eq!(
-            armed_col.step(Input::Paint(range("D5")), col_b),
+            armed_col.step(Input::Paint(range("D5"))),
             Effect::PastSheetEdge
         );
         assert_eq!(armed_col, FormatPainter::Armed(col_b));
 
         let mut locked_col = FormatPainter::Locked(col_b);
         assert_eq!(
-            locked_col.step(Input::Paint(range("D5")), col_b),
+            locked_col.step(Input::Paint(range("D5"))),
             Effect::PastSheetEdge
         );
         assert_eq!(locked_col, FormatPainter::Locked(col_b));
@@ -329,11 +339,11 @@ mod tests {
         let s = source("A1");
         for start in [FormatPainter::Armed(s), FormatPainter::Locked(s)] {
             let mut p = start;
-            assert_eq!(p.step(Input::Esc, s), Effect::Disarmed);
+            assert_eq!(p.step(Input::Esc), Effect::Disarmed);
             assert_eq!(p, FormatPainter::Off);
         }
         let mut off = FormatPainter::Off;
-        assert_eq!(off.step(Input::Esc, s), Effect::None);
+        assert_eq!(off.step(Input::Esc), Effect::None);
         assert_eq!(off, FormatPainter::Off);
     }
 
@@ -343,7 +353,7 @@ mod tests {
 
         for start in [FormatPainter::Armed(s), FormatPainter::Locked(s)] {
             let mut p = start;
-            assert_eq!(p.step(Input::UndoRedo, s), Effect::None);
+            assert_eq!(p.step(Input::UndoRedo), Effect::None);
             assert_eq!(p, start);
 
             for input in [
@@ -355,7 +365,7 @@ mod tests {
                 Input::WorkbookClosedOrSwitched,
             ] {
                 let mut q = start;
-                assert_eq!(q.step(input, s), Effect::Disarmed, "{input:?}");
+                assert_eq!(q.step(input), Effect::Disarmed, "{input:?}");
                 assert_eq!(q, FormatPainter::Off, "{input:?}");
             }
         }

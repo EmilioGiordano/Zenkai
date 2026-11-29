@@ -4,7 +4,7 @@ use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError};
 use zenkai_grid::PainterMode;
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
+use zenkai_types::{Range, SheetId, WorkbookId};
 
 use super::{Severity, Workspace};
 use crate::document::Document;
@@ -24,13 +24,6 @@ pub(super) struct PendingPaint {
     source: Source,
     target_sheet: SheetId,
     outcome: Arc<Mutex<PaintOutcome>>,
-}
-
-fn dummy_source() -> Source {
-    Source {
-        sheet: SheetId(0),
-        range: Range::single(CellPos::default()),
-    }
 }
 
 impl Workspace {
@@ -79,7 +72,10 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        self.step_format_painter(Input::Click(count), window, cx);
+        let Some(selection) = self.painter_selection(cx) else {
+            return;
+        };
+        self.step_format_painter(Input::Click { count, selection }, window, cx);
         let focus = self.grid.focus_handle(cx);
         window.focus(&focus, cx);
     }
@@ -88,7 +84,10 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        self.step_format_painter(Input::Lock, window, cx);
+        let Some(selection) = self.painter_selection(cx) else {
+            return;
+        };
+        self.step_format_painter(Input::Lock(selection), window, cx);
         let focus = self.grid.focus_handle(cx);
         window.focus(&focus, cx);
     }
@@ -117,16 +116,13 @@ impl Workspace {
         if !self.format_painter.is_active() {
             return;
         }
-        if matches!(
-            self.format_painter.step(input, dummy_source()),
-            Effect::Disarmed
-        ) {
+        if matches!(self.format_painter.step(input), Effect::Disarmed) {
             self.sync_format_painter_grid(cx);
         }
     }
 
     pub(super) fn handle_format_painter_esc(&mut self, cx: &mut Context<Self>) -> bool {
-        match self.format_painter.step(Input::Esc, dummy_source()) {
+        match self.format_painter.step(Input::Esc) {
             Effect::Disarmed => {
                 self.sync_format_painter_grid(cx);
                 true
@@ -175,6 +171,14 @@ impl Workspace {
         );
     }
 
+    fn painter_selection(&self, cx: &App) -> Option<Source> {
+        let sheet = self.documents.active()?.sheet;
+        Some(Source {
+            sheet,
+            range: self.selection(cx),
+        })
+    }
+
     fn step_format_painter(&mut self, input: Input, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompts.blocks_input() {
             return;
@@ -192,15 +196,11 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return;
         }
-        let selection = Source {
-            sheet,
-            range: self.selection(cx),
-        };
         let target = match input {
             Input::Paint(range) => Some(range),
             _ => None,
         };
-        match self.format_painter.step(input, selection) {
+        match self.format_painter.step(input) {
             Effect::None => {}
             Effect::Armed { clear_clipboard } => {
                 if clear_clipboard {
@@ -270,8 +270,7 @@ impl Workspace {
                 } => {
                     self.last_style = None;
                     if advance_painter {
-                        self.format_painter
-                            .step(Input::PaintSucceeded, dummy_source());
+                        self.format_painter.step(Input::PaintSucceeded);
                         self.sync_format_painter_grid(cx);
                     }
                     if shown && self.active_sheet() == Some(entry.target_sheet) {
