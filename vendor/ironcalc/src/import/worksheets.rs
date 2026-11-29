@@ -14,8 +14,8 @@ use ironcalc_base::{
         utils::{column_to_number, parse_reference_a1},
     },
     types::{
-        ArrayKind, Cell, Col, Color, Comment, DefinedName, Dxf, FormulaValue, Row, SheetState,
-        SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
+        ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
+        SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
     },
     LAST_COLUMN,
 };
@@ -42,6 +42,7 @@ pub(crate) struct Sheet {
 pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
     pub(crate) defined_names: Vec<DefinedName>,
+    pub(crate) date_system: DateSystem,
 }
 
 pub(crate) struct Relationship {
