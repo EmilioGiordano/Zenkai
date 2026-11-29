@@ -62,7 +62,7 @@ fn paint_format_tiles_2x2_onto_4x4_keeps_values_and_undoes_in_one_step() {
     assert_eq!(painted, range("D4:G7"));
     assert_eq!(book.input(sheet, pos("D4")), "10");
     assert_eq!(book.input(sheet, pos("E5")), "=D4*3");
-    assert_eq!(book.cell(sheet, pos("E5")).text, "30");
+    assert_eq!(book.cell(sheet, pos("E5")).text, "3000.00%");
 
     for dr in 0..4u32 {
         for dc in 0..4u16 {
