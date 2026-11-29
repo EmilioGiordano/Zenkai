@@ -56,6 +56,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`r="A1"t="s"`) or a mismatched `</sheetData>`, is treated like any other damaged file
   instead of opening as if it were whole, which could drop a cell's type or style
   ([#348](https://github.com/EmilioGiordano/Zenkai/issues/348)).
+- A column of formulas that starts with another sheet's reference glued to more text, such as
+  `'Other Sheet'!D5D5`, opens with each cell's own formula instead of sometimes giving two
+  cells the same one ([#372](https://github.com/EmilioGiordano/Zenkai/issues/372)).
 
 ## [0.1.2]
 
