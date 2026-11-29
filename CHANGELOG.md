@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- A workbook in the 1904 date system (saved by Excel for Mac with "Use 1904 date system")
+  shows its dates as Excel does instead of 4 years and 1 day early: typed dates, DATE,
+  TODAY, YEAR, DATEVALUE and every other date function use that system, and saving keeps it
+  ([#379](https://github.com/EmilioGiordano/Zenkai/issues/379)).
 - Format Painter copies cell formatting from the selection onto another range (or onto
   several ranges when locked by double-clicking the toolbar button or pressing
   Ctrl+Alt+Shift+C), tiling by Excel's rule as one undo step while leaving values, formulas,
