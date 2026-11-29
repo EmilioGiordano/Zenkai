@@ -1269,7 +1269,7 @@ impl Grid {
                 }
             }
             Hit::RowHeader(row) => {
-                if extend {
+                if extend && painting {
                     self.select(
                         CellPos::new(self.selection.active.row, ColIdx::default()),
                         CellPos::new(row, ColIdx::LAST),
@@ -1288,7 +1288,7 @@ impl Grid {
                 }
             }
             Hit::ColHeader(col) => {
-                if extend {
+                if extend && painting {
                     self.select(
                         CellPos::new(RowIdx::default(), self.selection.active.col),
                         CellPos::new(RowIdx::LAST, col),
