@@ -4,6 +4,9 @@ use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 use super::{ClipBlock, InternalClip};
 use crate::clipboard;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
     All,
