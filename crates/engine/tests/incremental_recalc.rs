@@ -781,6 +781,17 @@ fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
         criterion_edits.get()
     )
     .unwrap();
+    // Measured: 129 and 35, so 80% leaves a margin for new values.
+    assert!(
+        cell_edits.get() >= 103,
+        "only {} cell edits",
+        cell_edits.get()
+    );
+    assert!(
+        criterion_edits.get() >= 28,
+        "only {} criterion edits",
+        criterion_edits.get()
+    );
 }
 
 const FALLBACK_ROWS: i32 = 6;
@@ -906,4 +917,7 @@ fn criteria_totals_that_cannot_be_kept_are_read_in_full_and_match_a_full_evaluat
         in_full.get()
     )
     .unwrap();
+    // Measured: 186 and 538, so 80% leaves a margin for new values.
+    assert!(by_delta.get() >= 148, "only {} by delta", by_delta.get());
+    assert!(in_full.get() >= 430, "only {} in full", in_full.get());
 }
