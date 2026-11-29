@@ -44,15 +44,21 @@ fn compress(slots: &[Option<Col>], first: i32) -> Vec<Col> {
 // The first entry of each row: the one IronCalc reads and the only one an edit changes.
 struct RowIndex<'a> {
     first: HashMap<i32, &'a Row>,
+    repeated: HashSet<i32>,
 }
 
 impl<'a> RowIndex<'a> {
     fn of(rows: &'a [Row]) -> RowIndex<'a> {
         let mut first = HashMap::new();
+        let mut repeated = HashSet::new();
         for row in rows {
-            first.entry(row.r).or_insert(row);
+            if first.contains_key(&row.r) {
+                repeated.insert(row.r);
+            } else {
+                first.insert(row.r, row);
+            }
         }
-        RowIndex { first }
+        RowIndex { first, repeated }
     }
 
     // The change that gives `row` the entry `new` as its first, if that is a change.
@@ -353,6 +359,15 @@ impl Worksheet {
             .collect())
     }
 
+    pub(crate) fn row_styles(&self) -> HashMap<i32, i32> {
+        RowIndex::of(&self.rows)
+            .first
+            .into_iter()
+            .filter(|(row, entry)| entry.custom_format && (1..=LAST_ROW).contains(row))
+            .map(|(row, entry)| (row, entry.s))
+            .collect()
+    }
+
     pub(crate) fn plan_column_styles_cleared(&self, first: i32, last: i32) -> Option<Vec<Col>> {
         let (first, last) = (first.max(1), last.min(LAST_COLUMN));
         if first > last {
@@ -364,6 +379,41 @@ impl Worksheet {
                 col.style = None;
                 (col.hidden || !col.has_default_width()).then_some(col)
             });
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    pub(crate) fn plan_column_styles(
+        &self,
+        first: i32,
+        last: i32,
+        styles: &[Option<i32>],
+    ) -> Option<Vec<Col>> {
+        let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+        if first > last {
+            return None;
+        }
+        let mut slots = self.column_slots(first, last);
+        for (offset, (slot, desired)) in slots.iter_mut().zip(styles).enumerate() {
+            let at = first + offset as i32;
+            let style = desired.filter(|&s| s != 0);
+            let existing = slot.take();
+            *slot = match (existing, style) {
+                (Some(col), style) if col.style.unwrap_or(0) == style.unwrap_or(0) => Some(col),
+                (Some(mut col), style) => {
+                    col.style = style;
+                    (col.style.is_some() || col.hidden || !col.has_default_width()).then_some(col)
+                }
+                (None, Some(s)) => Some(Col {
+                    min: at,
+                    max: at,
+                    width: constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR,
+                    custom_width: false,
+                    hidden: false,
+                    style: Some(s),
+                }),
+                (None, None) => None,
+            };
         }
         self.cols_with_slots(first, last, &slots)
     }
@@ -386,5 +436,54 @@ impl Worksheet {
                 )
             })
             .collect()
+    }
+
+    // `None` when more than `limit` rows would change.
+    pub(crate) fn plan_row_styles(
+        &self,
+        styles: impl IntoIterator<Item = (i32, Option<i32>)>,
+        limit: usize,
+    ) -> Option<Vec<RowChange>> {
+        let index = RowIndex::of(&self.rows);
+        let default_height = constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR;
+        let mut changes: Vec<RowChange> = Vec::new();
+        for (row, style) in styles {
+            if !(1..=LAST_ROW).contains(&row) {
+                continue;
+            }
+            let existing = index.first.get(&row).map(|entry| (*entry).clone());
+            let new = match (existing, style) {
+                (Some(mut entry), Some(s)) => {
+                    entry.custom_format = true;
+                    entry.s = s;
+                    Some(entry)
+                }
+                (None, Some(s)) => Some(Row {
+                    r: row,
+                    height: default_height,
+                    custom_format: true,
+                    custom_height: false,
+                    s,
+                    hidden: false,
+                }),
+                (Some(mut entry), None) => {
+                    entry.custom_format = false;
+                    entry.s = 0;
+                    let is_default =
+                        !entry.custom_height && !entry.hidden && entry.height == default_height;
+                    // Dropping the first of a row's repeated entries would put the next in force.
+                    (!is_default || index.repeated.contains(&row)).then_some(entry)
+                }
+                (None, None) => None,
+            };
+            if let Some(change) = index.change(row, new) {
+                if changes.len() == limit {
+                    return None;
+                }
+                changes.push(change);
+            }
+        }
+        changes.sort_by_key(|change| change.row);
+        Some(changes)
     }
 }

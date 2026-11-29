@@ -35,6 +35,7 @@ mod display;
 mod duplicate_actions;
 mod duplicate_removal;
 mod filters;
+mod format_painter;
 mod messages;
 mod notice_card;
 mod notices;
@@ -222,6 +223,8 @@ pub struct Workspace {
     last_recalc: Option<Duration>,
     diagnostics: bool,
     clipboard_source: Option<Arc<InternalClip>>,
+    format_painter: crate::format_painter::FormatPainter,
+    pending_paints: Vec<format_painter::PendingPaint>,
     visible_mark: VisibleMark,
     copy_request: u64,
     // The AutoFilter of the sheet on screen, as the grid last drew it.
@@ -469,6 +472,8 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            format_painter: crate::format_painter::FormatPainter::Off,
+            pending_paints: Vec::new(),
             visible_mark: VisibleMark::default(),
             copy_request: 0,
             filter_bar: None,
@@ -592,6 +597,7 @@ impl Workspace {
         self.filter_list = None;
         let view = self.shown_sheet_view();
         self.grid.update(cx, |grid, cx| grid.reset(view, cx));
+        self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
         self.refresh_cells(cx);
@@ -1294,6 +1300,8 @@ impl Workspace {
                     self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
                 } else if self.editing_blocked() && self.grid.read(cx).editor().is_some() {
                     self.grid.update(cx, |grid, cx| grid.take_edit(cx));
+                } else if self.grid.read(cx).editor().is_some() {
+                    self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 }
                 cx.notify();
             }
@@ -1302,6 +1310,7 @@ impl Workspace {
             }
             GridEvent::EditRequested(_) if self.editing_blocked() => {}
             GridEvent::EditRequested(pos) => {
+                self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 // Unknown while a recalculation holds the workbook: editing an empty
                 // text would clear the cell on Enter.
                 let Some(text) = self
@@ -1388,6 +1397,12 @@ impl Workspace {
                     grid.select(active, end, cx);
                 });
             }
+            GridEvent::FormatPainterPaint(target) => {
+                self.paint_format_range(*target, window, cx);
+            }
+            GridEvent::FormatPainterCancelled => {
+                self.handle_format_painter_esc(cx);
+            }
         }
     }
 
@@ -1417,6 +1432,19 @@ impl Workspace {
     }
 
     fn edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
+    ) -> bool {
+        if self.prompts.blocks_input() || self.editing_blocked() {
+            return false;
+        }
+        self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
+        self.edit_keeping_format_painter(window, cx, edit)
+    }
+
+    fn edit_keeping_format_painter(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1545,15 +1573,12 @@ impl Workspace {
                         cx,
                     );
                 }
-                match errors.first() {
-                    Some(EngineError::FilteredPaste) => {
-                        this.notify(Severity::Warning, t!("filter.paste_refused"), cx)
-                    }
-                    Some(error) => this.notify(Severity::Error, error.to_string(), cx),
-                    None => {}
+                if let Some(error) = errors.first() {
+                    this.notify_edit_error(error, cx);
                 }
                 if shown {
                     if sheet_changed {
+                        this.check_format_painter_source_sheet(cx);
                         this.load_sheet_view(cx);
                     } else {
                         // Edits can insert rows, resize, merge or freeze; refresh the
@@ -1561,11 +1586,14 @@ impl Workspace {
                         let view = this.shown_sheet_view();
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
                     }
+                    this.finish_pending_paints(id, generation, true, cx);
                     this.sync_review_marks(cx);
                     this.refresh_cells(cx);
                     this.refresh_stats(cx);
                     this.refresh_chart();
                     this.forget_find_results();
+                } else {
+                    this.finish_pending_paints(id, generation, false, cx);
                 }
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
@@ -2549,6 +2577,7 @@ impl Workspace {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.copy_request += 1;
         let range = self.selection(cx);
@@ -4221,6 +4250,13 @@ impl Workspace {
             .child(toolbar::render(
                 &self.active_style,
                 &self.colors,
+                toolbar::format_painter_button(
+                    self.format_painter_button(cx),
+                    cx.listener(|this, count: &u8, window, cx| {
+                        this.format_painter_click(*count, window, cx)
+                    }),
+                    cx,
+                ),
                 self.filter_view().is_some(),
                 &self.autosum_focus,
                 window,
@@ -4362,10 +4398,19 @@ impl Render for Workspace {
                 this.reopen_closed(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                this.edit(window, cx, |wb| wb.undo());
+                this.undo_or_redo(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                this.edit(window, cx, |wb| wb.redo());
+                this.undo_or_redo(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FormatPainter, window, cx| {
+                this.format_painter_click(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LockFormatPainter, window, cx| {
+                this.format_painter_lock(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PaintFormat, window, cx| {
+                this.paint_format_selection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if !this.forward_to_pdf(window, cx, |view, _, cx| view.copy_selection(cx)) {

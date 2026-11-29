@@ -397,8 +397,9 @@ impl CachedModel {
         result
     }
 
-    // For edits that may add or remove cells only inside `area` of `sheet`, such as removing
-    // duplicate rows, which empties the rows freed at the bottom of the area.
+    // For edits that may add or remove cells only inside `area` of `sheet`: removing duplicate
+    // rows empties the rows freed at the bottom of the area, and painting a format removes
+    // the cells it leaves without a style.
     pub(crate) fn write_removing_within<T>(
         &mut self,
         sheet: SheetId,
@@ -438,6 +439,10 @@ impl CachedModel {
         };
         let evaluations = self.full_evaluations();
         let result = run(&mut self.model, take);
+        self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.hidden_rows
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)

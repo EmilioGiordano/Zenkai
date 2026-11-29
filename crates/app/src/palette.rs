@@ -10,8 +10,15 @@ use crate::actions::*;
 pub struct Entry {
     pub label: &'static str,
     pub action: Box<dyn Action>,
-    pub toggle: Option<Toggle>,
-    pub applies: Option<Applies>,
+    pub availability: Availability,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Always,
+    Toggle(Toggle),
+    FormatPainterActive,
+    Filter(Applies),
 }
 
 // The filter commands that only make sense in some states; the palette shows them disabled
@@ -55,6 +62,7 @@ pub struct Toggles {
     pub gridlines: Option<bool>,
     pub headings: Option<bool>,
     pub formula_bar: bool,
+    pub format_painter_active: bool,
     pub filter: FilterCommands,
 }
 
@@ -79,6 +87,15 @@ impl Toggles {
             },
         }
     }
+
+    pub fn enabled(self, availability: Availability) -> bool {
+        match availability {
+            Availability::Always => true,
+            Availability::Toggle(toggle) => self.row(toggle).enabled,
+            Availability::FormatPainterActive => self.format_painter_active,
+            Availability::Filter(applies) => self.filter.enabled(applies),
+        }
+    }
 }
 
 impl Toggle {
@@ -100,21 +117,27 @@ fn item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         label,
         action: Box::new(action),
-        toggle: None,
-        applies: None,
+        availability: Availability::Always,
     }
 }
 
 fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> Entry {
     Entry {
-        applies: Some(applies),
+        availability: Availability::Filter(applies),
         ..item(label, action)
     }
 }
 
 fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entry {
     Entry {
-        toggle: Some(toggle),
+        availability: Availability::Toggle(toggle),
+        ..item(label, action)
+    }
+}
+
+fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::FormatPainterActive,
         ..item(label, action)
     }
 }
@@ -157,19 +180,17 @@ pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGro
 
 fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
     let command = CommandItem::new().label(entry.label);
-    let command = match entry.toggle {
-        Some(toggle) => {
+    let enabled = toggles.enabled(entry.availability);
+    let command = match entry.availability {
+        Availability::Toggle(toggle) => {
             let row = toggles.row(toggle);
             command
                 .keywords(toggle.keywords().split(',').map(str::trim))
                 .checked(row.checked)
-                .disabled(!row.enabled)
+                .disabled(!enabled)
         }
-        None => command,
-    };
-    let command = match entry.applies {
-        Some(applies) => command.disabled(!toggles.filter.enabled(applies)),
-        None => command,
+        Availability::FormatPainterActive | Availability::Filter(_) => command.disabled(!enabled),
+        Availability::Always => command,
     };
     command.action(entry.action)
 }
@@ -242,6 +263,9 @@ pub fn table() -> Vec<Group> {
         group(
             t!("palette.group.format"),
             [
+                item(t!("palette.format_painter"), FormatPainter),
+                item(t!("palette.format_painter_lock"), LockFormatPainter),
+                painter_active_item(t!("palette.paint_format"), PaintFormat),
                 item(t!("palette.bold"), ToggleBold),
                 item(t!("palette.italic"), ToggleItalic),
                 item(t!("palette.underline"), ToggleUnderline),
@@ -485,12 +509,12 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Applies, FilterCommands, Toggle, Toggles, table};
+    use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
     use crate::actions::{
         AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
-        ClearAllFilters, DeleteSheet, DuplicateSheet, HideSheet, OpenFilterList, RemoveDuplicates,
-        RenameSheet, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
-        ToggleHeadings, UnhideSheet,
+        ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, HideSheet, LockFormatPainter,
+        OpenFilterList, PaintFormat, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
+        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -524,6 +548,7 @@ mod tests {
         gridlines: Some(true),
         headings: Some(true),
         formula_bar: true,
+        format_painter_active: false,
         filter: FilterCommands {
             clear_all: false,
             open_list: false,
@@ -537,6 +562,7 @@ mod tests {
             gridlines: Some(false),
             headings: Some(true),
             formula_bar: false,
+            format_painter_active: false,
             filter: FilterCommands::default(),
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
@@ -577,6 +603,7 @@ mod tests {
             gridlines: None,
             headings: None,
             formula_bar: false,
+            format_painter_active: false,
             filter: FilterCommands::default(),
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
@@ -786,6 +813,41 @@ mod tests {
     }
 
     #[test]
+    fn format_painter_commands_are_in_format_group_and_paint_format_tracks_active_state() {
+        let groups = table();
+        let format = groups
+            .iter()
+            .find(|group| group.label == t!("palette.group.format"))
+            .unwrap();
+        let find = |action: &dyn Action| {
+            format
+                .entries
+                .iter()
+                .find(|entry| entry.action.name() == action.name())
+        };
+        let painter = find(&FormatPainter).unwrap();
+        let lock = find(&LockFormatPainter).unwrap();
+        let paint = find(&PaintFormat).unwrap();
+
+        assert_eq!(painter.availability, Availability::Always);
+        assert_eq!(lock.availability, Availability::Always);
+        assert_eq!(paint.availability, Availability::FormatPainterActive);
+
+        let off = Toggles {
+            format_painter_active: false,
+            ..SHOWN
+        };
+        let on = Toggles {
+            format_painter_active: true,
+            ..SHOWN
+        };
+        assert!(!off.enabled(paint.availability));
+        assert!(on.enabled(paint.availability));
+        assert!(off.enabled(painter.availability));
+        assert!(off.enabled(lock.availability));
+    }
+
+    #[test]
     fn clear_all_filters_has_no_default_shortcut_because_excel_has_none() {
         let model = crate::keymap::Model::build();
         let name = ClearAllFilters.name();
@@ -820,6 +882,7 @@ mod tests {
         assert_eq!(names[last], RemoveDuplicates.name());
         assert_eq!(names[0], ToggleAutoFilter.name());
         assert_eq!(data.entries[last].label, "Remove duplicates…");
+        assert_eq!(data.entries[last].availability, Availability::Always);
     }
 
     #[test]

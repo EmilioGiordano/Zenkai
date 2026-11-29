@@ -147,6 +147,21 @@ impl<'a> UserModel<'a> {
                         old_styles,
                     )?;
                 }
+                Diff::PaintFormat {
+                    sheet,
+                    old_cols,
+                    row_changes,
+                    cell_changes,
+                    ..
+                } => {
+                    self.apply_paint_format(
+                        *sheet,
+                        old_cols.as_deref(),
+                        row_changes,
+                        cell_changes,
+                        true,
+                    )?;
+                }
                 Diff::SetArrayValue {
                     sheet,
                     row,
@@ -834,6 +849,21 @@ impl<'a> UserModel<'a> {
                             width: *width,
                             height: *height,
                         },
+                    )?;
+                }
+                Diff::PaintFormat {
+                    sheet,
+                    new_cols,
+                    row_changes,
+                    cell_changes,
+                    ..
+                } => {
+                    self.apply_paint_format(
+                        *sheet,
+                        new_cols.as_deref(),
+                        row_changes,
+                        cell_changes,
+                        false,
                     )?;
                 }
                 Diff::SetArrayValue {

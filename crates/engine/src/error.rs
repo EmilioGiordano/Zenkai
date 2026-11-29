@@ -46,6 +46,12 @@ pub enum EngineError {
     ArrayInRange(Range),
     #[error("the range has too many cells to remove duplicates from at once")]
     DuplicateKeysTooLarge,
+    #[error("the painted format would extend past the edge of the sheet")]
+    PastSheetEdge,
+    #[error("this format pattern cannot be painted onto whole columns or the whole sheet")]
+    PaintPatternNotSupported,
+    #[error("the paint would change more cells than can be painted at once")]
+    PaintTooManyCells,
 }
 
 impl EngineError {

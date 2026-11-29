@@ -127,6 +127,9 @@ impl Workspace {
     }
 
     pub(super) fn dismiss_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_format_painter_esc(cx) {
+            return;
+        }
         if self.notices.card().is_none() || self.messages.is_some() {
             cx.propagate();
             return;
