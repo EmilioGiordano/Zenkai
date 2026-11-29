@@ -7,8 +7,8 @@ use zenkai_types::{CellPos, HAlign, Range, SheetId};
 use crate::document::{contents_of, read_cell};
 
 // The runs that reach into `window`. `cells` is what `read_cells` read over `ranges`, so a
-// probe inside them never reads the workbook again; outside them a cell is read only when
-// its contents leave the answer to its alignment.
+// probe inside them never reads the workbook again; outside them an empty cell costs only
+// its alignment, and only a filled one is read in full.
 pub fn center_runs_for(
     workbook: &Workbook,
     sheet: SheetId,
@@ -36,8 +36,13 @@ pub fn center_runs_for(
             run_cell(cells.get(&pos), filled)
         } else if pos.row > end.row || pos.col > end.col {
             RunCell::BLANK
-        } else {
+        } else if filled {
             run_cell(read_cell(workbook, sheet, pos, formulas).as_ref(), filled)
+        } else {
+            RunCell {
+                align: workbook.h_align(sheet, pos),
+                ..RunCell::BLANK
+            }
         }
     };
     window_runs(window, &filled, &probe)
