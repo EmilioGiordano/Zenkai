@@ -40,6 +40,9 @@ mod duplicate_actions;
 mod duplicate_removal;
 mod fill_handle;
 mod filters;
+mod format_cells;
+mod format_dialog_view;
+mod format_font_tab;
 mod format_painter;
 mod goal_seek;
 mod goal_seek_dialog;
@@ -93,7 +96,9 @@ use crate::files;
 use crate::filter::texts::records_found;
 use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
 use crate::find::{self, FindBar, FindResults};
-use crate::format_dialog::{self, FormatDialog};
+use crate::font_draft::STANDARD_SIZES;
+use crate::font_names::SystemFonts;
+use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
 use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, copy_still_current};
@@ -199,7 +204,6 @@ const MAX_AUTOSUM_SCAN: usize = 10_000;
 const MAX_REPLACE_CELLS: usize = 100_000;
 // A single copied cell pasted over this many visible cells or fewer keeps its formats.
 const MAX_FORMATTED_FILL: u64 = 5_000;
-const FONT_SIZES: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 
 struct CsvExport {
     id: WorkbookId,
@@ -256,6 +260,9 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     recent_saves: Arc<AtomicU64>,
     format_dialog: Option<FormatDialog>,
+    // The tab Ctrl+1 opens on: the one used last in this session.
+    format_tab: FormatTab,
+    system_fonts: SystemFonts,
     tab_color: Option<TabColorCard>,
     unhide: Option<UnhideDialog>,
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
@@ -506,6 +513,8 @@ impl Workspace {
             recent: Vec::new(),
             recent_saves: Arc::new(AtomicU64::new(0)),
             format_dialog: None,
+            format_tab: FormatTab::Number,
+            system_fonts: SystemFonts::default(),
             tab_color: None,
             unhide: None,
             refocus_grid: false,
@@ -2627,9 +2636,11 @@ impl Workspace {
             .and_then(|(wb, sheet)| wb.cell(sheet, active).style.font_size)
             .unwrap_or(11.0);
         let next = if grow {
-            FONT_SIZES.iter().find(|size| f32::from(**size) > current)
+            STANDARD_SIZES
+                .iter()
+                .find(|size| f32::from(**size) > current)
         } else {
-            FONT_SIZES
+            STANDARD_SIZES
                 .iter()
                 .rev()
                 .find(|size| f32::from(**size) < current)
@@ -3463,112 +3474,6 @@ impl Workspace {
                 wb.set_columns_hidden(sheet, range, hidden)
             }
         });
-    }
-
-    // Excel's Ctrl+1, Number tab: categories, a custom code and a sample of the active cell.
-    fn open_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.size_dialog.is_some() {
-            return;
-        }
-        let active = self.grid.read(cx).selection().active;
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let (sheet, generation) = (document.sheet, document.generation());
-        let (view, date_system) = document
-            .workbook()
-            .map(|wb| (wb.cell(sheet, active), wb.date_system()))
-            .unwrap_or_default();
-        let code = view.style.num_fmt.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(code));
-        let refresh = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
-            _ => cx.notify(),
-        });
-        let focus = cx.focus_handle();
-        let input_focus = input.focus_handle(cx);
-        window.focus(&input_focus, cx);
-        self.format_dialog = Some(FormatDialog {
-            code: input,
-            sample: view.number.unwrap_or(1234.5678),
-            date_system,
-            range: self.selection(cx),
-            sheet,
-            generation,
-            focus,
-            _refresh: refresh,
-        });
-        cx.notify();
-    }
-
-    fn apply_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_style = None;
-        let Some(dialog) = &self.format_dialog else {
-            return;
-        };
-        let code = dialog.code.read(cx).value().trim().to_string();
-        let range = dialog.range;
-        // A fixed in-range sample: a date code is valid even when the active cell holds
-        // a number no date can show, as Excel accepts it and shows ####.
-        if let Err(error) = zenkai_engine::format_preview(1234.5678, &code, dialog.date_system) {
-            self.notify(
-                Severity::Warning,
-                t!("notice.invalid_number_format", error = error),
-                cx,
-            );
-            return;
-        }
-        // Applied where it was opened, never to another sheet or document.
-        let unchanged = self.documents.active().is_some_and(|document| {
-            dialog.sheet == document.sheet && dialog.generation == document.generation()
-        });
-        if !unchanged {
-            self.close_format_dialog(window, cx);
-            self.notify(
-                Severity::Warning,
-                t!("notice.sheet_changed_reopen_format"),
-                cx,
-            );
-            return;
-        }
-        let Some(sheet) = self.active_sheet() else {
-            return;
-        };
-        self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.set_number_format(sheet, range, &code)?;
-                widen_for_numbers(wb, sheet, range)
-            })
-        });
-        self.close_format_dialog(window, cx);
-    }
-
-    fn close_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.format_dialog = None;
-        let focus = self.grid.focus_handle(cx);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn render_format_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let dialog = self.format_dialog.as_ref()?;
-        let code = dialog.code.read(cx).value().to_string();
-        let preview = zenkai_engine::format_preview(dialog.sample, &code, dialog.date_system)
-            .unwrap_or_else(|_| t!("format.invalid_preview").to_string());
-        let input = dialog.code.clone();
-        let on_category = move |code: &'static str, window: &mut Window, cx: &mut App| {
-            input.update(cx, |state, cx| state.set_value(code, window, cx));
-        };
-        Some(
-            div()
-                .absolute()
-                .top(rem_px(96.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(format_dialog::render(dialog, preview, on_category, cx)),
-        )
     }
 
     // What Enter does with typed text, from the cell or the formula bar.
@@ -4660,11 +4565,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &PasteValues, window, cx| this.paste_values(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &FormatCells, window, cx| {
-                    this.open_format_dialog(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &FormatCells, window, cx| {
+                this.open_format_dialog(None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatCellsFont, window, cx| {
+                this.open_format_dialog(Some(FormatTab::Font), window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &GenerateData, window, cx| this.open_generate(window, cx)),
             )
@@ -5177,7 +5083,7 @@ impl Render for Workspace {
             .children(self.render_notice_card(window, cx))
             .children(self.render_messages(cx))
             .children(self.render_csv_preview())
-            .children(self.render_format_dialog(cx))
+            .children(self.render_format_dialog(window, cx))
             .children(self.render_tab_color(window, cx))
             .children(self.render_unhide(window, cx))
             .children(self.render_size_dialog(window, cx))

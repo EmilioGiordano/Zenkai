@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Format Cells has a Font tab (Ctrl+Shift+F, or Ctrl+1 once it was the last tab used) with
+  the installed font names, Regular, Italic, Bold and Bold Italic, sizes from 1 to 409 in
+  half points, underline, strikethrough, font colour and a preview. OK applies only what was
+  changed, on both tabs, so a selection with mixed fonts or number formats keeps them, and
+  one OK is one undo step; a double or accounting underline from the file is kept
+  ([#384](https://github.com/EmilioGiordano/Zenkai/issues/384)).
 - Goal Seek (palette, Data group) finds the value of one number that brings a formula to a
   target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
   changing cell, then a status with the target and the current value. It tries up to 100
