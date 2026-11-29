@@ -8,7 +8,33 @@ pub(crate) fn overlay<H: ScrollbarHandle + Clone>(
     id: &'static str,
     thumb: Hsla,
 ) -> Div {
-    let style = |style: ScrollbarThumbStyle| style.bg(thumb).radius(px(3.0)).inset(px(2.0));
+    with_style(handle, id, |style| {
+        style.bg(thumb).radius(px(3.0)).inset(px(2.0))
+    })
+}
+
+// The same overlay with a thumb of one width in every state, hovered and dragged too, so it
+// stays inside a gutter of `width` plus its 2 px inset on each side.
+pub(crate) fn overlay_of_width<H: ScrollbarHandle + Clone>(
+    handle: &H,
+    id: &'static str,
+    thumb: Hsla,
+    width: f32,
+) -> Div {
+    with_style(handle, id, |style| {
+        style
+            .bg(thumb)
+            .radius(px(3.0))
+            .inset(px(2.0))
+            .width(px(width))
+    })
+}
+
+fn with_style<H: ScrollbarHandle + Clone>(
+    handle: &H,
+    id: &'static str,
+    style: impl Fn(ScrollbarThumbStyle) -> ScrollbarThumbStyle + Copy + 'static,
+) -> Div {
     div().absolute().inset_0().child(
         Scrollbar::vertical(handle)
             .id(id)

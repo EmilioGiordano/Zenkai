@@ -32,6 +32,8 @@ const SLOT_LINE_HEIGHT: f32 = 17.0;
 const ROW_PADDING: f32 = 8.0;
 // Kept free on the right of the rows for the overlay scrollbar.
 const SCROLL_GUTTER: f32 = 8.0;
+// The scrollbar's own inset on each side of its thumb.
+const THUMB_INSET: f32 = 2.0;
 // WCAG AA for text, and for an icon as a graphic.
 const TEXT_CONTRAST: f32 = 4.5;
 const ICON_CONTRAST: f32 = 3.0;
@@ -87,8 +89,14 @@ impl Workspace {
         rows.map(|index| {
             let label = dialog.state.label(index);
             let focused = list_focused && dialog.state.focused() == index;
+            let checked = dialog.state.is_checked(index);
             Checkbox::new(("duplicate-column", index))
-                .checked(dialog.state.is_checked(index))
+                .checked(checked)
+                .role(Role::ListBoxOption)
+                .aria_selected(checked)
+                .when(dialog.state.focused() == index, |row| {
+                    row.aria_active_descendant()
+                })
                 .tab_stop(false)
                 .focus_ring(false)
                 .accessibility_label(label.accessible)
@@ -203,6 +211,7 @@ impl Workspace {
             .track_focus(&dialog.list_focus)
             .role(Role::ListBox)
             .aria_label(t!("dedupe.list_label"))
+            .a11y_synthetic_children(|builder| builder.parent_node().set_multiselectable())
             .relative()
             .h(rem_px(list_height(shown_rows)))
             .flex_none()
@@ -224,10 +233,11 @@ impl Workspace {
                     .size_full(),
                 ),
             )
-            .child(scroll_thumb::overlay(
+            .child(scroll_thumb::overlay_of_width(
                 &dialog.scroll,
                 "duplicates-scrollbar",
                 theme.muted_foreground,
+                SCROLL_GUTTER - 2.0 * THUMB_INSET,
             ));
         let footer = h_flex()
             .items_center()
