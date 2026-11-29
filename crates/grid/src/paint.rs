@@ -550,6 +550,7 @@ fn paint_filter_buttons(
 fn overflows_right(cell: &GridCell) -> bool {
     cell.kind == ValueKind::Text
         && !cell.style.wrap
+        && !cell.style.shrink
         && matches!(cell.style.align, HAlign::General | HAlign::Left)
 }
 
@@ -600,11 +601,9 @@ fn paint_cell_text(
     let font_size = px(BASE_FONT_SIZE * points / DEFAULT_POINTS * frame.zoom);
     let line_height = font_size * 1.3;
     let padding = px(CELL_PADDING * frame.zoom);
-    let shape = |text: SharedString, window: &mut Window| {
+    let shape = |size: Pixels, text: SharedString, window: &mut Window| {
         let run = text_run(frame, cell, text.len(), color);
-        window
-            .text_system()
-            .shape_line(text, font_size, &[run], None)
+        window.text_system().shape_line(text, size, &[run], None)
     };
     if cell.style.wrap && cell.kind == ValueKind::Text {
         paint_wrapped_text(
@@ -626,25 +625,31 @@ fn paint_cell_text(
         Some((cut, _)) => cell.text[..cut].to_string().into(),
         None => cell.text.clone(),
     };
-    let mut line = shape(shown, window);
+    let mut text_size = font_size;
+    let mut line = shape(text_size, shown.clone(), window);
     let fits = |width: Pixels| width + padding * 2.0 <= bounds.size.width;
     if cell.kind == ValueKind::Number && !fits(line.width) && cell.style.num_fmt == "general" {
         for spelling in crate::general::shorter_spellings(&cell.text) {
-            let shorter = shape(spelling.into(), window);
+            let shorter = shape(font_size, spelling.into(), window);
             if fits(shorter.width) {
                 line = shorter;
                 break;
             }
         }
     }
-    // Excel never truncates a number: one that still does not fit shows as #### instead.
-    if cell.kind == ValueKind::Number && !fits(line.width) {
-        let hash = shape("#".into(), window).width.max(px(1.0));
+    if cell.style.shrink && !fits(line.width) {
+        let available = (bounds.size.width - px(12.0 * frame.zoom)).max(px(1.0));
+        text_size = px(f32::from(font_size) * shrink_scale(available, line.width));
+        line = shape(text_size, shown, window);
+    } else if cell.kind == ValueKind::Number && !fits(line.width) {
+        // Excel never truncates a number: one that still does not fit shows as #### instead.
+        let hash = shape(font_size, "#".into(), window).width.max(px(1.0));
         let count = ((bounds.size.width - padding * 2.0) / hash)
             .floor()
             .max(1.0) as usize;
-        line = shape("#".repeat(count).into(), window);
+        line = shape(font_size, "#".repeat(count).into(), window);
     }
+    let line_height = text_size * 1.3;
     let width = line.width;
     let align = match cell.style.align {
         HAlign::Left => HAlign::Left,
@@ -698,8 +703,19 @@ fn vertical_origin(valign: VAlign, bounds: Bounds<Pixels>, height: Pixels, zoom:
     match valign {
         VAlign::Top => bounds.origin.y + px(1.0 * zoom),
         VAlign::Center => bounds.origin.y + (bounds.size.height - height) / 2.0,
-        VAlign::Bottom => bounds.origin.y + bounds.size.height - height - px(2.0 * zoom),
+        VAlign::Bottom | VAlign::Justify | VAlign::Distributed => {
+            bounds.origin.y + bounds.size.height - height - px(2.0 * zoom)
+        }
     }
+}
+
+// How far a line that overflows its cell is scaled down to fit it, never above one.
+fn shrink_scale(available: Pixels, shaped: Pixels) -> f32 {
+    let shaped = f32::from(shaped);
+    if shaped <= 0.0 {
+        return 1.0;
+    }
+    (f32::from(available) / shaped).min(1.0)
 }
 
 // Wrapped text breaks at the cell width and stays inside the cell, as in Excel; lines
@@ -745,7 +761,7 @@ fn paint_wrapped_text(
         HAlign::Right => TextAlign::Right,
         HAlign::Left | HAlign::General => TextAlign::Left,
     };
-    let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom).max(bounds.origin.y);
+    let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
     let clip = Bounds::new(
         bounds.origin,
         size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
@@ -1133,7 +1149,7 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect};
+    use super::{Columns, Rows, range_rect, shrink_scale};
     use gpui_kit::{point, px};
     use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
 
@@ -1191,5 +1207,14 @@ mod tests {
         let area = range_rect(whole_row, &columns, &rows, origin).unwrap();
         assert_eq!(f32::from(area.origin.y), 44.0);
         assert!(f32::from(area.origin.x + area.size.width) <= 168.0 + 2.0);
+    }
+
+    #[test]
+    fn shrink_scale_fits_at_full_size_and_scales_down_without_a_minimum() {
+        assert_eq!(shrink_scale(px(100.0), px(50.0)), 1.0);
+        assert_eq!(shrink_scale(px(100.0), px(100.0)), 1.0);
+        assert_eq!(shrink_scale(px(50.0), px(200.0)), 0.25);
+        assert_eq!(shrink_scale(px(12.0), px(96.0)), 0.125);
+        assert_eq!(shrink_scale(px(100.0), px(0.0)), 1.0);
     }
 }
