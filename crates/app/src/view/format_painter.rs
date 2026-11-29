@@ -256,32 +256,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut remaining = Vec::new();
+        let active = self.documents.active_id();
         for entry in std::mem::take(&mut self.pending_paints) {
-            if entry.id != id {
-                if self
-                    .documents
-                    .get(entry.id)
-                    .is_some_and(|doc| doc.generation() == entry.generation)
-                {
-                    remaining.push(entry);
-                }
-                continue;
-            }
-            if entry.generation != generation {
-                continue;
-            }
-            let outcome = *entry.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-            match outcome {
-                PaintOutcome::Pending => remaining.push(entry),
-                PaintOutcome::Failed => {}
-                PaintOutcome::Succeeded(painted) => {
+            let resolution = resolve_pending_paint(
+                &entry,
+                (id, generation),
+                self.format_painter,
+                active,
+                |document| self.documents.get(document).map(Document::generation),
+            );
+            match resolution {
+                Resolution::Keep => remaining.push(entry),
+                Resolution::Drop => {}
+                Resolution::Applied {
+                    painted,
+                    advance_painter,
+                } => {
                     self.last_style = None;
-                    if self.format_painter.source() == Some(entry.source) {
+                    if advance_painter {
                         self.format_painter
                             .step(Input::PaintSucceeded, dummy_source());
-                        if shown {
-                            self.sync_format_painter_grid(cx);
-                        }
+                        self.sync_format_painter_grid(cx);
                     }
                     if shown && self.active_sheet() == Some(entry.target_sheet) {
                         self.grid
@@ -294,15 +289,266 @@ impl Workspace {
     }
 
     pub(super) fn notify_edit_error(&mut self, error: &EngineError, cx: &mut Context<Self>) {
-        match error {
-            EngineError::PastSheetEdge => {
-                self.notify(
-                    Severity::Warning,
-                    t!("notice.format_painter_past_sheet_edge"),
-                    cx,
-                );
-            }
-            other => self.notify(Severity::Error, other.to_string(), cx),
+        match paint_refusal_notice(error) {
+            Some(text) => self.notify(Severity::Warning, text, cx),
+            None => self.notify(Severity::Error, error.to_string(), cx),
         }
+    }
+}
+
+fn paint_refusal_notice(error: &EngineError) -> Option<&'static str> {
+    match error {
+        EngineError::PastSheetEdge => Some(t!("notice.format_painter_past_sheet_edge")),
+        EngineError::PaintPatternNotSupported => {
+            Some(t!("notice.format_painter_pattern_not_supported"))
+        }
+        EngineError::PaintTooManyCells => Some(t!("notice.format_painter_too_many_cells")),
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Resolution {
+    Keep,
+    Drop,
+    Applied {
+        painted: Range,
+        advance_painter: bool,
+    },
+}
+
+// The painter is disarmed whenever the active workbook changes, so an armed painter always
+// belongs to the active workbook: a paint finishing in another one never touches it.
+fn resolve_pending_paint(
+    entry: &PendingPaint,
+    finished: (WorkbookId, u64),
+    painter: FormatPainter,
+    active: Option<WorkbookId>,
+    generation_of: impl FnOnce(WorkbookId) -> Option<u64>,
+) -> Resolution {
+    let (finished_id, finished_generation) = finished;
+    if entry.id != finished_id {
+        return if generation_of(entry.id) == Some(entry.generation) {
+            Resolution::Keep
+        } else {
+            Resolution::Drop
+        };
+    }
+    if entry.generation != finished_generation {
+        return Resolution::Drop;
+    }
+    let outcome = *entry.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+    match outcome {
+        PaintOutcome::Pending => Resolution::Keep,
+        PaintOutcome::Failed => Resolution::Drop,
+        PaintOutcome::Succeeded(painted) => Resolution::Applied {
+            painted,
+            advance_painter: active == Some(entry.id) && painter.source() == Some(entry.source),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use zenkai_engine::EngineError;
+    use zenkai_i18n::t;
+    use zenkai_types::{Range, SheetId, WorkbookId};
+
+    use super::{
+        PaintOutcome, PendingPaint, Resolution, paint_refusal_notice, resolve_pending_paint,
+    };
+    use crate::format_painter::{FormatPainter, Source};
+
+    const DOCUMENT: WorkbookId = WorkbookId(1);
+    const OTHER_DOCUMENT: WorkbookId = WorkbookId(2);
+    const GENERATION: u64 = 7;
+
+    fn range(a1: &str) -> Range {
+        Range::parse_a1(a1).unwrap()
+    }
+
+    fn source() -> Source {
+        Source {
+            sheet: SheetId(0),
+            range: range("A1:B2"),
+        }
+    }
+
+    fn entry(outcome: PaintOutcome) -> PendingPaint {
+        PendingPaint {
+            id: DOCUMENT,
+            generation: GENERATION,
+            source: source(),
+            target_sheet: SheetId(0),
+            outcome: Arc::new(Mutex::new(outcome)),
+        }
+    }
+
+    fn resolve(
+        entry: &PendingPaint,
+        finished: (WorkbookId, u64),
+        painter: FormatPainter,
+        active: Option<WorkbookId>,
+    ) -> Resolution {
+        resolve_pending_paint(entry, finished, painter, active, |document| {
+            (document == DOCUMENT).then_some(GENERATION)
+        })
+    }
+
+    fn applied(painter: FormatPainter, active: Option<WorkbookId>) -> Resolution {
+        resolve(
+            &entry(PaintOutcome::Succeeded(range("D4:G7"))),
+            (DOCUMENT, GENERATION),
+            painter,
+            active,
+        )
+    }
+
+    fn applied_with(advance_painter: bool) -> Resolution {
+        Resolution::Applied {
+            painted: range("D4:G7"),
+            advance_painter,
+        }
+    }
+
+    #[test]
+    fn a_succeeded_paint_advances_the_painter_armed_on_its_source_in_the_same_workbook() {
+        assert_eq!(
+            applied(FormatPainter::Armed(source()), Some(DOCUMENT)),
+            applied_with(true)
+        );
+        assert_eq!(
+            applied(FormatPainter::Locked(source()), Some(DOCUMENT)),
+            applied_with(true)
+        );
+    }
+
+    #[test]
+    fn a_succeeded_paint_leaves_a_painter_armed_on_another_source_or_off() {
+        let elsewhere = Source {
+            sheet: SheetId(0),
+            range: range("C3"),
+        };
+        for painter in [FormatPainter::Armed(elsewhere), FormatPainter::Off] {
+            assert_eq!(applied(painter, Some(DOCUMENT)), applied_with(false));
+        }
+    }
+
+    #[test]
+    fn a_paint_finishing_in_another_workbook_never_advances_a_painter_armed_on_the_same_range() {
+        assert_eq!(
+            applied(FormatPainter::Armed(source()), Some(OTHER_DOCUMENT)),
+            applied_with(false)
+        );
+        assert_eq!(
+            applied(FormatPainter::Armed(source()), None),
+            applied_with(false)
+        );
+    }
+
+    #[test]
+    fn a_failed_paint_drops_the_entry_without_advancing_the_painter() {
+        assert_eq!(
+            resolve(
+                &entry(PaintOutcome::Failed),
+                (DOCUMENT, GENERATION),
+                FormatPainter::Armed(source()),
+                Some(DOCUMENT),
+            ),
+            Resolution::Drop
+        );
+    }
+
+    #[test]
+    fn a_pending_paint_keeps_its_entry() {
+        assert_eq!(
+            resolve(
+                &entry(PaintOutcome::Pending),
+                (DOCUMENT, GENERATION),
+                FormatPainter::Armed(source()),
+                Some(DOCUMENT),
+            ),
+            Resolution::Keep
+        );
+    }
+
+    #[test]
+    fn a_stale_generation_drops_the_entry_whatever_the_outcome() {
+        for outcome in [
+            PaintOutcome::Pending,
+            PaintOutcome::Failed,
+            PaintOutcome::Succeeded(range("D4")),
+        ] {
+            assert_eq!(
+                resolve(
+                    &entry(outcome),
+                    (DOCUMENT, GENERATION + 1),
+                    FormatPainter::Armed(source()),
+                    Some(DOCUMENT),
+                ),
+                Resolution::Drop
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_of_another_workbook_waits_while_its_generation_is_current() {
+        let waiting = entry(PaintOutcome::Succeeded(range("D4")));
+        assert_eq!(
+            resolve(
+                &waiting,
+                (OTHER_DOCUMENT, 99),
+                FormatPainter::Armed(source()),
+                Some(OTHER_DOCUMENT),
+            ),
+            Resolution::Keep
+        );
+    }
+
+    #[test]
+    fn an_entry_of_a_gone_or_changed_workbook_is_dropped() {
+        let waiting = entry(PaintOutcome::Pending);
+        let gone = resolve_pending_paint(
+            &waiting,
+            (OTHER_DOCUMENT, 99),
+            FormatPainter::Off,
+            None,
+            |_| None,
+        );
+        assert_eq!(gone, Resolution::Drop);
+        let changed = resolve_pending_paint(
+            &waiting,
+            (OTHER_DOCUMENT, 99),
+            FormatPainter::Off,
+            None,
+            |_| Some(GENERATION + 1),
+        );
+        assert_eq!(changed, Resolution::Drop);
+    }
+
+    #[test]
+    fn every_paint_refusal_has_its_own_localized_notice() {
+        let cases = [
+            (
+                EngineError::PastSheetEdge,
+                t!("notice.format_painter_past_sheet_edge"),
+            ),
+            (
+                EngineError::PaintPatternNotSupported,
+                t!("notice.format_painter_pattern_not_supported"),
+            ),
+            (
+                EngineError::PaintTooManyCells,
+                t!("notice.format_painter_too_many_cells"),
+            ),
+        ];
+        for (error, notice) in cases {
+            let shown = paint_refusal_notice(&error).unwrap();
+            assert_eq!(shown, notice);
+            assert_ne!(shown, error.to_string());
+        }
+        assert!(paint_refusal_notice(&EngineError::Cancelled).is_none());
     }
 }
