@@ -38,12 +38,10 @@ code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5p
 .dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
 .dlg h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
 .dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg)}
-.row{display:flex;align-items:center;gap:8px}
-.btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
-.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
 .fld{display:flex;align-items:center;gap:8px}
 .fld label{width:132px;flex:none;font-size:14px}
 .inp{flex:1;height:30px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font:inherit;font-size:14px;display:flex;align-items:center}
+.inp.empty{color:var(--muted)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
 .slot{height:51px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted)}
 .foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
@@ -53,21 +51,15 @@ table.strings{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 
 table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
 </style></head><body>
 <h1 class="board">Goal Seek, default dialog (Zenkai Dark)</h1>
-<p class="note">Opened from <code>B4</code>, which holds <code>=PMT(B1/12,B2,B3)</code>, so Set cell starts filled with <code>B4</code> and focus is on To value. Typing a cell reference or clicking the grid fills the focused field; arrow keys keep editing the field, they never move the grid while the dialog is open. The hint sits in the same 51 px slot the error uses, so nothing moves.</p>
-<div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek default">
+<p class="note">Excel opens with Set cell prefilled and the other two fields empty, so the default figure shows exactly that, with focus on To value. The intro line is not Excel copy; it follows the house style (Remove Duplicates has the same kind of intro). Typing a cell reference or clicking the grid fills the focused field; arrow keys keep editing the field, they never move the grid while the dialog is open. The hint sits in the same 51 px slot the error uses, so nothing moves.</p>
+<div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek default empty">
 <div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
 <div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
 <div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
 <div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-right:1px solid var(--grid)">B</div>
-<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
+<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
 <div class="abs" style="left:48px;top:22px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Annual rate</div>
 <div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">6.00%</div>
-<div class="abs" style="left:0;top:42px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">2</div>
-<div class="abs" style="left:48px;top:42px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Months</div>
-<div class="abs" style="left:198px;top:42px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">60</div>
-<div class="abs" style="left:0;top:62px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">3</div>
-<div class="abs" style="left:48px;top:62px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Amount</div>
-<div class="abs" style="left:198px;top:62px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">20000</div>
 <div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
 <div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
 <div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$386.66</div>
@@ -75,21 +67,38 @@ table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-al
 <h2 id="t-gs">Goal Seek</h2>
 <p class="intro">Find the input value that makes a formula reach a target.</p>
 <div class="fld"><label for="f-set">Set cell:</label><span class="inp mono" id="f-set">B4</span></div>
-<div class="fld"><label for="f-to">To value:</label><span class="inp mono focus" id="f-to">-400</span></div>
-<div class="fld"><label for="f-by">By changing cell:</label><span class="inp mono" id="f-by">B1</span></div>
+<div class="fld"><label for="f-to">To value:</label><span class="inp mono empty focus" id="f-to"></span></div>
+<div class="fld"><label for="f-by">By changing cell:</label><span class="inp mono empty" id="f-by"></span></div>
 <div class="slot"><span>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</span></div>
-<div class="foot"><span class="cnt">Solves over the engine recalc, at most 100 iterations</span><span class="btn">Cancel</span><span class="btn primary">OK</span></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn primary">OK</span></div>
 </div></div>
 <div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
-</div></div><figcaption><b>Default.</b> The user wants a <code>-$400</code> payment and lets the rate move: Set cell <code>B4</code>, To value <code>-400</code>, By changing cell <code>B1</code>. The grid behind keeps the current values; trial values only appear after OK runs the solve, in the result dialog.</figcaption></figure></div>
+</div></div><figcaption><b>Default, as Excel opens it.</b> Opened from <code>B4</code>, which holds <code>=PMT(B1/12,B2,B3)</code>, so Set cell starts filled with <code>B4</code> and focus is on To value. The grid behind keeps the current values.</figcaption></figure><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek filled example">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
+<div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
+<div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-right:1px solid var(--grid)">B</div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$386.66</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gs2">
+<h2 id="t-gs2">Goal Seek</h2>
+<p class="intro">Find the input value that makes a formula reach a target.</p>
+<div class="fld"><label>Set cell:</label><span class="inp mono">B4</span></div>
+<div class="fld"><label>To value:</label><span class="inp mono">-400</span></div>
+<div class="fld"><label>By changing cell:</label><span class="inp mono">B1</span></div>
+<div class="slot"><span>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</span></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn primary focus">OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Filled example.</b> The user wants a <code>-$400</code> payment and lets the rate move: Set cell <code>B4</code>, To value <code>-400</code>, By changing cell <code>B1</code>. Focus is on OK. Trial values only appear after OK runs the solve, in the status dialog.</figcaption></figure></div>
 <table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
 <tr><td>Goal Seek</td><td>Buscar objetivo</td></tr>
 <tr><td>Find the input value that makes a formula reach a target.</td><td>Encuentra el valor de entrada que hace que una fórmula alcance un objetivo.</td></tr>
 <tr><td>Set cell:</td><td>Definir la celda:</td></tr>
 <tr><td>To value:</td><td>Con el valor:</td></tr>
 <tr><td>By changing cell:</td><td>Para cambiar la celda:</td></tr>
-<tr><td>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</td><td>La celda objetivo debe tener una fórmula. La celda a cambiar debe tener una constante, y ambas deben ser celdas únicas de esta hoja.</td></tr>
-<tr><td>Solves over the engine recalc, at most 100 iterations</td><td>Resuelve con el recálculo del motor, como máximo 100 iteraciones</td></tr>
+<tr><td>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</td><td>La celda definida debe tener una fórmula. La celda a cambiar debe tener una constante, y ambas deben ser celdas únicas de esta hoja.</td></tr>
 <tr><td>Cancel</td><td>Cancelar</td></tr>
 <tr><td>OK</td><td>Aceptar</td></tr></table>
 </body></html>

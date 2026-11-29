@@ -40,7 +40,6 @@ code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5p
 .dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg)}
 .btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
 .btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
-.btn.dis{opacity:.5}
 .fld{display:flex;align-items:center;gap:8px}
 .fld label{width:132px;flex:none;font-size:14px}
 .inp{flex:1;height:30px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font:inherit;font-size:14px;display:flex;align-items:center}
@@ -59,7 +58,7 @@ table.strings{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 
 table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
 </style></head><body>
 <h1 class="board">Goal Seek, validation errors (Zenkai Dark)</h1>
-<p class="note">Validation runs on OK, in field order, and stops at the first problem; the grid is never touched. The bad field gets the danger border and the focus ring, and the message appears in the fixed 51 px slot with an icon, never with colour alone. Empty fields report the same way as invalid ones.</p>
+<p class="note">Validation runs on OK, in field order, and stops at the first problem; the grid is never touched. OK stays enabled so the error can be reported; the message appears in the fixed 51 px slot with an icon and <code>role="alert"</code>, never with colour alone, and focus stays on the bad field. Empty fields report the same way as invalid ones.</p>
 <div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek validation error">
 <div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
 <div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
@@ -74,23 +73,39 @@ table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-al
 <div class="fld"><label>Set cell:</label><span class="inp mono">B4</span></div>
 <div class="fld"><label>To value:</label><span class="inp mono">-400</span></div>
 <div class="fld"><label>By changing cell:</label><span class="inp mono bad focus">B4</span></div>
-<div class="slot err"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 4v3.4M7 9.6v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</span></div>
-<div class="foot"><span class="cnt">Nothing was changed</span><span class="btn">Cancel</span><span class="btn primary dis">OK</span></div>
+<div class="slot err" role="alert"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 4v3.4M7 9.6v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</span></div>
+<div class="foot"><span class="cnt">Nothing was changed</span><span class="btn">Cancel</span><span class="btn primary">OK</span></div>
 </div></div>
-<div class="status"><span>Ready</span><span>No trial values were written</span></div>
-</div></div><figcaption><b>Error.</b> By changing cell points at <code>B4</code>, the formula itself. OK stays dimmed until the field is fixed; fixing it returns the hint slot. The grid still shows <code>-$386.66</code>: a failed validation never writes trial values.</figcaption></figure></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Error.</b> By changing cell points at <code>B4</code>, the formula itself. OK stays enabled; the slot reports the problem with icon and text and focus stays on the bad field. The grid still shows <code>-$386.66</code> and the status bar stays <code>Ready</code>: a failed validation never writes trial values.</figcaption></figure></div>
 <table class="keys"><tr><th>Case</th><th>Message (English exact)</th><th>Status bar</th></tr>
-<tr><td>Set cell empty or not a single cell</td><td>Set cell must be a single cell, for example B4.</td><td>Ready. Nothing was changed.</td></tr>
-<tr><td>Set cell holds no formula</td><td>Set cell B2 does not hold a formula. Goal Seek needs a formula cell to reach the target.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>Set cell empty, not a reference, or not a single cell</td><td>Set cell must be a single cell, for example B4.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>Set cell on another sheet</td><td>Set cell must be on the active sheet.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>Set cell holds no formula (value, text, or error)</td><td>Set cell B2 does not hold a formula. Goal Seek needs a formula cell to reach the target.</td><td>Ready. Nothing was changed.</td></tr>
 <tr><td>To value empty or not a number</td><td>To value must be a number, for example -400.</td><td>Ready. Nothing was changed.</td></tr>
 <tr><td>By changing cell empty or not a single cell</td><td>By changing cell must be a single cell, for example B1.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>By changing cell on another sheet</td><td>By changing cell must be on the active sheet.</td><td>Ready. Nothing was changed.</td></tr>
 <tr><td>By changing cell holds a formula (shown)</td><td>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>By changing cell holds text or is blank</td><td>By changing cell B1 must hold a number. Blank cells and text cannot move.</td><td>Ready. Nothing was changed.</td></tr>
 <tr><td>Both cells are the same</td><td>Set cell and By changing cell must be different cells.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>Either cell inside an array, spill, or merged range</td><td>Set cell and By changing cell cannot be part of an array formula, a spill range, or a merged range.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>Set cell does not depend on the changing cell</td><td>Set cell B4 does not depend on By changing cell B1. Pick a cell that affects the formula.</td><td>Ready. Nothing was changed.</td></tr>
+<tr><td>Recalculation fails mid-solve</td><td>The recalculation failed before a solution was found. Nothing was changed.</td><td>Ready. Nothing was changed.</td></tr>
 <tr><td>Busy recalc, read-only book</td><td>The workbook is recalculating; try again in a moment. / This workbook is read-only. Use Save As to keep a copy you can edit.</td><td>Ready (dialog opens only when idle and editable).</td></tr></table>
 <table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
-<tr><td>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</td><td>La celda a cambiar B4 debe tener una constante, no una fórmula. Elige una celda distinta de la celda objetivo.</td></tr>
-<tr><td>Set cell must be a single cell, for example B4.</td><td>La celda objetivo debe ser una sola celda, por ejemplo B4.</td></tr>
+<tr><td>Set cell must be a single cell, for example B4.</td><td>La celda definida debe ser una sola celda, por ejemplo B4.</td></tr>
+<tr><td>Set cell must be on the active sheet.</td><td>La celda definida debe estar en la hoja activa.</td></tr>
+<tr><td>Set cell B2 does not hold a formula. Goal Seek needs a formula cell to reach the target.</td><td>La celda definida B2 no tiene una fórmula. Buscar objetivo necesita una celda con fórmula para alcanzar el objetivo.</td></tr>
 <tr><td>To value must be a number, for example -400.</td><td>El valor objetivo debe ser un número, por ejemplo -400.</td></tr>
+<tr><td>By changing cell must be a single cell, for example B1.</td><td>La celda a cambiar debe ser una sola celda, por ejemplo B1.</td></tr>
+<tr><td>By changing cell must be on the active sheet.</td><td>La celda a cambiar debe estar en la hoja activa.</td></tr>
+<tr><td>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</td><td>La celda a cambiar B4 debe tener una constante, no una fórmula. Elige una celda distinta de la celda definida.</td></tr>
+<tr><td>By changing cell B1 must hold a number. Blank cells and text cannot move.</td><td>La celda a cambiar B1 debe tener un número. Las celdas vacías y el texto no se pueden mover.</td></tr>
+<tr><td>Set cell and By changing cell must be different cells.</td><td>La celda definida y la celda a cambiar deben ser celdas distintas.</td></tr>
+<tr><td>Set cell and By changing cell cannot be part of an array formula, a spill range, or a merged range.</td><td>La celda definida y la celda a cambiar no pueden formar parte de una fórmula de matriz, un rango derramado ni un rango combinado.</td></tr>
+<tr><td>Set cell B4 does not depend on By changing cell B1. Pick a cell that affects the formula.</td><td>La celda definida B4 no depende de la celda a cambiar B1. Elige una celda que afecte a la fórmula.</td></tr>
+<tr><td>The recalculation failed before a solution was found. Nothing was changed.</td><td>El recálculo falló antes de encontrar una solución. No se cambió nada.</td></tr>
 <tr><td>Nothing was changed</td><td>No se cambió nada</td></tr>
+<tr><td>The workbook is recalculating; try again in a moment.</td><td>El libro se está recalculando; inténtalo de nuevo en un momento.</td></tr>
 <tr><td>This workbook is read-only. Use Save As to keep a copy you can edit.</td><td>Este libro es de solo lectura. Usa Guardar como para conservar una copia que puedas editar.</td></tr></table>
 </body></html>

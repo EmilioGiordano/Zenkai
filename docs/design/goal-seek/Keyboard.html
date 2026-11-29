@@ -46,7 +46,6 @@ code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5p
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
 .slot{height:51px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted)}
 .foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
-.foot .cnt{margin-right:auto;font-size:12px;color:var(--muted)}
 .badge{position:absolute;top:-10px;right:-10px;width:18px;height:18px;border-radius:9px;background:#2563eb;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:3}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;background:#171717;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
@@ -74,17 +73,18 @@ table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-al
 <div class="fld"><label>To value:</label><span class="inp mono"><span class="badge">2</span>-400</span></div>
 <div class="fld"><label>By changing cell:</label><span class="inp mono focus"><span class="badge">3</span>B1</span></div>
 <div class="slot"><span>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</span></div>
-<div class="foot"><span class="cnt">Solves over the engine recalc, at most 100 iterations</span><span class="btn"><span class="badge">5</span>Cancel</span><span class="btn primary"><span class="badge">4</span>OK</span></div>
+<div class="foot"><span class="btn"><span class="badge">4</span>Cancel</span><span class="btn primary"><span class="badge">5</span>OK</span></div>
 </div></div>
 <div class="status"><span>Ready</span><span>Tab order 1-5, wraps</span></div>
-</div></div><figcaption><b>Numbered Tab stops.</b> The ring is on stop 3, the By changing cell field. Shift+Tab goes backwards; Tab from Cancel wraps to Set cell. Zenkai order is OK then Cancel in badges, matching the Cancel-then-OK visual order of the other dialogs.</figcaption></figure></div>
+</div></div><figcaption><b>Numbered Tab stops.</b> The ring is on stop 3, the By changing cell field in this filled figure; on open the ring is on To value when Set cell came prefilled, else on Set cell. Shift+Tab goes backwards; Tab from OK wraps to Set cell. Stops run Cancel (4) then OK (5), matching the visual order.</figcaption></figure></div>
 <table class="keys"><tr><th>Where</th><th>Key</th><th>Does</th></tr>
-<tr><td>Grid</td><td>Alt+A, W, G</td><td>Open Goal Seek from Data, What-If Analysis. Same letters as Excel.</td></tr>
-<tr><td>On open</td><td></td><td>Focus on Set cell, filled with the active cell when it is a single cell. The grid behind takes no input; the dialog is modal.</td></tr>
-<tr><td>Anywhere</td><td>Tab, Shift+Tab</td><td>Next and previous stop: 1 Set cell, 2 To value, 3 By changing cell, 4 OK, 5 Cancel. It wraps.</td></tr>
+<tr><td>Grid</td><td>Ctrl+Shift+P then type “goal”</td><td>Open Goal Seek from the palette Data group. No default shortcut; bind one in Settings.</td></tr>
+<tr><td>On open</td><td></td><td>Focus on To value when Set cell came prefilled, else on Set cell. The dialog is modal: the keyboard never leaves it, and the grid selection does not move; clicking a grid cell only fills the focused reference field.</td></tr>
+<tr><td>Anywhere</td><td>Tab, Shift+Tab</td><td>Next and previous stop: 1 Set cell, 2 To value, 3 By changing cell, 4 Cancel, 5 OK. It wraps.</td></tr>
 <tr><td>Field</td><td>Typing, arrows, click on grid</td><td>Edit the reference or value. Clicking the grid fills the focused field; the grid selection itself does not move.</td></tr>
 <tr><td>Dialog</td><td>Enter</td><td>OK, as in Excel. Validates, then runs the solve and shows the status dialog.</td></tr>
-<tr><td>Anywhere</td><td>Esc</td><td>Cancel. Nothing changes; focus returns to the grid cell that was active before the dialog.</td></tr></table>
+<tr><td>Anywhere</td><td>Esc</td><td>Cancel. Nothing changes; focus returns to the grid cell that was active before the dialog. While solving, Esc cancels the solve the same way.</td></tr>
+<tr><td>Dialog</td><td>Alt+letter</td><td>Not used. Excel's access keys are underlined mnemonics that Zenkai dialogs do not draw; Tab covers them.</td></tr></table>
 <table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
 <tr><td>Set cell:</td><td>Definir la celda:</td></tr>
 <tr><td>To value:</td><td>Con el valor:</td></tr>

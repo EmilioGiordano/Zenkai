@@ -51,11 +51,13 @@ code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5p
 .foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
 .foot .cnt{margin-right:auto;font-size:12px;color:var(--muted)}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;background:#171717;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
+table.keys td,table.keys th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
 table.strings{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
 table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
 </style></head><body>
 <h1 class="board">Goal Seek, no solution (Zenkai Dark)</h1>
-<p class="note">The user asked for a <code>-$100</code> payment by moving only the rate: unreachable with a positive loan, so all 100 iterations ran and the closest miss is reported honestly. The warning icon has text with it, never colour alone. Cancel is the safe default and starts focused; OK would still keep the closest miss, exactly as Excel keeps iterating values on screen unless cancelled.</p>
+<p class="note">The user asked for a <code>-$100</code> payment by moving only the rate: unreachable with a positive loan, so all 100 iterations ran and the closest miss is reported with its amount. The warning icon has text with it, never colour alone. OK is the default and starts focused, as in the found dialog; Cancel (Esc) restores <code>B1</code> to <code>6.00%</code>, while OK keeps the closest value as one undo step. A solve that never moves because Set cell does not depend on the changing cell is a different case: it reports no dependence instead of a miss. On the light theme the warning text is darkened for 4.5:1 on white; see <code>Light.html</code>.</p>
 <div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek no solution">
 <div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
 <div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
@@ -69,20 +71,24 @@ table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-al
 <div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">-$333.33</div>
 <div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gss">
 <h2 id="t-gss">Goal Seek Status</h2>
-<p class="intro">Goal seeking with B4 may not have found a solution.</p>
+<p class="intro">Goal Seeking with Cell B4 may not have found a solution.</p>
 <div class="kv"><div class="r"><span class="k">Target value:</span><span class="mono">-100</span></div><div class="r"><span class="k">Current value:</span><span class="mono">-$333.33</span></div></div>
-<div class="slot warn"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 1.5L13 12H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7 5.5v3M7 10.2v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>The closest value after 100 iterations is still far from the target. Cancel restores B1 to 6.00%.</span></div>
-<div class="foot"><span class="cnt">OK keeps the closest miss</span><span class="btn focus">Cancel</span><span class="btn primary">OK</span></div>
+<div class="slot warn"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 1.5L13 12H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7 5.5v3M7 10.2v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>The closest value after 100 iterations is still $233.33 from the target. Cancel restores B1 to 6.00%.</span></div>
+<div class="foot"><span class="cnt">OK keeps the closest value, B1 at 0.00%</span><span class="btn">Cancel</span><span class="btn primary focus">OK</span></div>
 </div></div>
-<div class="status"><span>Ready</span><span>Goal Seek did not change the sheet yet</span></div>
-</div></div><figcaption><b>Not found.</b> Either button closes the dialog; Cancel (focused, Esc) restores <code>B1</code> to <code>6.00%</code>, OK keeps the <code>0.00%</code> miss as one undo step. The status-bar sentence is the same promise before anything is kept: nothing is final until the dialog closes.</figcaption></figure></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Not found.</b> Either button closes the dialog; Cancel (Esc) restores <code>B1</code> to <code>6.00%</code>, OK keeps the closest value (<code>B1</code> at <code>0.00%</code>) as one undo step. The status bar stays <code>Ready</code> in both cases; nothing is final until the dialog closes.</figcaption></figure></div>
+<table class="keys"><tr><th>Case</th><th>Message (English exact)</th></tr>
+<tr><td>No convergence after 100 iterations (shown)</td><td>The closest value after 100 iterations is still $233.33 from the target. Cancel restores B1 to 6.00%.</td></tr>
+<tr><td>Set cell does not depend on the changing cell</td><td>Set cell B4 does not depend on By changing cell B1, so no iteration can move it. Pick a cell that affects the formula.</td></tr></table>
 <table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
 <tr><td>Goal Seek Status</td><td>Estado de la búsqueda de objetivo</td></tr>
-<tr><td>Goal seeking with B4 may not have found a solution.</td><td>La búsqueda de objetivo con la celda B4 puede que no haya encontrado una solución.</td></tr>
+<tr><td>Goal Seeking with Cell B4 may not have found a solution.</td><td>Al buscar el objetivo con la celda B4 puede que no se haya encontrado una solución.</td></tr>
 <tr><td>Target value:</td><td>Valor objetivo:</td></tr>
 <tr><td>Current value:</td><td>Valor actual:</td></tr>
-<tr><td>The closest value after 100 iterations is still far from the target. Cancel restores B1 to 6.00%.</td><td>El valor más cercano tras 100 iteraciones sigue lejos del objetivo. Cancelar restaura B1 a 6,00 %.</td></tr>
-<tr><td>OK keeps the closest miss</td><td>Aceptar conserva el valor más cercano</td></tr>
-<tr><td>Goal Seek did not change the sheet yet</td><td>La búsqueda de objetivo aún no cambió la hoja</td></tr>
-<tr><td>Cancel</td><td>Cancelar</td></tr></table>
+<tr><td>The closest value after 100 iterations is still $233.33 from the target. Cancel restores B1 to 6.00%.</td><td>El valor más cercano tras 100 iteraciones sigue a 233,33&nbsp;$ del objetivo. Cancelar restaura B1 a 6,00&nbsp;%.</td></tr>
+<tr><td>Set cell B4 does not depend on By changing cell B1, so no iteration can move it. Pick a cell that affects the formula.</td><td>La celda definida B4 no depende de la celda a cambiar B1, así que ninguna iteración puede moverla. Elige una celda que afecte a la fórmula.</td></tr>
+<tr><td>OK keeps the closest value, B1 at 0.00%</td><td>Aceptar conserva el valor más cercano, B1 en 0,00&nbsp;%</td></tr>
+<tr><td>Cancel</td><td>Cancelar</td></tr>
+<tr><td>OK</td><td>Aceptar</td></tr></table>
 </body></html>
