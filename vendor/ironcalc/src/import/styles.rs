@@ -29,9 +29,7 @@ fn parse_indexed_colors(style_sheet: Node) -> Option<Vec<String>> {
         .filter(|n| n.has_tag_name("rgbColor"))
         .map(|n| {
             // ARGB (drop the alpha byte) or bare RGB; anything else falls back.
-            n.attribute("rgb")
-                .and_then(parse_rgb)
-                .unwrap_or_default()
+            n.attribute("rgb").and_then(parse_rgb).unwrap_or_default()
         })
         .collect();
     if palette.is_empty() {
@@ -752,7 +750,7 @@ mod indexed_color_tests {
             Color::Rgb("#112233".to_string())
         );
         // A multibyte rgb (eight bytes, split char boundary) reads as no colour, not a panic.
-        assert_eq!(resolve(r#"<c rgb="#aéaaaa"/>"#), Color::None);
+        assert_eq!(resolve(r##"<c rgb="#aéaaaa"/>"##), Color::None);
         // Other invalid rgb values read as no colour too.
         assert_eq!(resolve(r#"<c rgb="ZZZZZZZZ"/>"#), Color::None);
         assert_eq!(resolve(r#"<c rgb="FFF"/>"#), Color::None);

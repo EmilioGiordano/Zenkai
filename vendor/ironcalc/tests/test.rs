@@ -915,7 +915,7 @@ fn test_default_records_for_missing_lists_use_excels_names() {
     assert_eq!(workbook.styles.fonts[0].sz, 11);
 }
 
-const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <fonts count="1">
     <font><sz val="11"/><color rgb="#aéaaaa"/><name val="Calibri"/></font>
@@ -925,10 +925,10 @@ const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r#"<?xml version="1.0" encoding="
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
   <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
-</styleSheet>"#;
+</styleSheet>"##;
 
 fn with_multibyte_tab_color(text: String) -> String {
-    const TAB: &str = r#"<tabColor rgb="#aéaaaa"/>"#;
+    const TAB: &str = r##"<tabColor rgb="#aéaaaa"/>"##;
     if let Some(start) = text.find("<tabColor") {
         let end = start + text[start..].find('>').unwrap() + 1;
         return format!("{}{TAB}{}", &text[..start], &text[end..]);
@@ -948,11 +948,7 @@ fn with_multibyte_tab_color(text: String) -> String {
     }
     let root = text.find("<worksheet").unwrap();
     let end = root + text[root..].find('>').unwrap() + 1;
-    format!(
-        "{}<sheetPr>{TAB}</sheetPr>{}",
-        &text[..end],
-        &text[end..]
-    )
+    format!("{}<sheetPr>{TAB}</sheetPr>{}", &text[..end], &text[end..])
 }
 
 #[test]
