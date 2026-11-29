@@ -382,6 +382,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.size_dialog = None;
+        self.paste_special = None;
         self.duplicates = Duplicates::Idle;
         self.chart = None;
         self.rename = None;

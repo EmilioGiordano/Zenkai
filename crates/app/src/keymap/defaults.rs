@@ -90,6 +90,23 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-x", Cut, CONTEXT),
         bind("ctrl-v", Paste, CONTEXT),
         bind("ctrl-shift-v", PasteValues, CONTEXT),
+        bind("ctrl-alt-v", PasteSpecial, CONTEXT),
+        bind("escape", ClosePasteSpecial, Some("PasteSpecialDialog")),
+        bind("tab", FocusNextControl, Some("PasteSpecialDialog")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PasteSpecialDialog"),
+        ),
+        bind("up", PasteSpecialUp, Some("PasteSpecialGroup")),
+        bind("down", PasteSpecialDown, Some("PasteSpecialGroup")),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialGroup")),
+        bind(
+            "space",
+            TogglePasteSpecialTranspose,
+            Some("PasteSpecialTranspose"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialTranspose")),
         bind("ctrl-shift-c", FormatPainter, GRID),
         bind("ctrl-alt-shift-c", LockFormatPainter, GRID),
         bind("ctrl-shift-v", PaintFormat, Some("Grid && FormatPainter")),
@@ -1184,5 +1201,76 @@ mod tests {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
         }
+    }
+
+    #[test]
+    fn paste_special_opens_on_ctrl_alt_v_and_its_dialog_has_the_keys_the_design_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        let cases: [(&str, &'static str, &[&str]); 8] = [
+            (
+                "Workspace",
+                <PasteSpecial as Action>::name_for_type(),
+                &["ctrl-alt-v"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <ClosePasteSpecial as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <PasteSpecialUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <PasteSpecialDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialTranspose",
+                <TogglePasteSpecialTranspose as Action>::name_for_type(),
+                &["space"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+        assert_eq!(
+            chords(
+                "PasteSpecialTranspose",
+                <ApplyPasteSpecial as Action>::name_for_type()
+            ),
+            ["enter"]
+        );
+        let on_ctrl_alt_v: Vec<&'static str> = defaults()
+            .into_iter()
+            .filter(|binding| binding.chord.as_str() == "ctrl-alt-v")
+            .map(|binding| binding.action.name())
+            .collect();
+        assert_eq!(on_ctrl_alt_v, [<PasteSpecial as Action>::name_for_type()]);
     }
 }
