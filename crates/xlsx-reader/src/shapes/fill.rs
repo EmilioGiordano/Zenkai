@@ -58,6 +58,7 @@ pub(super) fn write_fill_key(
                 at += 1;
             }
             let word = &text[start..at];
+            let after_bang = start > 0 && bytes[start - 1] == b'!';
             let next = bytes.get(at).copied();
             let kind = if !matches!(next, Some(b'(' | b'!')) {
                 word_kind(word)
@@ -88,6 +89,9 @@ pub(super) fn write_fill_key(
                     write_offset(key, range_column, absolute, column);
                 }
                 Word::Column { absolute: true, .. } => return false,
+                // After a sheet the lexer reads a reference from the start of the word and
+                // drops the rest, as in `Sheet1!D5D5`, so only a clean reference is scanned.
+                Word::Column { .. } | Word::Other if after_bang => return false,
                 Word::Column { .. } | Word::Other => key.extend_from_slice(word.as_bytes()),
             }
             if after_colon {
@@ -301,6 +305,9 @@ mod tests {
             "A1?",
             "1A1",
             "B$2(1)",
+            "'Other Sheet'!D5D5+",
+            "Sheet1!A1B",
+            "Sheet1!AB",
         ] {
             assert_eq!(key(refused, 2), None, "{refused}");
         }
