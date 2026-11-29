@@ -3,6 +3,8 @@
 // compares every cell against a fresh model evaluated from scratch after each step.
 #![allow(clippy::unwrap_used)]
 
+use std::io::Write;
+
 use ironcalc::base::cell::CellValue;
 use ironcalc::base::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, TextOperator, ValueOperator,
@@ -591,6 +593,18 @@ fn incremental_recalculation_matches_a_full_evaluation() {
     if let Err(failure) = result {
         panic!("{failure}");
     }
+    // Stderr is not captured by libtest, so the margins of the checks below show on every run.
+    writeln!(
+        std::io::stderr(),
+        "accepted {} of {} operations; incremental {} of {} steps; delta {} of {} steps",
+        accepted.get(),
+        steps.get(),
+        incremental.get(),
+        steps.get(),
+        deltas.get(),
+        steps.get()
+    )
+    .unwrap();
     assert!(
         accepted.get() * 10 > steps.get() * 9,
         "only {} of {} operations were accepted",
