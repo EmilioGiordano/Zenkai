@@ -5,6 +5,8 @@ use zenkai_grid::{Direction, step};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 pub const MAX_TOTALS: usize = 20_000;
+// Cells the planning may read on the UI thread, counted before the first read of the scan.
+pub const MAX_READS: u64 = 5_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Aggregate {
@@ -69,7 +71,7 @@ pub struct Total {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct TooManyTotals;
+pub struct TooLarge;
 
 struct Columns {
     cols: RangeInclusive<u16>,
@@ -133,7 +135,14 @@ impl Plan {
         columns.saturating_add(rows) + usize::from(self.grand.is_some())
     }
 
-    // The last row and column any source reaches, so the number scan stops there.
+    // The cells the number scan reads: the box the sources cover, inside the used range.
+    fn scan_box(&self, (top, left): (u32, u16), used_end: CellPos) -> Option<(u32, u16)> {
+        let (reach_row, reach_col) = self.reach()?;
+        let bottom = reach_row.min(used_end.row.get());
+        let right = reach_col.min(used_end.col.get());
+        (bottom >= top && right >= left).then_some((bottom, right))
+    }
+
     fn reach(&self) -> Option<(u32, u16)> {
         let columns = self
             .columns
@@ -203,14 +212,9 @@ impl Numbers {
             columns: Vec::new(),
             rows: Vec::new(),
         };
-        let Some((reach_row, reach_col)) = plan.reach() else {
+        let Some((bottom, right)) = plan.scan_box((top, left), used_end) else {
             return numbers;
         };
-        let bottom = reach_row.min(used_end.row.get());
-        let right = reach_col.min(used_end.col.get());
-        if bottom < top || right < left {
-            return numbers;
-        }
         let want_rows = plan.rows.is_some();
         let want_columns = plan.columns.is_some() || plan.grand.is_some();
         numbers.columns = vec![None; usize::from(right - left) + 1];
@@ -379,22 +383,34 @@ pub fn totals(
     used_end: CellPos,
     filled: impl Fn(CellPos) -> bool,
     is_number: impl Fn(CellPos) -> bool,
-) -> Result<Vec<Total>, TooManyTotals> {
+) -> Result<Vec<Total>, TooLarge> {
     let selection = clip_to_used(selection, used_end);
     if selection.start == selection.end {
         return Ok(Vec::new());
     }
     let plan = plan_of(selection, |range| holds(range, used_end, &filled));
     if plan.count() > MAX_TOTALS {
-        return Err(TooManyTotals);
+        return Err(TooLarge);
     }
-    let numbers = Numbers::scan(
-        &plan,
-        (selection.start.row.get(), selection.start.col.get()),
-        used_end,
-        &is_number,
-    );
+    let corner = (selection.start.row.get(), selection.start.col.get());
+    if reads_of(&plan, selection, corner, used_end) > MAX_READS {
+        return Err(TooLarge);
+    }
+    let numbers = Numbers::scan(&plan, corner, used_end, &is_number);
     Ok(plan.candidates(&numbers))
+}
+
+// The scan box plus the most the last-row and last-column emptiness tests could have read.
+fn reads_of(plan: &Plan, selection: Range, corner: (u32, u16), used_end: CellPos) -> u64 {
+    let scanned = plan
+        .scan_box(corner, used_end)
+        .map_or(0, |(bottom, right)| {
+            u64::from(bottom - corner.0 + 1) * u64::from(right - corner.1 + 1)
+        });
+    let tested = selection.clip_to(used_end).map_or(0, |inside| {
+        u64::from(inside.rows()) + u64::from(inside.cols())
+    });
+    scanned + tested
 }
 
 pub fn write_totals(
@@ -469,7 +485,7 @@ mod tests {
         selection: &str,
         filled: &HashSet<CellPos>,
         numbers: &HashSet<CellPos>,
-    ) -> Result<Vec<Total>, TooManyTotals> {
+    ) -> Result<Vec<Total>, TooLarge> {
         totals(
             range(selection),
             everything_used(),
@@ -747,11 +763,16 @@ mod tests {
         let every = |_: CellPos| true;
         let block_of = |rows: u32, cols: u16| Range::new(at(0, 0), at(rows - 1, cols - 1));
 
-        let at_cap = totals(block_of(10_000, 10_001), everything_used(), nothing, every);
+        let at_cap = totals(
+            block_of(u32::try_from(MAX_TOTALS).unwrap(), 2),
+            everything_used(),
+            |p| p.col.get() == 0,
+            every,
+        );
         assert_eq!(at_cap.map(|found| found.len()), Ok(MAX_TOTALS));
         assert_eq!(
             totals(block_of(10_001, 10_001), everything_used(), nothing, every),
-            Err(TooManyTotals)
+            Err(TooLarge)
         );
         assert_eq!(
             totals(
@@ -760,8 +781,34 @@ mod tests {
                 nothing,
                 nothing
             ),
-            Err(TooManyTotals)
+            Err(TooLarge)
         );
+    }
+
+    fn filled_block(
+        rows: u32,
+        cols: u16,
+        is_number: impl Fn(CellPos) -> bool,
+    ) -> Result<usize, TooLarge> {
+        let selection = Range::new(at(0, 0), at(rows - 1, cols - 1));
+        totals(selection, everything_used(), |_| true, is_number).map(|found| found.len())
+    }
+
+    #[test]
+    fn a_block_whose_planning_reads_exactly_the_budget_is_totalled() {
+        let reads = Cell::new(0u64);
+        let found = filled_block(35_460, 140, |_| {
+            reads.set(reads.get() + 1);
+            true
+        });
+        assert_eq!(found, Ok(140));
+        assert!(reads.get() <= MAX_READS);
+    }
+
+    #[test]
+    fn a_block_one_cell_over_the_budget_is_refused_before_any_number_is_read() {
+        let found = filled_block(18_796, 265, |_| panic!("read past the budget"));
+        assert_eq!(found, Err(TooLarge));
     }
 
     #[test]
@@ -770,7 +817,7 @@ mod tests {
         let selection = Range::new(at(0, 0), at(last_row, 1));
         assert_eq!(
             totals(selection, everything_used(), |p| p.col.get() == 0, |_| true),
-            Err(TooManyTotals)
+            Err(TooLarge)
         );
     }
 
@@ -781,7 +828,7 @@ mod tests {
         assert_eq!(totals(whole, pos("A1"), nothing, |_| true), Ok(vec![]));
         assert_eq!(
             totals(whole, at(10_000, 10_000), nothing, |_| true),
-            Err(TooManyTotals)
+            Err(TooLarge)
         );
         assert_eq!(
             totals(whole, at(100, 100), nothing, |_| true).map(|found| found.len()),

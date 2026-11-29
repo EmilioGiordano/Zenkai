@@ -3632,7 +3632,7 @@ impl Workspace {
                         auto_sum::write_totals(wb, sheet, aggregate, &totals)
                     });
                 }
-                Err(auto_sum::TooManyTotals) => {
+                Err(auto_sum::TooLarge) => {
                     self.notify(Severity::Warning, t!("notice.autosum_too_large"), cx);
                 }
             }
