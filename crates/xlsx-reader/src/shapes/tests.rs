@@ -329,6 +329,29 @@ fn a_formula_filled_over_a_block_keeps_one_job() {
     }
 }
 
+// The lexer reads the reference `D5` from `D5D5` after a sheet, so the same text at two
+// cells reads a different cell in each.
+#[test]
+fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading() {
+    let book = Book::new();
+    let atoms = [(Atom::OtherSheet(0, 0), ""), (Atom::Relative(0, 0), "+")];
+    let text = formula(&atoms, 5, 4).unwrap();
+    let cells: BTreeMap<(i32, i32), (String, bool)> = [(5, 6), (6, 5)]
+        .into_iter()
+        .map(|place| (place, (text.clone(), false)))
+        .collect();
+    for rows_per_piece in [1, 3] {
+        let sheet = scanned(&pieces(&cells, rows_per_piece), book.names());
+        let expected: Vec<String> = cells
+            .keys()
+            .map(|(row, column)| fresh_text(&book, &text, *row, *column, false))
+            .collect();
+        assert_eq!(expected[0], "'Other Sheet'!R[0]C[-2]");
+        assert_eq!(expected[1], "'Other Sheet'!R[-1]C[-1]");
+        assert_eq!(converted_texts(&sheet, &book), expected, "{rows_per_piece}");
+    }
+}
+
 #[test]
 fn a_shape_that_does_not_parse_keeps_each_cells_text() {
     let book = Book::new();
