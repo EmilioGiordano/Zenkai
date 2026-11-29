@@ -593,18 +593,45 @@ fn text_run(frame: &Frame, cell: &GridCell, len: usize, color: Hsla) -> TextRun 
     }
 }
 
+struct TextMetrics {
+    color: Hsla,
+    font_size: Pixels,
+    line_height: Pixels,
+    padding: Pixels,
+}
+
+fn text_metrics(frame: &Frame, cell: &GridCell) -> TextMetrics {
+    let c = frame.colors;
+    // Files store automatic text as black; on a dark sheet it follows the theme,
+    // unless the cell has its own fill, which was designed for the file's colours.
+    let automatic_black = matches!(cell.style.font_color, None | Some(Rgb(0)));
+    let color = match (cell.kind, cell.style.font_color) {
+        (ValueKind::Error, _) => c.error,
+        _ if automatic_black && cell.style.fill.is_none() => c.foreground,
+        (_, Some(rgb_color)) => rgb_to_hsla(rgb_color),
+        (_, None) => rgb(0x000000).into(),
+    };
+    let points = cell.style.font_size.unwrap_or(DEFAULT_POINTS);
+    let font_size = px(BASE_FONT_SIZE * points / DEFAULT_POINTS * frame.zoom);
+    TextMetrics {
+        color,
+        font_size,
+        line_height: font_size * 1.3,
+        padding: px(CELL_PADDING * frame.zoom),
+    }
+}
+
 fn shaped_line(
     frame: &Frame,
     cell: &GridCell,
     text: SharedString,
-    font_size: Pixels,
-    color: Hsla,
+    metrics: &TextMetrics,
     window: &mut Window,
 ) -> ShapedLine {
-    let run = text_run(frame, cell, text.len(), color);
+    let run = text_run(frame, cell, text.len(), metrics.color);
     window
         .text_system()
-        .shape_line(text, font_size, &[run], None)
+        .shape_line(text, metrics.font_size, &[run], None)
 }
 
 // Like wrapped text, a single line never shows more than a couple of thousand
@@ -618,22 +645,18 @@ fn shown_text(cell: &GridCell) -> SharedString {
 
 // Excel never truncates a number: within `avail` it first tries shorter spellings,
 // then shows #### instead.
-#[allow(clippy::too_many_arguments)]
-fn fit_number(
+fn single_line(
     frame: &Frame,
     cell: &GridCell,
-    line: ShapedLine,
-    font_size: Pixels,
-    color: Hsla,
-    padding: Pixels,
+    metrics: &TextMetrics,
     avail: Pixels,
     window: &mut Window,
 ) -> ShapedLine {
-    let fits = |width: Pixels| width + padding * 2.0 <= avail;
-    let mut line = line;
+    let fits = |width: Pixels| width + metrics.padding * 2.0 <= avail;
+    let mut line = shaped_line(frame, cell, shown_text(cell), metrics, window);
     if cell.kind == ValueKind::Number && !fits(line.width) && cell.style.num_fmt == "general" {
         for spelling in crate::general::shorter_spellings(&cell.text) {
-            let shorter = shaped_line(frame, cell, spelling.into(), font_size, color, window);
+            let shorter = shaped_line(frame, cell, spelling.into(), metrics, window);
             if fits(shorter.width) {
                 line = shorter;
                 break;
@@ -641,18 +664,11 @@ fn fit_number(
         }
     }
     if cell.kind == ValueKind::Number && !fits(line.width) {
-        let hash = shaped_line(frame, cell, "#".into(), font_size, color, window)
+        let hash = shaped_line(frame, cell, "#".into(), metrics, window)
             .width
             .max(px(1.0));
-        let count = ((avail - padding * 2.0) / hash).floor().max(1.0) as usize;
-        line = shaped_line(
-            frame,
-            cell,
-            "#".repeat(count).into(),
-            font_size,
-            color,
-            window,
-        );
+        let count = ((avail - metrics.padding * 2.0) / hash).floor().max(1.0) as usize;
+        line = shaped_line(frame, cell, "#".repeat(count).into(), metrics, window);
     }
     line
 }
@@ -665,44 +681,13 @@ fn paint_cell_text(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let c = frame.colors;
-    // Files store automatic text as black; on a dark sheet it follows the theme,
-    // unless the cell has its own fill, which was designed for the file's colours.
-    let automatic_black = matches!(cell.style.font_color, None | Some(Rgb(0)));
-    let color = match (cell.kind, cell.style.font_color) {
-        (ValueKind::Error, _) => c.error,
-        _ if automatic_black && cell.style.fill.is_none() => c.foreground,
-        (_, Some(rgb_color)) => rgb_to_hsla(rgb_color),
-        (_, None) => rgb(0x000000).into(),
-    };
-    let points = cell.style.font_size.unwrap_or(DEFAULT_POINTS);
-    let font_size = px(BASE_FONT_SIZE * points / DEFAULT_POINTS * frame.zoom);
-    let line_height = font_size * 1.3;
-    let padding = px(CELL_PADDING * frame.zoom);
+    let metrics = text_metrics(frame, cell);
     if cell.style.wrap && cell.kind == ValueKind::Text {
-        paint_wrapped_text(
-            frame,
-            cell,
-            bounds,
-            color,
-            font_size,
-            line_height,
-            padding,
-            window,
-            cx,
-        );
+        paint_wrapped_text(frame, cell, bounds, &metrics, window, cx);
         return;
     }
-    let line = fit_number(
-        frame,
-        cell,
-        shaped_line(frame, cell, shown_text(cell), font_size, color, window),
-        font_size,
-        color,
-        padding,
-        bounds.size.width,
-        window,
-    );
+    let line = single_line(frame, cell, &metrics, bounds.size.width, window);
+    let (padding, line_height) = (metrics.padding, metrics.line_height);
     let width = line.width;
     let align = match cell.style.align {
         HAlign::Left => HAlign::Left,
@@ -858,34 +843,14 @@ fn paint_center_run(
         right_spill += w;
         index += 1;
     }
-    let c = frame.colors;
-    let automatic_black = matches!(cell.style.font_color, None | Some(Rgb(0)));
-    let color = match (cell.kind, cell.style.font_color) {
-        (ValueKind::Error, _) => c.error,
-        _ if automatic_black && cell.style.fill.is_none() => c.foreground,
-        (_, Some(rgb_color)) => rgb_to_hsla(rgb_color),
-        (_, None) => rgb(0x000000).into(),
-    };
-    let points = cell.style.font_size.unwrap_or(DEFAULT_POINTS);
-    let font_size = px(BASE_FONT_SIZE * points / DEFAULT_POINTS * z);
-    let line_height = font_size * 1.3;
-    let padding = px(CELL_PADDING * z);
-    let line = fit_number(
-        frame,
-        cell,
-        shaped_line(frame, cell, shown_text(cell), font_size, color, window),
-        font_size,
-        color,
-        padding,
-        px(width_full),
-        window,
-    );
+    let metrics = text_metrics(frame, cell);
+    let line = single_line(frame, cell, &metrics, px(width_full), window);
     let x_text = x_start + (width_full - f32::from(line.width)) / 2.0;
     let left_use = (vis_x0 - x_text).max(0.0).min(left_spill);
     let right_use = (x_text + f32::from(line.width) - vis_x1)
         .max(0.0)
         .min(right_spill);
-    let background = cell.style.fill.map_or(c.background, rgb_to_hsla);
+    let background = cell.style.fill.map_or(frame.colors.background, rgb_to_hsla);
     if left_use > 0.0 {
         window.paint_quad(fill(
             rect(origin, vis_x0 - left_use, y, left_use, h),
@@ -903,11 +868,11 @@ fn paint_center_run(
         ),
     );
     let row = Bounds::new(point(origin.x, origin.y + px(y)), size(px(1.0), px(h)));
-    let text_y = vertical_origin(cell.style.valign, row, line_height, z);
+    let text_y = vertical_origin(cell.style.valign, row, metrics.line_height, z);
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         if let Err(error) = line.paint(
             point(origin.x + px(x_text), text_y),
-            line_height,
+            metrics.line_height,
             TextAlign::Left,
             None,
             window,
@@ -929,30 +894,23 @@ fn vertical_origin(valign: VAlign, bounds: Bounds<Pixels>, height: Pixels, zoom:
 
 // Wrapped text breaks at the cell width and stays inside the cell, as in Excel; lines
 // that do not fit the row height are clipped.
-#[allow(clippy::too_many_arguments)]
 fn paint_wrapped_text(
     frame: &Frame,
     cell: &GridCell,
     bounds: Bounds<Pixels>,
-    color: Hsla,
-    font_size: Pixels,
-    line_height: Pixels,
-    padding: Pixels,
+    metrics: &TextMetrics,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (padding, line_height) = (metrics.padding, metrics.line_height);
     let width = (bounds.size.width - padding * 2.0).max(px(1.0));
-    // A cell shows a few hundred characters at most; shaping all 32k of a hostile cell
-    // every frame would stall the grid.
-    let text: SharedString = match cell.text.char_indices().nth(MAX_WRAPPED_CHARS) {
-        Some((cut, _)) => cell.text[..cut].to_string().into(),
-        None => cell.text.clone(),
-    };
-    let run = text_run(frame, cell, text.len(), color);
-    let lines = match window
-        .text_system()
-        .shape_text(text, font_size, &[run], Some(width), None)
-    {
+    let text = shown_text(cell);
+    let run = text_run(frame, cell, text.len(), metrics.color);
+    let shaped =
+        window
+            .text_system()
+            .shape_text(text, metrics.font_size, &[run], Some(width), None);
+    let lines = match shaped {
         Ok(lines) => lines,
         Err(error) => {
             if PaintFailure::WrappedShape.first_occurrence() {
