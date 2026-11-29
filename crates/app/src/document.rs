@@ -10,7 +10,9 @@ use zenkai_engine::{
     Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Stamp, Unsupported, Workbook,
 };
 use zenkai_grid::{GridCell, ViewState};
-use zenkai_types::{CellPos, Contents, LoggedChange, Range, SheetId, SheetInfo, WorkbookId};
+use zenkai_types::{
+    CellPos, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, WorkbookId,
+};
 
 use crate::agent_review::Review;
 use crate::csv_options::{CsvBinding, CsvOptions};
@@ -721,34 +723,44 @@ pub fn read_cells(
     clipped
         .iter()
         .flat_map(Range::positions)
-        .filter_map(|pos| {
-            let view = workbook.cell(sheet, pos);
-            let blank = view.text.is_empty()
-                && view.style.fill.is_none()
-                && !view.style.border_top
-                && !view.style.border_left
-                && !view.style.border_bottom
-                && !view.style.border_right;
-            (!blank).then(|| {
-                let formula = formulas
-                    .then(|| workbook.input(sheet, pos))
-                    .filter(|input| input.starts_with('='));
-                let cell = match formula {
-                    Some(formula) => GridCell {
-                        text: formula.into(),
-                        kind: zenkai_types::ValueKind::Text,
-                        style: view.style,
-                    },
-                    None => GridCell {
-                        text: view.text.into(),
-                        kind: view.kind,
-                        style: view.style,
-                    },
-                };
-                (pos, cell)
-            })
-        })
+        .filter_map(|pos| Some((pos, read_cell(workbook, sheet, pos, formulas)?)))
         .collect()
+}
+
+// `None` for a cell the grid draws nothing for. A blank cell with Center Across Selection
+// is kept: a run's text can cross it, and run building reads it from the cache.
+pub fn read_cell(
+    workbook: &Workbook,
+    sheet: SheetId,
+    pos: CellPos,
+    formulas: bool,
+) -> Option<GridCell> {
+    let view = workbook.cell(sheet, pos);
+    let blank = view.text.is_empty()
+        && view.style.fill.is_none()
+        && !view.style.border_top
+        && !view.style.border_left
+        && !view.style.border_bottom
+        && !view.style.border_right
+        && view.style.align != HAlign::CenterContinuous;
+    if blank {
+        return None;
+    }
+    let formula = formulas
+        .then(|| workbook.input(sheet, pos))
+        .filter(|input| input.starts_with('='));
+    Some(match formula {
+        Some(formula) => GridCell {
+            text: formula.into(),
+            kind: zenkai_types::ValueKind::Text,
+            style: view.style,
+        },
+        None => GridCell {
+            text: view.text.into(),
+            kind: view.kind,
+            style: view.style,
+        },
+    })
 }
 
 pub fn contents_of(

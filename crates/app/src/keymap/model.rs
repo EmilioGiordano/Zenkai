@@ -367,6 +367,15 @@ mod tests {
     }
 
     #[test]
+    fn center_across_selection_is_bindable_with_no_default_chord() {
+        let model = Model::build();
+        let name = <AlignCenterAcrossSelection as Action>::name_for_type();
+        let command = model.command(name).expect("the palette lists it");
+        assert_eq!(command.home(), Some([WORKSPACE].as_slice()));
+        assert!(model.default_keys(command).is_empty());
+    }
+
+    #[test]
     fn commands_with_no_default_bind_in_the_workspace_and_settings_ones_in_settings() {
         let model = Model::build();
         let effective = model.effective(&overrides_from(json!({

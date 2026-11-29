@@ -9,6 +9,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
+  centred over the adjacent empty cells that share the alignment, with a toolbar button
+  after Align right and a command palette entry in the Format group (no default chord),
+  saved and reopened as itself
+  ([#385](https://github.com/EmilioGiordano/Zenkai/issues/385)).
 - Format Cells has a Font tab (Ctrl+Shift+F, or Ctrl+1 once it was the last tab used) with
   the installed font names, Regular, Italic, Bold and Bold Italic, sizes from 1 to 409 in
   half points, underline, strikethrough, font colour and a preview. OK applies only what was

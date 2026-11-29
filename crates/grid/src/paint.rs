@@ -6,6 +6,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_types::{CellPos, ColIdx, HAlign, Range, Rgb, RowIdx, Underline, VAlign, ValueKind};
 
+use crate::center_runs::{LaidRun, RunRows};
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
 use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
@@ -158,6 +159,7 @@ impl Colors {
 pub struct Frame {
     pub layout: Rc<Layout>,
     pub cells: Rc<HashMap<CellPos, GridCell>>,
+    pub center_runs: Rc<RunRows>,
     pub shown_rows: Vec<RowIdx>,
     pub shown_cols: Vec<ColIdx>,
     pub selection: Range,
@@ -414,7 +416,7 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 if cell.style.border_right {
                     window.paint_quad(fill(rect(origin, x + w - 1.0, *y, 1.0, *h), c.foreground));
                 }
-                if cell.text.is_empty() {
+                if cell.text.is_empty() || frame.center_runs.covers(pos) {
                     continue;
                 }
                 let reserve = header_reserve(frame, pos, *w, *h);
@@ -436,6 +438,8 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 paint_cell_text(frame, cell, area, px(w - reserve + overflow), window, cx);
             }
         }
+
+        paint_center_runs(frame, &columns, &rows, origin, &merges, window, cx);
 
         let divider = if frame.gridlines {
             c.frozen
@@ -580,14 +584,14 @@ fn text_run(frame: &Frame, cell: &GridCell, len: usize, color: Hsla) -> TextRun 
     }
 }
 
-fn paint_cell_text(
-    frame: &Frame,
-    cell: &GridCell,
-    bounds: Bounds<Pixels>,
-    max_width: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
+struct TextMetrics {
+    color: Hsla,
+    font_size: Pixels,
+    line_height: Pixels,
+    padding: Pixels,
+}
+
+fn text_metrics(frame: &Frame, cell: &GridCell) -> TextMetrics {
     let c = frame.colors;
     // Files store automatic text as black; on a dark sheet it follows the theme,
     // unless the cell has its own fill, which was designed for the file's colours.
@@ -600,66 +604,105 @@ fn paint_cell_text(
     };
     let points = cell.style.font_size.unwrap_or(DEFAULT_POINTS);
     let font_size = px(BASE_FONT_SIZE * points / DEFAULT_POINTS * frame.zoom);
-    let line_height = font_size * 1.3;
-    let padding = px(CELL_PADDING * frame.zoom);
-    let shape = |size: Pixels, text: SharedString, window: &mut Window| {
-        let run = text_run(frame, cell, text.len(), color);
-        window.text_system().shape_line(text, size, &[run], None)
-    };
-    if cell.style.wrap && cell.kind == ValueKind::Text {
-        paint_wrapped_text(
-            frame,
-            cell,
-            bounds,
-            color,
-            font_size,
-            line_height,
-            padding,
-            window,
-            cx,
-        );
-        return;
+    TextMetrics {
+        color,
+        font_size,
+        line_height: font_size * 1.3,
+        padding: px(CELL_PADDING * frame.zoom),
     }
-    // Like wrapped text, a single line never shows more than a couple of thousand
-    // characters, so a 32k-character cell is not shaped in full every frame.
-    let shown: SharedString = match cell.text.char_indices().nth(MAX_WRAPPED_CHARS) {
+}
+
+fn shaped_line(
+    frame: &Frame,
+    cell: &GridCell,
+    text: SharedString,
+    metrics: &TextMetrics,
+    window: &mut Window,
+) -> ShapedLine {
+    let run = text_run(frame, cell, text.len(), metrics.color);
+    window
+        .text_system()
+        .shape_line(text, metrics.font_size, &[run], None)
+}
+
+// Like wrapped text, a single line never shows more than a couple of thousand
+// characters, so a 32k-character cell is not shaped in full every frame.
+fn shown_text(cell: &GridCell) -> SharedString {
+    match cell.text.char_indices().nth(MAX_WRAPPED_CHARS) {
         Some((cut, _)) => cell.text[..cut].to_string().into(),
         None => cell.text.clone(),
-    };
-    let mut text_size = font_size;
-    let mut line = shape(text_size, shown.clone(), window);
-    let fits = |width: Pixels| width + padding * 2.0 <= bounds.size.width;
+    }
+}
+
+// Excel never truncates a number: within `avail` it first tries shorter spellings,
+// then shows #### instead, unless Shrink to Fit scales the text down to fit.
+fn single_line(
+    frame: &Frame,
+    cell: &GridCell,
+    metrics: &TextMetrics,
+    avail: Pixels,
+    window: &mut Window,
+) -> Option<(ShapedLine, Pixels)> {
+    let fits = |width: Pixels| width + metrics.padding * 2.0 <= avail;
+    let mut line = shaped_line(frame, cell, shown_text(cell), metrics, window);
     if cell.kind == ValueKind::Number && !fits(line.width) && cell.style.num_fmt == "general" {
         for spelling in crate::general::shorter_spellings(&cell.text) {
-            let shorter = shape(font_size, spelling.into(), window);
+            let shorter = shaped_line(frame, cell, spelling.into(), metrics, window);
             if fits(shorter.width) {
                 line = shorter;
                 break;
             }
         }
     }
-    let shrink_room = (bounds.size.width - px(2.0 * SHRINK_PADDING * frame.zoom)).max(px(1.0));
+    let shrink_room = (avail - px(2.0 * SHRINK_PADDING * frame.zoom)).max(px(1.0));
     if cell.style.shrink && line.width > shrink_room {
-        text_size = px(f32::from(font_size) * shrink_scale(shrink_room, line.width));
+        let font_size = px(f32::from(metrics.font_size) * shrink_scale(shrink_room, line.width));
         // Text shrunk below a pixel shows nothing, so it is not shaped at all.
-        if text_size < px(1.0) {
-            return;
+        if font_size < px(1.0) {
+            return None;
         }
-        line = shape(text_size, shown, window);
-    } else if cell.kind == ValueKind::Number && !fits(line.width) {
-        // Excel never truncates a number: one that still does not fit shows as #### instead.
-        let hash = shape(font_size, "#".into(), window).width.max(px(1.0));
-        let count = ((bounds.size.width - padding * 2.0) / hash)
-            .floor()
-            .max(1.0) as usize;
-        line = shape(font_size, "#".repeat(count).into(), window);
+        let shrunk = TextMetrics {
+            font_size,
+            line_height: font_size * 1.3,
+            ..*metrics
+        };
+        let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
+        return Some((line, shrunk.line_height));
     }
-    let line_height = text_size * 1.3;
+    if cell.kind == ValueKind::Number && !fits(line.width) {
+        let hash = shaped_line(frame, cell, "#".into(), metrics, window)
+            .width
+            .max(px(1.0));
+        let count = ((avail - metrics.padding * 2.0) / hash).floor().max(1.0) as usize;
+        line = shaped_line(frame, cell, "#".repeat(count).into(), metrics, window);
+    }
+    Some((line, metrics.line_height))
+}
+
+fn paint_cell_text(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    max_width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let metrics = text_metrics(frame, cell);
+    if cell.style.wrap && cell.kind == ValueKind::Text {
+        paint_wrapped_text(frame, cell, bounds, &metrics, window, cx);
+        return;
+    }
+    let Some((line, line_height)) = single_line(frame, cell, &metrics, bounds.size.width, window)
+    else {
+        return;
+    };
+    let padding = metrics.padding;
     let width = line.width;
     let align = match cell.style.align {
         HAlign::Left => HAlign::Left,
         HAlign::Center => HAlign::Center,
         HAlign::Right => HAlign::Right,
+        HAlign::CenterContinuous => HAlign::Center,
         HAlign::General => match cell.kind {
             ValueKind::Number => HAlign::Right,
             ValueKind::Bool | ValueKind::Error => HAlign::Center,
@@ -668,7 +711,9 @@ fn paint_cell_text(
     };
     let x = match align {
         HAlign::Right => bounds.origin.x + bounds.size.width - padding - width,
-        HAlign::Center => bounds.origin.x + (bounds.size.width - width) / 2.0,
+        HAlign::Center | HAlign::CenterContinuous => {
+            bounds.origin.x + (bounds.size.width - width) / 2.0
+        }
         HAlign::Left | HAlign::General => bounds.origin.x + padding,
     };
     let y = vertical_origin(cell.style.valign, bounds, line_height, frame.zoom);
@@ -704,6 +749,160 @@ fn paint_cell_text(
     });
 }
 
+fn paint_center_runs(
+    frame: &Frame,
+    columns: &Columns,
+    rows: &Rows,
+    origin: Point<Pixels>,
+    merges: &[Range],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let editing = frame.editor.as_ref().map(|e| e.pos);
+    let merged = |pos: CellPos| merges.iter().any(|m| m.contains(pos));
+    for (row, runs) in frame.center_runs.rows() {
+        let Some((y, h)) = rows.find(*row) else {
+            continue;
+        };
+        let free = |col: ColIdx| {
+            let pos = CellPos::new(*row, col);
+            Some(pos) != editing
+                && !merged(pos)
+                && !frame
+                    .cells
+                    .get(&pos)
+                    .is_some_and(|next| !next.text.is_empty())
+        };
+        for laid in runs {
+            let start = CellPos::new(*row, laid.run.start);
+            if editing == Some(start) || merged(start) {
+                continue;
+            }
+            if let Some(span) = run_span(laid, columns, frame.zoom, frame.frozen_cols, &free) {
+                let band = rect(origin, 0.0, y, 0.0, h);
+                paint_run_text(frame, &laid.starter, span, band, window, cx);
+            }
+        }
+    }
+}
+
+// Where a run sits, in pixels from the grid's left edge: the whole run, which may start
+// or end off screen, the part of it shown, and how far its text may spill past that part
+// over empty neighbours on its own side of the freeze line.
+#[derive(Clone, Copy, Debug)]
+struct RunSpan {
+    left: f32,
+    width: f32,
+    shown_left: f32,
+    shown_right: f32,
+    left_room: f32,
+    right_room: f32,
+}
+
+fn run_span(
+    laid: &LaidRun,
+    columns: &Columns,
+    zoom: f32,
+    frozen_cols: u16,
+    free: &impl Fn(ColIdx) -> bool,
+) -> Option<RunSpan> {
+    let first = columns
+        .xs
+        .partition_point(|(col, _, _)| *col < laid.run.start);
+    let &(first_col, first_x, _) = columns.xs.get(first)?;
+    if first_col > laid.run.end {
+        return None;
+    }
+    let past = columns
+        .xs
+        .partition_point(|(col, _, _)| *col <= laid.run.end);
+    let &(_, last_x, last_w) = columns.xs.get(past.checked_sub(1)?)?;
+    let frozen = |col: ColIdx| col.get() < frozen_cols;
+    let side = frozen(laid.run.start);
+    let open = |&&(col, _, _): &&(ColIdx, f32, f32)| frozen(col) == side && free(col);
+    let left_room = columns.xs[..first]
+        .iter()
+        .rev()
+        .take_while(&open)
+        .map(|&(_, _, w)| w)
+        .sum();
+    let right_room = columns.xs[past..]
+        .iter()
+        .take_while(&open)
+        .map(|&(_, _, w)| w)
+        .sum();
+    Some(RunSpan {
+        left: first_x - laid.width_before(first_col) * zoom,
+        width: laid.width() * zoom,
+        shown_left: first_x,
+        shown_right: last_x + last_w,
+        left_room,
+        right_room,
+    })
+}
+
+// The run's text is centred over the whole run, including the part scrolled off
+// screen, and spills equally to both sides over empty neighbours. A neighbour with
+// content stops the spill on that side and the text is cut there.
+fn paint_run_text(
+    frame: &Frame,
+    starter: &GridCell,
+    span: RunSpan,
+    band: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let metrics = text_metrics(frame, starter);
+    let Some((line, line_height)) = single_line(frame, starter, &metrics, px(span.width), window)
+    else {
+        return;
+    };
+    let text_width = f32::from(line.width);
+    let text_left = span.left + (span.width - text_width) / 2.0;
+    let left_use = (span.shown_left - text_left).max(0.0).min(span.left_room);
+    let right_use = (text_left + text_width - span.shown_right)
+        .max(0.0)
+        .min(span.right_room);
+    let at = |x: f32| point(band.origin.x + px(x), band.origin.y);
+    let background = starter
+        .style
+        .fill
+        .map_or(frame.colors.background, rgb_to_hsla);
+    if left_use > 0.0 {
+        let spill = size(px(left_use), band.size.height);
+        window.paint_quad(fill(
+            Bounds::new(at(span.shown_left - left_use), spill),
+            background,
+        ));
+    }
+    if right_use > 0.0 {
+        let spill = size(px(right_use), band.size.height);
+        window.paint_quad(fill(Bounds::new(at(span.shown_right), spill), background));
+    }
+    let clip_left = span.shown_left - left_use;
+    let clip = Bounds::new(
+        at(clip_left),
+        size(
+            px(span.shown_right + right_use - clip_left - 1.0),
+            band.size.height - px(1.0),
+        ),
+    );
+    let text_y = vertical_origin(starter.style.valign, band, line_height, frame.zoom);
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        if let Err(error) = line.paint(
+            point(band.origin.x + px(text_left), text_y),
+            line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        ) && PaintFailure::CellText.first_occurrence()
+        {
+            tracing::warn!(%error, "failed to paint cell text");
+        }
+    });
+}
+
 fn vertical_origin(valign: VAlign, bounds: Bounds<Pixels>, height: Pixels, zoom: f32) -> Pixels {
     match valign {
         VAlign::Top => bounds.origin.y + px(1.0 * zoom),
@@ -725,30 +924,23 @@ fn shrink_scale(available: Pixels, shaped: Pixels) -> f32 {
 
 // Wrapped text breaks at the cell width and stays inside the cell, as in Excel; lines
 // that do not fit the row height are clipped.
-#[allow(clippy::too_many_arguments)]
 fn paint_wrapped_text(
     frame: &Frame,
     cell: &GridCell,
     bounds: Bounds<Pixels>,
-    color: Hsla,
-    font_size: Pixels,
-    line_height: Pixels,
-    padding: Pixels,
+    metrics: &TextMetrics,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (padding, line_height) = (metrics.padding, metrics.line_height);
     let width = (bounds.size.width - padding * 2.0).max(px(1.0));
-    // A cell shows a few hundred characters at most; shaping all 32k of a hostile cell
-    // every frame would stall the grid.
-    let text: SharedString = match cell.text.char_indices().nth(MAX_WRAPPED_CHARS) {
-        Some((cut, _)) => cell.text[..cut].to_string().into(),
-        None => cell.text.clone(),
-    };
-    let run = text_run(frame, cell, text.len(), color);
-    let lines = match window
-        .text_system()
-        .shape_text(text, font_size, &[run], Some(width), None)
-    {
+    let text = shown_text(cell);
+    let run = text_run(frame, cell, text.len(), metrics.color);
+    let shaped =
+        window
+            .text_system()
+            .shape_text(text, metrics.font_size, &[run], Some(width), None);
+    let lines = match shaped {
         Ok(lines) => lines,
         Err(error) => {
             if PaintFailure::WrappedShape.first_occurrence() {
@@ -762,7 +954,7 @@ fn paint_wrapped_text(
         .map(|line| line.size(line_height).height)
         .fold(px(0.0), |total, h| total + h);
     let align = match cell.style.align {
-        HAlign::Center => TextAlign::Center,
+        HAlign::Center | HAlign::CenterContinuous => TextAlign::Center,
         HAlign::Right => TextAlign::Right,
         HAlign::Left | HAlign::General => TextAlign::Left,
     };
@@ -1159,12 +1351,85 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect, shrink_scale};
+    use super::{Columns, Rows, range_rect, run_span, shrink_scale};
+    use crate::center_runs::{CenterRun, RunRows, StartedRun};
+    use crate::grid::GridCell;
+    use crate::layout::Layout;
     use gpui_kit::{point, px};
-    use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, RowIdx, ValueKind};
 
     fn row(index: u32) -> RowIdx {
         RowIdx::clamped(i64::from(index))
+    }
+
+    fn col(index: u16) -> ColIdx {
+        ColIdx::clamped(i64::from(index))
+    }
+
+    // Scrolled.html: the run B2:G2 holds its text in B2, and the sheet is scrolled to E.
+    fn scrolled_to_e(start: u16, end: u16) -> (RunRows, Columns) {
+        let mut layout = Layout::default();
+        for index in 0..16 {
+            layout.set_col_width(col(index), 100.0);
+        }
+        let started = StartedRun {
+            run: CenterRun {
+                row: row(1),
+                start: col(start),
+                end: col(end),
+            },
+            starter: GridCell {
+                text: "Quarterly results".into(),
+                kind: ValueKind::Text,
+                style: CellStyle {
+                    align: HAlign::CenterContinuous,
+                    ..CellStyle::default()
+                },
+            },
+        };
+        let columns = Columns {
+            xs: (4..12)
+                .map(|index| (col(index), 44.0 + 100.0 * f32::from(index - 4), 100.0))
+                .collect(),
+        };
+        (RunRows::new(vec![started], &layout), columns)
+    }
+
+    #[test]
+    fn a_run_whose_first_cell_is_scrolled_off_still_paints_centred_on_the_whole_run() {
+        let (runs, columns) = scrolled_to_e(1, 6);
+        let (_, laid) = runs.rows().next().unwrap();
+        assert_eq!(laid[0].starter.text.as_ref(), "Quarterly results");
+        let span = run_span(&laid[0], &columns, 1.0, 0, &|_| true).unwrap();
+        assert_eq!(span.left, 44.0 - 300.0);
+        assert_eq!(span.width, 600.0);
+        assert_eq!(span.left + span.width / 2.0, 44.0);
+        assert_eq!((span.shown_left, span.shown_right), (44.0, 344.0));
+        assert_eq!((span.left_room, span.right_room), (0.0, 500.0));
+    }
+
+    #[test]
+    fn zoom_scales_the_part_of_the_run_scrolled_off() {
+        let (runs, columns) = scrolled_to_e(1, 6);
+        let (_, laid) = runs.rows().next().unwrap();
+        let span = run_span(&laid[0], &columns, 2.0, 0, &|_| true).unwrap();
+        assert_eq!(span.left, 44.0 - 600.0);
+        assert_eq!(span.width, 1_200.0);
+    }
+
+    #[test]
+    fn a_neighbour_with_content_stops_the_spill_on_its_side() {
+        let (runs, columns) = scrolled_to_e(5, 6);
+        let (_, laid) = runs.rows().next().unwrap();
+        let span = run_span(&laid[0], &columns, 1.0, 0, &|c| c != col(8)).unwrap();
+        assert_eq!((span.left_room, span.right_room), (100.0, 100.0));
+    }
+
+    #[test]
+    fn a_run_entirely_left_of_the_screen_has_no_span() {
+        let (runs, columns) = scrolled_to_e(1, 3);
+        let (_, laid) = runs.rows().next().unwrap();
+        assert!(run_span(&laid[0], &columns, 1.0, 0, &|_| true).is_none());
     }
 
     #[test]

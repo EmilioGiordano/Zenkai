@@ -175,6 +175,9 @@ fn style_label(change: &StyleChange) -> String {
         StyleChange::Align(HAlign::Left) => t!("plan.align_left").to_string(),
         StyleChange::Align(HAlign::Center) => t!("plan.align_center").to_string(),
         StyleChange::Align(HAlign::Right) => t!("plan.align_right").to_string(),
+        StyleChange::Align(HAlign::CenterContinuous) => {
+            t!("plan.align_center_across_selection").to_string()
+        }
         StyleChange::VAlign(VAlign::Top) => t!("plan.align_top").to_string(),
         StyleChange::VAlign(VAlign::Center) => t!("plan.align_middle").to_string(),
         StyleChange::VAlign(VAlign::Bottom) => t!("plan.align_bottom").to_string(),

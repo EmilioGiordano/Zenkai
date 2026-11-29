@@ -431,6 +431,16 @@ pub fn render(
             )
             .selected(style.align == HAlign::Right),
         )
+        .child(
+            tool(
+                cx,
+                "align-center-across-selection",
+                IconName::UnfoldHorizontal,
+                t!("toolbar.align_center_across_selection"),
+                AlignCenterAcrossSelection,
+            )
+            .selected(style.align == HAlign::CenterContinuous),
+        )
         .child(separator(cx))
         .child(
             tool(
