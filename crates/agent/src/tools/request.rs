@@ -220,7 +220,9 @@ impl FormatChange {
             FormatChange::Underline(on) => StyleChange::Underline(on),
             FormatChange::Strikethrough(on) => StyleChange::Strike(on),
             FormatChange::Wrap(on) => StyleChange::Wrap(on),
-            FormatChange::FontSize(FontSize(points)) => StyleChange::FontSize(points),
+            FormatChange::FontSize(FontSize(points)) => {
+                StyleChange::FontSize(zenkai_types::FontSize::from_whole_points(points))
+            }
             FormatChange::NumberFormat(name) => StyleChange::NumberFormat(match name {
                 NumberFormatName::General => NumberFormat::General,
                 NumberFormatName::Number => NumberFormat::Number,

@@ -155,7 +155,7 @@ fn color_label(color: Option<Rgb>) -> String {
     )
 }
 
-fn style_label(change: StyleChange) -> String {
+fn style_label(change: &StyleChange) -> String {
     match change {
         StyleChange::Bold(true) => t!("plan.bold_on").to_string(),
         StyleChange::Bold(false) => t!("plan.bold_off").to_string(),
@@ -167,7 +167,8 @@ fn style_label(change: StyleChange) -> String {
         StyleChange::Strike(false) => t!("plan.strike_off").to_string(),
         StyleChange::Wrap(true) => t!("plan.wrap_on").to_string(),
         StyleChange::Wrap(false) => t!("plan.wrap_off").to_string(),
-        StyleChange::FontSize(points) => t!("plan.font_size", points = points),
+        StyleChange::FontName(name) => t!("plan.font_name", name = name.as_str()),
+        StyleChange::FontSize(size) => t!("plan.font_size", points = size),
         StyleChange::Align(HAlign::General) => t!("plan.align_general").to_string(),
         StyleChange::Align(HAlign::Left) => t!("plan.align_left").to_string(),
         StyleChange::Align(HAlign::Center) => t!("plan.align_center").to_string(),
@@ -182,8 +183,8 @@ fn style_label(change: StyleChange) -> String {
         StyleChange::Borders(BorderPreset::Outside) => t!("plan.borders_outside").to_string(),
         StyleChange::Borders(BorderPreset::Bottom) => t!("plan.borders_bottom").to_string(),
         StyleChange::Borders(BorderPreset::None) => t!("plan.borders_none").to_string(),
-        StyleChange::Fill(color) => t!("plan.fill", color = color_label(color)),
-        StyleChange::FontColor(color) => t!("plan.font_color", color = color_label(color)),
+        StyleChange::Fill(color) => t!("plan.fill", color = color_label(*color)),
+        StyleChange::FontColor(color) => t!("plan.font_color", color = color_label(*color)),
     }
 }
 
@@ -254,7 +255,7 @@ impl PlannedWrite {
             Change::Style(change) => t!(
                 "plan.format",
                 place = self.place(),
-                change = style_label(*change)
+                change = style_label(change)
             ),
             Change::Generated(spec) => t!(
                 "plan.headline_generate",
@@ -334,7 +335,7 @@ impl PlannedWrite {
                 )
             }
             Change::Style(change) => {
-                t!("plan.format", place = place, change = style_label(*change))
+                t!("plan.format", place = place, change = style_label(change))
             }
             Change::Generated(spec) => t!(
                 "plan.describe_generate",
