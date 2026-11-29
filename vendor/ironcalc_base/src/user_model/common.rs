@@ -989,6 +989,17 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
+    // only its style is kept; one of a cached array is never evaluated again and is kept whole.
+    fn kept_for_undo(&self, sheet: u32, cell: &Cell) -> Result<Cell, String> {
+        if let Cell::SpillCell(spill) = cell {
+            if !self.model.is_cached_anchor(sheet, spill.a.0, spill.a.1)? {
+                return Ok(Cell::EmptyCell { s: spill.s });
+            }
+        }
+        Ok(cell.clone())
+    }
+
     // Undo steps that put back the whole of each cached array an edit of `area` clears past
     // it, since no evaluation brings it back. They go before the edit's own steps, so that
     // the edit is undone first.
@@ -1458,20 +1469,13 @@ impl<'a> UserModel<'a> {
                     break;
                 }
             }
-            // SpillCells are transient; save their style as EmptyCell so undo can
-            // restore the style index, letting evaluate() recreate the SpillCell correctly.
             let data = worksheet
                 .sheet_data
                 .row_cells(r)
-                .map(|(k, v)| {
-                    let cell = if let Cell::SpillCell(spill) = v {
-                        Cell::EmptyCell { s: spill.s }
-                    } else {
-                        v.clone()
-                    };
-                    (k, cell)
+                .map(|(k, v)| -> Result<(i32, Cell), String> {
+                    Ok((k, self.kept_for_undo(sheet, v)?))
                 })
-                .collect();
+                .collect::<Result<_, String>>()?;
             old_data.push(RowData {
                 row: row_data,
                 data,
@@ -1523,17 +1527,10 @@ impl<'a> UserModel<'a> {
                 }
             }
 
-            // SpillCells are transient; save their style as EmptyCell so undo can
-            // restore the style index, letting evaluate() recreate the SpillCell correctly.
             let mut data = HashMap::new();
             for row_idx in worksheet.sheet_data.rows() {
                 if let Some(cell) = worksheet.sheet_data.get(row_idx, c) {
-                    let saved = if let Cell::SpillCell(spill) = cell {
-                        Cell::EmptyCell { s: spill.s }
-                    } else {
-                        cell.clone()
-                    };
-                    data.insert(row_idx, saved);
+                    data.insert(row_idx, self.kept_for_undo(sheet, cell)?);
                 }
             }
 
@@ -2571,13 +2568,9 @@ impl<'a> UserModel<'a> {
         for r in row..row + height {
             let mut row_vals = Vec::new();
             for c in column..column + width {
-                let cell = ws.cell(r, c).cloned();
-                // SpillCells are transient, restored by re-evaluation, so store them as empty cells with their style.
-                let cell = match cell {
-                    Some(cell @ Cell::SpillCell { .. }) => Some(Cell::EmptyCell {
-                        s: cell.get_style(),
-                    }),
-                    cell => cell,
+                let cell = match ws.cell(r, c) {
+                    Some(cell) => Some(self.kept_for_undo(sheet, cell)?),
+                    None => None,
                 };
                 row_vals.push(cell);
             }

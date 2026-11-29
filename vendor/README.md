@@ -601,9 +601,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   one block: the anchor keeps its kind, range and value, and the cells of its range are
   lifted out before the move and put back around the anchor where it lands. A cached
   dynamic array is kept whole like a CSE array, so a step that would split it is refused.
-  `Model::store_formula` is split out of `set_cell_with_formula` for this
-  (`src/actions.rs`, `src/model.rs`, `src/cell.rs`). Needs the unknown function cached
-  values patch. Tests: `src/test/user_model/test_cached_arrays.rs`.
+  `Model::store_formula` is split out of `set_cell_with_formula` for this. The undo of a
+  row or column delete, and of an array formula entered over cells, keeps the cells of a
+  cached array as they were instead of their style alone, since no evaluation brings them
+  back (`src/actions.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
+  the unknown function cached values patch. Tests:
+  `src/test/user_model/test_cached_arrays.rs`.
 - A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
   its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
   The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
