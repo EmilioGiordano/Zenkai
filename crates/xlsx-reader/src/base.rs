@@ -146,7 +146,8 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
         format!("<{element}>{inner}</{element}>")
     };
     match defined {
-        // Its own end tag is the last one inside it; a self-closing one has none.
+        // Its own end tag closes the range, so the last `</` is it even when a comment or a
+        // CDATA section inside holds another; a self-closing element has none.
         Some(node) => match text[node.range()].rfind("</") {
             Some(end) => {
                 let at = node.range().start + end;
@@ -578,6 +579,32 @@ mod tests {
                 "{refused}"
             );
             assert!(with_filter_names(&refused, &[0], "").is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_new_name_goes_before_the_real_end_tag_whatever_the_list_holds() {
+        for inside in [
+            "<!-- </definedNames> -->",
+            "<?pi </definedNames> ?>",
+            "<![CDATA[ </definedNames> ]]>",
+            "<!-- </definedNames> --> <![CDATA[</definedNames>]]> ",
+        ] {
+            let workbook = format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames><definedName name="Keep">A!$C$1</definedName>{inside}</definedNames></workbook>"#
+            );
+            let written = filter_names(&workbook, &[0], NAME_0);
+            assert_eq!(
+                written,
+                format!(
+                    r#"<workbook xmlns="{MAIN}"><sheets/><definedNames><definedName name="Keep">A!$C$1</definedName>{inside}{NAME_0}</definedNames></workbook>"#
+                )
+            );
+            let document = roxmltree::Document::parse(&written).unwrap();
+            assert!(document.descendants().any(|node| {
+                node.has_tag_name((MAIN, "definedName"))
+                    && node.attribute("name") == Some(FILTER_DATABASE)
+            }));
         }
     }
 
