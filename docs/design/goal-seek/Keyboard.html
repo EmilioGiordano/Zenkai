@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Goal Seek, keyboard and focus (Zenkai Dark)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0a0a0a; --fg:#fafafa; --border:#262626; --muted:#a3a3a3; --accent:#262626;
+  --primary:#fafafa; --on-primary:#171717; --secondary:#262626; --on-secondary:#fafafa;
+  --btn-line:transparent; --ring:#737373; --danger:#f87171; --warning:#facc15;
+  --list-hover:#262626; --err-text:#f87171; --field-line:#a3a3a3;
+  --header:#171717; --grid:rgba(38,38,38,.6); --header-on:#262626;
+  --sheet-accent:#4caf7a; --sheet-fill:rgba(76,175,122,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);
+  --page:#050505; --page-text:#a3a3a3; --muted-readable:#a3a3a3;
+}
+.t-dark{
+  --bg:#0a0a0a; --fg:#fafafa; --border:#262626; --muted:#a3a3a3; --accent:#262626;
+  --primary:#fafafa; --on-primary:#171717; --secondary:#262626; --on-secondary:#fafafa;
+  --btn-line:transparent; --ring:#737373; --danger:#f87171; --warning:#facc15;
+  --list-hover:#262626; --err-text:#f87171; --field-line:#a3a3a3;
+  --header:#171717; --grid:rgba(38,38,38,.6); --header-on:#262626;
+  --sheet-accent:#4caf7a; --sheet-fill:rgba(76,175,122,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);
+  --page:#050505; --page-text:#a3a3a3; --muted-readable:#a3a3a3;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#b5b5b5;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font:14px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.mono{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:960px}
+figcaption b{font-weight:600}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#e5e5e5}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#b5b5b5}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.abs{position:absolute}
+.hostdlg{position:absolute;left:0;right:0;display:flex;justify-content:center}
+.dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
+.dlg h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg)}
+.btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
+.fld{display:flex;align-items:center;gap:8px}
+.fld label{width:132px;flex:none;font-size:14px}
+.inp{position:relative;flex:1;height:30px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font:inherit;font-size:14px;display:flex;align-items:center}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
+.slot{height:51px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
+.foot .cnt{margin-right:auto;font-size:12px;color:var(--muted)}
+.badge{position:absolute;top:-10px;right:-10px;width:18px;height:18px;border-radius:9px;background:#2563eb;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:3}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;background:#171717;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
+table.keys td,table.keys th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.strings{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
+table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+</style></head><body>
+<h1 class="board">Goal Seek, keyboard and focus (Zenkai Dark)</h1>
+<p class="note">The ring is the existing Zenkai one: 2 px gap in the surface colour, 2 px of <code>ring</code>, 1 px of <code>foreground</code>, drawn on the wrapper of each stop. Blue badges are review annotations. Excel access keys are not drawn; Tab covers them.</p>
+<div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek keyboard">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
+<div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
+<div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-right:1px solid var(--grid)">B</div>
+<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
+<div class="abs" style="left:48px;top:22px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Annual rate</div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">6.00%</div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$386.66</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gs">
+<h2 id="t-gs">Goal Seek</h2>
+<p class="intro">Find the input value that makes a formula reach a target.</p>
+<div class="fld"><label>Set cell:</label><span class="inp mono"><span class="badge">1</span>B4</span></div>
+<div class="fld"><label>To value:</label><span class="inp mono"><span class="badge">2</span>-400</span></div>
+<div class="fld"><label>By changing cell:</label><span class="inp mono focus"><span class="badge">3</span>B1</span></div>
+<div class="slot"><span>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</span></div>
+<div class="foot"><span class="cnt">Solves over the engine recalc, at most 100 iterations</span><span class="btn"><span class="badge">5</span>Cancel</span><span class="btn primary"><span class="badge">4</span>OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span>Tab order 1-5, wraps</span></div>
+</div></div><figcaption><b>Numbered Tab stops.</b> The ring is on stop 3, the By changing cell field. Shift+Tab goes backwards; Tab from Cancel wraps to Set cell. Zenkai order is OK then Cancel in badges, matching the Cancel-then-OK visual order of the other dialogs.</figcaption></figure></div>
+<table class="keys"><tr><th>Where</th><th>Key</th><th>Does</th></tr>
+<tr><td>Grid</td><td>Alt+A, W, G</td><td>Open Goal Seek from Data, What-If Analysis. Same letters as Excel.</td></tr>
+<tr><td>On open</td><td></td><td>Focus on Set cell, filled with the active cell when it is a single cell. The grid behind takes no input; the dialog is modal.</td></tr>
+<tr><td>Anywhere</td><td>Tab, Shift+Tab</td><td>Next and previous stop: 1 Set cell, 2 To value, 3 By changing cell, 4 OK, 5 Cancel. It wraps.</td></tr>
+<tr><td>Field</td><td>Typing, arrows, click on grid</td><td>Edit the reference or value. Clicking the grid fills the focused field; the grid selection itself does not move.</td></tr>
+<tr><td>Dialog</td><td>Enter</td><td>OK, as in Excel. Validates, then runs the solve and shows the status dialog.</td></tr>
+<tr><td>Anywhere</td><td>Esc</td><td>Cancel. Nothing changes; focus returns to the grid cell that was active before the dialog.</td></tr></table>
+<table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
+<tr><td>Set cell:</td><td>Definir la celda:</td></tr>
+<tr><td>To value:</td><td>Con el valor:</td></tr>
+<tr><td>By changing cell:</td><td>Para cambiar la celda:</td></tr>
+<tr><td>OK</td><td>Aceptar</td></tr>
+<tr><td>Cancel</td><td>Cancelar</td></tr></table>
+</body></html>
