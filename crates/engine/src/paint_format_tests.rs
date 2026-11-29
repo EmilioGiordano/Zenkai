@@ -4,7 +4,9 @@ use std::time::Instant;
 use ironcalc::base::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
 use ironcalc::base::types::Color;
 use proptest::prelude::*;
-use zenkai_types::{CellPos, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange};
+use zenkai_types::{
+    CellPos, CellStyle, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
+};
 
 use crate::error::EngineError;
 use crate::file::open_xlsx;
@@ -306,6 +308,35 @@ fn whole_column_paint_on_million_row_sheet_uses_column_styles() {
     assert!(elapsed.as_millis() < 500, "took {elapsed:?}");
 }
 
+const SAMPLED_ROWS: [u32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 1_048_574, 1_048_575];
+const SAMPLED_COLS: [u16; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 16_382, 16_383];
+
+fn cell_at(row: u32, col: u16) -> CellPos {
+    CellPos::new(
+        RowIdx::clamped(i64::from(row)),
+        ColIdx::clamped(i64::from(col)),
+    )
+}
+
+fn whole_rows(first: u32, last: u32) -> Range {
+    Range::new(cell_at(first, 0), cell_at(last, ColIdx::LAST.get()))
+}
+
+fn whole_columns(first: u16, last: u16) -> Range {
+    Range::new(cell_at(0, first), cell_at(RowIdx::LAST.get(), last))
+}
+
+fn sampled_styles(book: &Workbook, sheet: SheetId) -> Vec<CellStyle> {
+    SAMPLED_ROWS
+        .iter()
+        .flat_map(|&row| {
+            SAMPLED_COLS
+                .iter()
+                .map(move |&col| book.cell(sheet, cell_at(row, col)).style)
+        })
+        .collect()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
@@ -368,6 +399,79 @@ proptest! {
                 let expected = &snapshot[((dr % sh) * u32::from(sw) + u32::from(dc % sw)) as usize];
                 prop_assert_eq!(&book.cell(sheet, at).style, expected);
             }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn whole_line_paints_match_tiling_at_sampled_cells_and_undo_exactly(
+        styles in prop::collection::vec((0u8..3, 0u32..6, 0u16..6, 0u8..3), 0..10),
+        paint_rows in any::<bool>(),
+        source_first in 0u16..4,
+        source_len in 1u16..=3,
+        target_first in 0u16..6,
+        target_len in 1u16..=6,
+    ) {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        for (line, row, col, variant) in styles {
+            let range = match line {
+                0 => whole_rows(row, row),
+                1 => whole_columns(col, col),
+                _ => Range::single(cell_at(row, col)),
+            };
+            let change = match variant {
+                0 => StyleChange::Bold(true),
+                1 => StyleChange::Italic(true),
+                _ => StyleChange::Fill(Some(Rgb(0xAA_CC_EE))),
+            };
+            book.apply_style(sheet, range, change).unwrap();
+        }
+        let source_last = source_first + source_len - 1;
+        let target_last = target_first + target_len - 1;
+        let (source, target) = if paint_rows {
+            (
+                whole_rows(u32::from(source_first), u32::from(source_last)),
+                whole_rows(u32::from(target_first), u32::from(target_last)),
+            )
+        } else {
+            (
+                whole_columns(source_first, source_last),
+                whole_columns(target_first, target_last),
+            )
+        };
+        let before = sampled_styles(&book, sheet);
+        let edits = book.format_edits().other;
+        let painted = book.paint_format(sheet, source, sheet, target).unwrap();
+        let after = sampled_styles(&book, sheet);
+
+        let width = SAMPLED_COLS.len();
+        for (ri, &row) in SAMPLED_ROWS.iter().enumerate() {
+            for (ci, &col) in SAMPLED_COLS.iter().enumerate() {
+                let (first_row, first_col) = (painted.start.row.get(), painted.start.col.get());
+                let from = if paint_rows && (first_row..=painted.end.row.get()).contains(&row) {
+                    let offset = (row - first_row) % u32::from(source_len);
+                    (u32::from(source_first) + offset) as usize * width + ci
+                } else if !paint_rows && (first_col..=painted.end.col.get()).contains(&col) {
+                    let source_col = source_first + (col - first_col) % source_len;
+                    ri * width + usize::from(source_col)
+                } else {
+                    ri * width + ci
+                };
+                prop_assert_eq!(&after[ri * width + ci], &before[from], "row {} col {}", row, col);
+            }
+        }
+
+        if book.format_edits().other > edits {
+            book.undo().unwrap();
+            prop_assert_eq!(sampled_styles(&book, sheet), before);
+            book.redo().unwrap();
+            prop_assert_eq!(sampled_styles(&book, sheet), after);
+        } else {
+            prop_assert_eq!(after, before);
         }
     }
 }
