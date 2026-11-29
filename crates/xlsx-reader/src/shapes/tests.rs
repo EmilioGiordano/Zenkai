@@ -366,6 +366,39 @@ fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading(
     }
 }
 
+// After a sheet name the lexer reads a reference from the start of the word, whatever
+// marks or range end follow it and wherever the sheet stands in the formula.
+#[test]
+fn glued_words_after_any_reference_on_a_sheet_keep_each_cells_reading() {
+    let book = Book::new();
+    for text in [
+        "'Other Sheet'!$D$5D5+1",
+        "'Other Sheet'!D$5D5+1",
+        "'Other Sheet'!$D5D5+1",
+        "'Other Sheet'!D5:E6E6+1",
+        "'Other Sheet'!A:B2+1",
+        "Sheet1!D5D5+1",
+        "1+'Other Sheet'!D5D5",
+    ] {
+        let cells: BTreeMap<(i32, i32), (String, bool)> = [(5, 6), (6, 5), (7, 7)]
+            .into_iter()
+            .map(|place| (place, (text.to_string(), false)))
+            .collect();
+        for rows_per_piece in [1, 3] {
+            let sheet = scanned(&pieces(&cells, rows_per_piece), book.names());
+            let expected: Vec<String> = cells
+                .keys()
+                .map(|(row, column)| fresh_text(&book, text, *row, *column, false))
+                .collect();
+            assert_eq!(
+                converted_texts(&sheet, &book),
+                expected,
+                "{text} {rows_per_piece}"
+            );
+        }
+    }
+}
+
 // The lexer reads `$A:$B` as one range and then `D` and `E` as names, so the columns after
 // the second colon do not move with the cell.
 #[test]
