@@ -717,7 +717,9 @@ fn paint_cell_text(
     };
     let x = match align {
         HAlign::Right => bounds.origin.x + bounds.size.width - padding - width,
-        HAlign::Center => bounds.origin.x + (bounds.size.width - width) / 2.0,
+        HAlign::Center | HAlign::CenterContinuous => {
+            bounds.origin.x + (bounds.size.width - width) / 2.0
+        }
         HAlign::Left | HAlign::General => bounds.origin.x + padding,
     };
     let y = vertical_origin(cell.style.valign, bounds, line_height, frame.zoom);
@@ -769,12 +771,12 @@ fn paint_center_runs(
         return;
     }
     for (row, runs) in run_rows {
-        let Some((_, y, h)) = rows.find(*row) else {
+        let Some((y, h)) = rows.find(*row) else {
             continue;
         };
         for run in runs {
             paint_center_run(
-                frame, run, columns, *y, *h, origin, editing, merged, window, cx,
+                frame, run, columns, y, h, origin, editing, merged, window, cx,
             );
         }
     }
