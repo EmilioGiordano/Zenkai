@@ -24,7 +24,6 @@ fn over(foreground: Hsla, background: Hsla) -> Rgba {
     }
 }
 
-// `top` as the screen shows it when drawn over `bottom`.
 pub fn composite(top: Hsla, bottom: Hsla) -> Hsla {
     over(top, bottom).into()
 }

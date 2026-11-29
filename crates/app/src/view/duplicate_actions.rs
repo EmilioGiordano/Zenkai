@@ -12,7 +12,6 @@ use crate::actions::{
 use crate::dedupe::{DialogState, NoColumn};
 use crate::dialog_focus;
 
-// Rows a Page Up or Page Down moves, which is what a full-height list shows.
 const PAGE_ROWS: isize = 5;
 const WARNING_STOPS: usize = 3;
 const DIALOG_STOPS: usize = 6;

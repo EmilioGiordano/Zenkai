@@ -5,7 +5,6 @@ use zenkai_types::{CellView, ValueKind};
 pub(crate) enum CellClass {
     Blank,
     Text,
-    // A number, a logical value or an error.
     Value,
 }
 
@@ -29,9 +28,6 @@ impl HeaderCell {
     }
 }
 
-// The default of "My data has headers": a first row of text over a second row that has a
-// number, a logical value or an error, or a bold first row over a second row with no bold
-// cell. Blank cells are tolerated in the first row and never count in the second.
 pub(crate) fn guess_headers(first: &[HeaderCell], second: &[HeaderCell]) -> HeaderRow {
     if second.is_empty() {
         return HeaderRow::Absent;

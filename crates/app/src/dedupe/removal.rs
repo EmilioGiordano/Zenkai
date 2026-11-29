@@ -12,7 +12,6 @@ pub(crate) enum Outcome {
     Failed,
 }
 
-// Where the queued edit leaves what it did, for the foreground to read once the batch ends.
 #[derive(Clone)]
 pub(crate) struct Slot(Arc<Mutex<Outcome>>);
 
@@ -32,9 +31,7 @@ impl Slot {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Settled {
-    // The edit is still queued behind another batch.
     Pending,
-    // Nothing to say: it failed, or never ran.
     Silent,
     Reported(Report),
 }

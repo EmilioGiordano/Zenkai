@@ -13,7 +13,6 @@ pub(crate) const DIALOG_TOP: f32 = 48.0;
 // footer, padding, border and gaps.
 const NON_LIST_HEIGHT: f32 = 345.0;
 
-// The list shows five rows, and fewer, down to three, in a window too short for the dialog.
 pub(crate) fn list_rows(window_height: f32) -> usize {
     let room = window_height - DIALOG_TOP - NON_LIST_HEIGHT - LIST_BORDER;
     ((room / LIST_ROW_HEIGHT).floor().max(0.0) as usize).clamp(MIN_LIST_ROWS, LIST_ROWS)
@@ -31,8 +30,6 @@ fn header_name(text: &str) -> String {
         .collect()
 }
 
-// What the inspect step read for one range: the shown text of its first row, and whether
-// that row looks like headers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Prepared {
     pub range: Range,
@@ -60,7 +57,6 @@ impl Prepared {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Label {
     pub text: String,
-    // Only for a column that has a name; the fallback already carries its letter.
     pub letter: Option<String>,
     pub accessible: String,
 }
@@ -176,7 +172,6 @@ impl DialogState {
         self.toggle(self.focus_row);
     }
 
-    // Rows below the header, which is the only row the check takes out.
     pub(crate) fn data_rows(&self) -> u32 {
         let header_rows = match self.headers {
             HeaderRow::Absent => 0,

@@ -377,7 +377,6 @@ impl Workspace {
 pub(super) enum ButtonLook {
     Standard,
     Primary,
-    // The small secondary button of a dialog's own controls, such as Select All.
     Compact,
 }
 

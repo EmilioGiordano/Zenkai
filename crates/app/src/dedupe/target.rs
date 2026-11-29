@@ -12,7 +12,6 @@ pub(crate) enum Refusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Refused(Refusal),
-    // Data touches a multi-cell selection. `expanded` is what Expand the selection would use.
     Adjacent {
         selected: Range,
         expanded: Result<Range, Refusal>,
@@ -27,8 +26,6 @@ fn union(a: Range, b: Range) -> Range {
     )
 }
 
-// The up to four strips one cell wide around `range`; the left and right strips leave the
-// corners to the top and bottom ones, which reach a column further each way.
 fn ring(range: Range) -> Vec<Range> {
     let (top, left) = (
         i64::from(range.start.row.get()),
@@ -60,9 +57,6 @@ fn ring(range: Range) -> Vec<Range> {
     strips
 }
 
-// What Remove Duplicates works on. One cell takes its current region; a larger selection is
-// clipped to the used range, and data touching it asks first. `filled_within` says whether
-// any cell of a range holds something.
 pub(crate) fn target(
     selection: Range,
     active: CellPos,
