@@ -66,6 +66,7 @@ mod open_loads;
 mod palette;
 mod panel_edge;
 mod panel_width;
+mod paste_special;
 mod pdf;
 mod pdf_places;
 mod pdf_tab;
