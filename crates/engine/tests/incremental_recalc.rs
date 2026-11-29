@@ -573,6 +573,13 @@ fn incremental_recalculation_matches_a_full_evaluation() {
     if let Err(failure) = result {
         panic!("{failure}");
     }
+    eprintln!(
+        "steps {} accepted {} incremental {} deltas {}",
+        steps.get(),
+        accepted.get(),
+        incremental.get(),
+        deltas.get()
+    );
     assert!(
         accepted.get() * 10 > steps.get() * 9,
         "only {} of {} operations were accepted",
