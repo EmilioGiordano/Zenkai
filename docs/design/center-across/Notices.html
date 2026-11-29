@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Center Across Selection, notices</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:22px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
+ol.legend,ul.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+/* Tokens are the code's real values: gpui-component Default Dark / Default Light, apply_high_contrast, secondary_active as derived in the UX review (#212121 dark, #d4d4d4 light, #212121 high contrast). bg=background, bar=title_bar, selected=secondary_active, text=foreground, line=border, accent=selection_accent. */
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--faint:#737373;--line:#262626;--grid:#1b1b1b;--field:#171717;--accent:#4caf7a;--ring:#737373;--hover:#262626;--danger:#d96868}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--panel:#ffffff;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--faint:#737373;--line:#e5e5e5;--grid:#efefef;--field:#f5f5f5;--accent:#217346;--ring:#a3a3a3;--hover:#f5f5f5;--danger:#b3261e}
+.t-hc{--bg:#000000;--bar:#000000;--panel:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--faint:#ffffff;--line:#ffffff;--grid:#999999;--field:#000000;--accent:#ffff00;--ring:#ffff00;--hover:#333333;--danger:#ff6b6b}
+.win{position:relative;width:1100px;height:420px;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--bar);border-bottom:1px solid var(--line)}
+.btn{position:relative;width:32px;height:32px;border-radius:6px;border:1px solid transparent;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.btn.sel{background:var(--selected);border-color:var(--text)}
+.btn.hover{background:var(--hover)}
+.btn.dis{opacity:.4}
+.btn.lock::after{content:"";position:absolute;left:8px;right:8px;bottom:3px;height:2px;border-radius:1px;background:var(--text)}
+.btn.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.sep{width:1px;height:18px;margin:0 4px;background:var(--line)}
+.flex1{flex:1}
+.fb{height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+.fb .name{width:80px;height:22px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;padding:0 8px;font-size:12px}
+.fb .fx{color:var(--muted);font-style:italic;font-size:12px}
+.grid{position:absolute;left:0;top:67px;right:0}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.hdr.on{background:var(--line);color:var(--accent)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--text)}
+.ov{position:absolute;pointer-events:none}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:28px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;padding:0 8px;gap:12px;font-size:12px;color:var(--muted)}
+.tabs .tab{padding:2px 10px;border-radius:4px;background:var(--selected);color:var(--text)}
+.badge{position:absolute;width:22px;height:22px;border-radius:11px;background:var(--bg);border:1px solid var(--text);display:flex;align-items:center;justify-content:center;color:var(--text)}
+.badge .lk{position:absolute;right:-6px;bottom:-6px;width:13px;height:13px;border-radius:7px;background:var(--bg);border:1px solid var(--text);display:flex;align-items:center;justify-content:center}
+.tip{position:absolute;padding:5px 9px;border-radius:6px;background:var(--panel);border:1px solid var(--line);color:var(--text);font-size:12px;white-space:nowrap}
+.note{font-size:11.5px;color:#a3a5ab}
+.row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.card{border:1px solid #3a3b3f;border-radius:8px;overflow:hidden}
+.sw{display:flex;flex-direction:column;align-items:center;gap:6px;width:92px;padding:14px 0 8px;color:var(--text);font-size:11px}
+.swrow{display:flex;gap:4px;background:var(--bg);padding:6px 10px;border-radius:8px;border:1px solid var(--line)}
+.cap{font-size:11px;color:var(--muted)}
+.mini{position:relative;background:var(--bg);border:1px solid var(--line)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:5}
+.pal{width:600px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:6px}
+.pal .it{display:flex;justify-content:space-between;padding:6px 10px;border-radius:6px}
+.pal .it.dim{opacity:.4}
+.notice{width:600px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:10px 14px;display:flex;gap:10px;align-items:flex-start;color:var(--text)}
+
+table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 0;max-width:1060px}
+table.keys td,table.keys th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.keys th{color:#e4e4e6;font-weight:600}
+.notice{flex-direction:column;align-items:stretch;gap:8px;padding:12px;box-shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.st{position:absolute;left:0;right:0;bottom:28px;height:22px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;padding:0 8px;font-size:12px;color:var(--muted)}
+.ed{position:absolute;pointer-events:none;background:var(--bg);border:2px solid var(--accent);display:flex;align-items:center;padding:0 5px;font-size:12px;color:var(--text);white-space:nowrap}
+.ed i{display:inline-block;width:1px;height:14px;background:var(--text);margin-left:1px}
+.mcard{border:1px solid #3a3b3f;border-radius:8px;overflow:hidden;width:540px}
+.mcard .cap2{padding:8px 12px;font-size:12px;line-height:1.5;color:#c4c5c9}
+.mcard .cap2 b{color:#e4e4e6}
+.pal .q{padding:6px 10px;margin-bottom:4px;border:1px solid var(--line);border-radius:6px;background:var(--field);display:flex;align-items:center;gap:6px}
+.pal .q i{display:inline-block;width:1px;height:14px;background:var(--text)}
+</style></head><body><h1>Notices and empty states</h1><p class="sub">Everything that can go wrong already has a notice in the app; this feature adds none. Zenkai Dark, the card as it shows at the bottom right.</p><div class="row" style="flex-direction:column;gap:22px"><figure style="margin:0;display:flex;flex-direction:column;gap:8px"><div class="t-dark" style="--warning:#facc15"><div class="notice" role="alert" style="position:static;width:620px"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" style="padding:2px 4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></span></div><div class="tx">This workbook is read-only. Use Save As to keep a copy you can edit.</div></div></div><figcaption style="font-size:12px;color:#b5b5b5;max-width:620px"><b>Read-only workbook.</b> The existing notice, unchanged. Nothing is applied.</figcaption></figure><figure style="margin:0;display:flex;flex-direction:column;gap:8px"><div class="t-dark" style="--warning:#facc15"><div class="notice" role="alert" style="position:static;width:620px"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--danger)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/></svg><span>Error</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" style="padding:2px 4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></span></div><div class="tx">formatting 130000 empty cells at once is not supported; select whole rows or columns</div></div></div><figcaption style="font-size:12px;color:#b5b5b5;max-width:620px"><b>A large block of empty cells.</b> The existing engine refusal that every formatting command has; this feature inherits it and writes no new text for it. Whole rows and columns work.</figcaption></figure></div><h2>On success: no notice</h2><div class="t-dark"><div class="win t-dark" style="width:620px;height:52px"><div class="tabs" style="position:relative;height:28px;border-top:0;border-bottom:1px solid var(--line)"><span class="tab">Sales</span><span>Costs</span><span>Summary</span></div><div class="st" style="position:relative;bottom:auto"><span>Ready</span></div></div><div class="cap" style="margin-top:6px">Like every alignment command: no notice and no status text.</div></div><ol class="legend"><li><b>Nothing to confirm.</b> Excel does not warn when Center Across Selection is applied, because no data is touched; Merge &amp; Center does warn (part 2). So there is no dialog and no confirmation here.</li><li><b>Empty selection:</b> allowed and silent for small ranges (a banner row is usually empty when it is formatted). Nothing is drawn until the first cell gets content (Runs.html, case 11).</li><li><b>Save as CSV or TSV:</b> alignment is formatting, which the existing CSV warning already lists (<code>formatting</code>). No new text.</li><li><b>Save as xlsx and reopen:</b> the alignment is written as <code>horizontal="centerContinuous"</code> and read back as itself, so the file looks the same in Excel.</li><li><b>Not by colour alone:</b> the button state is a fill plus the accessible pressed state; warning and error cards carry an icon and a word, as every notice does.</li></ol></body></html>
