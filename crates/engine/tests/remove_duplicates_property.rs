@@ -133,7 +133,10 @@ proptest! {
             }
         }
 
-        let again = book.remove_duplicate_rows(SHEET, target, headers, &keys).unwrap();
+        // The freed rows are blank and match each other, so the second run covers the kept rows.
+        let kept_rows = i64::from(result.remaining) + header_rows;
+        let kept = Range::new(pos(TOP, LEFT), pos(TOP + kept_rows - 1, LEFT + width - 1));
+        let again = book.remove_duplicate_rows(SHEET, kept, headers, &keys).unwrap();
         prop_assert_eq!(again.removed, 0);
         prop_assert_eq!(again.remaining, result.remaining);
         if result.removed > 0 {

@@ -179,7 +179,8 @@ fn one_undo_restores_the_range_exactly_and_redo_removes_again() {
     assert_eq!(snapshot(&book, 8, 6), before);
     book.redo().unwrap();
     assert_eq!(snapshot(&book, 8, 6), after);
-    assert_eq!(dedupe(&mut book, "A1:C5", &['A']).unwrap(), rows(0, 3, 0));
+    // The freed rows are blank and match each other, so the second run covers the kept rows.
+    assert_eq!(dedupe(&mut book, "A1:C3", &['A']).unwrap(), rows(0, 3, 0));
 }
 
 #[test]
