@@ -685,13 +685,30 @@ fn an_intersection_in_a_dynamic_array_survives_save_and_load() {
     assert_eq!(model.get_formatted_cell_value(0, 5, 4).unwrap(), "");
 }
 
+// A one-cell formula as a file writes it and the import reads it. Typed in, a call whose result
+// shape the parser cannot know is stored as a one-cell dynamic array instead.
+fn as_single_formula(
+    sheet: &mut ironcalc_base::types::Worksheet,
+    row: i32,
+    column: i32,
+    v: ironcalc_base::types::FormulaValue,
+) {
+    let f = sheet
+        .sheet_data
+        .get(row, column)
+        .unwrap()
+        .get_formula()
+        .unwrap();
+    sheet.sheet_data.insert(
+        row,
+        column,
+        ironcalc_base::types::Cell::CellFormula { f, s: 0, v },
+    );
+}
+
 #[test]
 fn cached_unknown_function_values_export_with_their_formula_and_type() {
-    use ironcalc_base::{
-        expressions::token::Error,
-        types::{FormulaValue, Worksheet},
-        Model,
-    };
+    use ironcalc_base::{expressions::token::Error, types::FormulaValue, Model};
 
     let mut seed = new_empty_model();
     seed.set_user_input(0, 1, 1, "10".to_string()).unwrap();
@@ -703,22 +720,23 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         .unwrap();
     seed.set_user_input(0, 1, 5, "=MYFLAG(A1)".to_string())
         .unwrap();
+    seed.set_user_input(0, 1, 6, "=MYARRAY(A1)".to_string())
+        .unwrap();
 
     let mut book = seed.workbook;
-    let set_cached = |sheet: &mut Worksheet, row: i32, col: i32, value: FormulaValue| {
-        let cell = sheet.sheet_data.get_mut(row, col).unwrap();
-        *cell.formula_value_mut().unwrap() = value;
-    };
     let sheet = &mut book.worksheets[0];
-    set_cached(sheet, 1, 2, FormulaValue::Text("Summary".to_string()));
-    set_cached(sheet, 1, 3, FormulaValue::Number(185.5));
-    set_cached(
+    as_single_formula(sheet, 1, 2, FormulaValue::Text("Summary".to_string()));
+    as_single_formula(sheet, 1, 3, FormulaValue::Number(185.5));
+    as_single_formula(
         sheet,
         1,
         4,
         FormulaValue::error(Error::NA, "Sheet1!D1".to_string(), "#N/A".to_string()),
     );
-    set_cached(sheet, 1, 5, FormulaValue::Boolean(true));
+    as_single_formula(sheet, 1, 5, FormulaValue::Boolean(true));
+    // F1 stays the one-cell dynamic array it was typed as, as a file with cm="1" holds it.
+    let array = sheet.sheet_data.get_mut(1, 6).unwrap();
+    *array.formula_value_mut().unwrap() = FormulaValue::Number(2.0);
 
     let mut model = Model::from_workbook(book, "en").unwrap();
     model.evaluate_opened().unwrap();
@@ -754,6 +772,11 @@ fn cached_unknown_function_values_export_with_their_formula_and_type() {
         written.contains(r#"<c r="E1" t="b"><f>MYFLAG(A1)</f><v>1</v></c>"#),
         "{written}"
     );
+    assert!(
+        written
+            .contains(r#"<c r="F1" cm="1"><f t="array" ref="F1:F1">MYARRAY(A1)</f><v>2</v></c>"#),
+        "{written}"
+    );
 }
 
 #[test]
@@ -783,8 +806,7 @@ fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
     ];
     let sheet = &mut book.worksheets[0];
     for (column, value) in (1..).zip(values) {
-        let cell = sheet.sheet_data.get_mut(1, column).unwrap();
-        *cell.formula_value_mut().unwrap() = value;
+        as_single_formula(sheet, 1, column, value);
     }
     let mut model = Model::from_workbook(book, "en").unwrap();
     model.evaluate_opened().unwrap();
