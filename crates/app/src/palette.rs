@@ -354,6 +354,7 @@ pub fn table() -> Vec<Group> {
                     Applies::CancelFilter,
                 ),
                 item(t!("palette.remove_duplicates"), RemoveDuplicates),
+                item(t!("palette.goal_seek"), GoalSeek),
             ],
         ),
         group(
@@ -518,10 +519,10 @@ mod tests {
     use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
     use crate::actions::{
         AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
-        ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, HideSheet, LockFormatPainter,
-        OpenFilterList, PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet,
-        TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
-        ToggleHeadings, UnhideSheet,
+        ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, GoalSeek, HideSheet,
+        LockFormatPainter, OpenFilterList, PaintFormat, PasteSpecial, PasteValues,
+        RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter, ToggleFormulaBar,
+        ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -884,7 +885,8 @@ mod tests {
     }
 
     #[test]
-    fn the_data_group_ends_with_remove_duplicates_after_the_filter_commands_and_before_view() {
+    fn the_data_group_ends_with_remove_duplicates_and_goal_seek_after_the_filter_commands_and_before_view()
+     {
         let groups = table();
         let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
         let at = |label: &str| labels.iter().position(|found| *found == label).unwrap();
@@ -906,10 +908,20 @@ mod tests {
             .map(|entry| entry.action.name())
             .collect();
         let last = names.len() - 1;
-        assert_eq!(names[last], RemoveDuplicates.name());
+        assert_eq!(names[last - 1], RemoveDuplicates.name());
+        assert_eq!(names[last], GoalSeek.name());
         assert_eq!(names[0], ToggleAutoFilter.name());
-        assert_eq!(data.entries[last].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 1].label, "Remove duplicates…");
+        assert_eq!(data.entries[last].label, "Goal Seek…");
         assert_eq!(data.entries[last].availability, Availability::Always);
+    }
+
+    #[test]
+    fn goal_seek_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        let command = model.command(GoalSeek.name()).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some());
     }
 
     #[test]

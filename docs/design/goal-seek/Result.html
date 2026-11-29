@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Goal Seek, solution found (Zenkai Dark)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0a0a0a; --fg:#fafafa; --border:#262626; --muted:#a3a3a3; --accent:#262626;
+  --primary:#fafafa; --on-primary:#171717; --secondary:#262626; --on-secondary:#fafafa;
+  --btn-line:transparent; --ring:#737373; --danger:#f87171; --warning:#facc15;
+  --list-hover:#262626; --err-text:#f87171; --field-line:#a3a3a3;
+  --header:#171717; --grid:rgba(38,38,38,.6); --header-on:#262626;
+  --sheet-accent:#4caf7a; --sheet-fill:rgba(76,175,122,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);
+  --page:#050505; --page-text:#a3a3a3; --muted-readable:#a3a3a3;
+}
+.t-dark{
+  --bg:#0a0a0a; --fg:#fafafa; --border:#262626; --muted:#a3a3a3; --accent:#262626;
+  --primary:#fafafa; --on-primary:#171717; --secondary:#262626; --on-secondary:#fafafa;
+  --btn-line:transparent; --ring:#737373; --danger:#f87171; --warning:#facc15;
+  --list-hover:#262626; --err-text:#f87171; --field-line:#a3a3a3;
+  --header:#171717; --grid:rgba(38,38,38,.6); --header-on:#262626;
+  --sheet-accent:#4caf7a; --sheet-fill:rgba(76,175,122,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);
+  --page:#050505; --page-text:#a3a3a3; --muted-readable:#a3a3a3;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#b5b5b5;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font:14px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.mono{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:960px}
+figcaption b{font-weight:600}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#e5e5e5}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#b5b5b5}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.abs{position:absolute}
+.hostdlg{position:absolute;left:0;right:0;display:flex;justify-content:center}
+.dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
+.dlg h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg)}
+.btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
+.kv{display:flex;flex-direction:column;gap:4px;font-size:14px}
+.kv .r{display:flex;gap:8px}
+.kv .k{width:132px;flex:none;color:var(--muted)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
+.foot .cnt{margin-right:auto;font-size:12px;color:var(--muted)}
+.prog{display:flex;align-items:center;gap:10px;font-size:14px}
+.spin{width:14px;height:14px;flex:none;border-radius:7px;border:2px solid var(--border);border-top-color:var(--primary)}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;background:#171717;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.strings{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
+table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+</style></head><body>
+<h1 class="board">Goal Seek, solution found (Zenkai Dark)</h1>
+<p class="note">The solve finished in 7 iterations (secant, engine recalc each step). Up to 100 recalcs run off the UI thread with a progress indicator; Cancel (or Esc while running) stops the solve and restores the changing cell, and the grid keeps its current values until the status dialog. The grid behind the status dialog already shows the trial end state, like Excel: <code>B1</code> at <code>7.42%</code>, <code>B4</code> at <code>-$400.00</code>. OK keeps the values as one undo step; Cancel restores <code>B1</code> to <code>6.00%</code>. Enter is OK, Esc is Cancel. No toast: the values and the status bar say what happened.</p>
+<div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek solving">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
+<div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
+<div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-right:1px solid var(--grid)">B</div>
+<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
+<div class="abs" style="left:48px;top:22px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Annual rate</div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">6.00%</div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">-$386.66</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gsr" aria-busy="true">
+<h2 id="t-gsr">Goal Seek</h2>
+<div class="prog"><span class="spin"></span><span>Goal seeking with Cell B4… iteration 12 of 100.</span></div>
+<div class="foot"><span class="cnt">The grid keeps its values until the solve ends</span><span class="btn focus">Cancel</span></div>
+</div></div>
+<div class="status"><span>Solving… iteration 12 of 100</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Solving.</b> Recalcs run in the background; the status bar shows progress with the iteration count. Cancel is focused and Esc cancels the same way: the solve stops and <code>B1</code> stays at <code>6.00%</code>.</figcaption></figure><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Goal Seek solution">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
+<div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
+<div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">B</div>
+<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
+<div class="abs" style="left:48px;top:22px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Annual rate</div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">7.42%</div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Monthly payment</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-$400.00</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gss">
+<h2 id="t-gss">Goal Seek Status</h2>
+<p class="intro">Goal Seeking with Cell B4 found a solution.</p>
+<div class="kv"><div class="r"><span class="k">Target value:</span><span class="mono">-400</span></div><div class="r"><span class="k">Current value:</span><span class="mono">-$400.00</span></div></div>
+<div class="foot"><span class="cnt">OK keeps the values (one undo step)</span><span class="btn">Cancel</span><span class="btn primary focus">OK</span></div>
+</div></div>
+<div class="status"><span>Ready</span><span class="mono">B4: =PMT(B1/12,B2,B3)</span></div>
+</div></div><figcaption><b>Found.</b> Focus starts on OK. After OK the dialog closes, the status bar stays <code>Ready</code>, and one <code>Ctrl+Z</code> restores <code>B1</code>. After Cancel the dialog closes and <code>B1</code> is back at <code>6.00%</code>; the status bar never leaves <code>Ready</code> in either case.</figcaption></figure></div>
+<table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
+<tr><td>Goal Seek Status</td><td>Estado de la búsqueda de objetivo</td></tr>
+<tr><td>Goal Seeking with Cell B4 found a solution.</td><td>Al buscar el objetivo con la celda B4 se ha encontrado una solución.</td></tr>
+<tr><td>Goal seeking with Cell B4… iteration 12 of 100.</td><td>Buscando el objetivo con la celda B4… iteración 12 de 100.</td></tr>
+<tr><td>The grid keeps its values until the solve ends</td><td>La cuadrícula conserva sus valores hasta que termine la resolución</td></tr>
+<tr><td>Solving… iteration 12 of 100</td><td>Resolviendo… iteración 12 de 100</td></tr>
+<tr><td>Target value:</td><td>Valor objetivo:</td></tr>
+<tr><td>Current value:</td><td>Valor actual:</td></tr>
+<tr><td>OK keeps the values (one undo step)</td><td>Aceptar conserva los valores (un paso de Deshacer)</td></tr>
+<tr><td>Cancel</td><td>Cancelar</td></tr>
+<tr><td>OK</td><td>Aceptar</td></tr></table>
+</body></html>

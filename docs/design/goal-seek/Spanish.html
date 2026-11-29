@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Buscar objetivo (Zenkai Dark, español)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0a0a0a; --fg:#fafafa; --border:#262626; --muted:#a3a3a3; --accent:#262626;
+  --primary:#fafafa; --on-primary:#171717; --secondary:#262626; --on-secondary:#fafafa;
+  --btn-line:transparent; --ring:#737373; --danger:#f87171; --warning:#facc15;
+  --list-hover:#262626; --err-text:#f87171; --field-line:#a3a3a3;
+  --header:#171717; --grid:rgba(38,38,38,.6); --header-on:#262626;
+  --sheet-accent:#4caf7a; --sheet-fill:rgba(76,175,122,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);
+  --page:#050505; --page-text:#a3a3a3; --muted-readable:#a3a3a3;
+}
+.t-dark{
+  --bg:#0a0a0a; --fg:#fafafa; --border:#262626; --muted:#a3a3a3; --accent:#262626;
+  --primary:#fafafa; --on-primary:#171717; --secondary:#262626; --on-secondary:#fafafa;
+  --btn-line:transparent; --ring:#737373; --danger:#f87171; --warning:#facc15;
+  --list-hover:#262626; --err-text:#f87171; --field-line:#a3a3a3;
+  --header:#171717; --grid:rgba(38,38,38,.6); --header-on:#262626;
+  --sheet-accent:#4caf7a; --sheet-fill:rgba(76,175,122,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);
+  --page:#050505; --page-text:#a3a3a3; --muted-readable:#a3a3a3;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#b5b5b5;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font:14px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.mono{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:960px}
+figcaption b{font-weight:600}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#e5e5e5}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#b5b5b5}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.abs{position:absolute}
+.hostdlg{position:absolute;left:0;right:0;display:flex;justify-content:center}
+.dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
+.dlg h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg)}
+.btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
+.fld{display:flex;align-items:center;gap:8px}
+.fld label{width:148px;flex:none;font-size:14px}
+.inp{flex:1;height:30px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);color:var(--fg);padding:0 8px;font:inherit;font-size:14px;display:flex;align-items:center;min-width:0}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
+.slot{height:51px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;background:#171717;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.strings{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
+table.strings td,table.strings th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+</style></head><body>
+<h1 class="board">Buscar objetivo (Spanish, Zenkai Dark)</h1>
+<p class="note">Mismo diálogo, textos en español con los nombres de Excel en español. La etiqueta más larga (<code>Para cambiar la celda:</code>, unos 150 px a 14 px) no cabe en la columna de 132 px del inglés, así que la columna se ensancha a 148 px como en <code>Wide</code> en lugar de envolverse; el diálogo sigue midiendo 420 px. Se usa un solo término por concepto: <code>celda definida</code> para Set cell y <code>celda a cambiar</code> para By changing cell.</p>
+<div class="sheet"><figure class="t-dark" style="width:960px"><div style="width:960px;height:600px;overflow:hidden"><div class="win" style="width:960px;height:600px" aria-label="Buscar objetivo">
+<div class="abs" style="left:0;top:0;width:960px;height:22px;background:var(--header)"></div>
+<div class="abs" style="left:0;top:0;width:48px;height:600px;background:var(--header)"></div>
+<div class="abs" style="left:48px;top:0;width:150px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;background:var(--header);border-right:1px solid var(--grid)">A</div>
+<div class="abs" style="left:198px;top:0;width:110px;height:22px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-right:1px solid var(--grid)">B</div>
+<div class="abs" style="left:0;top:22px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-bottom:1px solid var(--grid)">1</div>
+<div class="abs" style="left:48px;top:22px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Tasa anual</div>
+<div class="abs" style="left:198px;top:22px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">6,00%</div>
+<div class="abs" style="left:0;top:82px;width:48px;height:20px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sheet-accent);background:var(--header-on);border-bottom:1px solid var(--grid)">4</div>
+<div class="abs" style="left:48px;top:82px;width:150px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)">Pago mensual</div>
+<div class="abs" style="left:198px;top:82px;width:110px;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">-386,66&nbsp;€</div>
+<div class="hostdlg" style="top:48px"><div class="dlg" role="dialog" aria-labelledby="t-gs">
+<h2 id="t-gs">Buscar objetivo</h2>
+<p class="intro">Encuentra el valor de entrada que hace que una fórmula alcance un objetivo.</p>
+<div class="fld"><label>Definir la celda:</label><span class="inp mono">B4</span></div>
+<div class="fld"><label>Con el valor:</label><span class="inp mono focus">-400</span></div>
+<div class="fld"><label>Para cambiar la celda:</label><span class="inp mono">B1</span></div>
+<div class="slot"><span>La celda definida debe tener una fórmula. La celda a cambiar debe tener una constante, y ambas deben ser celdas únicas de esta hoja.</span></div>
+<div class="foot"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div>
+</div></div>
+<div class="status"><span>Listo</span><span class="mono">B4: =PAGO(B1/12;B2;B3)</span></div>
+</div></div><figcaption><b>Español.</b> La fórmula se muestra con el nombre y el separador locales (<code>PAGO</code>, punto y coma), como hace Excel. La columna de etiquetas mide 148 px para que <code>Para cambiar la celda:</code> quepa en una línea. Los mensajes de error y de estado siguen la misma tabla; ver <code>Validation.html</code> y <code>NoSolution.html</code> para sus versiones en español.</figcaption></figure></div>
+<table class="strings"><tr><th>English (exact)</th><th>Español</th></tr>
+<tr><td>Goal Seek</td><td>Buscar objetivo</td></tr>
+<tr><td>Find the input value that makes a formula reach a target.</td><td>Encuentra el valor de entrada que hace que una fórmula alcance un objetivo.</td></tr>
+<tr><td>Set cell:</td><td>Definir la celda:</td></tr>
+<tr><td>To value:</td><td>Con el valor:</td></tr>
+<tr><td>By changing cell:</td><td>Para cambiar la celda:</td></tr>
+<tr><td>Set cell must hold a formula. By changing cell must hold a constant, and both cells must be single cells on this sheet.</td><td>La celda definida debe tener una fórmula. La celda a cambiar debe tener una constante, y ambas deben ser celdas únicas de esta hoja.</td></tr>
+<tr><td>Goal Seek Status</td><td>Estado de la búsqueda de objetivo</td></tr>
+<tr><td>Goal Seeking with Cell B4 found a solution.</td><td>Al buscar el objetivo con la celda B4 se ha encontrado una solución.</td></tr>
+<tr><td>Goal Seeking with Cell B4 may not have found a solution.</td><td>Al buscar el objetivo con la celda B4 puede que no se haya encontrado una solución.</td></tr>
+<tr><td>Goal seeking with Cell B4… iteration 12 of 100.</td><td>Buscando el objetivo con la celda B4… iteración 12 de 100.</td></tr>
+<tr><td>The grid keeps its values until the solve ends</td><td>La cuadrícula conserva sus valores hasta que termine la resolución</td></tr>
+<tr><td>Solving… iteration 12 of 100</td><td>Resolviendo… iteración 12 de 100</td></tr>
+<tr><td>Target value:</td><td>Valor objetivo:</td></tr>
+<tr><td>Current value:</td><td>Valor actual:</td></tr>
+<tr><td>OK keeps the values (one undo step)</td><td>Aceptar conserva los valores (un paso de Deshacer)</td></tr>
+<tr><td>The closest value after 100 iterations is still $233.33 from the target. Cancel restores B1 to 6.00%.</td><td>El valor más cercano tras 100 iteraciones sigue a 233,33&nbsp;$ del objetivo. Cancelar restaura B1 a 6,00&nbsp;%.</td></tr>
+<tr><td>Set cell B4 does not depend on By changing cell B1, so no iteration can move it. Pick a cell that affects the formula.</td><td>La celda definida B4 no depende de la celda a cambiar B1, así que ninguna iteración puede moverla. Elige una celda que afecte a la fórmula.</td></tr>
+<tr><td>OK keeps the closest value, B1 at 0.00%</td><td>Aceptar conserva el valor más cercano, B1 en 0,00&nbsp;%</td></tr>
+<tr><td>Set cell must be a single cell, for example B4.</td><td>La celda definida debe ser una sola celda, por ejemplo B4.</td></tr>
+<tr><td>Set cell must be on the active sheet.</td><td>La celda definida debe estar en la hoja activa.</td></tr>
+<tr><td>Set cell B2 does not hold a formula. Goal Seek needs a formula cell to reach the target.</td><td>La celda definida B2 no tiene una fórmula. Buscar objetivo necesita una celda con fórmula para alcanzar el objetivo.</td></tr>
+<tr><td>To value must be a number, for example -400.</td><td>El valor objetivo debe ser un número, por ejemplo -400.</td></tr>
+<tr><td>By changing cell must be a single cell, for example B1.</td><td>La celda a cambiar debe ser una sola celda, por ejemplo B1.</td></tr>
+<tr><td>By changing cell must be on the active sheet.</td><td>La celda a cambiar debe estar en la hoja activa.</td></tr>
+<tr><td>By changing cell B4 must hold a constant, not a formula. Pick a different cell from Set cell.</td><td>La celda a cambiar B4 debe tener una constante, no una fórmula. Elige una celda distinta de la celda definida.</td></tr>
+<tr><td>By changing cell B1 must hold a number. Blank cells and text cannot move.</td><td>La celda a cambiar B1 debe tener un número. Las celdas vacías y el texto no se pueden mover.</td></tr>
+<tr><td>Set cell and By changing cell must be different cells.</td><td>La celda definida y la celda a cambiar deben ser celdas distintas.</td></tr>
+<tr><td>Set cell and By changing cell cannot be part of an array formula, a spill range, or a merged range.</td><td>La celda definida y la celda a cambiar no pueden formar parte de una fórmula de matriz, un rango derramado ni un rango combinado.</td></tr>
+<tr><td>Set cell B4 does not depend on By changing cell B1. Pick a cell that affects the formula.</td><td>La celda definida B4 no depende de la celda a cambiar B1. Elige una celda que afecte a la fórmula.</td></tr>
+<tr><td>The recalculation failed before a solution was found. Nothing was changed.</td><td>El recálculo falló antes de encontrar una solución. No se cambió nada.</td></tr>
+<tr><td>Nothing was changed</td><td>No se cambió nada</td></tr>
+<tr><td>The workbook is recalculating; try again in a moment.</td><td>El libro se está recalculando; inténtalo de nuevo en un momento.</td></tr>
+<tr><td>This workbook is read-only. Use Save As to keep a copy you can edit.</td><td>Este libro es de solo lectura. Usa Guardar como para conservar una copia que puedas editar.</td></tr>
+<tr><td>Ready</td><td>Listo</td></tr>
+<tr><td>OK / Cancel</td><td>Aceptar / Cancelar</td></tr></table>
+</body></html>

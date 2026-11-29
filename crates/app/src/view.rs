@@ -40,6 +40,8 @@ mod duplicate_removal;
 mod fill_handle;
 mod filters;
 mod format_painter;
+mod goal_seek;
+mod goal_seek_dialog;
 mod messages;
 mod notice_card;
 mod notices;
@@ -262,6 +264,8 @@ pub struct Workspace {
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
+    goal_seek: goal_seek::Session,
+    goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
     fill_status: fill_handle::FillStatus,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
@@ -509,6 +513,8 @@ impl Workspace {
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
             removal: None,
+            goal_seek: goal_seek::Session::default(),
+            goal_seek_requests: 0,
             fill_run: None,
             fill_status: fill_handle::FillStatus::default(),
             retitle: false,
@@ -2984,6 +2990,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
+        self.reset_goal_seek(cx);
         self.reset_grid(window, cx);
     }
 
@@ -4404,6 +4411,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -5163,6 +5171,7 @@ impl Render for Workspace {
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
             .children(self.render_duplicates(window, cx))
+            .children(self.render_goal_seek(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))

@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Goal Seek (palette, Data group) finds the value of one number that brings a formula to a
+  target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
+  changing cell, then a status with the target and the current value. It tries up to 100
+  values with Excel's 0.001 tolerance without touching the workbook, so Cancel leaves it
+  as it was and OK writes the value as one undo step
+  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381)).
 - Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells
   copied in Zenkai as All, Formulas, Values or Formats, optionally Transposed, as one undo
   step. Formulas keep the target's formats, Formats keep the target's contents, Values paste

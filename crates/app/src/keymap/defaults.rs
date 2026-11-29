@@ -203,6 +203,13 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmDuplicateWarning,
             Some("RemoveDuplicatesChoices"),
         ),
+        bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
+        bind("tab", FocusNextControl, Some("GoalSeekDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
+        bind("escape", CloseGoalSeek, Some("GoalSeekStatus")),
+        bind("tab", FocusNextControl, Some("GoalSeekStatus")),
+        bind("shift-tab", FocusPreviousControl, Some("GoalSeekStatus")),
+        bind("escape", CloseGoalSeek, Some("GoalSeekSolving")),
         bind(
             "enter",
             ConfirmCloseDialog,
@@ -1273,5 +1280,63 @@ mod tests {
             .map(|binding| binding.action.name())
             .collect();
         assert_eq!(on_ctrl_alt_v, [<PasteSpecial as Action>::name_for_type()]);
+    }
+
+    #[test]
+    fn goal_seek_has_no_shortcut_and_every_step_of_its_dialogs_is_reachable_from_the_keyboard() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults()
+                .iter()
+                .any(|binding| binding.action.name() == <GoalSeek as Action>::name_for_type())
+        );
+        let cases: [(&str, &'static str, &[&str]); 7] = [
+            (
+                "GoalSeekDialog",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "GoalSeekDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "GoalSeekDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "GoalSeekStatus",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "GoalSeekStatus",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "GoalSeekStatus",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "GoalSeekSolving",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
     }
 }
