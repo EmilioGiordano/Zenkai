@@ -19,7 +19,7 @@ pub(crate) fn engine_refusal(error: &EngineError) -> Option<Refusal> {
     match error {
         EngineError::MergedCells(range) => Some(Refusal::Merged(*range)),
         EngineError::ArrayInRange(range) => Some(Refusal::Array(*range)),
-        EngineError::DuplicateKeysTooLarge { .. } => Some(Refusal::TooLarge),
+        EngineError::DuplicateKeysTooLarge => Some(Refusal::TooLarge),
         _ => None,
     }
 }
