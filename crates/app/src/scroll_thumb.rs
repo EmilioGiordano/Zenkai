@@ -8,7 +8,7 @@ pub(crate) fn overlay<H: ScrollbarHandle + Clone>(
     id: &'static str,
     thumb: Hsla,
 ) -> Div {
-    with_style(handle, id, |style| {
+    with_style(handle, id, move |style| {
         style.bg(thumb).radius(px(3.0)).inset(px(2.0))
     })
 }
@@ -21,7 +21,7 @@ pub(crate) fn overlay_of_width<H: ScrollbarHandle + Clone>(
     thumb: Hsla,
     width: f32,
 ) -> Div {
-    with_style(handle, id, |style| {
+    with_style(handle, id, move |style| {
         style
             .bg(thumb)
             .radius(px(3.0))
