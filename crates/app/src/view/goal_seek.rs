@@ -323,6 +323,10 @@ impl Workspace {
                 cx.notify();
             }
             Err(EngineError::Cancelled) => self.focus_grid(window, cx),
+            Err(EngineError::TooLarge(_)) => {
+                self.notify(Severity::Warning, t!("goal.too_large"), cx);
+                self.focus_grid(window, cx);
+            }
             Err(error) => {
                 tracing::warn!(%error, "Goal Seek could not finish");
                 self.notify(Severity::Error, t!("goal.recalc_failed"), cx);
