@@ -3,7 +3,7 @@
 
 use ironcalc::export::save_to_xlsx;
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
-use ironcalc_base::types::{Color, HorizontalAlignment, VerticalAlignment};
+use ironcalc_base::types::{Color, FontUnderline, HorizontalAlignment, VerticalAlignment};
 use ironcalc_base::{Model, UserModel, ROW_HEIGHT_FACTOR};
 use std::fs;
 use std::io::Read;
@@ -163,17 +163,17 @@ fn test_model_has_correct_styles(model: &Model) {
     let style_a1 = model.get_style_for_cell(0, 1, 1).unwrap();
     assert!(style_a1.font.b);
     assert!(!style_a1.font.i);
-    assert!(!style_a1.font.u);
+    assert_eq!(style_a1.font.u, FontUnderline::None);
 
     // B1 is Italics
     let style_b1 = model.get_style_for_cell(0, 1, 2).unwrap();
     assert!(style_b1.font.i);
     assert!(!style_b1.font.b);
-    assert!(!style_b1.font.u);
+    assert_eq!(style_b1.font.u, FontUnderline::None);
 
     // C1 Underlined
     let style_c1 = model.get_style_for_cell(0, 1, 3).unwrap();
-    assert!(style_c1.font.u);
+    assert_eq!(style_c1.font.u, FontUnderline::Single);
     assert!(!style_c1.font.b);
     assert!(!style_c1.font.i);
 
@@ -181,22 +181,22 @@ fn test_model_has_correct_styles(model: &Model) {
     let style_d1 = model.get_style_for_cell(0, 1, 4).unwrap();
     assert!(style_d1.font.b);
     assert!(style_d1.font.i);
-    assert!(!style_d1.font.u);
+    assert_eq!(style_d1.font.u, FontUnderline::None);
 
     // E1 Bold, italics and underlined
     let style_e1 = model.get_style_for_cell(0, 1, 5).unwrap();
     assert!(style_e1.font.b);
     assert!(style_e1.font.i);
-    assert!(style_e1.font.u);
+    assert_eq!(style_e1.font.u, FontUnderline::Single);
     assert!(!style_e1.font.strike);
 
     // F1 strikethrough
     let style_f1 = model.get_style_for_cell(0, 1, 6).unwrap();
     assert!(style_f1.font.strike);
 
-    // G1 Double underlined just get simple underlined
+    // G1 Double underlined
     let style_g1 = model.get_style_for_cell(0, 1, 7).unwrap();
-    assert!(style_g1.font.u);
+    assert_eq!(style_g1.font.u, FontUnderline::Double);
 
     // Taken from the xlsx
     let ht_row3 = 68.0;
@@ -913,6 +913,32 @@ fn test_default_records_for_missing_lists_use_excels_names() {
     let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
     assert_eq!(workbook.styles.fonts[0].name, "Calibri");
     assert_eq!(workbook.styles.fonts[0].sz, 11.0);
+}
+
+#[test]
+fn test_underline_kinds_survive_a_round_trip() {
+    let fonts = r#"<fonts count="7"><font/><font><u/></font><font><u val="double"/></font><font><u val="singleAccounting"/></font><font><u val="doubleAccounting"/></font><font><u val="none"/></font><font><u val="wavy"/></font></fonts>"#;
+    let expected = [
+        FontUnderline::None,
+        FontUnderline::Single,
+        FontUnderline::Double,
+        FontUnderline::SingleAccounting,
+        FontUnderline::DoubleAccounting,
+        FontUnderline::None,
+        FontUnderline::Single,
+    ];
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let kinds: Vec<FontUnderline> = workbook.styles.fonts.iter().map(|font| font.u).collect();
+    assert_eq!(kinds, expected);
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    let saved = ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let reloaded = load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap();
+    let kinds: Vec<FontUnderline> = reloaded.styles.fonts.iter().map(|font| font.u).collect();
+    assert_eq!(kinds, expected);
 }
 
 #[test]

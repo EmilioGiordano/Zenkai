@@ -2,7 +2,8 @@ use std::{collections::HashMap, io::Read};
 
 use ironcalc_base::types::{
     Alignment, Border, BorderItem, BorderStyle, CellStyleXfs, CellStyles, CellXfs, Color, Dxf,
-    DxfFont, Fill, Font, FontScheme, HorizontalAlignment, NumFmt, Styles, Theme, VerticalAlignment,
+    DxfFont, Fill, Font, FontScheme, FontUnderline, HorizontalAlignment, NumFmt, Styles, Theme,
+    VerticalAlignment,
 };
 use roxmltree::Node;
 
@@ -131,10 +132,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
     {
         let mut sz = 11.0;
         let mut name = "Inter".to_string();
-        // NOTE: In Excel you can have simple underline or double underline
-        // In IronCalc convert double underline to simple
-        // This in excel is u with a value of "double"
-        let mut u = false;
+        let mut u = FontUnderline::None;
         let mut b = false;
         let mut i = false;
         let mut strike = false;
@@ -158,8 +156,16 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                 "color" => {
                     color = get_color_indexed(feature, theme, indexed)?;
                 }
+                // ECMA-376 §18.4.13 (`u`): without `val` the underline is single.
                 "u" => {
-                    u = true;
+                    u = match feature.attribute("val") {
+                        None | Some("single") => FontUnderline::Single,
+                        Some("double") => FontUnderline::Double,
+                        Some("singleAccounting") => FontUnderline::SingleAccounting,
+                        Some("doubleAccounting") => FontUnderline::DoubleAccounting,
+                        Some("none") => FontUnderline::None,
+                        Some(_) => FontUnderline::Single,
+                    };
                 }
                 "b" => {
                     b = true;

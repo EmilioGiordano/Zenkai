@@ -1,6 +1,6 @@
 use std::fs;
 
-use ironcalc_base::types::{Style, StyleIncludes};
+use ironcalc_base::types::{FontUnderline, Style, StyleIncludes};
 use ironcalc_base::Model;
 
 use crate::error::XlsxError;
@@ -430,7 +430,7 @@ fn test_named_styles() {
     // The cell is still linked to the named style: updating it restyles the cell
     let mut style = model.get_named_style("bold & italics").unwrap();
     assert!(style.font.b);
-    style.font.u = true;
+    style.font.u = FontUnderline::Single;
     model
         .update_named_style(
             "bold & italics",
@@ -439,7 +439,10 @@ fn test_named_styles() {
             StyleIncludes::default(),
         )
         .unwrap();
-    assert!(model.get_style_for_cell(0, 1, 1).unwrap().font.u);
+    assert_eq!(
+        model.get_style_for_cell(0, 1, 1).unwrap().font.u,
+        FontUnderline::Single
+    );
     fs::remove_file(temp_file_name).unwrap();
 }
 

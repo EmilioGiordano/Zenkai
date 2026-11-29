@@ -1,4 +1,4 @@
-use ironcalc_base::types::{CellXfs, Color, Fill, Font, NumFmt, Styles, Workbook};
+use ironcalc_base::types::{CellXfs, Color, Fill, Font, FontUnderline, NumFmt, Styles, Workbook};
 
 use crate::export::{
     dxfs_styles::get_dxfs_xml,
@@ -23,7 +23,11 @@ fn get_font_xml(font: &Font) -> String {
     let name = format!("<name val=\"{}\"/>", escape_xml(&font.name));
     let bold = if font.b { "<b/>" } else { "" };
     let italic = if font.i { "<i/>" } else { "" };
-    let underline = if font.u { "<u/>" } else { "" };
+    let underline = match font.u {
+        FontUnderline::None => String::new(),
+        FontUnderline::Single => "<u/>".to_string(),
+        kind => format!("<u val=\"{kind}\"/>"),
+    };
     let strike = if font.strike { "<strike/>" } else { "" };
     let family = format!("<family val=\"{}\"/>", font.family);
     let scheme = format!("<scheme val=\"{}\"/>", font.scheme);
