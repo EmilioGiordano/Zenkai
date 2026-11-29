@@ -27,7 +27,7 @@ use crate::{
         utils::{self, is_valid_column_number, is_valid_identifier, is_valid_row},
     },
     formatter::{
-        format::{format_number, parse_formatted_number},
+        format::{format_number, format_number_with_date_system, parse_formatted_number},
         lexer::{is_likely_date_number_format, is_likely_percent_number_format},
     },
     implicit_intersection::implicit_intersection,
@@ -2631,9 +2631,12 @@ impl<'a> Model<'a> {
             } else {
                 //  We try to parse as number
                 let (currencies, currencies_len) = self.currencies();
-                if let Ok((v, number_format)) =
-                    parse_formatted_number(&value, &currencies[..currencies_len], self.locale)
-                {
+                if let Ok((v, number_format)) = parse_formatted_number(
+                    &value,
+                    &currencies[..currencies_len],
+                    self.locale,
+                    self.workbook.settings.date_system,
+                ) {
                     if let Some(num_fmt) = number_format {
                         // Should not apply the format in the following cases:
                         // - we assign a date to already date-formatted cell
@@ -2700,7 +2703,13 @@ impl<'a> Model<'a> {
             return true;
         }
         let (currencies, len) = self.currencies();
-        parse_formatted_number(value, &currencies[..len], self.locale).is_ok()
+        parse_formatted_number(
+            value,
+            &currencies[..len],
+            self.locale,
+            self.workbook.settings.date_system,
+        )
+        .is_ok()
     }
 
     // The number format a formula inherits from the cells it reads.
@@ -3211,9 +3220,11 @@ impl<'a> Model<'a> {
         match self.workbook.worksheet(sheet_index)?.cell(row, column) {
             Some(cell) => {
                 let format = self.get_style_for_cell(sheet_index, row, column)?.num_fmt;
+                let date_system = self.workbook.settings.date_system;
                 let formatted_value =
                     cell.formatted_value(&self.workbook.shared_strings, self.language, |value| {
-                        format_number(value, &format, self.locale).text
+                        format_number_with_date_system(value, &format, self.locale, date_system)
+                            .text
                     });
                 Ok(formatted_value)
             }
@@ -3276,7 +3287,12 @@ impl<'a> Model<'a> {
                     if is_likely_date_number_format(&style.num_fmt) {
                         let value = cell.value(&self.workbook.shared_strings, self.language);
                         if let CellValue::Number(n) = value {
-                            let formatted = format_number(n, &style.num_fmt, self.locale);
+                            let formatted = format_number_with_date_system(
+                                n,
+                                &style.num_fmt,
+                                self.locale,
+                                self.workbook.settings.date_system,
+                            );
                             if formatted.error.is_none() {
                                 return Ok(formatted.text);
                             }

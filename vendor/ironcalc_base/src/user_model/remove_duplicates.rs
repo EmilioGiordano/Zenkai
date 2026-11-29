@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{parser::parse_range, types::Area},
-    formatter::format::format_number,
+    formatter::format::format_number_with_date_system,
     types::{Cell, Worksheet},
     user_model::history::{Diff, KeptCell},
     UserModel,
@@ -353,7 +353,15 @@ impl UserModel<'_> {
                         cell.formatted_value(
                             &model.workbook.shared_strings,
                             model.language,
-                            |value| format_number(value, format, model.locale).text,
+                            |value| {
+                                format_number_with_date_system(
+                                    value,
+                                    format,
+                                    model.locale,
+                                    model.workbook.settings.date_system,
+                                )
+                                .text
+                            },
                         )
                     }
                 };

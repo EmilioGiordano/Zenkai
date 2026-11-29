@@ -1,4 +1,4 @@
-use crate::{locale::Locale, number_format::to_precision};
+use crate::{locale::Locale, number_format::to_precision, types::DateSystem};
 
 use super::{
     dates::{date_to_serial_number, excel_serial_to_ymd, excel_serial_weekday},
@@ -55,6 +55,16 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
 }
 
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
+    format_number_with_date_system(value_original, format, locale, DateSystem::Date1900)
+}
+
+/// Formats `value` as [format_number] does, reading a date serial in `date_system`.
+pub fn format_number_with_date_system(
+    value_original: f64,
+    format: &str,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Formatted {
     let mut parser = Parser::new(format);
     parser.parse();
     let parts = parser.parts;
@@ -163,8 +173,15 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             }
         }
         ParsePart::Date(p) => {
+            // Excel shows a negative date or time of the 1904 system as its size after a
+            // minus sign; the 1900 system has no date for it.
+            let mut text = if date_system == DateSystem::Date1904 && value < 0.0 {
+                value = -value;
+                "-".to_string()
+            } else {
+                "".to_string()
+            };
             let tokens = &p.tokens;
-            let mut text = "".to_string();
             let (
                 serial,
                 hours,
@@ -214,8 +231,8 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                     (value * 24.0 * 60.0 * 60.0).floor() as i32 as i64,
                 )
             };
-            let date = excel_serial_to_ymd(serial);
-            let weekday = excel_serial_weekday(serial);
+            let date = excel_serial_to_ymd(date_system.to_1900(serial));
+            let weekday = excel_serial_weekday(date_system.to_1900(serial));
             for token in tokens {
                 match token {
                     TextToken::Literal(c) => {
@@ -786,7 +803,11 @@ fn parse_year(year_str: &str) -> Result<(i32, String), String> {
 // NOTE 1: The separator has to be the same
 // NOTE 2: In some engines "2/3" is implemented ad "2/March of the present year"
 // NOTE 3: I did not implement the "short date"
-pub(crate) fn parse_date(value: &str, locale: &Locale) -> Result<(i32, String), String> {
+pub(crate) fn parse_date(
+    value: &str,
+    locale: &Locale,
+    date_system: DateSystem,
+) -> Result<(i32, String), String> {
     let separator = if value.contains('/') {
         '/'
     } else if value.contains('-') {
@@ -827,9 +848,13 @@ pub(crate) fn parse_date(value: &str, locale: &Locale) -> Result<(i32, String), 
     let (day, day_format) = parse_day(day_str)?;
     let (month, month_format) = parse_month(month_str, locale)?;
     let (year, year_format) = parse_year(year_str)?;
-    let serial_number = match date_to_serial_number(day, month, year) {
-        Ok(n) => n,
-        Err(_) => return Err("Not a valid date".to_string()),
+    // A date before the first day of the workbook's system stays text, as in Excel.
+    let serial_number = match date_to_serial_number(day, month, year)
+        .ok()
+        .and_then(|serial| date_system.from_1900(serial as i64))
+    {
+        Some(n) => n as i32,
+        None => return Err("Not a valid date".to_string()),
     };
     if is_iso_date {
         Ok((
@@ -858,6 +883,7 @@ pub(crate) fn parse_formatted_number(
     original: &str,
     currencies: &[&str],
     locale: &Locale,
+    date_system: DateSystem,
 ) -> Result<(f64, Option<String>), String> {
     let value = original.trim();
     let scientific_format = "0.00E+00";
@@ -914,7 +940,7 @@ pub(crate) fn parse_formatted_number(
     }
 
     // check if it is a date. NOTE: we don't trim the original here
-    if let Ok((serial_number, format)) = parse_date(original, locale) {
+    if let Ok((serial_number, format)) = parse_date(original, locale, date_system) {
         return Ok((serial_number as f64, Some(format)));
     }
 

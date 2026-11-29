@@ -106,7 +106,11 @@ impl<'a> Model<'a> {
             }
         }
         for criterion in criteria.iter() {
-            fn_criteria.push(build_criteria(criterion, self.locale));
+            fn_criteria.push(build_criteria(
+                criterion,
+                self.locale,
+                self.workbook.settings.date_system,
+            ));
         }
 
         let first_range = &ranges[0];
@@ -291,7 +295,9 @@ impl<'a> Model<'a> {
         let (sum_range, ranges, criteria) = self.ifs_arguments(args, cell)?;
         let fn_criteria: Vec<Criterion<'_>> = criteria
             .iter()
-            .map(|criterion| build_criteria(criterion, self.locale))
+            .map(|criterion| {
+                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
+            })
             .collect();
         self.run_ifs(&sum_range, &ranges, &criteria, &fn_criteria, cell, apply)
     }
@@ -304,7 +310,9 @@ impl<'a> Model<'a> {
         };
         let fn_criteria: Vec<Criterion<'_>> = criteria
             .iter()
-            .map(|criterion| build_criteria(criterion, self.locale))
+            .map(|criterion| {
+                build_criteria(criterion, self.locale, self.workbook.settings.date_system)
+            })
             .collect();
         let (sums, values) = match self.ifs_areas(&sum_range, &ranges, cell) {
             Ok(areas) => areas,
@@ -581,7 +589,11 @@ impl<'a> Model<'a> {
         for criteria_row in &criteria_grid {
             let mut out_row: Vec<ArrayNode> = Vec::with_capacity(criteria_row.len());
             for criterion in criteria_row {
-                let fn_criteria = [build_criteria(criterion, self.locale)];
+                let fn_criteria = [build_criteria(
+                    criterion,
+                    self.locale,
+                    self.workbook.settings.date_system,
+                )];
                 let mut total = ExactSum::default();
                 let node = match self.run_ifs(
                     &sum_range,

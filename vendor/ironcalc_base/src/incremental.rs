@@ -169,8 +169,11 @@ impl Model<'_> {
         self.clear_lambdas();
         let circular_hits = self.circular_hits;
         let changed: HashSet<CellKey> = edited.iter().chain(&dirty).copied().collect();
-        self.criteria_ranges
-            .start_incremental(&changed, self.locale);
+        self.criteria_ranges.start_incremental(
+            &changed,
+            self.locale,
+            self.workbook.settings.date_system,
+        );
         self.lookup_indexes.start();
         for cell in &dirty {
             self.evaluate_cell(reference(*cell));

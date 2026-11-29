@@ -10,6 +10,7 @@ use crate::{
     functions::util::{build_criteria, Criterion},
     locale::Locale,
     model::Model,
+    types::DateSystem,
 };
 
 // A delta reads each changed row twice, against once per row for reading the whole area
@@ -18,8 +19,9 @@ const DELTA_SHARE: usize = 8;
 
 pub(crate) const USER_BYTES: usize = size_of::<CellKey>();
 
-// What `build_criteria` makes of a criterion depends only on this and the locale, and a
-// change of locale evaluates the whole workbook. So a criterion that comes from another
+// What `build_criteria` makes of a criterion depends only on this, the locale and the date
+// system, which is fixed when the workbook is read, and a change of locale evaluates the
+// whole workbook. So a criterion that comes from another
 // cell, a wildcard or a volatile function keys a different total whenever its value
 // changes, and a delta never mixes two criteria.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -176,6 +178,7 @@ impl Total {
         kept: &HashMap<Area, Slots>,
         changed_offsets: &HashMap<Area, Vec<(i32, i32)>>,
         locale: &Locale,
+        date_system: DateSystem,
     ) -> bool {
         let Some(&((_, _, _, height, width), _)) = key.cases.first() else {
             return false;
@@ -205,7 +208,7 @@ impl Total {
         let criteria_values = key.criteria();
         let criteria: Vec<Criterion<'_>> = criteria_values
             .iter()
-            .map(|criterion| build_criteria(criterion, locale))
+            .map(|criterion| build_criteria(criterion, locale, date_system))
             .collect();
         for &(row_offset, column_offset) in &offsets {
             let index = row_offset as usize * width as usize + column_offset as usize;
@@ -241,9 +244,10 @@ impl Model<'_> {
         if !total.pending.is_empty() {
             let criteria_values = key.criteria();
             let locale = self.locale;
+            let date_system = self.workbook.settings.date_system;
             let criteria: Vec<Criterion<'_>> = criteria_values
                 .iter()
-                .map(|criterion| build_criteria(criterion, locale))
+                .map(|criterion| build_criteria(criterion, locale, date_system))
                 .collect();
             let misses = self.criteria_ranges.misses;
             for (row_offset, column_offset) in std::mem::take(&mut total.pending) {
