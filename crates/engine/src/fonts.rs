@@ -164,7 +164,9 @@ fn column_runs(worksheet: &Worksheet, range: Range, budget: &mut Budget) -> Opti
         // IronCalc reads the first record that holds a column, and a record without a style
         // as the default one.
         for slot in &mut styles[(from - first) as usize..=(to - first) as usize] {
-            slot.get_or_insert(col.style.unwrap_or(0));
+            if slot.is_none() {
+                *slot = Some(col.style.unwrap_or(0));
+            }
         }
     }
     let mut runs: Vec<ColumnRun> = Vec::new();
