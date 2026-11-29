@@ -11,7 +11,7 @@ use ironcalc_base::{
         parser::{stringify::to_rc_format, DefinedNameS},
         token::{get_error_by_english_name, Error},
         types::CellReferenceRC,
-        utils::{column_to_number, parse_reference_a1},
+        utils::{column_to_number, is_valid_row, parse_reference_a1},
     },
     types::{
         ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
@@ -854,7 +854,20 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
     for row in sheet_data_nodes.children().filter(|n| n.is_element()) {
         // This is the row number 1-indexed
         let mut row_index = match get_attribute(&row, "r") {
-            Ok(s) => Some(s.parse::<i32>()?),
+            Ok(s) => {
+                let r = s.parse::<i32>()?;
+                if !is_valid_row(r) {
+                    // An empty row outside the sheet holds nothing to keep, so it is dropped;
+                    // cells there have no place in the sheet, so the file is refused.
+                    if row.children().any(|n| n.is_element()) {
+                        return Err(XlsxError::Xml(format!(
+                            "a row index outside the sheet: {r}"
+                        )));
+                    }
+                    continue;
+                }
+                Some(r)
+            }
             Err(_) => None,
         };
         // `spans` is not used in IronCalc at the moment (it's an optimization)
