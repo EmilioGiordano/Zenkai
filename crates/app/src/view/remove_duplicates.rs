@@ -204,7 +204,9 @@ impl Workspace {
     pub(super) fn refuse_duplicates(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
         let severity = match refusal {
             Refusal::Empty => Severity::Info,
-            Refusal::Merged(_) | Refusal::TooLarge | Refusal::Array(_) => Severity::Warning,
+            Refusal::Merged(_) | Refusal::TooLarge | Refusal::Array(_) | Refusal::TooManyCells => {
+                Severity::Warning
+            }
         };
         self.notify(severity, refusal_text(refusal), cx);
     }

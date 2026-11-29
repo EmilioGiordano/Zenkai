@@ -52,6 +52,7 @@ pub(crate) fn refusal_text(refusal: Refusal) -> String {
         Refusal::Merged(range) => t!("dedupe.merged", range = range),
         Refusal::TooLarge => t!("dedupe.too_large").to_string(),
         Refusal::Array(range) => t!("dedupe.array", range = range),
+        Refusal::TooManyCells => t!("dedupe.too_many_cells").to_string(),
     }
 }
 
@@ -144,6 +145,10 @@ mod tests {
         assert_eq!(
             refusal_text(Refusal::Array(Range::parse_a1("B2:B3").unwrap())),
             "Remove Duplicates cannot move part of an array formula (B2:B3). Select a range that does not cut through it."
+        );
+        assert_eq!(
+            refusal_text(Refusal::TooManyCells),
+            "There are too many cells to compare. Select fewer rows or fewer columns and try again."
         );
         assert_eq!(
             stale_inspect_text(),

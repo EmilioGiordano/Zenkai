@@ -7,8 +7,9 @@ pub(crate) enum Refusal {
     Empty,
     Merged(Range),
     TooLarge,
-    // Only the engine finds this one, once the edit runs.
+    // Only the engine finds these two, once the edit runs.
     Array(Range),
+    TooManyCells,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
