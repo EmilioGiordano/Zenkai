@@ -2,7 +2,7 @@
 
 use crate::{
     cell_store::CellStore,
-    constants::{LAST_COLUMN, LAST_ROW},
+    constants::{DEFAULT_ROW_HEIGHT, LAST_COLUMN, LAST_ROW, ROW_HEIGHT_FACTOR},
     expressions::types::Area,
     test::user_model::util::new_empty_user_model,
     types::{Cell, Col, Color, Row},
@@ -475,4 +475,42 @@ fn paint_format_leaves_rows_outside_the_sheet_alone_and_applies_whole() {
     }
     model.undo().unwrap();
     assert_eq!(line_entries_and_cells(&model, 1), before);
+}
+
+#[test]
+fn paint_format_clears_the_first_of_repeated_row_entries_in_place() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(0, 2, 1, 1, 1), "font.i", "true")
+        .unwrap();
+    {
+        let ws = model.model.workbook.worksheet_mut(0).unwrap();
+        let (bold, italic) = (ws.get_style(1, 1), ws.get_style(2, 1));
+        for s in [bold, italic] {
+            ws.rows.push(Row {
+                r: 5,
+                height: DEFAULT_ROW_HEIGHT / ROW_HEIGHT_FACTOR,
+                custom_format: true,
+                custom_height: false,
+                s,
+                hidden: false,
+            });
+        }
+    }
+    assert!(model.get_cell_style(0, 5, 3).unwrap().font.b);
+    let before = line_entries_and_cells(&model, 0);
+
+    model
+        .paint_format(
+            &area(0, 3, 1, LAST_COLUMN, 1),
+            &area(0, 5, 1, LAST_COLUMN, 1),
+        )
+        .unwrap();
+    let painted = model.get_cell_style(0, 5, 3).unwrap();
+    assert!(!painted.font.b && !painted.font.i);
+    model.undo().unwrap();
+    assert_eq!(line_entries_and_cells(&model, 0), before);
 }

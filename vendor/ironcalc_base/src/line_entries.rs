@@ -44,15 +44,21 @@ fn compress(slots: &[Option<Col>], first: i32) -> Vec<Col> {
 // The first entry of each row: the one IronCalc reads and the only one an edit changes.
 struct RowIndex<'a> {
     first: HashMap<i32, &'a Row>,
+    repeated: HashSet<i32>,
 }
 
 impl<'a> RowIndex<'a> {
     fn of(rows: &'a [Row]) -> RowIndex<'a> {
         let mut first = HashMap::new();
+        let mut repeated = HashSet::new();
         for row in rows {
-            first.entry(row.r).or_insert(row);
+            if first.contains_key(&row.r) {
+                repeated.insert(row.r);
+            } else {
+                first.insert(row.r, row);
+            }
         }
-        RowIndex { first }
+        RowIndex { first, repeated }
     }
 
     // The change that gives `row` the entry `new` as its first, if that is a change.
@@ -465,7 +471,8 @@ impl Worksheet {
                     entry.s = 0;
                     let is_default =
                         !entry.custom_height && !entry.hidden && entry.height == default_height;
-                    (!is_default).then_some(entry)
+                    // Dropping the first of a row's repeated entries would put the next in force.
+                    (!is_default || index.repeated.contains(&row)).then_some(entry)
                 }
                 (None, None) => None,
             };
