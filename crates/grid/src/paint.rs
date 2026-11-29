@@ -13,6 +13,7 @@ use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
 
 const CELL_PADDING: f32 = 4.0;
+const SHRINK_PADDING: f32 = 6.0;
 const BASE_FONT_SIZE: f32 = 13.0;
 const DEFAULT_POINTS: f32 = 11.0;
 
@@ -554,6 +555,7 @@ fn paint_filter_buttons(
 fn overflows_right(cell: &GridCell) -> bool {
     cell.kind == ValueKind::Text
         && !cell.style.wrap
+        && !cell.style.shrink
         && matches!(cell.style.align, HAlign::General | HAlign::Left)
 }
 
@@ -633,14 +635,14 @@ fn shown_text(cell: &GridCell) -> SharedString {
 }
 
 // Excel never truncates a number: within `avail` it first tries shorter spellings,
-// then shows #### instead.
+// then shows #### instead, unless Shrink to Fit scales the text down to fit.
 fn single_line(
     frame: &Frame,
     cell: &GridCell,
     metrics: &TextMetrics,
     avail: Pixels,
     window: &mut Window,
-) -> ShapedLine {
+) -> Option<(ShapedLine, Pixels)> {
     let fits = |width: Pixels| width + metrics.padding * 2.0 <= avail;
     let mut line = shaped_line(frame, cell, shown_text(cell), metrics, window);
     if cell.kind == ValueKind::Number && !fits(line.width) && cell.style.num_fmt == "general" {
@@ -652,6 +654,21 @@ fn single_line(
             }
         }
     }
+    let shrink_room = (avail - px(2.0 * SHRINK_PADDING * frame.zoom)).max(px(1.0));
+    if cell.style.shrink && line.width > shrink_room {
+        let font_size = px(f32::from(metrics.font_size) * shrink_scale(shrink_room, line.width));
+        // Text shrunk below a pixel shows nothing, so it is not shaped at all.
+        if font_size < px(1.0) {
+            return None;
+        }
+        let shrunk = TextMetrics {
+            font_size,
+            line_height: font_size * 1.3,
+            ..*metrics
+        };
+        let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
+        return Some((line, shrunk.line_height));
+    }
     if cell.kind == ValueKind::Number && !fits(line.width) {
         let hash = shaped_line(frame, cell, "#".into(), metrics, window)
             .width
@@ -659,7 +676,7 @@ fn single_line(
         let count = ((avail - metrics.padding * 2.0) / hash).floor().max(1.0) as usize;
         line = shaped_line(frame, cell, "#".repeat(count).into(), metrics, window);
     }
-    line
+    Some((line, metrics.line_height))
 }
 
 fn paint_cell_text(
@@ -675,8 +692,11 @@ fn paint_cell_text(
         paint_wrapped_text(frame, cell, bounds, &metrics, window, cx);
         return;
     }
-    let line = single_line(frame, cell, &metrics, bounds.size.width, window);
-    let (padding, line_height) = (metrics.padding, metrics.line_height);
+    let Some((line, line_height)) = single_line(frame, cell, &metrics, bounds.size.width, window)
+    else {
+        return;
+    };
+    let padding = metrics.padding;
     let width = line.width;
     let align = match cell.style.align {
         HAlign::Left => HAlign::Left,
@@ -833,7 +853,10 @@ fn paint_run_text(
     cx: &mut App,
 ) {
     let metrics = text_metrics(frame, starter);
-    let line = single_line(frame, starter, &metrics, px(span.width), window);
+    let Some((line, line_height)) = single_line(frame, starter, &metrics, px(span.width), window)
+    else {
+        return;
+    };
     let text_width = f32::from(line.width);
     let text_left = span.left + (span.width - text_width) / 2.0;
     let left_use = (span.shown_left - text_left).max(0.0).min(span.left_room);
@@ -864,11 +887,11 @@ fn paint_run_text(
             band.size.height - px(1.0),
         ),
     );
-    let text_y = vertical_origin(starter.style.valign, band, metrics.line_height, frame.zoom);
+    let text_y = vertical_origin(starter.style.valign, band, line_height, frame.zoom);
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         if let Err(error) = line.paint(
             point(band.origin.x + px(text_left), text_y),
-            metrics.line_height,
+            line_height,
             TextAlign::Left,
             None,
             window,
@@ -884,8 +907,19 @@ fn vertical_origin(valign: VAlign, bounds: Bounds<Pixels>, height: Pixels, zoom:
     match valign {
         VAlign::Top => bounds.origin.y + px(1.0 * zoom),
         VAlign::Center => bounds.origin.y + (bounds.size.height - height) / 2.0,
-        VAlign::Bottom => bounds.origin.y + bounds.size.height - height - px(2.0 * zoom),
+        VAlign::Bottom | VAlign::Justify | VAlign::Distributed => {
+            bounds.origin.y + bounds.size.height - height - px(2.0 * zoom)
+        }
     }
+}
+
+// How far a line that overflows its cell is scaled down to fit it, never above one.
+fn shrink_scale(available: Pixels, shaped: Pixels) -> f32 {
+    let shaped = f32::from(shaped);
+    if shaped <= 0.0 {
+        return 1.0;
+    }
+    (f32::from(available) / shaped).min(1.0)
 }
 
 // Wrapped text breaks at the cell width and stays inside the cell, as in Excel; lines
@@ -924,7 +958,7 @@ fn paint_wrapped_text(
         HAlign::Right => TextAlign::Right,
         HAlign::Left | HAlign::General => TextAlign::Left,
     };
-    let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom).max(bounds.origin.y);
+    let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
     let clip = Bounds::new(
         bounds.origin,
         size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
@@ -933,6 +967,11 @@ fn paint_wrapped_text(
         for line in &lines {
             if y > bounds.origin.y + bounds.size.height {
                 break;
+            }
+            let line_bottom = y + line.size(line_height).height;
+            if line_bottom < bounds.origin.y {
+                y = line_bottom;
+                continue;
             }
             let origin = point(bounds.origin.x + padding, y);
             if let Err(error) = line.paint(
@@ -1312,7 +1351,7 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect, run_span};
+    use super::{Columns, Rows, range_rect, run_span, shrink_scale};
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
@@ -1443,5 +1482,14 @@ mod tests {
         let area = range_rect(whole_row, &columns, &rows, origin).unwrap();
         assert_eq!(f32::from(area.origin.y), 44.0);
         assert!(f32::from(area.origin.x + area.size.width) <= 168.0 + 2.0);
+    }
+
+    #[test]
+    fn shrink_scale_fits_at_full_size_and_scales_down_without_a_minimum() {
+        assert_eq!(shrink_scale(px(100.0), px(50.0)), 1.0);
+        assert_eq!(shrink_scale(px(100.0), px(100.0)), 1.0);
+        assert_eq!(shrink_scale(px(50.0), px(200.0)), 0.25);
+        assert_eq!(shrink_scale(px(12.0), px(96.0)), 0.125);
+        assert_eq!(shrink_scale(px(100.0), px(0.0)), 1.0);
     }
 }

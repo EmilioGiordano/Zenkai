@@ -27,6 +27,7 @@ use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
     walk_within,
 };
+use crate::paste_special::{self, Orientation, PasteContent};
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
@@ -154,6 +155,17 @@ pub trait Engine: Send {
         at: CellPos,
         copied: &Copied,
         cut: bool,
+    ) -> Result<(), EngineError>;
+    // Paste Special for a copy, never a cut: only the content kind asked for, the block
+    // turned over when `orientation` says so. Formulas keep the target's own formats, and
+    // formats keep the target's own content. Refuses a block past the sheet edge.
+    fn paste_special(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        copied: &Copied,
+        content: PasteContent,
+        orientation: Orientation,
     ) -> Result<(), EngineError>;
     fn apply_style(
         &mut self,
@@ -309,11 +321,15 @@ pub struct Workbook {
 #[derive(Clone, Debug)]
 pub struct Copied {
     pub text: String,
-    payload: serde_json::Value,
-    styled: bool,
+    pub(crate) payload: serde_json::Value,
+    pub(crate) styled: bool,
 }
 
-fn select(model: &mut UserModel<'static>, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+pub(crate) fn select(
+    model: &mut UserModel<'static>,
+    sheet: SheetId,
+    range: Range,
+) -> Result<(), EngineError> {
     model.set_selected_sheet(sheet.0).map_err(rejected)?;
     model
         .set_selected_cell(row_i32(range.start.row), col_i32(range.start.col))
@@ -409,8 +425,8 @@ fn profiled(
     })
 }
 
-fn rejected(message: String) -> EngineError {
-    EngineError::Rejected(message)
+pub(crate) fn rejected(message: impl ToString) -> EngineError {
+    EngineError::Rejected(message.to_string())
 }
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
@@ -641,7 +657,7 @@ impl Workbook {
     // What a command wrote or cleared, for a save over a CSV to know which cells are the
     // user's. Logged before the write: a command that fails leaves a cell marked that was not
     // changed, which is written as shown, never lost.
-    fn log_content(&mut self, sheet: SheetId, range: Range) {
+    pub(crate) fn log_content(&mut self, sheet: SheetId, range: Range) {
         match self.sheet_key(sheet) {
             Some(key) => self
                 .model
@@ -1580,11 +1596,14 @@ impl Workbook {
         let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
             Some(VerticalAlignment::Top) => VAlign::Top,
             Some(VerticalAlignment::Center) => VAlign::Center,
+            Some(VerticalAlignment::Justify) => VAlign::Justify,
+            Some(VerticalAlignment::Distributed) => VAlign::Distributed,
             _ => VAlign::Bottom,
         };
         CellStyle {
             valign,
             wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
+            shrink: style.alignment.as_ref().is_some_and(|a| a.shrink_to_fit),
             bold: style.font.b,
             italic: style.font.i,
             underline: style.font.u,
@@ -1599,6 +1618,20 @@ impl Workbook {
             border_right: style.border.right.is_some(),
             num_fmt: style.num_fmt.clone(),
         }
+    }
+
+    fn apply_style_path(
+        &mut self,
+        sheet: SheetId,
+        target: Range,
+        path: &str,
+        value: &str,
+    ) -> Result<(), EngineError> {
+        self.model
+            .write_within(sheet, target, |model| {
+                model.update_range_style(&area(sheet, target), path, value)
+            })
+            .map_err(rejected)
     }
 }
 
@@ -2178,6 +2211,17 @@ impl Engine for Workbook {
             })
     }
 
+    fn paste_special(
+        &mut self,
+        sheet: SheetId,
+        at: CellPos,
+        copied: &Copied,
+        content: PasteContent,
+        orientation: Orientation,
+    ) -> Result<(), EngineError> {
+        paste_special::paste_special(self, sheet, at, copied, content, orientation)
+    }
+
     // Ctrl+D / Ctrl+R: the first row (or column) of the target is extended over the rest
     // with references shifted and its cells' formats copied whole, as in Excel; a single
     // row (or column) extends the one above (or left). Rows a filter hides are skipped.
@@ -2368,12 +2412,31 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         let flag = |on: bool| if on { "true" } else { "false" }.to_string();
         let hex = |color: Option<Rgb>| color.map_or_else(String::new, |c| format!("#{:06X}", c.0));
+        if matches!(
+            change,
+            StyleChange::Wrap(true) | StyleChange::ShrinkToFit(true)
+        ) {
+            let target = self.formattable(sheet, range)?;
+            let applied = self.as_one_undo_step(|book| {
+                let (first, second) = match change {
+                    StyleChange::Wrap(_) => ("alignment.wrap_text", "alignment.shrink_to_fit"),
+                    _ => ("alignment.shrink_to_fit", "alignment.wrap_text"),
+                };
+                book.apply_style_path(sheet, target, first, "true")?;
+                book.apply_style_path(sheet, target, second, "false")
+            });
+            if applied.is_ok() {
+                self.model.count_style_edit();
+            }
+            return applied;
+        }
         let (path, value) = match change {
             StyleChange::Bold(on) => ("font.b", flag(on)),
             StyleChange::Italic(on) => ("font.i", flag(on)),
             StyleChange::Underline(on) => ("font.u", flag(on)),
             StyleChange::Strike(on) => ("font.strike", flag(on)),
             StyleChange::Wrap(on) => ("alignment.wrap_text", flag(on)),
+            StyleChange::ShrinkToFit(on) => ("alignment.shrink_to_fit", flag(on)),
             // Excel's font sizes run from 1 to 409 points.
             StyleChange::FontSize(points) => ("font.size", points.clamp(1, 409).to_string()),
             StyleChange::Borders(preset) => {
@@ -2396,15 +2459,21 @@ impl Engine for Workbook {
                 }
                 .to_string(),
             ),
+            StyleChange::VAlign(align) => (
+                "alignment.vertical",
+                match align {
+                    VAlign::Top => "top",
+                    VAlign::Center => "center",
+                    VAlign::Bottom => "bottom",
+                    VAlign::Justify => "justify",
+                    VAlign::Distributed => "distributed",
+                }
+                .to_string(),
+            ),
             StyleChange::NumberFormat(format) => ("num_fmt", format.code().to_string()),
         };
         let target = self.formattable(sheet, range)?;
-        let applied = self
-            .model
-            .write_within(sheet, target, |model| {
-                model.update_range_style(&area(sheet, target), path, &value)
-            })
-            .map_err(rejected);
+        let applied = self.apply_style_path(sheet, target, path, &value);
         if applied.is_ok() {
             if matches!(change, StyleChange::NumberFormat(_)) {
                 self.model.count_number_format_edit();
@@ -4140,5 +4209,47 @@ mod tests {
         book.set_input(SheetId(0), CellPos::default(), "1").unwrap();
         book.undo().unwrap();
         assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
+    }
+
+    // A first flush equals the second, empty one only when nothing was queued.
+    fn assert_nothing_queued(book: &mut Workbook) {
+        let flushed = book.model.flush_send_queue();
+        assert_eq!(flushed, book.model.flush_send_queue());
+    }
+
+    #[test]
+    fn edits_undo_and_redo_are_held_once_in_the_history_and_never_queued() {
+        let sheet = SheetId(0);
+        let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, at(0, 0), "7").unwrap();
+        book.as_one_undo_step(|book| {
+            book.set_input(sheet, at(1, 0), "=A1*2")?;
+            book.apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
+        })
+        .unwrap();
+        book.paint_format(
+            sheet,
+            Range::single(at(0, 0)),
+            sheet,
+            Range::new(at(0, 1), at(99, 100)),
+        )
+        .unwrap();
+        assert_nothing_queued(&mut book);
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert!(!book.cell(sheet, at(50, 50)).style.bold);
+        assert!(!book.cell(sheet, at(0, 0)).style.bold);
+        assert_eq!(book.input(sheet, at(1, 0)), "");
+        assert_eq!(book.input(sheet, at(0, 0)), "7");
+        assert_nothing_queued(&mut book);
+
+        book.redo().unwrap();
+        book.redo().unwrap();
+        assert_eq!(book.cell(sheet, at(1, 0)).text, "14");
+        assert!(book.cell(sheet, at(0, 0)).style.bold);
+        assert!(book.cell(sheet, at(50, 50)).style.bold);
+        assert_nothing_queued(&mut book);
     }
 }

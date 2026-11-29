@@ -233,6 +233,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.cut"), Cut),
                 item(t!("palette.paste"), Paste),
                 item(t!("palette.paste_values"), PasteValues),
+                item(t!("palette.paste_special"), PasteSpecial),
                 item(t!("palette.find"), Find),
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
@@ -286,7 +287,11 @@ pub fn table() -> Vec<Group> {
                     t!("palette.align_center_across_selection"),
                     AlignCenterAcrossSelection,
                 ),
+                item(t!("palette.align_top"), AlignTop),
+                item(t!("palette.align_middle"), AlignMiddle),
+                item(t!("palette.align_bottom"), AlignBottom),
                 item(t!("palette.wrap_text"), ToggleWrapText),
+                item(t!("palette.shrink_to_fit"), ToggleShrinkToFit),
                 item(t!("palette.format_general"), FormatGeneral),
                 item(t!("palette.format_number"), FormatNumber),
                 item(t!("palette.format_currency"), FormatCurrency),
@@ -518,9 +523,9 @@ mod tests {
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
         AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
-        FormatPainter, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat, RemoveDuplicates,
-        RenameSheet, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
-        ToggleHeadings, UnhideSheet,
+        FormatPainter, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat, PasteSpecial,
+        PasteValues, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter, ToggleFormulaBar,
+        ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -645,6 +650,26 @@ mod tests {
         }
         let row = none.row(Toggle::FormulaBar);
         assert!(row.enabled && !row.checked);
+    }
+
+    #[test]
+    fn paste_special_follows_paste_values_in_the_edit_group() {
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let values = names
+            .iter()
+            .position(|name| *name == PasteValues.name())
+            .unwrap();
+        assert_eq!(names[values + 1], PasteSpecial.name());
+        assert_eq!(edit.entries[values + 1].label, "Paste special…");
     }
 
     #[test]

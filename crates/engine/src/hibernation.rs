@@ -273,6 +273,8 @@ fn verify_file(path: &Path, cap: u64) -> Result<(), EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbook::Engine;
+    use zenkai_types::{CellPos, SheetId};
 
     fn read_dump(path: &Path, cap: u64) -> Result<Vec<u8>, EngineError> {
         let (mut file, length) = open_verified(path, cap)?;
@@ -374,5 +376,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let error = read_dump(&dir.path().join("none.zkh"), MAX_DUMP_BYTES).unwrap_err();
         assert!(matches!(error, EngineError::Read { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_woken_workbook_holds_its_history_once_and_queues_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.zkh");
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), CellPos::default(), "1").unwrap();
+        let kept = book.hibernate(&path).unwrap();
+        let mut woken = Workbook::wake(&path, &kept).unwrap();
+        woken.undo().unwrap();
+        assert_eq!(woken.input(SheetId(0), CellPos::default()), "");
+        woken.redo().unwrap();
+        assert_eq!(woken.input(SheetId(0), CellPos::default()), "1");
+        let flushed = woken.model.flush_send_queue();
+        assert_eq!(flushed, woken.model.flush_send_queue());
     }
 }

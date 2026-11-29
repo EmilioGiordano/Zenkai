@@ -3,7 +3,7 @@ use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, ColIdx, HAlign, MAX_COLS, MAX_ROWS, NumberFormat, Range, Rgb, RowIdx,
-    SheetId, SheetInfo, StyleChange,
+    SheetId, SheetInfo, StyleChange, VAlign,
 };
 
 use crate::tools::approval_text::{shown_entry, shown_text};
@@ -167,6 +167,8 @@ fn style_label(change: StyleChange) -> String {
         StyleChange::Strike(false) => t!("plan.strike_off").to_string(),
         StyleChange::Wrap(true) => t!("plan.wrap_on").to_string(),
         StyleChange::Wrap(false) => t!("plan.wrap_off").to_string(),
+        StyleChange::ShrinkToFit(true) => t!("plan.shrink_on").to_string(),
+        StyleChange::ShrinkToFit(false) => t!("plan.shrink_off").to_string(),
         StyleChange::FontSize(points) => t!("plan.font_size", points = points),
         StyleChange::Align(HAlign::General) => t!("plan.align_general").to_string(),
         StyleChange::Align(HAlign::Left) => t!("plan.align_left").to_string(),
@@ -175,6 +177,11 @@ fn style_label(change: StyleChange) -> String {
         StyleChange::Align(HAlign::CenterContinuous) => {
             t!("plan.align_center_across_selection").to_string()
         }
+        StyleChange::VAlign(VAlign::Top) => t!("plan.align_top").to_string(),
+        StyleChange::VAlign(VAlign::Center) => t!("plan.align_middle").to_string(),
+        StyleChange::VAlign(VAlign::Bottom) => t!("plan.align_bottom").to_string(),
+        StyleChange::VAlign(VAlign::Justify) => t!("plan.align_justify").to_string(),
+        StyleChange::VAlign(VAlign::Distributed) => t!("plan.align_distributed").to_string(),
         StyleChange::NumberFormat(NumberFormat::General) => t!("plan.format_general").to_string(),
         StyleChange::NumberFormat(NumberFormat::Number) => t!("plan.format_number").to_string(),
         StyleChange::NumberFormat(NumberFormat::Currency) => t!("plan.format_currency").to_string(),

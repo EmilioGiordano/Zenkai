@@ -15,10 +15,10 @@ use crate::error::EngineError;
 use crate::workbook::{Engine, Workbook, area, col_i32};
 
 // A cell the clear gives a style costs its place in the sheet, a `Cell` and its column in row
-// vectors that can hold twice what they use, and its old style, an `Option<i32>` that the undo
-// step and the queue of diffs sent out each keep (`FillStyle`).
+// vectors that can hold twice what they use, and its old style, an `Option<i32>` the undo step
+// keeps (`FillStyle`).
 const WRITTEN_CELL_BYTES: u64 =
-    (2 * (size_of::<Cell>() + size_of::<i32>()) + 2 * size_of::<Option<i32>>()) as u64;
+    (2 * (size_of::<Cell>() + size_of::<i32>()) + size_of::<Option<i32>>()) as u64;
 const WRITTEN_CELLS_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_WRITTEN_CELLS: u64 = WRITTEN_CELLS_BUDGET_BYTES / WRITTEN_CELL_BYTES;
 

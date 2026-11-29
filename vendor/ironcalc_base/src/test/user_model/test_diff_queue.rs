@@ -2,6 +2,7 @@
 
 use crate::{
     constants::{DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT},
+    expressions::types::Area,
     test::util::new_empty_model,
     UserModel,
 };
@@ -160,4 +161,78 @@ fn wrong_diffs_handled() {
     assert!(model
         .apply_external_diffs("Hello world".as_bytes())
         .is_err());
+}
+
+fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
+    Area {
+        sheet: 0,
+        row,
+        column,
+        width,
+        height,
+    }
+}
+
+fn empty_queue() -> Vec<u8> {
+    UserModel::from_model(new_empty_model()).flush_send_queue()
+}
+
+#[test]
+fn disabled_queue_stays_empty_through_edits_undo_and_redo() {
+    let mut model = UserModel::from_model(new_empty_model());
+    model.disable_send_queue();
+    model.set_user_input(0, 1, 1, "7").unwrap();
+    model.begin_edit_group().unwrap();
+    model.set_user_input(0, 2, 1, "=A1*2").unwrap();
+    model.set_user_input(0, 3, 1, "=A2+1").unwrap();
+    model.end_edit_group().unwrap();
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 3, 1), Ok("".to_string()));
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1), Ok("".to_string()));
+    model.redo().unwrap();
+    model.redo().unwrap();
+    assert_eq!(
+        model.get_formatted_cell_value(0, 3, 1),
+        Ok("15".to_string())
+    );
+    assert_eq!(model.flush_send_queue(), empty_queue());
+}
+
+#[test]
+fn disabling_the_queue_drops_what_was_not_flushed() {
+    let mut model = UserModel::from_model(new_empty_model());
+    model.set_user_input(0, 1, 1, "7").unwrap();
+    model.disable_send_queue();
+    assert_eq!(model.flush_send_queue(), empty_queue());
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 1), Ok("".to_string()));
+}
+
+fn paint_bold_over_ten_thousand_cells(model: &mut UserModel) {
+    model
+        .update_range_style(&area(1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .paint_format(&area(1, 1, 1, 1), &area(1, 2, 100, 100))
+        .unwrap();
+}
+
+#[test]
+fn a_bulk_paint_is_held_only_in_the_history_once_the_queue_is_disabled() {
+    let mut queued = UserModel::from_model(new_empty_model());
+    paint_bold_over_ten_thousand_cells(&mut queued);
+    let mut unqueued = UserModel::from_model(new_empty_model());
+    unqueued.disable_send_queue();
+    paint_bold_over_ten_thousand_cells(&mut unqueued);
+
+    // The upstream default still queues the 10,000 style changes beside their undo step.
+    assert!(queued.flush_send_queue().len() > 10_000);
+    assert_eq!(unqueued.flush_send_queue(), empty_queue());
+
+    unqueued.undo().unwrap();
+    assert!(!unqueued.get_cell_style(0, 50, 50).unwrap().font.b);
+    unqueued.redo().unwrap();
+    assert!(unqueued.get_cell_style(0, 50, 50).unwrap().font.b);
+    assert_eq!(unqueued.flush_send_queue(), empty_queue());
 }

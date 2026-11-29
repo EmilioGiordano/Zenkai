@@ -9,7 +9,7 @@ use std::path::Path;
 use proptest::prelude::*;
 use zenkai_engine::{DateSystem, Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{
-    CellPos, ColIdx, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
+    CellPos, ColIdx, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, VAlign,
 };
 
 const SIDE: i64 = 6;
@@ -110,6 +110,15 @@ fn style() -> impl Strategy<Value = StyleChange> {
             HAlign::CenterContinuous,
         ])
         .prop_map(StyleChange::Align),
+        prop::sample::select(vec![
+            VAlign::Top,
+            VAlign::Center,
+            VAlign::Bottom,
+            VAlign::Justify,
+            VAlign::Distributed,
+        ])
+        .prop_map(StyleChange::VAlign),
+        any::<bool>().prop_map(StyleChange::ShrinkToFit),
         prop::sample::select(vec![
             NumberFormat::General,
             NumberFormat::Number,
