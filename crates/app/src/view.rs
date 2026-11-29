@@ -238,6 +238,7 @@ pub struct Workspace {
     size_dialog: Option<SizeDialog>,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
+    autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
     name_box_focus: FocusHandle,
     session_lock: Option<recovery::SessionLock>,
@@ -471,6 +472,7 @@ impl Workspace {
             size_dialog: None,
             generate: None,
             colors,
+            autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
             name_box_focus: cx.focus_handle().tab_stop(true),
             session_lock: None,
@@ -4216,13 +4218,20 @@ impl Workspace {
     fn render_workbook(
         &self,
         busy: Option<SharedString>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(toolbar::render(&self.active_style, &self.colors, cx))
+            .child(toolbar::render(
+                &self.active_style,
+                &self.colors,
+                &self.autosum_focus,
+                window,
+                cx,
+            ))
             .children(
                 (display::formula_bar_shown(cx) || self.go_to.is_some())
                     .then(|| self.render_formula_bar(cx)),
@@ -4967,7 +4976,7 @@ impl Render for Workspace {
                     )
                     .children((!self.chat_fills_window()).then(|| {
                         if self.documents.active().is_some() {
-                            self.render_workbook(busy_label.clone(), cx)
+                            self.render_workbook(busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else if let Some(entry) = self.shown_pane() {
                             self.render_text(entry.pane.clone(), busy_label.clone(), cx)
