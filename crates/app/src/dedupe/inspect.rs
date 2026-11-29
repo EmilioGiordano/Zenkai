@@ -1,8 +1,8 @@
 use zenkai_engine::{Engine, EngineError, Workbook};
-use zenkai_types::{CellPos, CellView, ColIdx, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 
 use super::headers::{HeaderCell, guess_headers};
-use super::state::Prepared;
+use super::state::{Prepared, clip_header};
 use super::target::{Refusal, Target, target};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -15,24 +15,35 @@ pub(crate) enum Inspected {
     },
 }
 
-fn first_cells(workbook: &Workbook, sheet: SheetId, range: Range, offset: i64) -> Vec<CellView> {
+// One header-guess class and one clipped text per cell of a row of `range`; each cell is read
+// and cut on its own, so no row of long strings is held whole.
+fn read_row(
+    workbook: &Workbook,
+    sheet: SheetId,
+    range: Range,
+    offset: i64,
+) -> Vec<(HeaderCell, String)> {
     let row = range.start.row.offset(offset);
     (range.start.col.get()..=range.end.col.get())
-        .map(|col| workbook.cell(sheet, CellPos::new(row, ColIdx::clamped(i64::from(col)))))
+        .map(|col| {
+            let view = workbook.cell(sheet, CellPos::new(row, ColIdx::clamped(i64::from(col))));
+            (HeaderCell::of(&view), clip_header(&view.text))
+        })
         .collect()
 }
 
 fn prepare(workbook: &Workbook, sheet: SheetId, range: Range) -> Prepared {
-    let first = first_cells(workbook, sheet, range, 0);
+    let first = read_row(workbook, sheet, range, 0);
     let second = if range.rows() > 1 {
-        first_cells(workbook, sheet, range, 1)
+        read_row(workbook, sheet, range, 1)
     } else {
         Vec::new()
     };
-    let classes =
-        |cells: &[CellView]| -> Vec<HeaderCell> { cells.iter().map(HeaderCell::of).collect() };
+    let classes = |cells: &[(HeaderCell, String)]| -> Vec<HeaderCell> {
+        cells.iter().map(|(class, _)| *class).collect()
+    };
     let guess = guess_headers(&classes(&first), &classes(&second));
-    Prepared::new(range, first.into_iter().map(|cell| cell.text), guess)
+    Prepared::new(range, first.into_iter().map(|(_, text)| text), guess)
 }
 
 // Everything the dialog needs from the sheet, read once so opening it touches no cell.

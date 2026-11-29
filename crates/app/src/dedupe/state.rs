@@ -22,12 +22,38 @@ pub(crate) fn list_height(rows: usize) -> f32 {
     LIST_ROW_HEIGHT * rows as f32 + LIST_BORDER
 }
 
+// Characters that draw nothing or reorder the text around them, so a header cannot hide
+// its own letters or those of the next label.
+fn hidden(letter: char) -> bool {
+    letter.is_control()
+        || matches!(
+            letter,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+// The first characters of a cell's text, cut before anything else is done with it, so a
+// huge shared string is never copied whole.
+pub(crate) fn clip_header(text: &str) -> String {
+    text.chars().take(NAME_LIMIT).collect()
+}
+
 fn header_name(text: &str) -> String {
-    text.replace("\r\n", " ")
-        .replace(['\n', '\r'], " ")
-        .chars()
-        .take(NAME_LIMIT)
-        .collect()
+    let mut name = String::new();
+    let mut letters = text.chars().take(NAME_LIMIT).peekable();
+    while let Some(letter) = letters.next() {
+        // A line break of two characters is one space.
+        if letter == '\r' && letters.peek() == Some(&'\n') {
+            continue;
+        }
+        name.push(if hidden(letter) { ' ' } else { letter });
+    }
+    name
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,8 +422,27 @@ mod tests {
         assert_eq!(header_name("Ship\nto"), "Ship to");
         assert_eq!(header_name("Ship\r\nto"), "Ship to");
         assert_eq!(header_name("  padded  "), "  padded  ");
+        assert_eq!(super::clip_header(&"é".repeat(500)).chars().count(), 120);
         let long = "é".repeat(200);
         assert_eq!(header_name(&long).chars().count(), 120);
+    }
+
+    #[test]
+    fn a_header_cannot_hide_or_reorder_its_text() {
+        assert_eq!(header_name("a\tb\u{0}c\u{85}d"), "a b c d");
+        assert_eq!(
+            header_name("a\u{202E}b\u{202C}c\u{2066}d\u{2069}e"),
+            "a b c d e"
+        );
+        assert_eq!(
+            header_name("a\u{200B}b\u{200D}c\u{2060}d\u{FEFF}e"),
+            "a b c d e"
+        );
+        assert_eq!(header_name("a\u{200E}b\u{200F}c\u{061C}d"), "a b c d");
+        assert_eq!(header_name("Name (é)"), "Name (é)");
+        let state = state("A1:A3", &["Ann\u{202E}evil"], HeaderRow::Present);
+        assert_eq!(state.label(0).text, "Ann evil");
+        assert_eq!(state.label(0).accessible, "Ann evil (column A)");
     }
 
     #[test]
