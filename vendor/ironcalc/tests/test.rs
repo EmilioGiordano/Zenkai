@@ -983,6 +983,36 @@ fn test_font_sizes_outside_excels_range_read_as_its_nearest_end() {
 }
 
 #[test]
+fn test_row_heights_outside_excels_range_are_bounded() {
+    let heights = ["inf", "-inf", "NaN", "-5", "1e300", "409.5", "15"];
+    let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let end = text.find("</sheetData>").unwrap();
+        let mut inserted = String::new();
+        for (index, ht) in heights.iter().enumerate() {
+            let row = 1_048_570 + index as i32;
+            inserted.push_str(&format!("<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"));
+        }
+        format!("{}{}{}", &text[..end], inserted, &text[end..])
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let rows = &workbook.worksheets[0].rows;
+    let height_of = |r: i32| rows.iter().find(|row| row.r == r).map(|row| row.height);
+    let read: Vec<Option<f64>> = (0..7).map(|index| height_of(1_048_570 + index)).collect();
+    assert_eq!(
+        read,
+        vec![
+            Some(14.5),
+            Some(14.5),
+            Some(14.5),
+            Some(0.0),
+            Some(409.5),
+            Some(409.5),
+            Some(15.0)
+        ]
+    );
+}
+
+#[test]
 fn test_empty_rows_outside_the_sheet_are_dropped() {
     for row in ["0", "-3", "1048577", "2000000"] {
         let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
