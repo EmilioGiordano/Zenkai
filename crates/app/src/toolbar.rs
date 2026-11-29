@@ -159,7 +159,7 @@ pub enum FormatPainterButton {
     Disabled,
 }
 
-fn format_painter_button(
+pub fn format_painter_button(
     state: FormatPainterButton,
     on_click: impl Fn(&u8, &mut Window, &mut App) + 'static,
     cx: &App,
@@ -314,8 +314,7 @@ fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement 
 pub fn render(
     style: &CellStyle,
     colors: &ColorPickers,
-    painter: FormatPainterButton,
-    on_painter_click: impl Fn(&u8, &mut Window, &mut App) + 'static,
+    painter: impl IntoElement,
     filtered: bool,
     autosum_focus: &AutoSumFocus,
     window: &Window,
@@ -349,7 +348,7 @@ pub fn render(
         .child(tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo))
         .child(tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo))
         .child(separator(cx))
-        .child(format_painter_button(painter, on_painter_click, cx))
+        .child(painter)
         .child(separator(cx))
         .child(
             tool(cx, "bold", IconName::Bold, t!("toolbar.bold"), ToggleBold).selected(style.bold),

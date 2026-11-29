@@ -4228,10 +4228,13 @@ impl Workspace {
             .child(toolbar::render(
                 &self.active_style,
                 &self.colors,
-                self.format_painter_button(cx),
-                cx.listener(|this, count: &u8, window, cx| {
-                    this.format_painter_click(*count, window, cx)
-                }),
+                toolbar::format_painter_button(
+                    self.format_painter_button(cx),
+                    cx.listener(|this, count: &u8, window, cx| {
+                        this.format_painter_click(*count, window, cx)
+                    }),
+                    cx,
+                ),
                 self.filter_view().is_some(),
                 &self.autosum_focus,
                 window,
