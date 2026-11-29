@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, HeaderRow, Workbook};
+use zenkai_engine::{Engine, FillMode, FilledDown, HeaderRow, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SIDE: i64 = 5;
@@ -16,7 +16,8 @@ enum Op {
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
     FillWith(i64, i64, i64, i64, String),
-    Extend(i64, i64, i64, i64, bool, i64),
+    Extend(i64, i64, i64, i64, bool, i64, FillMode),
+    FillDownToData(i64, i64, i64, i64, FillMode),
     Bold(i64, i64, i64, i64, bool),
     TextFormat(i64, i64, i64, i64),
     Width(i64, f32),
@@ -46,6 +47,10 @@ fn value() -> impl Strategy<Value = String> {
         Just("=1/0".to_string()),
         Just("=SEQUENCE(MAX(1,MIN(4,A1)))".to_string()),
     ]
+}
+
+fn fill_mode() -> impl Strategy<Value = FillMode> {
+    prop::sample::select(vec![FillMode::Auto, FillMode::Copy, FillMode::Series])
 }
 
 fn cell_name(row: i64, col: i64) -> String {
@@ -103,9 +108,12 @@ fn op() -> impl Strategy<Value = Op> {
             at.clone(),
             at,
             any::<bool>(),
-            1..3i64
+            1..3i64,
+            fill_mode()
         )
-            .prop_map(|(a, b, c, d, down, extra)| Op::Extend(a, b, c, d, down, extra)),
+            .prop_map(|(a, b, c, d, down, extra, mode)| Op::Extend(a, b, c, d, down, extra, mode)),
+        (0..SIDE, 1..SIDE, 0..SIDE, 1..SIDE, fill_mode())
+            .prop_map(|(a, b, c, d, mode)| Op::FillDownToData(a, b, c, d, mode)),
         style,
         lines,
         ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>()).prop_map(
@@ -135,14 +143,21 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             let target = range(*a, *b, *c, *d);
             book.fill_with(SHEET, target.start, text, target)
         }
-        Op::Extend(a, b, c, d, down, extra) => {
+        Op::Extend(a, b, c, d, down, extra, mode) => {
             let source = range(*a, *b, *c, *d);
             let end = if *down {
                 CellPos::new(source.end.row.offset(*extra), source.end.col)
             } else {
                 CellPos::new(source.end.row, source.end.col.offset(*extra))
             };
-            book.extend(SHEET, source, Range::new(source.start, end))
+            book.extend(SHEET, source, Range::new(source.start, end), *mode)
+        }
+        // Nothing to fill records no undo step, as in Excel.
+        Op::FillDownToData(a, b, c, d, mode) => {
+            let source = range(*a, *b, *c, *d);
+            return book
+                .fill_down_to_data(SHEET, source, *mode)
+                .is_ok_and(|filled| filled != FilledDown::Nothing);
         }
         Op::Bold(a, b, c, d, on) => {
             book.apply_style(SHEET, range(*a, *b, *c, *d), StyleChange::Bold(*on))
