@@ -5,7 +5,7 @@ use crate::{
     expressions::types::Area,
     test::user_model::util::new_empty_user_model,
     types::Color,
-    PAST_SHEET_EDGE,
+    PaintFormatError,
 };
 
 fn area(sheet: u32, row: i32, column: i32, width: i32, height: i32) -> Area {
@@ -177,7 +177,7 @@ fn paint_format_refuses_block_past_sheet_edge_without_mutating() {
     let err = model
         .paint_format(&area(0, 1, 2, 1, LAST_ROW), &area(0, 5, 4, 1, 1))
         .unwrap_err();
-    assert_eq!(err, PAST_SHEET_EDGE);
+    assert_eq!(err, PaintFormatError::PastSheetEdge);
     assert!(!model.get_cell_style(0, 5, 4).unwrap().font.b);
 }
 
@@ -356,7 +356,20 @@ fn paint_format_finite_source_onto_whole_columns_respects_uniformity_and_limit()
     let err = model
         .paint_format(&area(0, 1, 1, 1, 2), &area(0, 1, 6, 1, LAST_ROW))
         .unwrap_err();
-    assert!(!err.is_empty());
+    assert_eq!(err, PaintFormatError::PatternNotSupported);
     assert!(!model.get_cell_style(0, 1, 6).unwrap().font.b);
     assert!(!model.get_cell_style(0, 2, 6).unwrap().font.i);
+}
+
+#[test]
+fn paint_format_refuses_more_than_the_cell_limit_without_mutating() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    let err = model
+        .paint_format(&area(0, 1, 1, 1, 1), &area(0, 2, 2, 1001, 1000))
+        .unwrap_err();
+    assert_eq!(err, PaintFormatError::TooManyCells);
+    assert!(!model.get_cell_style(0, 2, 2).unwrap().font.b);
 }

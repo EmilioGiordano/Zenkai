@@ -8,8 +8,43 @@ use crate::{
     UserModel,
 };
 
-/// Error message returned when painting a format would extend past the sheet's last row or column.
-pub const PAST_SHEET_EDGE: &str = "The painted format would extend past the edge of the sheet";
+/// Why a paint was refused; every refusal leaves the model untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaintFormatError {
+    PastSheetEdge,
+    PatternNotSupported,
+    TooManyCells,
+    Model(String),
+}
+
+impl From<String> for PaintFormatError {
+    fn from(message: String) -> Self {
+        PaintFormatError::Model(message)
+    }
+}
+
+impl std::fmt::Display for PaintFormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PaintFormatError::PastSheetEdge => {
+                write!(
+                    f,
+                    "The painted format would extend past the edge of the sheet"
+                )
+            }
+            PaintFormatError::PatternNotSupported => {
+                write!(
+                    f,
+                    "Painting this pattern onto whole columns or the whole sheet is not supported"
+                )
+            }
+            PaintFormatError::TooManyCells => {
+                write!(f, "Painting this many cells at once is not supported")
+            }
+            PaintFormatError::Model(message) => write!(f, "{message}"),
+        }
+    }
+}
 
 const MAX_PAINT_CELLS: i64 = 1_000_000;
 
@@ -30,16 +65,16 @@ fn extent(target_len: i32, source_len: i32) -> i32 {
     }
 }
 
-fn painted_area(source: &Area, target: &Area) -> Result<Area, String> {
+fn painted_area(source: &Area, target: &Area) -> Result<Area, PaintFormatError> {
     if !valid_area(source) || !valid_area(target) {
-        return Err("Invalid area".to_string());
+        return Err(PaintFormatError::Model("Invalid area".to_string()));
     }
     let height = extent(target.height, source.height);
     let width = extent(target.width, source.width);
     if i64::from(target.row) + i64::from(height) - 1 > i64::from(LAST_ROW)
         || i64::from(target.column) + i64::from(width) - 1 > i64::from(LAST_COLUMN)
     {
-        return Err(PAST_SHEET_EDGE.to_string());
+        return Err(PaintFormatError::PastSheetEdge);
     }
     Ok(Area {
         sheet: target.sheet,
@@ -232,7 +267,7 @@ fn plan_whole_sheet(
     src_ws: &Worksheet,
     source: &Area,
     tgt_ws: &Worksheet,
-) -> Result<PaintPlan, String> {
+) -> Result<PaintPlan, PaintFormatError> {
     let tgt_row_styles = row_styles_map(tgt_ws);
     if source.row == 1
         && source.height == LAST_ROW
@@ -285,7 +320,7 @@ fn plan_whole_sheet(
             }
         }
         if (coords.len() as i64) > MAX_PAINT_CELLS {
-            return Err("Painting this many styled cells at once is not supported".to_string());
+            return Err(PaintFormatError::TooManyCells);
         }
         let mut cell_changes = Vec::new();
         for (r, c) in coords {
@@ -319,7 +354,7 @@ fn plan_whole_sheet(
             plan_cell_change(tgt_ws, r, c, desired, desired, &mut cell_changes);
         }
         if (cell_changes.len() as i64) > MAX_PAINT_CELLS {
-            return Err("Painting this many styled cells at once is not supported".to_string());
+            return Err(PaintFormatError::TooManyCells);
         }
         return Ok(PaintPlan {
             new_cols,
@@ -347,7 +382,7 @@ fn plan_whole_sheet(
             }
         });
         if (src_cell_rows.len() as i64) * i64::from(LAST_COLUMN) > MAX_PAINT_CELLS {
-            return Err("Painting this pattern onto the whole sheet is not supported".to_string());
+            return Err(PaintFormatError::PatternNotSupported);
         }
         let desired_cols: Vec<Option<i32>> = (0..LAST_COLUMN as usize)
             .map(|idx| {
@@ -396,7 +431,7 @@ fn plan_whole_sheet(
             plan_cell_change(tgt_ws, r, c, inherited, inherited, &mut cell_changes);
         }
         if (cell_changes.len() as i64) > MAX_PAINT_CELLS {
-            return Err("Painting this many styled cells at once is not supported".to_string());
+            return Err(PaintFormatError::TooManyCells);
         }
         return Ok(PaintPlan {
             new_cols,
@@ -404,7 +439,7 @@ fn plan_whole_sheet(
             cell_changes,
         });
     }
-    Err("Painting this pattern onto the whole sheet is not supported".to_string())
+    Err(PaintFormatError::PatternNotSupported)
 }
 
 fn plan_whole_columns(
@@ -412,7 +447,7 @@ fn plan_whole_columns(
     source: &Area,
     tgt_ws: &Worksheet,
     painted: &Area,
-) -> Result<PaintPlan, String> {
+) -> Result<PaintPlan, PaintFormatError> {
     let sw = source.width;
     let tw = painted.width;
     let tc0 = painted.column;
@@ -437,7 +472,7 @@ fn plan_whole_columns(
         } else if let Some(col_styles) = uniform_columns(src_ws, source) {
             (col_styles, HashMap::new(), HashMap::new())
         } else {
-            return Err("Painting this pattern onto whole columns is not supported".to_string());
+            return Err(PaintFormatError::PatternNotSupported);
         };
 
     let desired_col_styles: Vec<i32> = (0..tw as usize)
@@ -477,7 +512,7 @@ fn plan_whole_columns(
         }
     });
     if (touched_rows.len() as i64) * i64::from(tw) > MAX_PAINT_CELLS {
-        return Err("Painting this many styled cells at once is not supported".to_string());
+        return Err(PaintFormatError::TooManyCells);
     }
 
     let mut cell_changes = Vec::new();
@@ -508,7 +543,7 @@ fn plan_whole_rows(
     source: &Area,
     tgt_ws: &Worksheet,
     painted: &Area,
-) -> Result<PaintPlan, String> {
+) -> Result<PaintPlan, PaintFormatError> {
     let sh = source.height;
     let th = painted.height;
     let tr0 = painted.row;
@@ -569,7 +604,7 @@ fn plan_whole_rows(
         }
     }
     if i64::from(th) * (touched_cols.len() as i64) > MAX_PAINT_CELLS {
-        return Err("Painting this many styled cells at once is not supported".to_string());
+        return Err(PaintFormatError::TooManyCells);
     }
 
     let mut cell_changes = Vec::new();
@@ -599,9 +634,9 @@ fn plan_finite(
     source: &Area,
     tgt_ws: &Worksheet,
     painted: &Area,
-) -> Result<PaintPlan, String> {
+) -> Result<PaintPlan, PaintFormatError> {
     if i64::from(painted.height) * i64::from(painted.width) > MAX_PAINT_CELLS {
-        return Err("Painting this many cells at once is not supported".to_string());
+        return Err(PaintFormatError::TooManyCells);
     }
     let sh = source.height;
     let sw = source.width;
@@ -646,7 +681,11 @@ fn plan_finite(
 
 impl UserModel<'_> {
     /// Copies cell styles from `source` onto `target` in one undo step; `None` when nothing changed.
-    pub fn paint_format(&mut self, source: &Area, target: &Area) -> Result<Option<Area>, String> {
+    pub fn paint_format(
+        &mut self,
+        source: &Area,
+        target: &Area,
+    ) -> Result<Option<Area>, PaintFormatError> {
         let painted = painted_area(source, target)?;
         let plan = {
             let src_ws = self.model.workbook.worksheet(source.sheet)?;
