@@ -47,6 +47,7 @@ actions!(
         AlignLeft,
         AlignCenter,
         AlignRight,
+        AlignCenterAcrossSelection,
         FormatGeneral,
         FormatNumber,
         FormatCurrency,

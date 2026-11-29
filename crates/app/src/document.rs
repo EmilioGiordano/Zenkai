@@ -9,8 +9,10 @@ use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
     Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Stamp, Unsupported, Workbook,
 };
-use zenkai_grid::{GridCell, ViewState};
-use zenkai_types::{CellPos, Contents, LoggedChange, Range, SheetId, SheetInfo, WorkbookId};
+use zenkai_grid::{CenterRun, GridCell, RunCell, RunsWindow, ViewState, center_runs};
+use zenkai_types::{
+    CellPos, ColIdx, Contents, LoggedChange, Range, SheetId, SheetInfo, WorkbookId,
+};
 
 use crate::agent_review::Review;
 use crate::csv_options::{CsvBinding, CsvOptions};
@@ -706,6 +708,55 @@ impl Document {
     }
 }
 
+pub fn center_runs_for(
+    workbook: &Workbook,
+    sheet: SheetId,
+    window: &RunsWindow,
+    cells: &HashMap<CellPos, GridCell>,
+) -> Vec<CenterRun> {
+    let Ok(contents) = workbook.contents(sheet) else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    for row in &window.rows {
+        let probe = |col: ColIdx| {
+            let pos = CellPos::new(*row, col);
+            if let Some(cell) = cells.get(&pos) {
+                RunCell {
+                    align: cell.style.align,
+                    wrap: cell.style.wrap,
+                    filled: contents(pos).is_filled(),
+                    shows: !cell.text.is_empty(),
+                }
+            } else {
+                let view = workbook.cell(sheet, pos);
+                RunCell {
+                    align: view.style.align,
+                    wrap: view.style.wrap,
+                    filled: contents(pos).is_filled(),
+                    shows: !view.text.is_empty(),
+                }
+            }
+        };
+        if window.frozen_cols == 0 {
+            runs.extend(center_runs(
+                *row,
+                window.scroll_left,
+                window.scroll_right,
+                &probe,
+            ));
+        } else {
+            let freeze = ColIdx::clamped(i64::from(window.frozen_cols));
+            for run in center_runs(*row, ColIdx::default(), window.scroll_right, &probe) {
+                let (left, right) = run.split_at(freeze);
+                runs.extend(left);
+                runs.extend(right);
+            }
+        }
+    }
+    runs
+}
+
 pub fn read_cells(
     workbook: &Workbook,
     sheet: SheetId,
@@ -1060,6 +1111,37 @@ mod tests {
         let formulas = document.cells(&[range], true).unwrap();
         assert_eq!(formulas[&b1].text.as_ref(), "=A1*3");
         assert_eq!(formulas[&CellPos::default()].text.as_ref(), "2");
+    }
+
+    #[test]
+    fn a_run_starting_off_screen_reaches_into_view() {
+        use zenkai_types::{HAlign, RowIdx, StyleChange};
+        let mut workbook = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let row = RowIdx::clamped(1);
+        let at = |col: i64| CellPos::new(row, ColIdx::clamped(col));
+        workbook
+            .set_input(sheet, at(1), "Quarterly results")
+            .unwrap();
+        workbook
+            .apply_style(
+                sheet,
+                Range::new(at(1), at(6)),
+                StyleChange::Align(HAlign::CenterContinuous),
+            )
+            .unwrap();
+        let cells = read_cells(&workbook, sheet, &[Range::new(at(1), at(6))], false);
+        assert!(cells.contains_key(&at(1)));
+        let window = RunsWindow {
+            rows: vec![row],
+            frozen_cols: 0,
+            scroll_left: ColIdx::clamped(4),
+            scroll_right: ColIdx::clamped(6),
+        };
+        let runs = center_runs_for(&workbook, sheet, &window, &cells);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].row, row);
+        assert_eq!((runs[0].start, runs[0].end), (at(1).col, at(6).col));
     }
 
     fn document() -> Document {

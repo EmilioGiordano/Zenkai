@@ -281,6 +281,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.align_left"), AlignLeft),
                 item(t!("palette.align_center"), AlignCenter),
                 item(t!("palette.align_right"), AlignRight),
+                item(
+                    t!("palette.align_center_across_selection"),
+                    AlignCenterAcrossSelection,
+                ),
                 item(t!("palette.wrap_text"), ToggleWrapText),
                 item(t!("palette.format_general"), FormatGeneral),
                 item(t!("palette.format_number"), FormatNumber),
@@ -511,10 +515,11 @@ mod tests {
 
     use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
     use crate::actions::{
-        AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
-        ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, HideSheet, LockFormatPainter,
-        OpenFilterList, PaintFormat, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
-        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
+        AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
+        AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
+        FormatPainter, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat, RemoveDuplicates,
+        RenameSheet, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
+        ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -572,6 +577,33 @@ mod tests {
         for toggle in [Toggle::Gridlines, Toggle::Headings, Toggle::FormulaBar] {
             assert!(mixed.row(toggle).enabled && SHOWN.row(toggle).enabled);
         }
+    }
+
+    #[test]
+    fn center_across_selection_sits_in_format_after_align_right() {
+        let format = table()
+            .into_iter()
+            .find(|group| {
+                group
+                    .entries
+                    .iter()
+                    .any(|entry| entry.action.name() == <AlignRight as Action>::name_for_type())
+            })
+            .expect("align right marks the format group");
+        let names: Vec<&str> = format
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == <AlignRight as Action>::name_for_type())
+            .unwrap();
+        assert_eq!(
+            names[at + 1],
+            <AlignCenterAcrossSelection as Action>::name_for_type()
+        );
+        assert_eq!(format.entries[at + 1].label, "Center Across Selection");
     }
 
     #[test]

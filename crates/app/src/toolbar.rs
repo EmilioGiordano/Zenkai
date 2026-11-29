@@ -434,6 +434,16 @@ pub fn render(
         .child(
             tool(
                 cx,
+                "align-center-across-selection",
+                IconName::UnfoldHorizontal,
+                t!("toolbar.align_center_across_selection"),
+                AlignCenterAcrossSelection,
+            )
+            .selected(style.align == HAlign::CenterContinuous),
+        )
+        .child(
+            tool(
+                cx,
                 "wrap",
                 IconName::TextWrap,
                 t!("toolbar.wrap_text"),

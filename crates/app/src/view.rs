@@ -664,6 +664,7 @@ impl Workspace {
     fn fetch_cells(&mut self, refresh: CellsRefresh, cx: &mut Context<Self>) {
         // While the workbook is busy the grid keeps the last values it knows; the refresh
         // is retried the moment the workbook is free, not only when a batch ends.
+        let window = self.grid.read(cx).runs_window();
         let ranges = self.grid.read(cx).cached_ranges();
         let Some(document) = self.documents.active() else {
             return;
@@ -679,9 +680,15 @@ impl Workspace {
         self.previews
             .apply(generation, document.sheet, &ranges, &mut cells);
         self.missed.cells_done(generation);
-        self.grid.update(cx, |grid, cx| match refresh {
-            CellsRefresh::Merge => grid.merge_cells(cells, &ranges, cx),
-            CellsRefresh::Replace => grid.replace_cells(cells, cx),
+        let runs = document.workbook().map_or_else(Vec::new, |workbook| {
+            crate::document::center_runs_for(&workbook, document.sheet, &window, &cells)
+        });
+        self.grid.update(cx, |grid, cx| {
+            match refresh {
+                CellsRefresh::Merge => grid.merge_cells(cells, &ranges, cx),
+                CellsRefresh::Replace => grid.replace_cells(cells, cx),
+            }
+            grid.set_center_runs(runs, cx);
         });
     }
 
@@ -4447,6 +4454,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AlignRight, window, cx| {
                 this.style(StyleChange::Align(HAlign::Right), window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &AlignCenterAcrossSelection, window, cx| {
+                    this.style(StyleChange::Align(HAlign::CenterContinuous), window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
             }))
