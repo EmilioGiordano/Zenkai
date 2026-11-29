@@ -104,7 +104,8 @@ branch. A task split between two implementers keeps one branch and one worktree.
    A task split between two implementers (engine and UI, for example) starts with one
    commit on its branch, by the lead or the implementer that owns the API, before the other
    starts: the shared types, error variants and method signatures, with bodies that compile.
-   Both then work on that branch; neither guesses a shape the other one owns.
+   The lead runs the quick check on that commit before the second implementer starts. Both
+   then work on that branch; neither guesses a shape the other one owns.
    When the branch is ready for review, the lead pushes it and opens a draft PR with
    `scripts/pr/open.sh`.
 3. **Static review, in parallel, no builds by the reviewers.** `quality-reviewer`, `security-reviewer` and

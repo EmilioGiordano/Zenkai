@@ -118,8 +118,8 @@ no layers that are not justified today.
 
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings`, no exceptions. No
   `#[allow]` without a real reason.
-- `tracing` for logs. Never `println!` or `dbg!` in committed code, except a test that
-  prints the counts a coverage check depends on (rule under Evidence).
+- `tracing` for logs. Never `println!` or `dbg!` in committed code; a test that prints the
+  counts a coverage check depends on writes them to `std::io::stderr` (rule under Evidence).
 - No dead code, commented-out code or loose `TODO`s. Pending work goes to an issue or to
   `docs/IDEAS.md`.
 - Minimal dependencies, with `cargo-deny` checking licenses and security advisories. GPUI
