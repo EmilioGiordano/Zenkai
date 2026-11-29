@@ -2881,13 +2881,84 @@ impl<'a> Model<'a> {
         column: i32,
         formula: &str,
     ) -> Result<(i32, bool), String> {
-        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        let (parsed_formula, static_result, s) =
+            self.parse_stored_formula(sheet, row, column, formula)?;
+        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let found = self
+            .workbook
+            .worksheet(sheet)?
+            .shared_formulas
+            .iter()
+            .position(|x| x == &s);
+        let formula_index = match found {
+            Some(index) => index as i32,
+            None => self.push_shared_formula(sheet, s, parsed_formula, static_result)?,
+        };
+        Ok((formula_index, is_dynamic))
+    }
+
+    /// As [Model::store_formula], for a caller storing many formulas: the shared formula at
+    /// `hint` is checked first, then `known`, the sheet's shared formulas by text, which is
+    /// built on first use and kept by the caller, instead of scanning them all each time.
+    pub(crate) fn store_formula_known(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+        hint: i32,
+        known: &mut Option<HashMap<String, i32>>,
+    ) -> Result<(i32, bool), String> {
+        let (parsed_formula, static_result, s) =
+            self.parse_stored_formula(sheet, row, column, formula)?;
+        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let found = {
+            let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
+            if usize::try_from(hint)
+                .ok()
+                .and_then(|at| shared_formulas.get(at))
+                == Some(&s)
+            {
+                Some(hint)
+            } else {
+                let known = known.get_or_insert_with(|| {
+                    let mut known = HashMap::with_capacity(shared_formulas.len());
+                    for (index, text) in shared_formulas.iter().enumerate() {
+                        known.entry(text.clone()).or_insert(index as i32);
+                    }
+                    known
+                });
+                known.get(&s).copied()
+            }
+        };
+        let formula_index = match found {
+            Some(index) => index,
+            None => {
+                let index =
+                    self.push_shared_formula(sheet, s.clone(), parsed_formula, static_result)?;
+                if let Some(known) = known {
+                    known.insert(s, index);
+                }
+                index
+            }
+        };
+        Ok((formula_index, is_dynamic))
+    }
+
+    // `formula` parsed as written in (`sheet`, `row`, `column`), its static analysis and its
+    // shared formula text.
+    fn parse_stored_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+    ) -> Result<(Node, StaticResult, String), String> {
         let cell_reference = CellReferenceRC {
-            sheet: worksheet.get_name(),
+            sheet: self.workbook.worksheet(sheet)?.get_name(),
             row,
             column,
         };
-        let shared_formulas = &mut worksheet.shared_formulas;
         let mut parsed_formula = self.parser.parse(formula, &cell_reference);
         // If the formula fails to parse try adding a parenthesis
         // SUM(A1:A3  => SUM(A1:A3)
@@ -2899,20 +2970,23 @@ impl<'a> Model<'a> {
             }
         }
         let static_result = run_static_analysis_on_node(&parsed_formula);
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
-
         let s = to_rc_format(&parsed_formula);
-        let mut formula_index: i32 = -1;
-        if let Some(index) = shared_formulas.iter().position(|x| x == &s) {
-            formula_index = index as i32;
-        }
-        if formula_index == -1 {
-            shared_formulas.push(s);
-            Arc::make_mut(&mut self.parsed_formulas[sheet as usize])
-                .push((parsed_formula, static_result));
-            formula_index = (shared_formulas.len() as i32) - 1;
-        }
-        Ok((formula_index, is_dynamic))
+        Ok((parsed_formula, static_result, s))
+    }
+
+    fn push_shared_formula(
+        &mut self,
+        sheet: u32,
+        s: String,
+        parsed_formula: Node,
+        static_result: StaticResult,
+    ) -> Result<i32, String> {
+        let shared_formulas = &mut self.workbook.worksheet_mut(sheet)?.shared_formulas;
+        shared_formulas.push(s);
+        let formula_index = (shared_formulas.len() as i32) - 1;
+        Arc::make_mut(&mut self.parsed_formulas[sheet as usize])
+            .push((parsed_formula, static_result));
+        Ok(formula_index)
     }
 
     // FIXME

@@ -1,7 +1,7 @@
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
 // Generous for a data block, small enough that the scan never stalls the UI thread.
-const MAX_REGION_CELLS: u64 = 2_000_000;
+pub(crate) const MAX_REGION_CELLS: u64 = 2_000_000;
 
 /// Excel's current region: the block around `active` bounded by empty rows and columns
 /// (diagonal neighbours count, as in Excel).

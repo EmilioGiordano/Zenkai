@@ -127,6 +127,66 @@ pub fn defaults() -> Vec<Binding> {
         bind("tab", FocusNextControl, Some("LineSizeDialog")),
         bind("shift-tab", FocusPreviousControl, Some("LineSizeDialog")),
         bind(
+            "escape",
+            CloseRemoveDuplicates,
+            Some("RemoveDuplicatesDialog"),
+        ),
+        bind("tab", FocusNextControl, Some("RemoveDuplicatesDialog")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("RemoveDuplicatesDialog"),
+        ),
+        bind(
+            "ctrl-a",
+            SelectAllDuplicateColumns,
+            Some("RemoveDuplicatesDialog"),
+        ),
+        bind("enter", ApplyRemoveDuplicates, Some("RemoveDuplicatesList")),
+        bind(
+            "enter",
+            ApplyRemoveDuplicates,
+            Some("RemoveDuplicatesHeaders"),
+        ),
+        bind(
+            "space",
+            ToggleDuplicateHeaders,
+            Some("RemoveDuplicatesHeaders"),
+        ),
+        bind("space", ToggleDuplicateColumn, Some("RemoveDuplicatesList")),
+        bind("up", DuplicateColumnUp, Some("RemoveDuplicatesList")),
+        bind("down", DuplicateColumnDown, Some("RemoveDuplicatesList")),
+        bind("home", DuplicateColumnFirst, Some("RemoveDuplicatesList")),
+        bind("end", DuplicateColumnLast, Some("RemoveDuplicatesList")),
+        bind(
+            "pageup",
+            DuplicateColumnPageUp,
+            Some("RemoveDuplicatesList"),
+        ),
+        bind(
+            "pagedown",
+            DuplicateColumnPageDown,
+            Some("RemoveDuplicatesList"),
+        ),
+        bind(
+            "escape",
+            CloseRemoveDuplicates,
+            Some("RemoveDuplicatesWarning"),
+        ),
+        bind("tab", FocusNextControl, Some("RemoveDuplicatesWarning")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("RemoveDuplicatesWarning"),
+        ),
+        bind("up", DuplicateChoiceUp, Some("RemoveDuplicatesChoices")),
+        bind("down", DuplicateChoiceDown, Some("RemoveDuplicatesChoices")),
+        bind(
+            "enter",
+            ConfirmDuplicateWarning,
+            Some("RemoveDuplicatesChoices"),
+        ),
+        bind(
             "enter",
             ConfirmCloseDialog,
             Some("CloseDialog && !CloseButton"),
@@ -1002,5 +1062,127 @@ mod tests {
             names(Some("UnhideDialog && !UnhideButton"))
                 .contains(&<ConfirmUnhide as Action>::name_for_type())
         );
+    }
+
+    #[test]
+    fn remove_duplicates_has_no_shortcut_and_its_dialogs_have_the_keys_the_spec_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults()
+                .iter()
+                .any(|binding| binding.action.name()
+                    == <RemoveDuplicates as Action>::name_for_type())
+        );
+        let cases: [(&str, &'static str, &[&str]); 18] = [
+            (
+                "RemoveDuplicatesDialog",
+                <CloseRemoveDuplicates as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "RemoveDuplicatesDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "RemoveDuplicatesDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "RemoveDuplicatesDialog",
+                <SelectAllDuplicateColumns as Action>::name_for_type(),
+                &["ctrl-a"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <ApplyRemoveDuplicates as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "RemoveDuplicatesHeaders",
+                <ApplyRemoveDuplicates as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "RemoveDuplicatesHeaders",
+                <ToggleDuplicateHeaders as Action>::name_for_type(),
+                &["space"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <ToggleDuplicateColumn as Action>::name_for_type(),
+                &["space"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <DuplicateColumnUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <DuplicateColumnDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <DuplicateColumnFirst as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <DuplicateColumnLast as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <DuplicateColumnPageUp as Action>::name_for_type(),
+                &["pageup"],
+            ),
+            (
+                "RemoveDuplicatesList",
+                <DuplicateColumnPageDown as Action>::name_for_type(),
+                &["pagedown"],
+            ),
+            (
+                "RemoveDuplicatesWarning",
+                <CloseRemoveDuplicates as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "RemoveDuplicatesChoices",
+                <DuplicateChoiceUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "RemoveDuplicatesChoices",
+                <DuplicateChoiceDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "RemoveDuplicatesChoices",
+                <ConfirmDuplicateWarning as Action>::name_for_type(),
+                &["enter"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+        for context in ["RemoveDuplicatesDialog", "RemoveDuplicatesWarning"] {
+            for action in [
+                <FocusNextControl as Action>::name_for_type(),
+                <FocusPreviousControl as Action>::name_for_type(),
+            ] {
+                assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
+            }
+        }
     }
 }

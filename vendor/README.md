@@ -748,6 +748,33 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in `ironcalc`'s
   `src/export/test/test_export.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
+- `UserModel::remove_duplicate_rows` removes the rows of an area, below its header rows, whose
+  cells in the chosen columns match an earlier row's, as Excel's Remove Duplicates does: cells
+  match on the text they show, lowercased, so the number 1 and the text "1" match and so do
+  blank cells; the first of each set is kept, the rows below move up within the area only,
+  formats moving with them and formulas rewritten for their new row, and the freed rows at
+  the bottom are emptied. Row entries stay with the sheet row, so a slot without a cell moved
+  to a row whose own style differs is written as an empty cell with the style it showed. One
+  `Diff::RemoveDuplicateRows` undo step keeps the area's cells from the first removed row on
+  and the rows removed; redo compacts again from those rows, and a write that fails while
+  compacting puts the cells back. Nothing is written when no row matches. It refuses, with a
+  typed `RemoveDuplicatesError` and changing nothing, no key column, a key column outside the
+  area, merged cells in the area, an array of more than one cell in the rows that would move,
+  and `TooManyCells`: more than 20,000,000 rows times key columns (80 MB of keys), or more
+  than 4,000,000 empty cells to write for the moved styles; it returns the rows removed,
+  remaining and removed from hidden rows in `RemovedRows`
+  (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
+  `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`,
+  `src/user_model/mod.rs`, `src/lib.rs`). Moved formulas are stored through
+  `Model::store_formula_known`, which checks the formula's own shared formula first and then
+  a map of the sheet's shared formulas by text built once, instead of `store_formula`'s scan
+  of all of them, which made moving n distinct formulas quadratic; `store_formula` shares its
+  parsing and storing with it (`src/model.rs`). The style a slot without a cell shows is
+  read through `Worksheet::row_styles` and `Worksheet::column_styles`. Needs the `CellStore`,
+  incremental recalculation, `undo_cells` and cached array move (`Model::store_formula`,
+  `Cell::set_formula`) patches, and builds on the bulk row/column line-entries patch and the
+  `paint_format` patch, which adds `Worksheet::row_styles`. Tests:
+  `src/test/user_model/test_remove_duplicates.rs` and the module's own.
 - `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing, with a typed `PaintFormatError` (`PastSheetEdge`, `PatternNotSupported`, `TooManyCells`), blocks past the sheet edge, patterns that cannot cover whole columns or the whole sheet, more than a million changes (a cell style or a row entry each, counted as planned so memory follows the cap) and plans that would look at more than 2^24 positions, snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles` with a change limit, `Worksheet::row_styles` and `Worksheet::column_styles` read from the first entries) for whole-row, whole-column and whole-sheet ranges, walking only source columns while keeping only cells whose style differs from the covering row or column style, skipping rows outside 1 to 1,048,576 that IronCalc's own reader can leave, checking every cell change before writing so a paint, undo or redo applies whole or not at all, and keeping the first of a row's repeated entries in place when it clears its style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). `Area` derives `Debug` and `PartialEq` so the tests can compare painted areas (`src/expressions/types.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
 
 Zenkai-only, not for upstream:

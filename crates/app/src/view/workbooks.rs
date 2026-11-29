@@ -9,6 +9,7 @@ use zenkai_engine::{Engine, Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
+use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace, file_label};
 use crate::agent_settings;
 use crate::csv_io;
@@ -381,6 +382,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.size_dialog = None;
+        self.duplicates = Duplicates::Idle;
         self.chart = None;
         self.rename = None;
         self.go_to = None;

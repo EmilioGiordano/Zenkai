@@ -72,6 +72,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Ctrl+Shift+L now filters while the grid has the focus, so the agent chat also answers to
   the new Ctrl+Alt+J in every context; Ctrl+Shift+L still focuses the chat anywhere outside
   the grid ([#340](https://github.com/EmilioGiordano/Zenkai/issues/340)).
+- Remove duplicates… (command palette, cell and header menus) deletes the rows of a table
+  that repeat the checked columns, as Excel's Data > Remove Duplicates does: the first row
+  is kept, the rows below move up, and the comparison is by the values shown, ignoring case.
+  A dialog picks the columns and whether the first row is a header, data next to a
+  selection asks first, and it is one undo step that says how many rows went and how many
+  remain ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362)).
 
 ### Safety
 

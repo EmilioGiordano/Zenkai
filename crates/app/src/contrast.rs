@@ -24,6 +24,10 @@ fn over(foreground: Hsla, background: Hsla) -> Rgba {
     }
 }
 
+pub fn composite(top: Hsla, bottom: Hsla) -> Hsla {
+    over(top, bottom).into()
+}
+
 // WCAG's contrast ratio of `text` drawn over `background`.
 pub fn ratio(text: Hsla, background: Hsla) -> f32 {
     let a = luminance(over(text, background)) + 0.05;
@@ -76,7 +80,7 @@ pub fn readable(color: Hsla, background: Hsla, toward: Hsla, minimum: f32) -> Hs
 mod tests {
     use gpui_kit::{Hsla, rgb};
 
-    use super::{quantised, ratio, readable};
+    use super::{composite, quantised, ratio, readable};
 
     fn hex(value: u32) -> Hsla {
         rgb(value).into()
@@ -85,6 +89,17 @@ mod tests {
     #[test]
     fn black_on_white_is_21_to_1() {
         assert!((ratio(hex(0x000000), hex(0xFFFFFF)) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_translucent_colour_over_another_is_their_mix_and_an_opaque_one_hides_it() {
+        let white = hex(0xFFFFFF);
+        let black = hex(0x000000);
+        assert!((composite(white, black).to_rgb().r - 1.0).abs() < 0.01);
+        let half = Hsla { a: 0.5, ..white };
+        let mixed = composite(half, black).to_rgb();
+        assert!((mixed.r - 0.5).abs() < 0.01 && (mixed.g - 0.5).abs() < 0.01);
+        assert_eq!(mixed.a, 1.0);
     }
 
     #[test]

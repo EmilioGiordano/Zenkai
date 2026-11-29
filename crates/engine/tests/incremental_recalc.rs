@@ -40,6 +40,11 @@ enum Op {
     Unfilter(u32),
     DefineName(String),
     AddRule(u32, u8),
+    RemoveDuplicates {
+        area: (u32, i32, i32, i32, i32),
+        key: i32,
+        header_rows: i32,
+    },
     Undo,
     Redo,
 }
@@ -174,10 +179,10 @@ fn op() -> impl Strategy<Value = Op> {
     let row = 1..=ROWS;
     let column = 1..=COLUMNS;
     prop_oneof![
-        8 => (0..SHEETS, row.clone(), column.clone(), input())
+        10 => (0..SHEETS, row.clone(), column.clone(), input())
             .prop_map(|(s, r, c, v)| Op::Set(s, r, c, v)),
         // Beside the grid, so the totals do not read their own cell.
-        3 => (0..SHEETS, row.clone(), criteria_total())
+        4 => (0..SHEETS, row.clone(), criteria_total())
             .prop_map(|(s, r, v)| Op::Set(s, r, COLUMNS + 1, v)),
         2 => (
             0..SHEETS,
@@ -205,6 +210,18 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
         2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        // Inside the grid, so a removal never takes away the totals beside it.
+        1 => (
+            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
+                .prop_flat_map(|(s, r, c, h)| (Just((s, r, c, h)), 1..=COLUMNS + 1 - c)),
+            0..COLUMNS,
+            0..2i32
+        )
+            .prop_map(|(((s, r, c, h), w), key, header_rows)| Op::RemoveDuplicates {
+                area: (s, r, c, h, w),
+                key,
+                header_rows,
+            }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -450,6 +467,24 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
             let (range, rule) = rule(*kind);
             model.add_conditional_formatting(*sheet, range, rule)
         }
+        Op::RemoveDuplicates {
+            area: (sheet, row, column, height, width),
+            key,
+            header_rows,
+        } => model
+            .remove_duplicate_rows(
+                &Area {
+                    sheet: *sheet,
+                    row: *row,
+                    column: *column,
+                    width: *width,
+                    height: *height,
+                },
+                (*header_rows).min(*height),
+                &[*column + key % width],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         Op::Undo => model.undo(),
         Op::Redo => model.redo(),
     };

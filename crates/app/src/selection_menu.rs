@@ -67,6 +67,7 @@ pub fn entries(target: MenuTarget) -> Vec<Entry> {
         item(t!("menu.sort_ascending"), actions::SortAscending),
         item(t!("menu.sort_descending"), actions::SortDescending),
         Entry::Separator,
+        item(t!("menu.remove_duplicates"), actions::RemoveDuplicates),
         item(t!("menu.generate_data"), actions::GenerateData),
         Entry::Separator,
         item(t!("menu.insert_chart"), actions::InsertChart),
@@ -132,6 +133,7 @@ mod tests {
                 "Sort A to Z",
                 "Sort Z to A",
                 "-",
+                "Remove duplicates…",
                 "Generate data…",
                 "-",
                 "Insert chart",
@@ -189,6 +191,36 @@ mod tests {
         assert!(!labels.contains(&"Insert columns to the left"));
         assert!(!labels.contains(&"Delete columns"));
         assert!(!labels.contains(&"Column width…"));
+    }
+
+    #[test]
+    fn remove_duplicates_follows_the_sort_entries_in_every_menu_and_runs_its_action() {
+        for target in [
+            MenuTarget::Cells,
+            MenuTarget::RowHeader,
+            MenuTarget::ColumnHeader,
+        ] {
+            let labels = labels(target);
+            let at = labels
+                .iter()
+                .position(|label| *label == "Remove duplicates…")
+                .unwrap();
+            assert_eq!(
+                labels[at - 2..at + 4],
+                [
+                    "Sort Z to A",
+                    "-",
+                    "Remove duplicates…",
+                    "Generate data…",
+                    "-",
+                    "Insert chart"
+                ]
+            );
+            assert_eq!(
+                action_of(target, "Remove duplicates…"),
+                "zenkai::RemoveDuplicates"
+            );
+        }
     }
 
     #[test]

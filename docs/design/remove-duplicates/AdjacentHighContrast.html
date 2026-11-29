@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Remove Duplicates Warning (High contrast)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-hc{
+  --bg:#000000;--fg:#ffffff;--border:#ffffff;--muted:#ffffff;--muted-readable:#ffffff;--warning:#ffff00;--list-hover:#333333;--lt:#ffffff;--lt-hover:#ffffff;
+  --accent:#333333;--primary:#ffff00;--on-primary:#000000;--secondary:#000000;--on-secondary:#ffffff;
+  --btn-line:#ffffff;--ring:#ffff00;--danger:#ff6b6b;--err-text:#ff6b6b;--field-line:#ffffff;
+  --header:#000000;--grid:rgba(255,255,255,.6);--header-on:#ffffff;--sheet-accent:#ffff00;
+  --sheet-fill:rgba(255,255,0,.3);--shadow:none;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#1a1a1a;color:#ffffff;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#ffffff;max-width:960px}
+figcaption b{font-weight:600}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#ffffff}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#ffffff}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font:14px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.abs{position:absolute}
+.cell{position:absolute;height:20px;padding:0 6px;display:flex;align-items:center;font-size:13px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);overflow:hidden;white-space:nowrap}
+.head{background:var(--header);font-weight:600;border-bottom:1px solid var(--grid)}
+.sel{position:absolute;background:var(--sheet-fill);border:2px solid var(--sheet-accent);pointer-events:none}
+.warn{position:absolute;left:270px;top:52px;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
+.warn h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.warn .intro{margin:0;font-size:14px;line-height:20px;height:60px}
+.warn .q{font-size:14px;color:var(--muted-readable)}
+.chk{display:flex;align-items:center;gap:12px;height:28px;padding:0 8px;font-size:14px;align-self:flex-start}
+.chk.focus{outline:2px solid var(--bg);outline-offset:0;box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:4px}
+.radios{display:flex;flex-direction:column;align-self:flex-start}
+.radio{width:16px;height:16px;flex:none;border-radius:8px;border:1px solid var(--field-line)}
+.radio.on{border-color:var(--primary)}
+.radio.on:after{content:"";display:block;width:8px;height:8px;margin:3px;border-radius:4px;background:var(--primary)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
+.cnt{margin-right:auto}
+.btn{height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
+</style></head><body>
+<h1 class="board">Remove Duplicates Warning, data next to the selection (High contrast)</h1><p class="note">The warning is the same in every theme. Expand is the union of the selection with the active cell's current region; Empty, Merged and TooLarge are checked again on the expanded range with the same notices. Here the selection is <code>B1:D9</code> and the union is <code>A1:F9</code>.</p>
+<div class="sheet"><figure class="t-hc" style="width:960px"><div style="width:960px;height:420px;overflow:hidden"><div class="win" style="width:960px;height:420px" aria-label="Adjacent warning High contrast"><div class="abs" style="left:0;top:0;width:48px;height:420px;background:var(--header)"></div><div class="abs" style="left:48px;top:0;width:912px;height:22px;background:var(--header)"></div><div class="cell head" style="left:48px;top:0;width:84px">A</div><div class="cell head" style="left:132px;top:0;width:110px">B</div><div class="cell head" style="left:242px;top:0;width:190px">C</div><div class="cell head" style="left:432px;top:0;width:96px">D</div><div class="cell head" style="left:528px;top:0;width:70px">E</div><div class="cell head" style="left:598px;top:0;width:100px">F</div><div class="cell" style="left:48px;top:22px;width:84px">C-1001</div><div class="cell" style="left:132px;top:22px;width:110px">Ana Pérez</div><div class="cell" style="left:242px;top:22px;width:190px">ana.perez@norte.com</div><div class="cell" style="left:432px;top:22px;width:96px">Argentina</div><div class="cell" style="left:528px;top:22px;width:70px">Pro</div><div class="cell" style="left:598px;top:22px;width:100px">2024-03-02</div><div class="sel" style="left:132px;top:22px;width:396px;height:178px"></div><div class="warn" role="dialog" aria-label="Remove Duplicates Warning"><h2>Remove Duplicates Warning</h2><p class="intro">Zenkai found data next to your selection. Because you have not selected this data, it will not be evaluated for removing duplicates.</p><div class="q">What do you want to do?</div><div class="radios" role="radiogroup" aria-label="What do you want to do?"><div class="chk focus" role="radio" aria-checked="true"><span class="radio on"></span><span>Expand the selection</span></div><div class="chk" role="radio" aria-checked="false"><span class="radio"></span><span>Continue with the current selection</span></div></div><div class="foot"><span class="cnt"></span><span class="btn">Cancel</span><span class="btn primary">Remove Duplicates…</span></div></div></div></div><figcaption><b>Warning in high contrast.</b> Borders are white, the checked radio and focus ring are yellow, and there is no shadow.</figcaption></figure></div>
+</body></html>

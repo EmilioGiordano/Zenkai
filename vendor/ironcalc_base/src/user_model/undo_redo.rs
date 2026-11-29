@@ -104,6 +104,29 @@ impl<'a> UserModel<'a> {
                         old_values,
                     )?;
                 }
+                Diff::RemoveDuplicateRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    old_cells,
+                    empty_rows,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.restore_rows(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        old_cells,
+                        empty_rows,
+                    )?;
+                }
                 Diff::FillStyle {
                     sheet,
                     row,
@@ -786,6 +809,27 @@ impl<'a> UserModel<'a> {
                     {
                         return Err("Cannot fill the formula again".to_string());
                     }
+                }
+                Diff::RemoveDuplicateRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    removed_rows,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.compact_rows(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        removed_rows,
+                    )?;
                 }
                 Diff::FillStyle {
                     sheet,

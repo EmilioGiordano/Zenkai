@@ -32,12 +32,17 @@ mod close_dialog;
 mod closing;
 mod csv_files;
 mod display;
+mod duplicate_actions;
+mod duplicate_removal;
 mod filters;
 mod format_painter;
 mod messages;
 mod notice_card;
 mod notices;
 mod pdfs;
+mod remove_duplicates;
+mod remove_duplicates_dialog;
+mod remove_duplicates_warning;
 mod save_flow;
 mod settings_gate;
 mod sheet_commands;
@@ -246,6 +251,11 @@ pub struct Workspace {
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
     refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
+    duplicates: remove_duplicates::Duplicates,
+    duplicates_requests: u64,
+    removal: Option<duplicate_removal::Removal>,
+    // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
+    retitle: bool,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
     autosum_focus: toolbar::AutoSumFocus,
@@ -485,6 +495,10 @@ impl Workspace {
             unhide: None,
             refocus_grid: false,
             size_dialog: None,
+            duplicates: remove_duplicates::Duplicates::default(),
+            duplicates_requests: 0,
+            removal: None,
+            retitle: false,
             generate: None,
             colors,
             autosum_focus: toolbar::AutoSumFocus::new(cx),
@@ -1284,6 +1298,8 @@ impl Workspace {
                 if read_only && self.grid.read(cx).editor().is_some() {
                     self.grid.update(cx, |grid, cx| grid.take_edit(cx));
                     self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+                } else if self.editing_blocked() && self.grid.read(cx).editor().is_some() {
+                    self.grid.update(cx, |grid, cx| grid.take_edit(cx));
                 } else if self.grid.read(cx).editor().is_some() {
                     self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 }
@@ -1292,6 +1308,7 @@ impl Workspace {
             GridEvent::EditRequested(_) if self.documents.active().is_some_and(|d| d.read_only) => {
                 self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             }
+            GridEvent::EditRequested(_) if self.editing_blocked() => {}
             GridEvent::EditRequested(pos) => {
                 self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 // Unknown while a recalculation holds the workbook: editing an empty
@@ -1420,7 +1437,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
     ) -> bool {
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.editing_blocked() {
             return false;
         }
         self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
@@ -1433,7 +1450,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
     ) -> bool {
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.editing_blocked() {
             return false;
         }
         self.cancel_filter_for_edit(cx);
@@ -1513,6 +1530,7 @@ impl Workspace {
                 let shown = this.documents.active_id() == Some(id);
                 this.finish_filter_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
+                    this.abandon_removal(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1527,6 +1545,7 @@ impl Workspace {
                 };
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
+                    this.abandon_removal(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1577,6 +1596,7 @@ impl Workspace {
                     this.finish_pending_paints(id, generation, false, cx);
                 }
                 this.clear_calculating(cx);
+                this.finish_removal(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -2909,6 +2929,7 @@ impl Workspace {
         document.sheet = sheet;
         self.tab_color = None;
         self.unhide = None;
+        self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_grid(window, cx);
     }
 
@@ -3494,7 +3515,7 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        if self.formula_bar.is_some() || document.read_only {
+        if self.formula_bar.is_some() || document.read_only || self.editing_blocked() {
             return;
         }
         let pos = self.grid.read(cx).selection().active;
@@ -3893,6 +3914,7 @@ impl Workspace {
         let long_job = shown_job.map(|job| match job {
             LongJob::Saving => t!("busy.saving"),
             LongJob::Calculating => t!("busy.calculating"),
+            LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
@@ -4302,11 +4324,15 @@ impl Render for Workspace {
             let focus = self.grid.focus_handle(cx);
             window.focus(&focus, cx);
         }
+        if std::mem::take(&mut self.retitle) {
+            window.set_window_title(&self.window_title());
+        }
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
         let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
+        let root = Self::with_duplicates_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
@@ -5045,6 +5071,7 @@ impl Render for Workspace {
             .children(self.render_tab_color(window, cx))
             .children(self.render_unhide(window, cx))
             .children(self.render_size_dialog(window, cx))
+            .children(self.render_duplicates(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))

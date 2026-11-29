@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use zenkai_types::SheetId;
+use zenkai_types::{ColIdx, Range, SheetId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -36,6 +36,16 @@ pub enum EngineError {
     FilteredPaste,
     #[error("the operation was cancelled; nothing was written")]
     Cancelled,
+    #[error("no column was chosen to compare")]
+    NoKeyColumns,
+    #[error("column {0} is not in the range")]
+    KeyColumnOutside(ColIdx),
+    #[error("cells {0} are merged; unmerge them or select a range without them")]
+    MergedCells(Range),
+    #[error("the array in {0} can only move whole")]
+    ArrayInRange(Range),
+    #[error("the range has too many cells to remove duplicates from at once")]
+    DuplicateKeysTooLarge,
     #[error("the painted format would extend past the edge of the sheet")]
     PastSheetEdge,
     #[error("this format pattern cannot be painted onto whole columns or the whole sheet")]

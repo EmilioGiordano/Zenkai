@@ -8,13 +8,15 @@ pub enum LongJob {
     Autosaving,
     Calculating,
     Filtering,
+    RemovingDuplicates,
     Saving,
 }
 
-const JOBS: [LongJob; 4] = [
+const JOBS: [LongJob; 5] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
+    LongJob::RemovingDuplicates,
     LongJob::Saving,
 ];
 
@@ -26,7 +28,7 @@ struct Running {
 
 #[derive(Default)]
 pub struct JobPill {
-    running: [Running; 4],
+    running: [Running; 5],
 }
 
 impl JobPill {
@@ -108,6 +110,21 @@ mod tests {
         assert_eq!(pill.shown(later), Some(LongJob::Saving));
         pill.end(LongJob::Saving);
         pill.end(LongJob::Filtering);
+        assert_eq!(pill.shown(later), Some(LongJob::Calculating));
+    }
+
+    #[test]
+    fn removing_duplicates_outranks_the_recalculation_it_causes_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::Calculating, start);
+        pill.start(LongJob::RemovingDuplicates, start);
+        let later = after(start, 400);
+        assert_eq!(pill.shown(later), Some(LongJob::RemovingDuplicates));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::RemovingDuplicates);
         assert_eq!(pill.shown(later), Some(LongJob::Calculating));
     }
 

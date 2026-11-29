@@ -397,7 +397,10 @@ impl CachedModel {
         result
     }
 
-    pub(crate) fn write_styles_within<T>(
+    // For edits that may add or remove cells only inside `area` of `sheet`: removing duplicate
+    // rows empties the rows freed at the bottom of the area, and painting a format removes
+    // the cells it leaves without a style.
+    pub(crate) fn write_removing_within<T>(
         &mut self,
         sheet: SheetId,
         area: Range,

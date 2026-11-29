@@ -1,7 +1,7 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, IconName, Theme};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
@@ -296,7 +296,7 @@ impl Workspace {
                 ("line-size-cancel", "line-size-cancel-button"),
                 t!("button.cancel"),
                 &dialog.cancel_focus,
-                false,
+                ButtonLook::Standard,
                 (window, theme),
                 || Box::new(CloseLineSizeDialog),
             ))
@@ -304,7 +304,7 @@ impl Workspace {
                 ("line-size-ok", "line-size-ok-button"),
                 t!("button.ok"),
                 &dialog.ok_focus,
-                true,
+                ButtonLook::Primary,
                 (window, theme),
                 || Box::new(ApplyLineSize),
             ));
@@ -373,13 +373,20 @@ impl Workspace {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ButtonLook {
+    Standard,
+    Primary,
+    Compact,
+}
+
 // The button keeps the stock look; the wrapper owns the focus so Tab, Enter and Space
 // reach it and the ring can be drawn around it.
-fn dialog_button(
+pub(super) fn dialog_button(
     (id, button_id): (&'static str, &'static str),
     label: &'static str,
     focus: &FocusHandle,
-    primary: bool,
+    look: ButtonLook,
     (window, theme): (&Window, &Theme),
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
@@ -388,7 +395,11 @@ fn dialog_button(
         .tab_stop(false)
         .focus_ring(false)
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx));
-    let button = if primary { button.primary() } else { button };
+    let button = match look {
+        ButtonLook::Standard => button,
+        ButtonLook::Primary => button.primary(),
+        ButtonLook::Compact => button.small(),
+    };
     div()
         .id(id)
         .track_focus(focus)

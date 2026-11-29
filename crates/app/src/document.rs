@@ -41,6 +41,16 @@ pub enum FileJob {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadOnlyRefusal;
 
+// What queueing a user edit changes about a document, taken before it so an edit that ends up
+// changing nothing can put it back.
+#[derive(Clone, Copy, Debug)]
+pub struct EditMark {
+    dirty: bool,
+    edit_count: u64,
+    last_edited: Option<Instant>,
+    recovery_stale_since: Option<Instant>,
+}
+
 pub struct Document {
     pub id: WorkbookId,
     pub space: SpaceId,
@@ -292,6 +302,29 @@ impl Document {
         self.queue(edit);
         self.dirty = true;
         Ok(())
+    }
+
+    pub fn edit_mark(&self) -> EditMark {
+        EditMark {
+            dirty: self.dirty,
+            edit_count: self.edit_count,
+            last_edited: self.last_edited,
+            recovery_stale_since: self.recovery_stale_since,
+        }
+    }
+
+    // For an edit that wrote nothing: the document is as clean as before it was queued, so
+    // the title, the close prompt and autosave do not see a change. Another edit queued
+    // meanwhile keeps the mark, and the document stays as the edits left it.
+    pub fn forget_unchanged_edit(&mut self, mark: EditMark) -> bool {
+        if self.edit_count != mark.edit_count + 1 {
+            return false;
+        }
+        self.dirty = mark.dirty;
+        self.edit_count = mark.edit_count;
+        self.last_edited = mark.last_edited;
+        self.recovery_stale_since = mark.recovery_stale_since;
+        true
     }
 
     #[cfg(test)]
@@ -1068,6 +1101,42 @@ mod tests {
         assert_eq!(document.queue_user_edit(noop()), Err(ReadOnlyRefusal));
         assert!(!document.dirty);
         assert!(document.take_batch().is_none());
+    }
+
+    #[test]
+    fn an_edit_that_wrote_nothing_leaves_a_clean_document_clean() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(document.dirty);
+        assert!(document.forget_unchanged_edit(mark));
+        assert!(!document.dirty);
+        assert!(document.is_pristine());
+        assert_eq!(document.edit_count(), 0);
+        assert!(document.since_last_edit().is_none());
+        assert!(document.recovery_stale_for().is_none());
+    }
+
+    #[test]
+    fn an_edit_that_wrote_nothing_leaves_a_dirty_document_dirty() {
+        let mut document = document();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(document.forget_unchanged_edit(mark));
+        assert!(document.dirty);
+        assert_eq!(document.edit_count(), 1);
+    }
+
+    #[test]
+    fn an_edit_queued_after_the_one_that_wrote_nothing_keeps_the_document_dirty() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(!document.forget_unchanged_edit(mark));
+        assert!(document.dirty);
+        assert_eq!(document.edit_count(), 2);
     }
 
     #[test]
