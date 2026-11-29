@@ -420,10 +420,10 @@ mod tests {
     #[test]
     fn space_on_a_mixed_check_goes_mixed_checked_unchecked_mixed() {
         let mut draft = FontDraft::open(Some(mixed()));
-        let mut seen = Vec::new();
-        for _ in 0..4 {
-            seen.push(draft.strike_check());
+        let mut seen = vec![draft.strike_check()];
+        for _ in 0..3 {
             draft.toggle_strike();
+            seen.push(draft.strike_check());
         }
         assert_eq!(
             seen,
@@ -431,10 +431,10 @@ mod tests {
         );
         assert_eq!(draft.changes("", ""), Ok(Vec::new()));
 
-        let mut seen = Vec::new();
-        for _ in 0..4 {
-            seen.push(draft.underline_check());
+        let mut seen = vec![draft.underline_check()];
+        for _ in 0..3 {
             draft.toggle_underline();
+            seen.push(draft.underline_check());
         }
         assert_eq!(
             seen,
