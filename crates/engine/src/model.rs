@@ -327,6 +327,10 @@ impl CachedModel {
 
     pub(crate) fn count_number_format_edit(&mut self) {
         self.format_edits.numbers += 1;
+        self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub(crate) fn count_style_edit(&mut self) {

@@ -123,3 +123,31 @@ fn extend_to_sign_prefixed_formulas() {
         .unwrap();
     assert_eq!(&result, "=-B30*D33");
 }
+
+#[test]
+fn extend_to_keeps_strings_after_quote_prefix_is_cleared() {
+    let mut model = new_empty_model();
+    let cases = [
+        ("'00123", "'00123"),
+        ("'=1+1", "'=1+1"),
+        ("''hello", "''hello"),
+        ("'08/10/2026", "'08/10/2026"),
+        ("'TRUE", "'TRUE"),
+        ("'#N/A", "'#N/A"),
+        ("'Hey Jude!", "Hey Jude!"),
+    ];
+    for (index, (input, expected)) in cases.iter().enumerate() {
+        let row = index as i32 + 1;
+        model
+            .set_user_input(0, row, 1, (*input).to_string())
+            .unwrap();
+        model
+            .workbook
+            .worksheet_mut(0)
+            .unwrap()
+            .set_cell_style(row, 1, 0)
+            .unwrap();
+        let extended = model.extend_to(0, row, 1, row + 10, 1).unwrap();
+        assert_eq!(&extended, expected, "{input}");
+    }
+}
