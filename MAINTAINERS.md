@@ -51,20 +51,30 @@ maintainer additions.
 
 ## Validation on the maintainer's machine
 
-The development machine cannot build several branches at once, so work branches are never
-compiled locally: no `cargo` (build, check, test, clippy, fmt), no benchmark. This replaces
-the contributor commands in `AGENTS.md` for the maintainer's own branches.
+The development machine cannot build several branches at once, and the user works on it
+while agents run. Work branches get only the quick check below locally: no `cargo build`, no
+release build, no full `cargo test`, no benchmark. This replaces the contributor commands in `AGENTS.md` for the
+maintainer's own branches.
 
 - Branches are validated statically: self-review of every changed signature, call site,
   import and `match` against the code rules, tests written for the change, and the
   reviewers' static passes.
-- Implementers may run `rustfmt --check` on the touched files only.
-- The per-branch build is the PR's GitHub CI (`ci.yml`). The implementer's report lists
-  what could not be verified without compiling and the commands staging must run.
+- Implementers never run `cargo`; they may run `rustfmt --check` on the touched files only.
+- Before every push of a work branch that changes Rust or Cargo files, review fixes
+  included, the lead runs a quick check in its worktree and fixes any red before pushing:
+  - `cargo check -p <touched crates> --all-targets` and the same `cargo clippy` with
+    `-- -D warnings`; with `--manifest-path vendor/<crate>/Cargo.toml` for a vendor crate;
+  - `cargo test -p <crate>` (or `--manifest-path`) filtered to the test files or modules
+    the push changed and the tests of the modules it changed.
+- That check runs with `-j 2` and `--target-dir C:/yien-compiled/zenkai/check`. The target
+  dir's lock only keeps two quick checks from running together; the lead never starts one
+  during a staging build or a measurement, which use other target dirs.
+- The per-branch build is still the PR's GitHub CI (`ci.yml`) on three systems. The
+  implementer's report lists what could not be verified without compiling.
 - A red unrelated to the diff is noted on the PR in one line, naming the branch that fixes
   it, and is never fixed inside that PR.
 
-Local builds happen only in staging, once per batch: one `cargo` process at a time, `-j 4`,
+Full local builds happen only in staging, once per batch: one `cargo` process at a time, `-j 4`,
 and no heavy measurement alongside a build. The repo lives in OneDrive, so every build sets
 `target-dir` under `C:/yien-compiled/zenkai/`; a target dir inside OneDrive is never allowed.
 
@@ -83,17 +93,22 @@ user with any of these red.
 
 ## Workflow
 
-Branches are developed in parallel, one agent and one worktree each, and validated together
-in a staging branch.
+Branches are developed in parallel, one worktree each, and validated together in a staging
+branch. A task split between two implementers keeps one branch and one worktree.
 
 1. **Design.** The rule is in `AGENTS.md` (Process). A UI task goes `ui-designer` (mockup
    in the worktree, spec in the PR description), `ux-reviewer` on the mockup,
    `frontend-implementer`, then `ux-reviewer` on the built UI with the other reviewers.
 2. **Branch.** The implementer works per the code rules and validates statically per
    Validation above, without building. It commits in logical commits and never pushes.
+   A task split between two implementers (engine and UI, for example) starts with one
+   commit on its branch, by the lead or the implementer that owns the API, before the other
+   starts: the shared types, error variants and method signatures, with bodies that compile.
+   The lead runs the quick check on that commit before the second implementer starts. Both
+   then work on that branch; neither guesses a shape the other one owns.
    When the branch is ready for review, the lead pushes it and opens a draft PR with
    `scripts/pr/open.sh`.
-3. **Static review, in parallel, no builds.** `quality-reviewer`, `security-reviewer` and
+3. **Static review, in parallel, no builds by the reviewers.** `quality-reviewer`, `security-reviewer` and
    `perf-auditor` read the diff against `AGENTS.md`, the security threat model and the
    `docs/SPEC.md` performance budgets. Fixes go on the branch as new commits.
    Each review and each fix round is posted on the PR (`scripts/pr/review.sh`,
