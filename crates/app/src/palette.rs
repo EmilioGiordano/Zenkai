@@ -298,6 +298,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.format_percent"), FormatPercent),
                 item(t!("palette.format_date"), FormatDate),
                 item(t!("palette.format_cells"), FormatCells),
+                item(t!("palette.format_cells_font"), FormatCellsFont),
                 item(t!("palette.row_height"), RowHeight),
                 item(t!("palette.column_width"), ColumnWidth),
                 item(t!("palette.autofit_row_height"), AutoFitRowHeight),
@@ -845,8 +846,9 @@ mod tests {
             .position(|(_, name)| *name == "zenkai::FormatCells")
             .unwrap();
         assert_eq!(
-            entries[at + 1..at + 5],
+            entries[at + 1..at + 6],
             [
+                ("Format cells: Font…", "zenkai::FormatCellsFont"),
                 ("Row height…", "zenkai::RowHeight"),
                 ("Column width…", "zenkai::ColumnWidth"),
                 ("AutoFit row height", "zenkai::AutoFitRowHeight"),
