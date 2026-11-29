@@ -111,9 +111,10 @@ macro_rules! date_part_fn {
             if args.len() != 1 {
                 return CalcResult::new_args_number_error(cell);
             }
+            let date_system = self.workbook.settings.date_system;
             // Broadcasts element-wise over ranges/arrays.
             self.apply_number_unary(&args[0], cell, |f| {
-                match excel_serial_to_ymd(f.floor() as i64) {
+                match excel_serial_to_ymd(date_system.to_1900(f.floor() as i64)) {
                     Some(year_month_day) => Ok(($part)(year_month_day) as f64),
                     None => Err(Error::NUM),
                 }
@@ -164,6 +165,7 @@ use crate::{
         ymd_to_excel_serial,
     },
     model::Model,
+    types::DateSystem,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -542,18 +544,27 @@ pub(crate) fn parse_datevalue_text(value: &str) -> Result<i32, String> {
     }
 }
 
+// The serial of `date_system` DATEVALUE gives a text, none for a day before its first one.
+pub(crate) fn datevalue_in(value: &str, date_system: DateSystem) -> Option<i64> {
+    let serial = parse_datevalue_text(value).ok()?;
+    date_system.from_1900(serial as i64)
+}
+
 impl<'a> Model<'a> {
+    // The 1900 serial of a date argument, a serial of the workbook's system or a text
+    // DATEVALUE reads.
     fn get_date_serial(
         &mut self,
         node: &Node,
         cell: CellReferenceIndex,
     ) -> Result<i64, CalcResult> {
+        let date_system = self.workbook.settings.date_system;
         let result = self.evaluate_node_in_context(node, cell);
         match result {
-            CalcResult::Number(f) => Ok(f.floor() as i64),
-            CalcResult::String(s) => match parse_datevalue_text(&s) {
-                Ok(n) => Ok(n as i64),
-                Err(_) => Err(CalcResult::Error {
+            CalcResult::Number(f) => Ok(date_system.to_1900(f.floor() as i64)),
+            CalcResult::String(s) => match datevalue_in(&s, date_system) {
+                Some(n) => Ok(date_system.to_1900(n)),
+                None => Err(CalcResult::Error {
                     error: Error::VALUE,
                     origin: cell,
                     message: "Invalid date".to_string(),
@@ -561,9 +572,9 @@ impl<'a> Model<'a> {
             },
             CalcResult::Boolean(b) => {
                 if b {
-                    Ok(1)
+                    Ok(date_system.to_1900(1))
                 } else {
-                    Ok(0)
+                    Ok(date_system.to_1900(0))
                 }
             }
             error @ CalcResult::Error { .. } => Err(error),
@@ -572,7 +583,7 @@ impl<'a> Model<'a> {
                 origin: cell,
                 message: "Arrays not supported yet".to_string(),
             }),
-            CalcResult::EmptyCell | CalcResult::EmptyArg => Ok(0),
+            CalcResult::EmptyCell | CalcResult::EmptyArg => Ok(date_system.to_1900(0)),
             CalcResult::Array(_) | CalcResult::Lambda(_) => Err(CalcResult::Error {
                 error: Error::NIMPL,
                 origin: cell,
@@ -603,7 +614,7 @@ impl<'a> Model<'a> {
                         message: "Function EOMONTH parameter 1 value is negative. It should be positive or zero.".to_string(),
                     };
                 }
-                t
+                self.workbook.settings.date_system.to_1900(t)
             }
             Err(s) => return s,
         };
@@ -625,11 +636,10 @@ impl<'a> Model<'a> {
         let Some((year, month, _)) = add_months_to_ymd(start, months) else {
             return out_of_range();
         };
-        match ymd_to_excel_serial(year, month, excel_days_in_month(year, month)) {
-            Some(serial) if (0..=MAXIMUM_DATE_SERIAL_NUMBER as i64).contains(&serial) => {
-                CalcResult::Number(serial as f64)
-            }
-            _ => out_of_range(),
+        let last_day = ymd_to_excel_serial(year, month, excel_days_in_month(year, month));
+        match self.serial_in_date_system(last_day) {
+            Some(serial) => CalcResult::Number(serial as f64),
+            None => out_of_range(),
         }
     }
 
@@ -653,7 +663,8 @@ impl<'a> Model<'a> {
             Err(e) => return e,
         };
 
-        fn date_node(year_f: f64, month_f: f64, day_f: f64) -> ArrayNode {
+        let date_system = self.workbook.settings.date_system;
+        fn date_node(date_system: DateSystem, year_f: f64, month_f: f64, day_f: f64) -> ArrayNode {
             let mut year = year_f.floor() as i32;
             if year < 0 {
                 return ArrayNode::Error(Error::NUM);
@@ -662,19 +673,20 @@ impl<'a> Model<'a> {
             if year < 1900 {
                 year += 1900;
             }
-            match permissive_date_to_serial_number(
+            let serial = permissive_date_to_serial_number(
                 day_f.floor() as i32,
                 month_f.floor() as i32,
                 year,
-            ) {
-                Ok(n) => ArrayNode::Number(n as f64),
-                Err(_) => ArrayNode::Error(Error::NUM),
+            );
+            match serial.ok().and_then(|n| date_system.from_1900(n as i64)) {
+                Some(n) => ArrayNode::Number(n as f64),
+                None => ArrayNode::Error(Error::NUM),
             }
         }
 
         match (&year_na, &month_na, &day_na) {
             (NumberOrArray::Number(yr), NumberOrArray::Number(mo), NumberOrArray::Number(dy)) => {
-                match date_node(*yr, *mo, *dy) {
+                match date_node(date_system, *yr, *mo, *dy) {
                     ArrayNode::Number(n) => CalcResult::Number(n),
                     ArrayNode::Error(e) => CalcResult::Error {
                         error: e,
@@ -731,7 +743,7 @@ impl<'a> Model<'a> {
                         let mo_f: Result<f64, Error> = elem!(month_na, r, c);
                         let dy_f: Result<f64, Error> = elem!(day_na, r, c);
                         let node = match (yr_f, mo_f, dy_f) {
-                            (Ok(yr), Ok(mo), Ok(dy)) => date_node(yr, mo, dy),
+                            (Ok(yr), Ok(mo), Ok(dy)) => date_node(date_system, yr, mo, dy),
                             (Err(e), _, _) => ArrayNode::Error(e),
                             (_, Err(e), _) => ArrayNode::Error(e),
                             (_, _, Err(e)) => ArrayNode::Error(e),
@@ -752,7 +764,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let serial_number = match self.get_number(&args[0], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => self.workbook.settings.date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         let start = match self.excel_ymd(serial_number, cell) {
@@ -766,11 +778,9 @@ impl<'a> Model<'a> {
 
         let serial = add_months_to_ymd(start, months)
             .and_then(|(year, month, day)| ymd_to_excel_serial(year, month, day));
-        match serial {
-            Some(serial) if (0..=MAXIMUM_DATE_SERIAL_NUMBER as i64).contains(&serial) => {
-                CalcResult::Number(serial as f64)
-            }
-            _ => CalcResult::Error {
+        match self.serial_in_date_system(serial) {
+            Some(serial) => CalcResult::Number(serial as f64),
+            None => CalcResult::Error {
                 error: Error::NUM,
                 origin: cell,
                 message: "EDATE out of bounds".to_string(),
@@ -779,7 +789,7 @@ impl<'a> Model<'a> {
     }
 
     /// Walk a scalar / range / array node and invoke the provided closure with every
-    /// numeric date serial that is encountered.
+    /// numeric date serial that is encountered, as a 1900 serial.
     fn collect_serial_numbers<F>(
         &mut self,
         node: &Node,
@@ -789,9 +799,10 @@ impl<'a> Model<'a> {
     where
         F: FnMut(i64) -> Result<(), CalcResult>,
     {
+        let date_system = self.workbook.settings.date_system;
         match self.evaluate_node_in_context(node, cell) {
             CalcResult::Number(v) => {
-                let serial = v.floor() as i64;
+                let serial = date_system.to_1900(v.floor() as i64);
                 // Validate serial is in bounds
                 self.excel_ymd(serial, cell)?;
                 handle(serial)?;
@@ -812,7 +823,7 @@ impl<'a> Model<'a> {
                             column,
                         }) {
                             CalcResult::Number(v) => {
-                                let serial = v.floor() as i64;
+                                let serial = date_system.to_1900(v.floor() as i64);
                                 self.excel_ymd(serial, cell)?;
                                 handle(serial)?;
                             }
@@ -836,7 +847,7 @@ impl<'a> Model<'a> {
                     for value in row {
                         match value {
                             ArrayNode::Number(num) => {
-                                let serial = num.floor() as i64;
+                                let serial = date_system.to_1900(num.floor() as i64);
                                 self.excel_ymd(serial, cell)?;
                                 handle(serial)?;
                             }
@@ -887,12 +898,13 @@ impl<'a> Model<'a> {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         let start_serial = match self.get_number(&args[0], cell) {
-            Ok(n) => n.floor() as i64,
+            Ok(n) => date_system.to_1900(n.floor() as i64),
             Err(e) => return e,
         };
         let end_serial = match self.get_number(&args[1], cell) {
-            Ok(n) => n.floor() as i64,
+            Ok(n) => date_system.to_1900(n.floor() as i64),
             Err(e) => return e,
         };
         let mut holidays: std::collections::HashSet<i64> = std::collections::HashSet::new();
@@ -947,6 +959,13 @@ impl<'a> Model<'a> {
             origin: cell,
             message: "Out of range parameters for date".to_string(),
         })
+    }
+
+    // The workbook's serial of a 1900 serial a date function computed, none out of range.
+    fn serial_in_date_system(&self, serial: Option<i64>) -> Option<i64> {
+        serial
+            .filter(|serial| (0..=MAXIMUM_DATE_SERIAL_NUMBER as i64).contains(serial))
+            .and_then(|serial| self.workbook.settings.date_system.from_1900(serial))
     }
 
     fn weekend_mask(
@@ -1035,12 +1054,13 @@ impl<'a> Model<'a> {
         if !(2..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         let start_serial = match self.get_number(&args[0], cell) {
-            Ok(n) => n.floor() as i64,
+            Ok(n) => date_system.to_1900(n.floor() as i64),
             Err(e) => return e,
         };
         let end_serial = match self.get_number(&args[1], cell) {
-            Ok(n) => n.floor() as i64,
+            Ok(n) => date_system.to_1900(n.floor() as i64),
             Err(e) => return e,
         };
 
@@ -1108,8 +1128,10 @@ impl<'a> Model<'a> {
             }
             None => &self.tz,
         };
-        match crate::tz::excel_serial_for_now(tz, self.evaluation_milliseconds) {
-            Some(serial) => CalcResult::Number(serial.floor()),
+        let date_system = self.workbook.settings.date_system;
+        let now = crate::tz::excel_serial_for_now(tz, self.evaluation_milliseconds);
+        match now.and_then(|serial| date_system.from_1900(serial.floor() as i64)) {
+            Some(day) => CalcResult::Number(day as f64),
             None => CalcResult::Error {
                 error: Error::ERROR,
                 origin: cell,
@@ -1148,7 +1170,14 @@ impl<'a> Model<'a> {
             }
             None => &self.tz,
         };
-        match crate::tz::excel_serial_for_now(tz, self.evaluation_milliseconds) {
+        let date_system = self.workbook.settings.date_system;
+        let now = crate::tz::excel_serial_for_now(tz, self.evaluation_milliseconds);
+        let now = now.and_then(|serial| {
+            date_system
+                .from_1900(serial.floor() as i64)
+                .map(|day| day as f64 + serial.fract())
+        });
+        match now {
             Some(serial) => CalcResult::Number(serial),
             None => CalcResult::Error {
                 error: Error::ERROR,
@@ -1222,10 +1251,11 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::String(s) => match parse_datevalue_text(&s) {
-                Ok(n) => CalcResult::Number(n as f64),
-                Err(_) => CalcResult::Error {
+            CalcResult::String(s) => match datevalue_in(&s, date_system) {
+                Some(n) => CalcResult::Number(n as f64),
+                None => CalcResult::Error {
                     error: Error::VALUE,
                     origin: cell,
                     message: "Invalid date".to_string(),
@@ -1352,12 +1382,13 @@ impl<'a> Model<'a> {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         let end_serial = match self.get_number(&args[0], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         let start_serial = match self.get_number(&args[1], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         // Excel accepts any serial in 0..=MAXIMUM (a 0 serial is 1900-01-00) and
@@ -1378,12 +1409,13 @@ impl<'a> Model<'a> {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         let start_serial = match self.get_number(&args[0], cell) {
-            Ok(c) => days360_serial(c),
+            Ok(c) => date_system.to_1900(days360_serial(c)),
             Err(s) => return s,
         };
         let end_serial = match self.get_number(&args[1], cell) {
-            Ok(c) => days360_serial(c),
+            Ok(c) => date_system.to_1900(days360_serial(c)),
             Err(s) => return s,
         };
         // The European-method flag follows Excel's logical coercion: numbers are
@@ -1431,9 +1463,11 @@ impl<'a> Model<'a> {
         } else {
             1
         };
+        let date_system = self.workbook.settings.date_system;
         // Broadcasts element-wise over a range/array date argument.
         self.apply_number_unary(&args[0], cell, move |serial| {
-            let weekday = excel_serial_weekday(serial.floor() as i64).ok_or(Error::NUM)?;
+            let serial = date_system.to_1900(serial.floor() as i64);
+            let weekday = excel_serial_weekday(serial).ok_or(Error::NUM)?;
             weekday_number(weekday, return_type)
         })
     }
@@ -1443,7 +1477,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let serial = match self.get_number(&args[0], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => self.workbook.settings.date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         let (year, _, _) = match self.excel_ymd(serial, cell) {
@@ -1497,9 +1531,10 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         // Broadcasts element-wise over a range/array date argument.
         self.apply_number_unary(&args[0], cell, |serial| {
-            iso_week(serial.floor() as i64)
+            iso_week(date_system.to_1900(serial.floor() as i64))
                 .map(|week| week as f64)
                 .ok_or(Error::NUM)
         })
@@ -1522,7 +1557,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let start_serial = match self.get_number(&args[0], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => self.workbook.settings.date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         if let Err(e) = self.excel_ymd(start_serial, cell) {
@@ -1548,7 +1583,7 @@ impl<'a> Model<'a> {
                 days -= days.signum();
             }
         }
-        CalcResult::Number(serial as f64)
+        self.workday_result(serial, cell)
     }
 
     fn get_holiday_set(
@@ -1577,7 +1612,7 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let start_serial = match self.get_number(&args[0], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => self.workbook.settings.date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         if let Err(e) = self.excel_ymd(start_serial, cell) {
@@ -1616,19 +1651,28 @@ impl<'a> Model<'a> {
                 days -= days.signum();
             }
         }
-        CalcResult::Number(serial as f64)
+        self.workday_result(serial, cell)
+    }
+
+    // A WORKDAY that steps back past the first day of the 1904 system has no date there.
+    fn workday_result(&self, serial: i64, cell: CellReferenceIndex) -> CalcResult {
+        match self.serial_in_date_system(Some(serial)) {
+            Some(serial) => CalcResult::Number(serial as f64),
+            None => CalcResult::new_error(Error::NUM, cell, DATE_OUT_OF_RANGE_MESSAGE.to_string()),
+        }
     }
 
     pub(crate) fn fn_yearfrac(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
+        let date_system = self.workbook.settings.date_system;
         let start_serial = match self.get_number(&args[0], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         let end_serial = match self.get_number(&args[1], cell) {
-            Ok(c) => c.floor() as i64,
+            Ok(c) => date_system.to_1900(c.floor() as i64),
             Err(s) => return s,
         };
         let basis = if args.len() == 3 {
