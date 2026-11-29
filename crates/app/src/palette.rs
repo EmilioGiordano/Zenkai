@@ -262,6 +262,10 @@ pub fn table() -> Vec<Group> {
             ],
         ),
         group(
+            t!("palette.group.data"),
+            [item(t!("palette.remove_duplicates"), RemoveDuplicates)],
+        ),
+        group(
             t!("palette.group.view"),
             [
                 item(t!("palette.zoom_in"), ZoomIn),
@@ -423,8 +427,8 @@ mod tests {
     use super::{Toggle, Toggles, table};
     use crate::actions::{
         AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, DeleteSheet,
-        DuplicateSheet, HideSheet, RenameSheet, TabColor, ToggleFormulaBar, ToggleFormulas,
-        ToggleGridlines, ToggleHeadings, UnhideSheet,
+        DuplicateSheet, HideSheet, RemoveDuplicates, RenameSheet, TabColor, ToggleFormulaBar,
+        ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -646,5 +650,35 @@ mod tests {
             assert!(model.default_keys(command).is_empty(), "{name}");
             assert!(command.home().is_some(), "{name} can be bound in Settings");
         }
+    }
+
+    #[test]
+    fn the_data_group_sits_between_insert_and_view_and_lists_remove_duplicates() {
+        let groups = table();
+        let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
+        let at = |label: &str| labels.iter().position(|found| *found == label).unwrap();
+        assert_eq!(
+            at(t!("palette.group.data")),
+            at(t!("palette.group.insert")) + 1
+        );
+        assert_eq!(
+            at(t!("palette.group.view")),
+            at(t!("palette.group.data")) + 1
+        );
+        let data = &groups[at(t!("palette.group.data"))];
+        let entries: Vec<(&str, &str)> = data
+            .entries
+            .iter()
+            .map(|entry| (entry.label, entry.action.name()))
+            .collect();
+        assert_eq!(entries, [("Remove duplicates…", RemoveDuplicates.name())]);
+    }
+
+    #[test]
+    fn remove_duplicates_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        let command = model.command(RemoveDuplicates.name()).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some());
     }
 }
