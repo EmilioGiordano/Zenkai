@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::expressions::types::Area;
 use crate::test::user_model::test_cached_arrays::cells;
 use crate::types::{ArrayKind, Cell, FormulaValue};
-use crate::{Model, RemoveDuplicatesError, RemovedRows, UserModel};
+use crate::{Model, RemoveDuplicatesError, RemovedRows, UserModel, LAST_COLUMN};
 
 fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
     Area {
@@ -15,6 +15,10 @@ fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
         width,
         height,
     }
+}
+
+fn whole_rows(row: i32, height: i32) -> Area {
+    area(row, 1, LAST_COLUMN, height)
 }
 
 // `rows` typed from A1 on, with an empty history.
@@ -261,6 +265,68 @@ fn more_key_cells_than_the_budget_are_refused_before_anything_is_read() {
     assert_eq!(refused, Err(RemoveDuplicatesError::TooManyCells));
     assert_eq!(cells(&model), before);
     assert!(!model.can_undo());
+}
+
+// A1=a, A2=a, A3=b and column B empty: B3 moves up to B2 and B3 is freed.
+fn styled_rows(styled_row: i32) -> UserModel<'static> {
+    let mut model = table(&[&["a"], &["a"], &["b"]]);
+    model
+        .update_range_style(&whole_rows(styled_row, 1), "fill.color", "#336699")
+        .unwrap();
+    model
+}
+
+#[test]
+fn a_moved_slot_keeps_the_style_its_row_gave_it() {
+    let mut model = styled_rows(3);
+    let row_3 = model.get_cell_style(0, 3, 5).unwrap();
+    let before = cells(&model);
+    dedupe(&mut model, &area(1, 1, 2, 3), &[1]);
+    assert_eq!(model.get_cell_style(0, 2, 2).unwrap(), row_3);
+    assert_eq!(
+        model.get_cell_style(0, 2, 5).unwrap(),
+        model.get_cell_style(0, 9, 9).unwrap()
+    );
+    assert_eq!(model.get_cell_style(0, 3, 2).unwrap(), row_3);
+    let after = cells(&model);
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn a_slot_moved_into_a_styled_row_keeps_the_style_it_showed() {
+    let mut model = styled_rows(2);
+    let row_2 = model.get_cell_style(0, 2, 5).unwrap();
+    let plain = model.get_cell_style(0, 9, 9).unwrap();
+    let before = cells(&model);
+    dedupe(&mut model, &area(1, 1, 2, 3), &[1]);
+    assert_eq!(model.get_cell_style(0, 2, 2).unwrap(), plain);
+    assert_eq!(model.get_cell_style(0, 2, 5).unwrap(), row_2);
+    assert_eq!(model.get_cell_style(0, 3, 2).unwrap(), plain);
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+}
+
+#[test]
+fn too_many_slots_to_restyle_are_refused_before_anything_is_written() {
+    let mut seed = Model::new_empty("dedupe", "en", "UTC", "en").unwrap();
+    for row in 1..=600 {
+        let key = if row == 2 { 1 } else { row };
+        seed.set_user_input(0, row, 1, key.to_string()).unwrap();
+    }
+    seed.evaluate();
+    let mut model = UserModel::from_model(seed);
+    for row in (1..=600).step_by(2) {
+        model
+            .update_range_style(&whole_rows(row, 1), "fill.color", "#336699")
+            .unwrap();
+    }
+    let before = cells(&model);
+    let refused = model.remove_duplicate_rows(&whole_rows(1, 600), 0, &[1]);
+    assert_eq!(refused, Err(RemoveDuplicatesError::TooManyCells));
+    assert_eq!(cells(&model), before);
 }
 
 #[test]

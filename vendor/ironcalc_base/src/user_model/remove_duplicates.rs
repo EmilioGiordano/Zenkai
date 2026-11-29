@@ -6,7 +6,7 @@ use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{parser::parse_range, types::Area},
     formatter::format::format_number,
-    types::Cell,
+    types::{Cell, Worksheet},
     user_model::history::{Diff, KeptCell},
     UserModel,
 };
@@ -41,7 +41,8 @@ pub enum RemoveDuplicatesError {
         /// The number of rows of the array.
         height: i32,
     },
-    /// The rows to compare times the key columns are more than one step allows.
+    /// The rows to compare times the key columns, or the empty cells that moving the rows
+    /// would write to keep their style, are more than one step allows.
     TooManyCells,
     /// The model rejected the sheet, the area or the header rows.
     Model(String),
@@ -88,6 +89,9 @@ pub struct RemovedRows {
 // Each key cell takes four bytes, so the keys of one step stay under 80 MB: room for the
 // million rows by six columns a selection reaches, never for the 17 billion cells of a sheet.
 const MAX_KEY_CELLS: u64 = 20_000_000;
+// An empty cell written to keep a moved slot's style takes about 40 bytes in the sheet, so
+// these stay under 160 MB.
+const MAX_RESTYLED_SLOTS: u64 = 4_000_000;
 
 fn within_key_budget(rows: i32, key_columns: usize) -> bool {
     u64::try_from(rows).unwrap_or(0) * key_columns as u64 <= MAX_KEY_CELLS
@@ -110,6 +114,71 @@ fn first_occurrences(keys: &[u32], width: NonZeroUsize) -> Vec<bool> {
     keys.chunks_exact(width.get())
         .map(|row| seen.insert(row))
         .collect()
+}
+
+// Each kept row of `block` and the row it moves to, top to bottom; `removed` is ascending.
+fn moves(block: &Area, removed: &[i32]) -> impl Iterator<Item = (i32, i32)> + '_ {
+    let mut removed = removed.iter().peekable();
+    (block.row..block.row + block.height)
+        .filter(move |row| removed.next_if_eq(&row).is_none())
+        .zip(block.row..)
+}
+
+// The style a slot without a cell shows in the rows of a block: its row's when the row's
+// first entry has a format of its own, else its column's. Row entries stay with the sheet
+// row, so a slot moved to a row whose own style differs is written as an empty cell.
+struct EmptyStyles {
+    rows: HashMap<i32, i32>,
+    // Read only when `rows` is not empty, which is the only case two rows can differ.
+    columns: Vec<i32>,
+    first_column: i32,
+}
+
+impl EmptyStyles {
+    fn of(worksheet: &Worksheet, block: &Area) -> EmptyStyles {
+        let rows_in_block = block.row..block.row + block.height;
+        let mut first_entries = HashMap::new();
+        for entry in worksheet
+            .rows
+            .iter()
+            .filter(|entry| rows_in_block.contains(&entry.r))
+        {
+            first_entries
+                .entry(entry.r)
+                .or_insert(entry.custom_format.then_some(entry.s));
+        }
+        let rows: HashMap<i32, i32> = first_entries
+            .into_iter()
+            .filter_map(|(row, style)| Some((row, style?)))
+            .collect();
+        let columns = if rows.is_empty() {
+            Vec::new()
+        } else {
+            (block.column..block.column + block.width)
+                .map(|column| {
+                    worksheet
+                        .cols
+                        .iter()
+                        .find(|entry| entry.min <= column && column <= entry.max)
+                        .map_or(0, |entry| entry.style.unwrap_or(0))
+                })
+                .collect()
+        };
+        EmptyStyles {
+            rows,
+            columns,
+            first_column: block.column,
+        }
+    }
+
+    fn row(&self, row: i32) -> Option<i32> {
+        self.rows.get(&row).copied()
+    }
+
+    fn shown(&self, row: i32, column: i32) -> i32 {
+        self.row(row)
+            .unwrap_or_else(|| self.columns[(column - self.first_column) as usize])
+    }
 }
 
 // Every cell a step of [Diff::RemoveDuplicateRows] writes or clears: where each recorded
@@ -205,6 +274,9 @@ impl UserModel<'_> {
                 width,
                 height,
             });
+        }
+        if self.restyled_slots(&block, &removed_rows)? > MAX_RESTYLED_SLOTS {
+            return Err(RemoveDuplicatesError::TooManyCells);
         }
         let hidden_removed = self.hidden_among(area.sheet, &removed_rows)?;
         let (old_cells, empty_rows) = self.block_cells(&block)?;
@@ -357,6 +429,25 @@ impl UserModel<'_> {
             .count() as u32)
     }
 
+    // At most how many empty cells compacting `block` writes to keep the style of the slots
+    // it moves, counted without visiting a slot.
+    fn restyled_slots(&self, block: &Area, removed: &[i32]) -> Result<u64, String> {
+        let worksheet = self.model.workbook.worksheet(block.sheet)?;
+        let styles = EmptyStyles::of(worksheet, block);
+        let columns = block.column..block.column + block.width;
+        Ok(moves(block, removed)
+            .filter(|(source, target)| styles.row(*source) != styles.row(*target))
+            .map(|(source, _)| {
+                let present = worksheet
+                    .sheet_data
+                    .row_columns(source)
+                    .filter(|column| columns.contains(column))
+                    .count();
+                (block.width as u64).saturating_sub(present as u64)
+            })
+            .sum())
+    }
+
     // The cells of `block` as they are, and the rows of it that are there without a cell,
     // which count towards the sheet's extent.
     fn block_cells(&self, block: &Area) -> Result<(Vec<KeptCell>, Vec<i32>), String> {
@@ -387,17 +478,13 @@ impl UserModel<'_> {
     // before anything is written over it.
     pub(super) fn compact_rows(&mut self, block: &Area, removed: &[i32]) -> Result<(), String> {
         self.fold_spills(block)?;
-        let end = block.row + block.height;
-        let mut removed = removed.iter().peekable();
-        let mut target = block.row;
-        for source in block.row..end {
-            if removed.next_if_eq(&&source).is_some() {
-                continue;
-            }
-            self.move_row(block, source, target)?;
-            target += 1;
+        let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block);
+        let mut freed = block.row;
+        for (source, target) in moves(block, removed) {
+            self.move_row(block, (source, target), &styles)?;
+            freed = target + 1;
         }
-        for row in target..end {
+        for row in freed..block.row + block.height {
             self.clear_row(block, row)?;
         }
         Ok(())
@@ -462,9 +549,14 @@ impl UserModel<'_> {
         Ok(())
     }
 
-    // Writes the cells of row `source` of `block` over row `target` of it, formulas
-    // rewritten for their new row.
-    fn move_row(&mut self, block: &Area, source: i32, target: i32) -> Result<(), String> {
+    // Writes the cells of row `source` of `block` over row `target` of it, formulas rewritten
+    // for their new row, and gives each slot without a cell the style it showed.
+    fn move_row(
+        &mut self,
+        block: &Area,
+        (source, target): (i32, i32),
+        styles: &EmptyStyles,
+    ) -> Result<(), String> {
         let sheet = block.sheet;
         let columns = block.column..block.column + block.width;
         let moved = self
@@ -486,10 +578,28 @@ impl UserModel<'_> {
                 Ok((column, formula, cell.clone()))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let restyled: Vec<(i32, i32)> = if styles.row(source) == styles.row(target) {
+            Vec::new()
+        } else {
+            columns
+                .clone()
+                .filter(|column| {
+                    moved
+                        .binary_search_by_key(column, |(moved, ..)| *moved)
+                        .is_err()
+                })
+                .map(|column| (column, styles.shown(source, column)))
+                .filter(|(column, style)| *style != styles.shown(target, *column))
+                .collect()
+        };
         self.clear_row(block, target)?;
         for (column, formula, cell) in moved {
             self.model
                 .place_cached_cell(sheet, target, column, formula.as_deref(), cell)?;
+        }
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        for (column, style) in restyled {
+            worksheet.update_cell(target, column, Cell::EmptyCell { s: style })?;
         }
         Ok(())
     }
