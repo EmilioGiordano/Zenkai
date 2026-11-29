@@ -7,8 +7,36 @@ use chrono::Weekday;
 use crate::constants::EXCEL_DATE_BASE;
 use crate::constants::MAXIMUM_DATE_SERIAL_NUMBER;
 use crate::constants::MINIMUM_DATE_SERIAL_NUMBER;
+use crate::types::DateSystem;
 
 pub const DATE_OUT_OF_RANGE_MESSAGE: &str = "Out of range parameters for date";
+
+// Serial 0 of the 1904 system, 1 January 1904, is serial 1462 of the 1900 system.
+const FIRST_1904_DAY_IN_1900: i64 = 1_462;
+
+// Every conversion in this module reads and writes serials of the 1900 system. A workbook's
+// own serials move into it where a function or a number format reads them, and back out of
+// it where a date is returned.
+impl DateSystem {
+    // No 1904 serial is negative, so a negative one stays negative and out of range in 1900.
+    pub(crate) fn to_1900(self, serial: i64) -> i64 {
+        match self {
+            DateSystem::Date1900 => serial,
+            DateSystem::Date1904 if serial < 0 => serial,
+            DateSystem::Date1904 => serial + FIRST_1904_DAY_IN_1900,
+        }
+    }
+
+    // `None` for a day the 1904 system cannot hold, before 1 January 1904.
+    pub(crate) fn from_1900(self, serial: i64) -> Option<i64> {
+        match self {
+            DateSystem::Date1900 => Some(serial),
+            DateSystem::Date1904 => {
+                (serial >= FIRST_1904_DAY_IN_1900).then_some(serial - FIRST_1904_DAY_IN_1900)
+            }
+        }
+    }
+}
 
 // Excel counts a fictitious 29 February 1900 as serial 60, so every earlier date sits one
 // serial lower than the days elapsed since 1899-12-30.
@@ -189,6 +217,65 @@ pub fn permissive_date_to_serial_number(day: i32, month: i32, year: i32) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ymd_1904(serial: i64) -> Option<(i32, u32, u32)> {
+        excel_serial_to_ymd(DateSystem::Date1904.to_1900(serial))
+    }
+
+    #[test]
+    fn serial_0_of_the_1904_system_is_1_january_1904() {
+        assert_eq!(ymd_1904(0), Some((1904, 1, 1)));
+        assert_eq!(
+            excel_serial_weekday(DateSystem::Date1904.to_1900(0)),
+            Some(Weekday::Fri)
+        );
+        assert_eq!(DateSystem::Date1904.from_1900(1_462), Some(0));
+        assert_eq!(
+            date_to_serial_number(1, 1, 1904)
+                .ok()
+                .and_then(|serial| DateSystem::Date1904.from_1900(serial as i64)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_1904_system_has_no_day_before_1_january_1904() {
+        assert_eq!(DateSystem::Date1904.from_1900(1_461), None);
+        assert_eq!(DateSystem::Date1904.to_1900(-1), -1);
+        assert_eq!(ymd_1904(-1), None);
+        assert_eq!(
+            ymd_1904(MAXIMUM_DATE_SERIAL_NUMBER as i64 - FIRST_1904_DAY_IN_1900),
+            Some((9999, 12, 31))
+        );
+        assert_eq!(
+            ymd_1904(MAXIMUM_DATE_SERIAL_NUMBER as i64 - FIRST_1904_DAY_IN_1900 + 1),
+            None
+        );
+    }
+
+    // The fictitious 29 February 1900 is a 1900 quirk; 1904 is a real leap year.
+    #[test]
+    fn the_1900_leap_year_quirk_stays_in_the_1900_system() {
+        assert_eq!(excel_serial_to_ymd(60), Some((1900, 2, 29)));
+        assert_eq!(excel_serial_to_ymd(61), Some((1900, 3, 1)));
+        assert_eq!(ymd_1904(58), Some((1904, 2, 28)));
+        assert_eq!(ymd_1904(59), Some((1904, 2, 29)));
+        assert_eq!(ymd_1904(60), Some((1904, 3, 1)));
+        assert_eq!(DateSystem::Date1900.to_1900(60), 60);
+        assert_eq!(DateSystem::Date1900.from_1900(0), Some(0));
+    }
+
+    #[test]
+    fn a_1904_serial_is_the_1900_serial_of_the_same_day_minus_1462() {
+        let last = MAXIMUM_DATE_SERIAL_NUMBER as i64 - FIRST_1904_DAY_IN_1900;
+        for serial in (0..=last).step_by(997).chain([last]) {
+            let in_1900 = DateSystem::Date1904.to_1900(serial);
+            assert_eq!(in_1900, serial + 1_462);
+            assert_eq!(DateSystem::Date1904.from_1900(in_1900), Some(serial));
+            let (year, month, day) = ymd_1904(serial).unwrap();
+            assert_eq!(ymd_to_excel_serial(year, month, day), Some(in_1900));
+        }
+    }
 
     #[test]
     fn test_permissive_date_to_serial_number() {
