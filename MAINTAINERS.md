@@ -101,6 +101,9 @@ in a staging branch.
    `frontend-implementer`, then `ux-reviewer` on the built UI with the other reviewers.
 2. **Branch.** The implementer works per the code rules and validates statically per
    Validation above, without building. It commits in logical commits and never pushes.
+   A task split between two implementers (engine and UI, for example) starts with one
+   commit that fixes the API they share: types, error variants and method signatures. Both
+   build on that commit; neither guesses a shape the other one owns.
    When the branch is ready for review, the lead pushes it and opens a draft PR with
    `scripts/pr/open.sh`.
 3. **Static review, in parallel, no builds.** `quality-reviewer`, `security-reviewer` and
