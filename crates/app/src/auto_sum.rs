@@ -1,169 +1,972 @@
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+use std::ops::RangeInclusive;
+
+use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_grid::{Direction, step};
+use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
+
+pub const MAX_TOTALS: usize = 20_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aggregate {
+    Sum,
+    Average,
+    CountNumbers,
+    Max,
+    Min,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Proposal {
+    pub text: String,
+    pub caret: usize,
+}
+
+impl Aggregate {
+    // The engine stores formulas with the English names whatever the interface language.
+    pub fn function(self) -> &'static str {
+        match self {
+            Aggregate::Sum => "SUM",
+            Aggregate::Average => "AVERAGE",
+            Aggregate::CountNumbers => "COUNT",
+            Aggregate::Max => "MAX",
+            Aggregate::Min => "MIN",
+        }
+    }
+
+    pub fn formula(self, source: Range) -> String {
+        format!("={}({source})", self.function())
+    }
+
+    pub fn empty_formula(self) -> String {
+        format!("={}()", self.function())
+    }
+
+    // Without a range the caret waits between the parentheses, as in Excel.
+    pub fn proposal(self, source: Option<Range>) -> Proposal {
+        match source {
+            Some(range) => {
+                let text = self.formula(range);
+                Proposal {
+                    caret: text.len(),
+                    text,
+                }
+            }
+            None => {
+                let text = self.empty_formula();
+                Proposal {
+                    caret: text.len() - ")".len(),
+                    text,
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Total {
     pub target: CellPos,
-    pub sum: Range,
+    pub source: Range,
 }
 
-// Where Excel's AutoSum writes for a multi-cell selection: under each column, or after
-// the row when the selection is a single row. An empty last row (or last column of a
-// single row) receives the totals itself; otherwise they go just outside the selection.
-pub fn totals(selection: Range, filled: impl Fn(CellPos) -> bool) -> Vec<Total> {
-    if selection.start == selection.end {
-        return Vec::new();
+#[derive(Debug, PartialEq, Eq)]
+pub struct TooManyTotals;
+
+struct Columns {
+    cols: RangeInclusive<u16>,
+    target_row: u32,
+    source_rows: RangeInclusive<u32>,
+}
+
+struct Rows {
+    rows: RangeInclusive<u32>,
+    target_col: u16,
+    source_cols: RangeInclusive<u16>,
+}
+
+struct Plan {
+    columns: Option<Columns>,
+    rows: Option<Rows>,
+    grand: Option<Total>,
+}
+
+fn at(row: u32, col: u16) -> CellPos {
+    CellPos::new(
+        RowIdx::clamped(i64::from(row)),
+        ColIdx::clamped(i64::from(col)),
+    )
+}
+
+fn span(top: u32, left: u16, bottom: u32, right: u16) -> Range {
+    Range::new(at(top, left), at(bottom, right))
+}
+
+impl Plan {
+    fn none() -> Plan {
+        Plan {
+            columns: None,
+            rows: None,
+            grand: None,
+        }
     }
-    if selection.start.row == selection.end.row {
-        row_totals(selection, filled)
-    } else {
-        column_totals(selection, filled)
+
+    fn of_columns(columns: Option<Columns>) -> Plan {
+        Plan {
+            columns,
+            ..Plan::none()
+        }
+    }
+
+    fn of_rows(rows: Option<Rows>) -> Plan {
+        Plan {
+            rows,
+            ..Plan::none()
+        }
+    }
+
+    fn count(&self) -> usize {
+        let columns = self.columns.as_ref().map_or(0, |plan| {
+            usize::from(plan.cols.end() - plan.cols.start()) + 1
+        });
+        let rows = self.rows.as_ref().map_or(0, |plan| {
+            usize::try_from(plan.rows.end() - plan.rows.start()).map_or(usize::MAX, |n| n + 1)
+        });
+        columns.saturating_add(rows) + usize::from(self.grand.is_some())
+    }
+
+    // Column totals left to right, then row totals top to bottom, then the grand total.
+    fn candidates(self) -> Vec<Total> {
+        let columns = self.columns.into_iter().flat_map(|plan| {
+            plan.cols.map(move |col| Total {
+                target: at(plan.target_row, col),
+                source: span(*plan.source_rows.start(), col, *plan.source_rows.end(), col),
+            })
+        });
+        let rows = self.rows.into_iter().flat_map(|plan| {
+            plan.rows.map(move |row| Total {
+                target: at(row, plan.target_col),
+                source: span(row, *plan.source_cols.start(), row, *plan.source_cols.end()),
+            })
+        });
+        columns.chain(rows).chain(self.grand).collect()
     }
 }
 
-fn column_totals(selection: Range, filled: impl Fn(CellPos) -> bool) -> Vec<Total> {
-    let (start, end) = (selection.start, selection.end);
-    let last_row_empty = !(start.col.get()..=end.col.get())
-        .filter_map(ColIdx::new)
-        .any(|col| filled(CellPos::new(end.row, col)));
-    let (sum_end, target_row) = if last_row_empty {
-        (end.row.offset(-1), Some(end.row))
-    } else {
-        (end.row, RowIdx::new(end.row.get() + 1))
-    };
-    let Some(target_row) = target_row else {
-        return Vec::new();
-    };
-    (start.col.get()..=end.col.get())
-        .filter_map(ColIdx::new)
-        .map(|col| Total {
-            target: CellPos::new(target_row, col),
-            sum: Range::new(CellPos::new(start.row, col), CellPos::new(sum_end, col)),
+// A cell outside the used range is empty by definition, so it is never read.
+fn holds(range: Range, used_end: CellPos, test: &dyn Fn(CellPos) -> bool) -> bool {
+    range
+        .clip_to(used_end)
+        .is_some_and(|inside| inside.positions().any(test))
+}
+
+// Selecting whole rows or columns means "the data there", not the million empty cells.
+fn clip_to_used(selection: Range, used_end: CellPos) -> Range {
+    let mut end = selection.end;
+    if selection.rows() == MAX_ROWS {
+        end.row = used_end.row.max(selection.start.row);
+    }
+    if selection.cols() == MAX_COLS {
+        end.col = used_end.col.max(selection.start.col);
+    }
+    Range::new(selection.start, end)
+}
+
+fn plan_of_row(selection: Range, last_filled: bool) -> Plan {
+    let row = selection.start.row.get();
+    let (left, right) = (selection.start.col.get(), selection.end.col.get());
+    let rows = if last_filled {
+        (right < ColIdx::LAST.get()).then(|| Rows {
+            rows: row..=row,
+            target_col: right + 1,
+            source_cols: left..=right,
         })
-        .collect()
+    } else {
+        Some(Rows {
+            rows: row..=row,
+            target_col: right,
+            source_cols: left..=right - 1,
+        })
+    };
+    Plan::of_rows(rows)
 }
 
-fn row_totals(selection: Range, filled: impl Fn(CellPos) -> bool) -> Vec<Total> {
-    let (start, end) = (selection.start, selection.end);
-    let (sum_end, target_col) = if filled(end) {
-        (end.col, ColIdx::new(end.col.get() + 1))
-    } else {
-        (end.col.offset(-1), Some(end.col))
+fn plan_of(selection: Range, any_filled: impl Fn(Range) -> bool) -> Plan {
+    let (top, bottom) = (selection.start.row.get(), selection.end.row.get());
+    let (left, right) = (selection.start.col.get(), selection.end.col.get());
+    if top == bottom {
+        return plan_of_row(selection, any_filled(Range::single(selection.end)));
+    }
+    let bottom_empty = !any_filled(span(bottom, left, bottom, right));
+    let right_empty = right > left && !any_filled(span(top, right, bottom, right));
+    match (bottom_empty, right_empty) {
+        (true, true) => Plan {
+            columns: Some(Columns {
+                cols: left..=right - 1,
+                target_row: bottom,
+                source_rows: top..=bottom - 1,
+            }),
+            rows: Some(Rows {
+                rows: top..=bottom - 1,
+                target_col: right,
+                source_cols: left..=right - 1,
+            }),
+            grand: Some(Total {
+                target: selection.end,
+                source: span(top, left, bottom - 1, right - 1),
+            }),
+        },
+        (false, true) => Plan::of_rows(Some(Rows {
+            rows: top..=bottom,
+            target_col: right,
+            source_cols: left..=right - 1,
+        })),
+        (true, false) => Plan::of_columns(Some(Columns {
+            cols: left..=right,
+            target_row: bottom,
+            source_rows: top..=bottom - 1,
+        })),
+        (false, false) => Plan::of_columns((bottom < RowIdx::LAST.get()).then(|| Columns {
+            cols: left..=right,
+            target_row: bottom + 1,
+            source_rows: top..=bottom,
+        })),
+    }
+}
+
+// The totals AutoSum writes for a selection of several cells. `filled` decides where the
+// totals go, `is_number` whether a total has anything to aggregate; neither is called
+// outside the selection or the used range.
+pub fn totals(
+    selection: Range,
+    used_end: CellPos,
+    filled: impl Fn(CellPos) -> bool,
+    is_number: impl Fn(CellPos) -> bool,
+) -> Result<Vec<Total>, TooManyTotals> {
+    let selection = clip_to_used(selection, used_end);
+    if selection.start == selection.end {
+        return Ok(Vec::new());
+    }
+    let plan = plan_of(selection, |range| holds(range, used_end, &filled));
+    if plan.count() > MAX_TOTALS {
+        return Err(TooManyTotals);
+    }
+    Ok(plan
+        .candidates()
+        .into_iter()
+        .filter(|total| holds(total.source, used_end, &is_number))
+        .collect())
+}
+
+pub fn write_totals(
+    workbook: &mut Workbook,
+    sheet: SheetId,
+    aggregate: Aggregate,
+    totals: &[Total],
+) -> Result<(), EngineError> {
+    workbook.as_one_undo_step(|workbook| {
+        for total in totals {
+            workbook.set_input(sheet, total.target, &aggregate.formula(total.source))?;
+        }
+        Ok(())
+    })
+}
+
+pub fn inferred_source(
+    active: CellPos,
+    is_number: impl Fn(CellPos) -> bool,
+    limit: usize,
+) -> Option<Range> {
+    let run = |direction: Direction| {
+        let mut first = None;
+        let mut pos = active;
+        for _ in 0..limit {
+            let next = step(pos, direction, 1);
+            if next == pos || !is_number(next) {
+                break;
+            }
+            pos = next;
+            first = Some(pos);
+        }
+        first.map(|start| Range::new(start, step(active, direction, 1)))
     };
-    let Some(target_col) = target_col else {
-        return Vec::new();
-    };
-    vec![Total {
-        target: CellPos::new(start.row, target_col),
-        sum: Range::new(start, CellPos::new(start.row, sum_end)),
-    }]
+    run(Direction::Up).or_else(|| run(Direction::Left))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::HashSet;
 
+    use proptest::prelude::*;
+    use zenkai_types::Contents;
+
     use super::*;
-    use zenkai_types::{MAX_COLS, MAX_ROWS};
 
-    fn pos(row: u32, col: u16) -> CellPos {
-        CellPos::new(RowIdx::new(row).unwrap(), ColIdx::new(col).unwrap())
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
     }
 
-    fn range(a: (u32, u16), b: (u32, u16)) -> Range {
-        Range::new(pos(a.0, a.1), pos(b.0, b.1))
+    fn range(a1: &str) -> Range {
+        Range::parse_a1(a1).unwrap()
     }
 
-    fn fill(selection: Range, skip_row: Option<u32>, skip_col: Option<u16>) -> HashSet<CellPos> {
-        let mut cells = HashSet::new();
-        for row in selection.start.row.get()..=selection.end.row.get() {
-            for col in selection.start.col.get()..=selection.end.col.get() {
-                if Some(row) != skip_row && Some(col) != skip_col {
-                    cells.insert(pos(row, col));
-                }
+    fn cells(block: &str) -> HashSet<CellPos> {
+        range(block).positions().collect()
+    }
+
+    fn total(target: &str, source: &str) -> Total {
+        Total {
+            target: pos(target),
+            source: range(source),
+        }
+    }
+
+    fn everything_used() -> CellPos {
+        CellPos::new(RowIdx::LAST, ColIdx::LAST)
+    }
+
+    fn run(
+        selection: &str,
+        filled: &HashSet<CellPos>,
+        numbers: &HashSet<CellPos>,
+    ) -> Result<Vec<Total>, TooManyTotals> {
+        totals(
+            range(selection),
+            everything_used(),
+            |p| filled.contains(&p),
+            |p| numbers.contains(&p),
+        )
+    }
+
+    fn block() -> HashSet<CellPos> {
+        cells("B2:D5")
+    }
+
+    fn all_five() -> [Aggregate; 5] {
+        [
+            Aggregate::Sum,
+            Aggregate::Average,
+            Aggregate::CountNumbers,
+            Aggregate::Max,
+            Aggregate::Min,
+        ]
+    }
+
+    #[test]
+    fn every_function_builds_its_english_formula() {
+        let names = ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"];
+        for (aggregate, name) in all_five().into_iter().zip(names) {
+            assert_eq!(aggregate.function(), name);
+            assert_eq!(aggregate.formula(range("B2:B5")), format!("={name}(B2:B5)"));
+            assert_eq!(aggregate.formula(range("B2:D5")), format!("={name}(B2:D5)"));
+            assert_eq!(aggregate.formula(range("B2")), format!("={name}(B2)"));
+            assert_eq!(aggregate.empty_formula(), format!("={name}()"));
+        }
+        assert_eq!(
+            Aggregate::Average.formula(range("B2:B5")),
+            "=AVERAGE(B2:B5)"
+        );
+        assert_eq!(Aggregate::Max.formula(range("B2:D5")), "=MAX(B2:D5)");
+        assert_eq!(Aggregate::Min.empty_formula(), "=MIN()");
+    }
+
+    #[test]
+    fn a_proposal_with_a_range_leaves_the_caret_at_the_end() {
+        let proposal = Aggregate::Average.proposal(Some(range("B2:B5")));
+        assert_eq!(proposal.text, "=AVERAGE(B2:B5)");
+        assert_eq!(proposal.caret, proposal.text.len());
+    }
+
+    #[test]
+    fn a_proposal_without_a_range_leaves_the_caret_between_the_parentheses() {
+        let proposal = Aggregate::Average.proposal(None);
+        assert_eq!(proposal.text, "=AVERAGE()");
+        assert_eq!(&proposal.text[..proposal.caret], "=AVERAGE(");
+        assert_eq!(&proposal.text[proposal.caret..], ")");
+    }
+
+    #[test]
+    fn a_block_with_empty_last_row_and_column_gets_every_total_and_the_grand_total() {
+        let data = block();
+        assert_eq!(
+            run("B2:E6", &data, &data),
+            Ok(vec![
+                total("B6", "B2:B5"),
+                total("C6", "C2:C5"),
+                total("D6", "D2:D5"),
+                total("E2", "B2:D2"),
+                total("E3", "B3:D3"),
+                total("E4", "B4:D4"),
+                total("E5", "B5:D5"),
+                total("E6", "B2:D5"),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_smallest_block_totals_its_one_filled_cell_three_times() {
+        let data = cells("B2:B2");
+        assert_eq!(
+            run("B2:C3", &data, &data),
+            Ok(vec![
+                total("B3", "B2"),
+                total("C2", "B2"),
+                total("C3", "B2"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_empty_right_column_with_data_in_the_last_row_gets_row_totals_only() {
+        let data = block();
+        assert_eq!(
+            run("B2:E5", &data, &data),
+            Ok(vec![
+                total("E2", "B2:D2"),
+                total("E3", "B3:D3"),
+                total("E4", "B4:D4"),
+                total("E5", "B5:D5"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_empty_last_row_with_data_in_the_last_column_gets_column_totals_in_it() {
+        let data = block();
+        assert_eq!(
+            run("B2:D6", &data, &data),
+            Ok(vec![
+                total("B6", "B2:B5"),
+                total("C6", "C2:C5"),
+                total("D6", "D2:D5"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_full_block_gets_column_totals_just_below() {
+        let data = block();
+        assert_eq!(
+            run("B2:D5", &data, &data),
+            Ok(vec![
+                total("B6", "B2:B5"),
+                total("C6", "C2:C5"),
+                total("D6", "D2:D5"),
+            ])
+        );
+    }
+
+    #[test]
+    fn totals_that_fall_off_the_sheet_are_not_written() {
+        let last = MAX_ROWS - 1;
+        let selection = Range::new(at(last - 2, 0), at(last, 1));
+        assert_eq!(
+            totals(selection, everything_used(), |_| true, |_| true),
+            Ok(vec![])
+        );
+        let result = totals(
+            selection,
+            everything_used(),
+            |p| p.row.get() != last,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].target, at(last, 0));
+
+        let edge = MAX_COLS - 1;
+        let row = Range::new(at(0, edge - 1), at(0, edge));
+        assert_eq!(
+            totals(row, everything_used(), |_| true, |_| true),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn a_single_cell_has_no_totals() {
+        let data = block();
+        assert_eq!(run("B2", &data, &data), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_row_totals_after_its_last_filled_cell_or_into_its_empty_one() {
+        let data = cells("B2:D2");
+        assert_eq!(run("B2:D2", &data, &data), Ok(vec![total("E2", "B2:D2")]));
+        let short = cells("B2:C2");
+        assert_eq!(run("B2:D2", &short, &short), Ok(vec![total("D2", "B2:C2")]));
+    }
+
+    #[test]
+    fn a_column_totals_below_its_last_filled_cell_or_into_its_empty_one() {
+        let data = cells("B2:B5");
+        assert_eq!(run("B2:B5", &data, &data), Ok(vec![total("B6", "B2:B5")]));
+        assert_eq!(run("B2:B6", &data, &data), Ok(vec![total("B6", "B2:B5")]));
+    }
+
+    #[test]
+    fn one_filled_cell_in_the_last_row_makes_it_a_row_with_data() {
+        let mut data = block();
+        data.insert(pos("C6"));
+        assert_eq!(
+            run("B2:E6", &data, &data),
+            Ok(vec![
+                total("E2", "B2:D2"),
+                total("E3", "B3:D3"),
+                total("E4", "B4:D4"),
+                total("E5", "B5:D5"),
+                total("E6", "B6:D6"),
+            ])
+        );
+    }
+
+    #[test]
+    fn one_filled_cell_in_the_last_column_makes_it_a_column_with_data() {
+        let mut data = block();
+        data.insert(pos("E3"));
+        assert_eq!(
+            run("B2:E6", &data, &data),
+            Ok(vec![
+                total("B6", "B2:B5"),
+                total("C6", "C2:C5"),
+                total("D6", "D2:D5"),
+                total("E6", "E2:E5"),
+            ])
+        );
+    }
+
+    fn with_names() -> (HashSet<CellPos>, HashSet<CellPos>) {
+        let numbers = block();
+        let mut filled = numbers.clone();
+        filled.extend(cells("A2:A5"));
+        (filled, numbers)
+    }
+
+    #[test]
+    fn a_column_of_names_gets_no_total_but_the_rest_does() {
+        let (filled, numbers) = with_names();
+        assert_eq!(
+            run("A2:E6", &filled, &numbers),
+            Ok(vec![
+                total("B6", "B2:B5"),
+                total("C6", "C2:C5"),
+                total("D6", "D2:D5"),
+                total("E2", "A2:D2"),
+                total("E3", "A3:D3"),
+                total("E4", "A4:D4"),
+                total("E5", "A5:D5"),
+                total("E6", "A2:D5"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_row_of_text_gets_no_row_total() {
+        let numbers: HashSet<CellPos> = cells("B2:D2").into_iter().chain(cells("B4:D4")).collect();
+        let filled: HashSet<CellPos> = numbers.iter().copied().chain(cells("B3:D3")).collect();
+        assert_eq!(
+            run("B2:E4", &filled, &numbers),
+            Ok(vec![total("E2", "B2:D2"), total("E4", "B4:D4")])
+        );
+    }
+
+    #[test]
+    fn a_block_without_numbers_gets_nothing() {
+        let empty = HashSet::new();
+        assert_eq!(run("B2:E6", &empty, &empty), Ok(vec![]));
+        let text = block();
+        assert_eq!(run("B2:E6", &text, &empty), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_single_row_or_column_of_text_gets_nothing() {
+        let text = cells("B2:D2");
+        let none = HashSet::new();
+        assert_eq!(run("B2:D2", &text, &none), Ok(vec![]));
+        let column = cells("B2:B5");
+        assert_eq!(run("B2:B5", &column, &none), Ok(vec![]));
+    }
+
+    #[test]
+    fn text_makes_the_edges_filled_but_gives_a_total_nothing_to_aggregate() {
+        let numbers = block();
+        let mut filled = numbers.clone();
+        filled.insert(pos("E6"));
+        assert_eq!(
+            run("B2:E6", &filled, &numbers),
+            Ok(vec![
+                total("B7", "B2:B6"),
+                total("C7", "C2:C6"),
+                total("D7", "D2:D6"),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_cap_counts_candidates_on_the_whole_selection() {
+        let nothing = |_: CellPos| false;
+        let every = |_: CellPos| true;
+        let block_of = |rows: u32, cols: u16| Range::new(at(0, 0), at(rows - 1, cols - 1));
+
+        let at_cap = totals(block_of(10_000, 10_001), everything_used(), nothing, every);
+        assert_eq!(at_cap.map(|found| found.len()), Ok(MAX_TOTALS));
+        assert_eq!(
+            totals(block_of(10_001, 10_001), everything_used(), nothing, every),
+            Err(TooManyTotals)
+        );
+        assert_eq!(
+            totals(
+                block_of(10_001, 10_001),
+                everything_used(),
+                nothing,
+                nothing
+            ),
+            Err(TooManyTotals)
+        );
+    }
+
+    #[test]
+    fn row_totals_over_too_many_rows_are_refused() {
+        let last_row = u32::try_from(MAX_TOTALS).unwrap();
+        let selection = Range::new(at(0, 0), at(last_row, 1));
+        assert_eq!(
+            totals(selection, everything_used(), |p| p.col.get() == 0, |_| true),
+            Err(TooManyTotals)
+        );
+    }
+
+    #[test]
+    fn selecting_the_whole_sheet_totals_only_the_used_range() {
+        let whole = Range::new(at(0, 0), at(MAX_ROWS - 1, MAX_COLS - 1));
+        let nothing = |_: CellPos| false;
+        assert_eq!(totals(whole, pos("A1"), nothing, |_| true), Ok(vec![]));
+        assert_eq!(
+            totals(whole, at(10_000, 10_000), nothing, |_| true),
+            Err(TooManyTotals)
+        );
+        assert_eq!(
+            totals(whole, at(100, 100), nothing, |_| true).map(|found| found.len()),
+            Ok(201)
+        );
+    }
+
+    #[test]
+    fn a_whole_column_with_an_empty_last_row_is_one_total() {
+        let selection = Range::new(at(0, 1), at(MAX_ROWS - 1, 1));
+        let found = totals(selection, everything_used(), |p| p.row.get() == 0, |_| true);
+        assert_eq!(
+            found,
+            Ok(vec![Total {
+                target: at(MAX_ROWS - 1, 1),
+                source: Range::new(at(0, 1), at(MAX_ROWS - 2, 1)),
+            }])
+        );
+    }
+
+    #[test]
+    fn a_selection_of_every_column_with_an_empty_last_row_is_one_total_per_column() {
+        let selection = Range::new(at(0, 0), at(1, MAX_COLS - 1));
+        let found = totals(selection, everything_used(), |p| p.row.get() == 0, |_| true);
+        assert_eq!(found.map(|found| found.len()), Ok(usize::from(MAX_COLS)));
+    }
+
+    #[test]
+    fn whole_columns_total_only_up_to_the_used_end() {
+        let selection = Range::new(at(0, 1), at(MAX_ROWS - 1, 4));
+        let data = cells("B1:E5");
+        let found = totals(
+            selection,
+            pos("E5"),
+            |p| data.contains(&p),
+            |p| data.contains(&p),
+        );
+        assert_eq!(
+            found,
+            Ok(vec![
+                total("B6", "B1:B5"),
+                total("C6", "C1:C5"),
+                total("D6", "D1:D5"),
+                total("E6", "E1:E5"),
+            ])
+        );
+    }
+
+    #[test]
+    fn no_cell_outside_the_selection_or_the_used_range_is_read() {
+        let data = block();
+        let used_end = pos("E6");
+        let selection = Range::new(at(0, 1), at(MAX_ROWS - 1, 4));
+        let read = RefCell::new(Vec::new());
+        let note = |p: CellPos| read.borrow_mut().push(p);
+        let found = totals(
+            selection,
+            used_end,
+            |p| {
+                note(p);
+                data.contains(&p)
+            },
+            |p| {
+                note(p);
+                data.contains(&p)
+            },
+        );
+        assert_eq!(found.map(|found| found.len()), Ok(8));
+        let read = read.into_inner();
+        assert!(!read.is_empty());
+        assert!(
+            read.iter()
+                .all(|p| p.row <= used_end.row && p.col <= used_end.col)
+        );
+        assert!(read.iter().all(|p| selection.contains(*p)));
+    }
+
+    #[test]
+    fn a_selection_past_the_used_range_reads_nothing() {
+        let selection = range("H10:K20");
+        let found = totals(
+            selection,
+            pos("E6"),
+            |_| panic!("read outside the used range"),
+            |_| panic!("read outside the used range"),
+        );
+        assert_eq!(found, Ok(vec![]));
+    }
+
+    #[test]
+    fn the_run_of_numbers_above_is_the_source() {
+        let data = cells("B2:B5");
+        assert_eq!(
+            inferred_source(pos("B6"), |p| data.contains(&p), 10),
+            Some(range("B2:B5"))
+        );
+    }
+
+    #[test]
+    fn text_above_stops_the_run() {
+        let data = cells("B3:B5");
+        assert_eq!(
+            inferred_source(pos("B6"), |p| data.contains(&p), 10),
+            Some(range("B3:B5"))
+        );
+    }
+
+    #[test]
+    fn a_gap_stops_the_run() {
+        let data: HashSet<CellPos> = cells("B2:B2").into_iter().chain(cells("B4:B5")).collect();
+        assert_eq!(
+            inferred_source(pos("B6"), |p| data.contains(&p), 10),
+            Some(range("B4:B5"))
+        );
+    }
+
+    #[test]
+    fn with_nothing_above_the_run_to_the_left_is_used() {
+        let data = cells("B2:C2");
+        assert_eq!(
+            inferred_source(pos("D2"), |p| data.contains(&p), 10),
+            Some(range("B2:C2"))
+        );
+    }
+
+    #[test]
+    fn the_numbers_above_win_over_the_numbers_to_the_left() {
+        let data: HashSet<CellPos> = cells("D1:D1").into_iter().chain(cells("B2:C2")).collect();
+        assert_eq!(
+            inferred_source(pos("D2"), |p| data.contains(&p), 10),
+            Some(range("D1"))
+        );
+    }
+
+    #[test]
+    fn nothing_above_or_to_the_left_is_no_source() {
+        let none = HashSet::new();
+        assert_eq!(inferred_source(pos("D6"), |p| none.contains(&p), 10), None);
+    }
+
+    #[test]
+    fn the_limit_stops_the_scan() {
+        let data = cells("B1:B20");
+        assert_eq!(
+            inferred_source(pos("B21"), |p| data.contains(&p), 5),
+            Some(range("B16:B20"))
+        );
+    }
+
+    #[test]
+    fn the_sheet_edges_give_no_source() {
+        assert_eq!(inferred_source(pos("A1"), |_| true, 10), None);
+        assert_eq!(
+            inferred_source(pos("B1"), |p| p == pos("A1"), 10),
+            Some(range("A1"))
+        );
+    }
+
+    const ROWS: u32 = 12;
+    const COLS: u16 = 10;
+
+    fn kind_at(kinds: &[u8], p: CellPos) -> u8 {
+        let index = p.row.get() * u32::from(COLS) + u32::from(p.col.get());
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| kinds.get(index))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 2_000, ..ProptestConfig::default() })]
+
+        #[test]
+        fn every_total_is_well_formed(
+            kinds in prop::collection::vec(0u8..3, (ROWS * u32::from(COLS)) as usize),
+            corner in (0..ROWS, 0..COLS, 0..ROWS, 0..COLS),
+            used in (0..ROWS + 2, 0..COLS + 2),
+        ) {
+            let selection = Range::new(at(corner.0, corner.1), at(corner.2, corner.3));
+            let used_end = at(used.0, used.1);
+            let filled = |p: CellPos| kind_at(&kinds, p) != 0;
+            let is_number = |p: CellPos| kind_at(&kinds, p) == 2;
+            let found = totals(selection, used_end, filled, is_number).unwrap();
+
+            let targets: HashSet<CellPos> = found.iter().map(|t| t.target).collect();
+            prop_assert_eq!(targets.len(), found.len());
+            let formula_bound = (selection.rows() + u32::from(selection.cols())) as usize - 1;
+            prop_assert!(found.len() <= formula_bound);
+            for total in &found {
+                prop_assert!(!total.source.contains(total.target));
+                prop_assert!(selection.contains(total.source.start));
+                prop_assert!(selection.contains(total.source.end));
+                let holds_number = total.source.positions().any(|p| {
+                    p.row <= used_end.row && p.col <= used_end.col && is_number(p)
+                });
+                prop_assert!(holds_number);
             }
         }
-        cells
+    }
+
+    fn undone_and_redone(aggregate: Aggregate, with_names: bool) {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let sheet = workbook.sheets().remove(0).id;
+        let data = [
+            ("B2", 120.0),
+            ("C2", 110.0),
+            ("D2", 130.0),
+            ("B3", 95.0),
+            ("C3", 105.0),
+            ("D3", 100.0),
+            ("B4", 80.0),
+            ("C4", 90.0),
+            ("D4", 85.0),
+            ("B5", 140.0),
+            ("C5", 130.0),
+            ("D5", 150.0),
+        ];
+        for (a1, value) in data {
+            workbook
+                .set_input(sheet, pos(a1), &value.to_string())
+                .unwrap();
+        }
+        if with_names {
+            for a1 in ["A2", "A3", "A4", "A5"] {
+                workbook.set_input(sheet, pos(a1), "North").unwrap();
+            }
+        }
+        let selection = range(if with_names { "A2:E6" } else { "B2:E6" });
+        let found = {
+            let contents = workbook.contents(sheet).unwrap();
+            totals(
+                selection,
+                workbook.used_end(sheet),
+                |p| contents(p).is_filled(),
+                |p| matches!(contents(p), Contents::Number(_)),
+            )
+            .unwrap()
+        };
+        write_totals(&mut workbook, sheet, aggregate, &found).unwrap();
+        let value = |workbook: &Workbook, a1: &str| workbook.cell(sheet, pos(a1)).number;
+        let expected: &[(&str, f64)] = match aggregate {
+            Aggregate::Sum => &[
+                ("B6", 435.0),
+                ("C6", 435.0),
+                ("D6", 465.0),
+                ("E2", 360.0),
+                ("E3", 300.0),
+                ("E4", 255.0),
+                ("E5", 420.0),
+                ("E6", 1335.0),
+            ],
+            Aggregate::Average => &[
+                ("B6", 108.75),
+                ("C6", 108.75),
+                ("D6", 116.25),
+                ("E2", 120.0),
+                ("E3", 100.0),
+                ("E4", 85.0),
+                ("E5", 140.0),
+                ("E6", 111.25),
+            ],
+            Aggregate::CountNumbers => &[
+                ("B6", 4.0),
+                ("C6", 4.0),
+                ("D6", 4.0),
+                ("E2", 3.0),
+                ("E3", 3.0),
+                ("E4", 3.0),
+                ("E5", 3.0),
+                ("E6", 12.0),
+            ],
+            Aggregate::Max => &[
+                ("B6", 140.0),
+                ("C6", 130.0),
+                ("D6", 150.0),
+                ("E2", 130.0),
+                ("E3", 105.0),
+                ("E4", 90.0),
+                ("E5", 150.0),
+                ("E6", 150.0),
+            ],
+            Aggregate::Min => &[
+                ("B6", 80.0),
+                ("C6", 90.0),
+                ("D6", 85.0),
+                ("E2", 110.0),
+                ("E3", 95.0),
+                ("E4", 80.0),
+                ("E5", 130.0),
+                ("E6", 80.0),
+            ],
+        };
+        for (a1, want) in expected {
+            let got = value(&workbook, a1).unwrap_or(f64::NAN);
+            assert!(
+                (got - want).abs() < 1e-9,
+                "{aggregate:?} {a1}: {got} != {want}"
+            );
+        }
+        assert_eq!(workbook.input(sheet, pos("A6")), "");
+
+        workbook.undo().unwrap();
+        for total in &found {
+            assert_eq!(workbook.input(sheet, total.target), "");
+        }
+        workbook.redo().unwrap();
+        for total in &found {
+            assert_eq!(
+                workbook.input(sheet, total.target),
+                aggregate.formula(total.source)
+            );
+        }
     }
 
     #[test]
-    fn single_cell_has_no_totals() {
-        let selection = range((1, 1), (1, 1));
-        assert!(totals(selection, |_| true).is_empty());
+    fn every_function_writes_its_values_in_one_undo_step() {
+        for aggregate in all_five() {
+            undone_and_redone(aggregate, false);
+        }
     }
 
     #[test]
-    fn full_columns_get_a_total_in_the_row_below() {
-        let selection = range((1, 1), (3, 2));
-        let cells = fill(selection, None, None);
-        let result = totals(selection, |p| cells.contains(&p));
-        assert_eq!(
-            result,
-            vec![
-                Total {
-                    target: pos(4, 1),
-                    sum: range((1, 1), (3, 1))
-                },
-                Total {
-                    target: pos(4, 2),
-                    sum: range((1, 2), (3, 2))
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn empty_last_row_receives_the_totals() {
-        let selection = range((1, 1), (4, 2));
-        let cells = fill(selection, Some(4), None);
-        let result = totals(selection, |p| cells.contains(&p));
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].target, pos(4, 1));
-        assert_eq!(result[0].sum, range((1, 1), (3, 1)));
-        assert_eq!(result[1].target, pos(4, 2));
-    }
-
-    #[test]
-    fn single_row_gets_a_total_after_the_row() {
-        let selection = range((2, 1), (2, 3));
-        let cells = fill(selection, None, None);
-        let result = totals(selection, |p| cells.contains(&p));
-        assert_eq!(
-            result,
-            vec![Total {
-                target: pos(2, 4),
-                sum: range((2, 1), (2, 3))
-            }]
-        );
-    }
-
-    #[test]
-    fn single_row_with_empty_last_cell_receives_the_total() {
-        let selection = range((2, 1), (2, 3));
-        let cells = fill(selection, None, Some(3));
-        let result = totals(selection, |p| cells.contains(&p));
-        assert_eq!(
-            result,
-            vec![Total {
-                target: pos(2, 3),
-                sum: range((2, 1), (2, 2))
-            }]
-        );
-    }
-
-    #[test]
-    fn selection_touching_the_bottom_edge_needs_an_empty_last_row() {
-        let last = MAX_ROWS - 1;
-        let selection = range((last - 2, 0), (last, 1));
-        assert!(totals(selection, |_| true).is_empty());
-        let result = totals(selection, |p| p.row.get() != last);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].target, pos(last, 0));
-    }
-
-    #[test]
-    fn selection_touching_the_right_edge_has_no_room_for_a_row_total() {
-        let last = MAX_COLS - 1;
-        let selection = range((0, last - 1), (0, last));
-        assert!(totals(selection, |_| true).is_empty());
+    fn a_column_of_names_stays_empty_under_every_function() {
+        for aggregate in all_five() {
+            undone_and_redone(aggregate, true);
+        }
     }
 }
