@@ -833,6 +833,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   409, which overflowed the automatic row height (`src/constants.rs`,
   `src/user_model/common.rs`). Needs the fractional font size patch. Test:
   `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
+- `Worksheet::set_row_height` refuses a height that is not finite, as it refuses a negative
+  one, so no infinite or NaN height is stored and saved (`src/worksheet.rs`). Stands on its
+  own. Test: `test_set_row_height` in `src/test/test_general.rs`.
 
 Zenkai-only, not for upstream:
 
