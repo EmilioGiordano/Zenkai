@@ -261,10 +261,11 @@ impl UserModel<'_> {
                 let shown = match worksheet.cell(row, *column) {
                     None => String::new(),
                     Some(cell) => {
-                        let format: &str = match formats.entry(cell.get_style()) {
+                        let style = cell.get_style();
+                        let format: &str = match formats.entry(style) {
                             Entry::Occupied(entry) => entry.into_mut(),
                             Entry::Vacant(entry) => {
-                                entry.insert(model.workbook.styles.get_style(*entry.key())?.num_fmt)
+                                entry.insert(model.workbook.styles.get_style(style)?.num_fmt)
                             }
                         };
                         cell.formatted_value(
