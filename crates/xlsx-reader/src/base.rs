@@ -159,16 +159,21 @@ fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<
         // other namespaces are not part of that order and are stepped over, but one that
         // wraps these (mc:AlternateContent) stands for them.
         None => {
-            let before = std::iter::successors(sheets.next_sibling(), |node| node.next_sibling())
-                .take_while(|node| {
-                    !node.is_element()
-                        || node.tag_name().namespace() != Some(MAIN_NAMESPACE)
-                        || follows_sheets(node)
-                })
-                .filter(follows_sheets)
-                .last()
-                .unwrap_or(sheets);
-            let at = before.range().end;
+            let stepped: Vec<_> =
+                std::iter::successors(sheets.next_sibling(), |node| node.next_sibling())
+                    .take_while(|node| {
+                        !node.is_element()
+                            || node.tag_name().namespace() != Some(MAIN_NAMESPACE)
+                            || follows_sheets(node)
+                    })
+                    .filter(follows_sheets)
+                    .collect();
+            if stepped.iter().any(precedes_other_names) {
+                return Err(unreadable(
+                    "the workbook part wraps elements on both sides of where a save puts definedNames",
+                ));
+            }
+            let at = stepped.last().unwrap_or(&sheets).range().end;
             edits.push((at..at, list(&names)));
         }
     }
@@ -186,6 +191,29 @@ fn follows_sheets(node: &roxmltree::Node) -> bool {
     } else {
         is_listed(node)
     }
+}
+
+// A foreign wrapper that holds an element CT_Workbook puts after definedNames as well as one
+// it puts before them has no side to take.
+fn precedes_other_names(node: &roxmltree::Node) -> bool {
+    node.is_element()
+        && node.tag_name().namespace() != Some(MAIN_NAMESPACE)
+        && node.descendants().any(|inner| {
+            [
+                "calcPr",
+                "oleSize",
+                "customWorkbookViews",
+                "pivotCaches",
+                "smartTagPr",
+                "smartTagTypes",
+                "webPublishing",
+                "fileRecoveryPr",
+                "webPublishObjects",
+                "extLst",
+            ]
+            .iter()
+            .any(|name| inner.has_tag_name((MAIN_NAMESPACE, *name)))
+        })
 }
 
 impl BasePackage {
@@ -589,6 +617,16 @@ mod tests {
             format!(
                 r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><definedNames>{NAME_0}</definedNames><mc:AlternateContent><mc:Choice><calcPr/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
             )
+        );
+
+        // With nothing to insert the part is copied as it is, so only a real insertion is refused.
+        let wrapper_on_both_sides = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><externalReferences/><calcPr/></mc:Choice></mc:AlternateContent></workbook>"#
+        );
+        assert!(with_filter_names(&wrapper_on_both_sides, &[0], NAME_0).is_err());
+        assert_eq!(
+            filter_names(&wrapper_on_both_sides, &[0], ""),
+            wrapper_on_both_sides
         );
 
         for refused in [
