@@ -1873,7 +1873,7 @@ impl Engine for Workbook {
         // As `fill`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, rest)?;
         let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
-        let date_formats: Vec<(Range, String)> = date_formats
+        let number_formats: Vec<(Range, String)> = number_formats
             .into_iter()
             .flat_map(|(line, format)| {
                 crate::auto_filter::lines_around(vec![(None, line)], &skipped)
