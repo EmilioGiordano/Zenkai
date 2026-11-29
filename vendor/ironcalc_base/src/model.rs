@@ -2914,7 +2914,11 @@ impl<'a> Model<'a> {
         let is_dynamic = !matches!(static_result, StaticResult::Scalar);
         let found = {
             let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
-            if usize::try_from(hint).ok().and_then(|at| shared_formulas.get(at)) == Some(&s) {
+            if usize::try_from(hint)
+                .ok()
+                .and_then(|at| shared_formulas.get(at))
+                == Some(&s)
+            {
                 Some(hint)
             } else {
                 let known = known.get_or_insert_with(|| {
