@@ -210,12 +210,18 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
         2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        // Inside the grid, so a removal never takes away the totals beside it.
         1 => (
-            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS, 1..=COLUMNS),
+            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
+                .prop_flat_map(|(s, r, c, h)| (Just((s, r, c, h)), 1..=COLUMNS + 1 - c)),
             0..COLUMNS,
             0..2i32
         )
-            .prop_map(|(area, key, header_rows)| Op::RemoveDuplicates { area, key, header_rows }),
+            .prop_map(|(((s, r, c, h), w), key, header_rows)| Op::RemoveDuplicates {
+                area: (s, r, c, h, w),
+                key,
+                header_rows,
+            }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
