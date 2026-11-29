@@ -631,6 +631,8 @@ const DELTA_TOTALS: [&str; 7] = [
     "=SUMIFS($B$1:$B$1100,$A$1:$A$1100,\"<>b\")",
 ];
 
+const CRITERION_COLUMN: i32 = 6;
+
 #[derive(Clone, Debug)]
 struct DeltaEdit {
     row: i32,
@@ -651,7 +653,7 @@ fn delta_value() -> impl Strategy<Value = String> {
 }
 
 // A formula reads the cell to its left, so it only goes in C and no cycle can form.
-fn delta_edit() -> impl Strategy<Value = DeltaEdit> {
+fn delta_cell_edit() -> impl Strategy<Value = DeltaEdit> {
     (1..=DELTA_ROWS, 1..=3, delta_value()).prop_map(|(row, column, value)| {
         let value = match (value.as_str(), column) {
             (FORMULA_INPUT, 3) => format!("=B{row}*2"),
@@ -660,6 +662,25 @@ fn delta_edit() -> impl Strategy<Value = DeltaEdit> {
         };
         DeltaEdit { row, column, value }
     })
+}
+
+// The error makes the criterion of a total unkeyable, so it is read in full every time.
+fn criterion_edit() -> impl Strategy<Value = DeltaEdit> {
+    prop::sample::select(vec![
+        "a", "b", "ab", "a*", "*b", ">2", "<=3", "<>a", "3", "0", "", "=1/0",
+    ])
+    .prop_map(|value| DeltaEdit {
+        row: 1,
+        column: CRITERION_COLUMN,
+        value: value.to_string(),
+    })
+}
+
+fn delta_edit() -> impl Strategy<Value = DeltaEdit> {
+    prop_oneof![
+        8 => delta_cell_edit(),
+        2 => criterion_edit(),
+    ]
 }
 
 fn delta_workbook() -> UserModel<'static> {
@@ -679,7 +700,7 @@ fn delta_workbook() -> UserModel<'static> {
             .set_user_input(0, row, 3, &format!("=B{row}*2"))
             .unwrap();
     }
-    model.set_user_input(0, 1, 6, "a").unwrap();
+    model.set_user_input(0, 1, CRITERION_COLUMN, "a").unwrap();
     for (row, formula) in (1..).zip(DELTA_TOTALS) {
         model
             .set_user_input(0, row, DELTA_TOTALS_COLUMN, formula)
@@ -702,6 +723,8 @@ fn delta_totals(model: &UserModel) -> Vec<CellValue> {
         .collect()
 }
 
+// A changed cell of an area updates every kept total that reads it by delta. A changed
+// criterion cell keys a different total, which is read in full and shifts no delta.
 #[test]
 fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
     let config = Config {
@@ -711,7 +734,8 @@ fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
     };
     let mut runner =
         TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
-    let edits_made = std::cell::Cell::new(0u32);
+    let cell_edits = std::cell::Cell::new(0u32);
+    let criterion_edits = std::cell::Cell::new(0u32);
     let cases = prop::collection::vec(delta_edit(), 1..8);
     let result = runner.run(&cases, |edits| {
         let mut model = delta_workbook();
@@ -722,18 +746,20 @@ fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
                 .set_user_input(0, edit.row, edit.column, &edit.value)
                 .unwrap();
             if !unchanged {
-                edits_made.set(edits_made.get() + 1);
                 prop_assert_eq!(
                     model.get_model().last_recalculation(),
                     Recalculation::Incremental,
                     "after {:?}",
                     edit
                 );
-                prop_assert!(
-                    model.get_model().criteria_deltas() > before,
-                    "no total was updated by delta after {:?}",
-                    edit
-                );
+                let after = model.get_model().criteria_deltas();
+                if edit.column == CRITERION_COLUMN {
+                    criterion_edits.set(criterion_edits.get() + 1);
+                    prop_assert_eq!(after, before, "a delta after {:?}", edit);
+                } else {
+                    cell_edits.set(cell_edits.get() + 1);
+                    prop_assert!(after > before, "no delta after {:?}", edit);
+                }
             }
             let fresh = evaluated_from_scratch(&model);
             prop_assert_eq!(
@@ -750,8 +776,9 @@ fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
     }
     writeln!(
         std::io::stderr(),
-        "{} edits updated criteria totals by delta",
-        edits_made.get()
+        "{} cell edits updated criteria totals by delta; {} criterion edits did not",
+        cell_edits.get(),
+        criterion_edits.get()
     )
     .unwrap();
 }
