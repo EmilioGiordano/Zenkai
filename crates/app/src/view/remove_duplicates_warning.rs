@@ -20,6 +20,8 @@ const WARNING_TOP: f32 = 96.0;
 const BODY_HEIGHT: f32 = 60.0;
 const TEXT_LINE_HEIGHT: f32 = 20.0;
 const RADIO_ROW_HEIGHT: f32 = 28.0;
+const RADIO_GAP: f32 = 12.0;
+const RADIO_PADDING: f32 = 8.0;
 const RADIO_SIZE: f32 = 16.0;
 const RADIO_DOT_SIZE: f32 = 8.0;
 const TEXT_CONTRAST: f32 = 4.5;
@@ -71,8 +73,8 @@ impl Workspace {
             .aria_toggled(toggled(selected))
             .self_start()
             .h(rem_px(RADIO_ROW_HEIGHT))
-            .gap_2()
-            .px_1()
+            .gap(rem_px(RADIO_GAP))
+            .px(rem_px(RADIO_PADDING))
             .rounded_sm()
             .text_sm()
             .text_color(theme.foreground)
