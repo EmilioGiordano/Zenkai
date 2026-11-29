@@ -17,6 +17,9 @@ approved mockups. Tokens copy `remove-duplicates` / `format-painter`
 - No Alt mnemonics drawn. Zenkai dialogs draw no access keys and Tab covers them
   (remove-duplicates/Keyboard.html); if mnemonics are ever added, use Excel's
   letters (Formats=T, Transpose=E).
+- The palette and menu entry read `Paste special…` with the ellipsis character,
+  as the other entries that open a dialog (`Remove duplicates…`); the Spanish
+  strings use the informal form of the existing catalog (Copia, Elige).
 - Engine clipboard only. Text from another app uses plain Paste; with no
   internal copy the dialog never opens (empty notice instead).
 - One undo step for the whole paste; Ctrl+Z restores the target exactly.
@@ -29,16 +32,26 @@ approved mockups. Tokens copy `remove-duplicates` / `format-painter`
   C2 (one column left, same row) becomes =E2*49 at E3 (one row up, same column).
   It is refused when the transposed block would overlap the source, exceed the
   sheet edge, or break merged cells.
-- Cut source offers only All; the other radios are dimmed with aria-disabled
-  and skipped by Tab. This is a recorded Zenkai restriction, not Excel parity.
+- After a Cut only All is offered; the other radios and Transpose are dimmed and
+  skipped by Tab, and a line under the title says why (the dimming is never the
+  only cue). GPUI has no aria-disabled, so a dimmed option carries the same text
+  as its accessible description. This is a recorded Zenkai restriction, not
+  Excel parity: the engine moves a cut whole.
 - No success notice and no status text after OK, like Excel and in every file:
   the status bar stays Ready. The `notice.paste_special_pasted` string is gone.
+- Focus opens on the Paste group with All selected, and the focus ring is drawn
+  on the selected option (Main, Light, HighContrast, Spanish). OK is the default
+  button, so Enter pastes from the Paste group and from Transpose.
 - Tab stops: 1 Paste group (one stop, arrows move and select together), 2
   Transpose, 3 Cancel, 4 OK in Zenkai order. Enter on a focused button activates
   that button. The dialog also lives in the command palette Edit group and the
   cell context menu as Paste special... (`palette.rs`, `selection_menu.rs`;
   es: Pegado especial...). There is no ribbon and no Paste toolbar control, so
   no Paste dropdown opens the dialog.
+- All with Transpose does not carry conditional formatting; Formulas and
+  Transpose never do. All without Transpose pastes it, as plain Paste does.
+- Formats pastes the styles of the copy as it was made, and keeps each target
+  cell's own text prefix, so a text cell that looks like a number stays text.
 - Edge, filtered-range and too-large cases reuse the existing notices
   (`notice.paste_past_sheet_edge`, `filter.paste_refused`); conditional
   formatting is not pasted separately in part 1.

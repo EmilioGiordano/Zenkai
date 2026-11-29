@@ -36,9 +36,9 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
 </style></head><body>
 <h1>Paste Special — main path (dark)</h1>
-<p class="sub">B2:C3 copied (formulas + blue fill + <span style="color:#e8e8e8">$</span> format). Target E2 selected. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens the dialog; All is the default. <kbd>Enter</kbd> pastes in one undo step; <kbd>Esc</kbd> closes without pasting. Status bar stays <i>Ready</i>; a notice appears only on error. The dialog is also in the command palette (Edit group) and the cell context menu as Paste special..., shown below. Zenkai has no ribbon and no Paste toolbar control, so no Paste dropdown opens this dialog.</p>
+<p class="sub">B2:C3 copied (formulas + blue fill + <span style="color:#e8e8e8">$</span> format). Target E2 selected. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens the dialog; All is the default and the focus ring sits on the Paste group. OK is the default button, so <kbd>Enter</kbd> pastes in one undo step from the group or from Transpose; <kbd>Esc</kbd> closes without pasting. Status bar stays <i>Ready</i>; a notice appears only on error. The dialog is also in the command palette (Edit group) and the cell context menu as Paste special…, shown below. Zenkai has no ribbon and no Paste toolbar control, so no Paste dropdown opens this dialog.</p>
 <div class="win t-dark">
-<div class="tb"><span>Grid focused · B2:C3 copied · E2 selected</span></div>
+<div class="tb"><span>Grid focused, B2:C3 copied, E2 selected</span></div>
 <div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
 <div class="hdr" style="left:40px;top:36px;width:90px;height:20px">A</div><div class="hdr" style="left:130px;top:36px;width:90px;height:20px">B</div><div class="hdr" style="left:220px;top:36px;width:90px;height:20px">C</div><div class="hdr" style="left:310px;top:36px;width:90px;height:20px">D</div><div class="hdr" style="left:400px;top:36px;width:90px;height:20px">E</div><div class="hdr" style="left:490px;top:36px;width:90px;height:20px">F</div><div class="hdr" style="left:580px;top:36px;width:90px;height:20px">G</div>
 <div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div><div class="hdr" style="left:0;top:122px;width:40px;height:22px">4</div>
@@ -49,17 +49,17 @@ ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
 <div style="position:absolute;left:130px;top:78px;width:180px;height:44px;border:2px dashed var(--fg);pointer-events:none"></div>
 <div class="dlg" role="dialog" aria-label="Paste Special"><h3>Paste Special</h3>
 <div class="grp"><div class="t">Paste</div>
-<div class="radio"><span class="dot on"></span><span>All</span></div>
+<div class="radio focus" style="padding:0 8px;margin:0 -8px"><span class="dot on"></span><span>All</span></div>
 <div class="radio"><span class="dot"></span><span>Formulas</span></div>
 <div class="radio"><span class="dot"></span><span>Values</span></div>
 <div class="radio"><span class="dot"></span><span>Formats</span></div></div>
 <div class="check"><span class="box"></span><span>Transpose</span></div>
-<div class="foot"><span class="btn">Cancel</span><span class="btn pri focus">OK</span></div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; E2 &nbsp; 2×2 copied</span></div>
 </div>
 <h2>Strings in this state (tone matches crates/i18n/locales/*.properties)</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
-<tr><td>dialog.paste_special_title</td><td>Paste Special</td><td>Pegado especial</td></tr>
+<tr><td>paste_special.title</td><td>Paste Special</td><td>Pegado especial</td></tr>
 <tr><td>paste_special.paste</td><td>Paste</td><td>Pegar</td></tr>
 <tr><td>paste_special.all</td><td>All</td><td>Todo</td></tr>
 <tr><td>paste_special.formulas</td><td>Formulas</td><td>Fórmulas</td></tr>
@@ -69,13 +69,13 @@ ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
 <tr><td>button.ok</td><td>OK</td><td>Aceptar</td></tr>
 <tr><td>button.cancel</td><td>Cancel</td><td>Cancelar</td></tr>
 <tr><td>status.ready</td><td>Ready</td><td>Listo</td></tr>
-<tr><td>palette.paste_special</td><td>Paste special... (Ctrl+Alt+V)</td><td>Pegado especial... (Ctrl+Alt+V)</td></tr>
-<tr><td>menu.paste_special</td><td>Paste special...</td><td>Pegado especial...</td></tr></table>
+<tr><td>palette.paste_special</td><td>Paste special… (Ctrl+Alt+V)</td><td>Pegado especial... (Ctrl+Alt+V)</td></tr>
+<tr><td>menu.paste_special</td><td>Paste special…</td><td>Pegado especial...</td></tr></table>
 <h2>Command palette + context menu entry</h2>
-<p class="sub">Edit group of the command palette (<i>palette.rs</i>: Copy, Cut, Paste, Paste values, then Paste special... with Ctrl+Alt+V) and the cell context menu (<i>selection_menu.rs</i>: Cut, Copy, Paste, Paste values, Paste special...) — the two surfaces that list every grid command. Spanish strings match <i>es.properties</i> (Pegar, Pegar valores, Pegado especial...).</p>
+<p class="sub">Edit group of the command palette (<i>palette.rs</i>: Copy, Cut, Paste, Paste values, then Paste special… with Ctrl+Alt+V) and the cell context menu (<i>selection_menu.rs</i>: Cut, Copy, Paste, Paste values, Paste special…) — the two surfaces that list every grid command. Spanish strings match <i>es.properties</i> (Pegar, Pegar valores, Pegado especial...).</p>
 <table class="str"><tr><th>Surface</th><th>Rows drawn</th><th>Shortcut shown</th></tr>
-<tr><td>Command palette · Edit group</td><td>Paste · Paste values · <b>Paste special...</b></td><td>Ctrl+Alt+V on Paste special...</td></tr>
-<tr><td>Cell context menu</td><td>Cut · Copy · Paste · Paste values · <b>Paste special...</b></td><td>Ctrl+Alt+V</td></tr></table>
+<tr><td>Command palette, Edit group</td><td>Paste, Paste values, <b>Paste special…</b></td><td>Ctrl+Alt+V on Paste special…</td></tr>
+<tr><td>Cell context menu</td><td>Cut, Copy, Paste, Paste values, <b>Paste special…</b></td><td>Ctrl+Alt+V</td></tr></table>
 <h2>Keyboard path + focus order</h2>
-<ol class="legend"><li><kbd>Ctrl</kbd>+<kbd>C</kbd> copies B2:C3, then arrows move to E2. The palette and the context menu list Paste special... with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> in the same Edit order as the code.</li><li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens the dialog; focus lands on <i>All</i>. Tab stops: 1 Paste group (one stop) → 2 Transpose → 3 Cancel → 4 OK (Zenkai order), then back to the grid on close.</li><li>Alt+letter not used. Zenkai dialogs draw no access keys; Tab covers them. <kbd>↑</kbd><kbd>↓</kbd> move and select inside the Paste group; <kbd>Enter</kbd> on a focused button activates that button; <kbd>Esc</kbd> cancels.</li><li>Main path: <kbd>Enter</kbd> pastes All at E2:F3 in one undo step; <kbd>Ctrl</kbd>+<kbd>Z</kbd> restores all of it. No notice and no status text on success, like Excel.</li></ol>
+<ol class="legend"><li><kbd>Ctrl</kbd>+<kbd>C</kbd> copies B2:C3, then arrows move to E2. The palette and the context menu list Paste special… with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> in the same Edit order as the code.</li><li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens the dialog; focus lands on <i>All</i>. Tab stops: 1 Paste group (one stop) → 2 Transpose → 3 Cancel → 4 OK (Zenkai order), then back to the grid on close.</li><li>Alt+letter not used. Zenkai dialogs draw no access keys; Tab covers them. <kbd>↑</kbd><kbd>↓</kbd> move and select inside the Paste group; <kbd>Enter</kbd> on a focused button activates that button; <kbd>Esc</kbd> cancels.</li><li>Main path: <kbd>Enter</kbd> pastes All at E2:F3 in one undo step; <kbd>Ctrl</kbd>+<kbd>Z</kbd> restores all of it. No notice and no status text on success, like Excel.</li></ol>
 </body></html>
