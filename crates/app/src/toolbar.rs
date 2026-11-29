@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_i18n::t;
-use zenkai_types::{CellStyle, HAlign, VAlign};
+use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
 
 use crate::actions::*;
 use crate::focus_ring::inset_focus_ring;
@@ -371,7 +371,7 @@ pub fn render(
                 t!("toolbar.underline"),
                 ToggleUnderline,
             )
-            .selected(style.underline),
+            .selected(style.underline != Underline::None),
         )
         .child(separator(cx))
         .child(

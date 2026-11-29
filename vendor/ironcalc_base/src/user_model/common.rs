@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
-    constants::{LAST_COLUMN, LAST_ROW},
+    constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
     expressions::{
         parser::CompletionContext,
         types::{Area, CellReferenceIndex},
@@ -16,8 +16,8 @@ use crate::{
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        HorizontalAlignment, SheetProperties, SheetState, Style, Theme, VerticalAlignment,
-        Workbook,
+        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
+        VerticalAlignment, Workbook,
     },
 };
 
@@ -73,6 +73,18 @@ fn boolean(value: &str) -> Result<bool, String> {
     }
 }
 
+// "true" and "false" stand for a single underline and none.
+fn underline(value: &str) -> Result<FontUnderline, String> {
+    match value {
+        "true" | "single" => Ok(FontUnderline::Single),
+        "false" | "none" => Ok(FontUnderline::None),
+        "double" => Ok(FontUnderline::Double),
+        "singleAccounting" => Ok(FontUnderline::SingleAccounting),
+        "doubleAccounting" => Ok(FontUnderline::DoubleAccounting),
+        _ => Err(format!("Invalid value for underline: '{value}'.")),
+    }
+}
+
 fn horizontal(value: &str) -> Result<HorizontalAlignment, String> {
     match value {
         "center" => Ok(HorizontalAlignment::Center),
@@ -110,7 +122,7 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             style.font.i = boolean(value)?;
         }
         "font.u" => {
-            style.font.u = boolean(value)?;
+            style.font.u = underline(value)?;
         }
         "font.strike" => {
             style.font.strike = boolean(value)?;
@@ -118,11 +130,19 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
         "font.color" => {
             style.font.color = Color::from_param(value)?;
         }
+        "font.name" => {
+            if value.is_empty() {
+                return Err("Invalid value for font name: ''.".to_string());
+            }
+            value.clone_into(&mut style.font.name);
+            // A font of the theme's scheme is drawn in the theme's typeface, whatever its name.
+            style.font.scheme = FontScheme::None;
+        }
         "font.size" => {
-            let new_size: i32 = value
+            let new_size: f64 = value
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
-            if new_size < 1 {
+            if !new_size.is_finite() || new_size < 1.0 {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
             style.font.sz = new_size;
@@ -132,11 +152,12 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let size_delta: i32 = value
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
-            let new_size = style.font.sz + size_delta;
-            if new_size < 1 {
+            let new_size = style.font.sz + f64::from(size_delta);
+            if new_size.is_nan() {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
-            style.font.sz = new_size;
+            // As Excel's grow and shrink font buttons, a step past the range stops at its end.
+            style.font.sz = new_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         }
         "fill.color" | "fill.bg_color" | "fill.fg_color" => {
             style.fill.color = Color::from_param(value)?;
@@ -768,7 +789,7 @@ impl<'a> UserModel<'a> {
         let line_count = value.split('\n').count() as f64;
         let row_height = self.model.get_row_height(sheet, row)?;
         // This is in sync with the front-end auto fit row
-        let font_size = style.font.sz as f64;
+        let font_size = style.font.sz;
         let line_height = font_size * 1.5;
         let cell_height = (line_count - 1.0) * line_height + 8.0 + font_size;
         if cell_height > row_height {

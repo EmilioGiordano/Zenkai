@@ -2,8 +2,8 @@ use crate::{
     model::Model,
     number_format::{get_default_num_fmt_id, get_new_num_fmt_index, get_num_fmt, get_num_fmt_str},
     types::{
-        Border, CellStyleXfs, CellStyles, CellXfs, Dxf, Fill, Font, NumFmt, Style, StyleIncludes,
-        Styles,
+        Border, CellStyleXfs, CellStyles, CellXfs, Dxf, Fill, Font, FontUnderline, NumFmt, Style,
+        StyleIncludes, Styles,
     },
 };
 
@@ -732,7 +732,11 @@ impl Dxf {
                 style.font.i = i;
             }
             if let Some(u) = dxf_font.u {
-                style.font.u = u;
+                style.font.u = if u {
+                    FontUnderline::Single
+                } else {
+                    FontUnderline::None
+                };
             }
             if let Some(strike) = dxf_font.strike {
                 style.font.strike = strike;

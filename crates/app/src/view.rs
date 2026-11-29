@@ -21,8 +21,9 @@ use zenkai_grid::{
 };
 use zenkai_i18n::t;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, HAlign, LineAxis, LineSize,
-    NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, VAlign, WorkbookId,
+    BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
+    LineSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, Underline, VAlign,
+    WorkbookId,
 };
 
 mod agent_access;
@@ -2593,18 +2594,20 @@ impl Workspace {
     }
 
     fn style(&mut self, change: StyleChange, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_style = Some(change);
+        self.last_style = Some(change.clone());
         let Some(sheet) = self.active_sheet() else {
             return;
         };
         let range = self.selection(cx);
+        let widens = matches!(change, StyleChange::NumberFormat(_));
+        let wraps = matches!(change, StyleChange::Wrap(true));
         self.edit(window, cx, move |wb| {
             wb.as_one_undo_step(|wb| {
                 wb.apply_style(sheet, range, change)?;
-                if matches!(change, StyleChange::NumberFormat(_)) {
+                if widens {
                     widen_for_numbers(wb, sheet, range)?;
                 }
-                if matches!(change, StyleChange::Wrap(true)) {
+                if wraps {
                     grow_wrapped_rows(wb, sheet, range)?;
                 }
                 Ok(())
@@ -2646,7 +2649,11 @@ impl Workspace {
                 .find(|size| f32::from(**size) < current)
         };
         if let Some(size) = next {
-            self.style(StyleChange::FontSize(*size), window, cx);
+            self.style(
+                StyleChange::FontSize(FontSize::from_whole_points(*size)),
+                window,
+                cx,
+            );
         }
     }
 
@@ -4529,7 +4536,12 @@ impl Render for Workspace {
                 this.step_font_size(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleUnderline, window, cx| {
-                this.toggle_flag(|s| s.underline, StyleChange::Underline, window, cx)
+                this.toggle_flag(
+                    |s| s.underline != Underline::None,
+                    StyleChange::Underline,
+                    window,
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &AlignLeft, window, cx| {
                 this.style(StyleChange::Align(HAlign::Left), window, cx)
@@ -4726,7 +4738,7 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenRecent5, window, cx| this.open_recent(4, window, cx)),
             )
             .on_action(cx.listener(|this, _: &CycleReference, window, cx| {
-                if let Some(change) = this.last_style {
+                if let Some(change) = this.last_style.clone() {
                     this.style(change, window, cx);
                 }
             }))

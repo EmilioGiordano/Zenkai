@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
+use crate::types::{Color, FontScheme, FontUnderline};
 
 use crate::{
     expressions::types::Area,
@@ -21,7 +21,7 @@ fn basic_fonts() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(!style.font.i);
     assert!(!style.font.b);
-    assert!(!style.font.u);
+    assert_eq!(style.font.u, FontUnderline::None);
     assert!(!style.font.strike);
     // Default font has no color set — see Font::default() in types.rs.
     assert_eq!(style.font.color, Color::None);
@@ -39,7 +39,7 @@ fn basic_fonts() {
     // underline
     model.update_range_style(&range, "font.u", "true").unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert!(style.font.u);
+    assert_eq!(style.font.u, FontUnderline::Single);
 
     // strike
     model
@@ -62,7 +62,7 @@ fn basic_fonts() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(!style.font.i);
     assert!(!style.font.b);
-    assert!(!style.font.u);
+    assert_eq!(style.font.u, FontUnderline::None);
     assert!(!style.font.strike);
     // After undo, font returns to the default — see Font::default() in types.rs.
     assert_eq!(style.font.color, Color::None);
@@ -74,7 +74,7 @@ fn basic_fonts() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(style.font.i);
     assert!(style.font.b);
-    assert!(style.font.u);
+    assert_eq!(style.font.u, FontUnderline::Single);
     assert!(style.font.strike);
     assert_eq!(style.font.color, Color::Rgb("#F1F1F1".to_owned()));
 
@@ -86,9 +86,82 @@ fn basic_fonts() {
     let style = model2.get_cell_style(0, 1, 1).unwrap();
     assert!(style.font.i);
     assert!(style.font.b);
-    assert!(style.font.u);
+    assert_eq!(style.font.u, FontUnderline::Single);
     assert!(style.font.strike);
     assert_eq!(style.font.color, Color::Rgb("#F1F1F1".to_owned()));
+}
+
+#[test]
+fn underline_kinds() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    let kinds = [
+        ("double", FontUnderline::Double),
+        ("singleAccounting", FontUnderline::SingleAccounting),
+        ("doubleAccounting", FontUnderline::DoubleAccounting),
+        ("single", FontUnderline::Single),
+        ("none", FontUnderline::None),
+        ("true", FontUnderline::Single),
+        ("false", FontUnderline::None),
+    ];
+    for (value, kind) in kinds {
+        model.update_range_style(&range, "font.u", value).unwrap();
+        let style = model.get_cell_style(0, 1, 1).unwrap();
+        assert_eq!(style.font.u, kind);
+    }
+    assert_eq!(
+        model.update_range_style(&range, "font.u", "wavy"),
+        Err("Invalid value for underline: 'wavy'.".to_string())
+    );
+
+    model
+        .update_range_style(&range, "font.u", "double")
+        .unwrap();
+    model.update_range_style(&range, "font.b", "true").unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.u, FontUnderline::Double);
+
+    model.undo().unwrap();
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.u, FontUnderline::None);
+}
+
+#[test]
+fn font_name() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    let original = model.get_cell_style(0, 1, 1).unwrap().font;
+    assert_eq!(original.scheme, FontScheme::Minor);
+
+    model
+        .update_range_style(&range, "font.name", "Times New Roman")
+        .unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.name, "Times New Roman");
+    assert_eq!(style.font.scheme, FontScheme::None);
+    assert_eq!(style.font.sz, original.sz);
+
+    assert_eq!(
+        model.update_range_style(&range, "font.name", ""),
+        Err("Invalid value for font name: ''.".to_string())
+    );
+
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font, original);
 }
 
 #[test]
@@ -532,25 +605,25 @@ fn basic_font_size() {
     };
 
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 12);
+    assert_eq!(style.font.sz, 12.0);
 
     model.update_range_style(&range, "font.size", "24").unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 24);
+    assert_eq!(style.font.sz, 24.0);
 
     model.undo().unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 12);
+    assert_eq!(style.font.sz, 12.0);
 
     model.redo().unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 24);
+    assert_eq!(style.font.sz, 24.0);
 
     let send_queue = model.flush_send_queue();
     let mut model2 = new_empty_user_model();
     model2.apply_external_diffs(&send_queue).unwrap();
     let style = model2.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 24);
+    assert_eq!(style.font.sz, 24.0);
 }
 
 #[test]
@@ -580,4 +653,78 @@ fn font_size_errors() {
         model.update_range_style(&range, "font.size", "-1"),
         Err("Invalid value for font size: '-1'.".to_string())
     );
+    assert_eq!(
+        model.update_range_style(&range, "font.size", "NaN"),
+        Err("Invalid value for font size: 'NaN'.".to_string())
+    );
+    assert_eq!(
+        model.update_range_style(&range, "font.size", "inf"),
+        Err("Invalid value for font size: 'inf'.".to_string())
+    );
+}
+
+#[test]
+fn fractional_font_size() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+
+    model
+        .update_range_style(&range, "font.size", "10.5")
+        .unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.sz, 10.5);
+
+    model
+        .update_range_style(&range, "font.size_delta", "2")
+        .unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.sz, 12.5);
+
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.sz, 10.5);
+}
+
+#[test]
+fn font_size_delta_stops_at_the_ends_of_the_range() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+
+    model
+        .update_range_style(&range, "font.size", "408")
+        .unwrap();
+    model
+        .update_range_style(&range, "font.size_delta", "2")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 409.0);
+    model
+        .update_range_style(&range, "font.size_delta", "1")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 409.0);
+    model
+        .update_range_style(&range, "font.size_delta", "2147483647")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 409.0);
+
+    model.update_range_style(&range, "font.size", "2").unwrap();
+    model
+        .update_range_style(&range, "font.size_delta", "-2")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 1.0);
+    model
+        .update_range_style(&range, "font.size_delta", "-2147483648")
+        .unwrap();
+    assert_eq!(model.get_cell_style(0, 1, 1).unwrap().font.sz, 1.0);
 }

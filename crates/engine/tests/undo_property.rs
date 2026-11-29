@@ -4,10 +4,11 @@
 
 use proptest::prelude::*;
 use zenkai_engine::{Engine, FillMode, FilledDown, HeaderRow, Workbook};
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
+use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
 
 const SIDE: i64 = 5;
 const SHEET: SheetId = SheetId(0);
+const FONT_NAMES: [&str; 3] = ["Arial", "Times New Roman", "A & <B>"];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -19,6 +20,9 @@ enum Op {
     Extend(i64, i64, i64, i64, bool, i64, FillMode),
     FillDownToData(i64, i64, i64, i64, FillMode),
     Bold(i64, i64, i64, i64, bool),
+    // What one OK of Format Cells' Font tab writes: a name, a size in half points and an
+    // underline, as one step.
+    Font(i64, i64, i64, i64, usize, u16, bool),
     TextFormat(i64, i64, i64, i64),
     Width(i64, f32),
     HideColumn(i64, bool),
@@ -69,6 +73,15 @@ fn op() -> impl Strategy<Value = Op> {
             any::<bool>()
         )
             .prop_map(|(a, b, c, d, on)| Op::Bold(a, b, c, d, on)),
+        (
+            (at.clone(), at.clone(), at.clone(), at.clone()),
+            0..FONT_NAMES.len(),
+            2u16..=818,
+            any::<bool>()
+        )
+            .prop_map(|((a, b, c, d), name, half_points, underline)| {
+                Op::Font(a, b, c, d, name, half_points, underline)
+            }),
         (at.clone(), at.clone(), at.clone(), at.clone())
             .prop_map(|(a, b, c, d)| Op::TextFormat(a, b, c, d)),
     ];
@@ -161,6 +174,16 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
         }
         Op::Bold(a, b, c, d, on) => {
             book.apply_style(SHEET, range(*a, *b, *c, *d), StyleChange::Bold(*on))
+        }
+        Op::Font(a, b, c, d, name, half_points, underline) => {
+            let target = range(*a, *b, *c, *d);
+            let name = FontName::new(FONT_NAMES[*name]).unwrap();
+            let size = FontSize::from_points(f64::from(*half_points) / 2.0).unwrap();
+            book.as_one_undo_step(|book| {
+                book.apply_style(SHEET, target, StyleChange::FontName(name))?;
+                book.apply_style(SHEET, target, StyleChange::FontSize(size))?;
+                book.apply_style(SHEET, target, StyleChange::Underline(*underline))
+            })
         }
         Op::TextFormat(a, b, c, d) => book.set_number_format(SHEET, range(*a, *b, *c, *d), "@"),
         Op::Width(c, pixels) => book.set_column_width(SHEET, ColIdx::clamped(*c), *pixels),

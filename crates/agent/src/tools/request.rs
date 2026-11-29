@@ -232,7 +232,9 @@ impl FormatChange {
             FormatChange::Strikethrough(on) => StyleChange::Strike(on),
             FormatChange::Wrap(on) => StyleChange::Wrap(on),
             FormatChange::ShrinkToFit(on) => StyleChange::ShrinkToFit(on),
-            FormatChange::FontSize(FontSize(points)) => StyleChange::FontSize(points),
+            FormatChange::FontSize(FontSize(points)) => {
+                StyleChange::FontSize(zenkai_types::FontSize::from_whole_points(points))
+            }
             FormatChange::NumberFormat(name) => StyleChange::NumberFormat(match name {
                 NumberFormatName::General => NumberFormat::General,
                 NumberFormatName::Number => NumberFormat::Number,

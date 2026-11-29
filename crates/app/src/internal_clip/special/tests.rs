@@ -342,7 +342,7 @@ proptest! {
                 );
                 book.set_input(SHEET, at, input).unwrap();
                 if let Some(change) = change {
-                    book.apply_style(SHEET, Range::single(at), *change).unwrap();
+                    book.apply_style(SHEET, Range::single(at), change.clone()).unwrap();
                 }
             }
         }
