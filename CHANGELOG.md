@@ -99,6 +99,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A column of formulas that starts with another sheet's reference glued to more text, such as
   `'Other Sheet'!D5D5`, opens with each cell's own formula instead of sometimes giving two
   cells the same one ([#372](https://github.com/EmilioGiordano/Zenkai/issues/372)).
+- A sheet tab colour or style colour with a multibyte character, such as `rgb="#aéaaaa"`,
+  opens with no colour instead of failing the open
+  ([#354](https://github.com/EmilioGiordano/Zenkai/issues/354)).
 
 ## [0.1.2]
 
