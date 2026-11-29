@@ -1,4 +1,9 @@
+use std::collections::HashMap;
+
 use zenkai_types::{CellPos, ColIdx, HAlign, RowIdx};
+
+use crate::grid::GridCell;
+use crate::layout::Layout;
 
 // A title spans a few hundred columns at most. A longer run is cut here and painted as if
 // it ended at the cap, so a file styled across every column costs a bounded scan.
@@ -32,6 +37,14 @@ impl CenterRun {
     pub fn contains(self, pos: CellPos) -> bool {
         pos.row == self.row && pos.col >= self.start && pos.col <= self.end
     }
+}
+
+// A run with its first cell as it was read when the run was built, so painting never needs
+// that cell in the cache: it is off screen whenever the run starts left of the view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartedRun {
+    pub run: CenterRun,
+    pub starter: GridCell,
 }
 
 #[derive(Clone, Debug)]
@@ -187,12 +200,93 @@ fn run_end(
     end
 }
 
+// What paint reads of a run: its first cell and the widths of its columns, laid out when
+// the runs or the column widths change, so no frame walks the run.
+#[derive(Clone, Debug)]
+pub struct LaidRun {
+    pub run: CenterRun,
+    pub starter: GridCell,
+    before: Vec<f32>,
+    width: f32,
+}
+
+impl LaidRun {
+    fn new(started: StartedRun, layout: &Layout) -> LaidRun {
+        let mut laid = LaidRun {
+            run: started.run,
+            starter: started.starter,
+            before: Vec::new(),
+            width: 0.0,
+        };
+        laid.lay_out(layout);
+        laid
+    }
+
+    fn lay_out(&mut self, layout: &Layout) {
+        self.before.clear();
+        let mut width = 0.0;
+        for col in self.run.start.get()..=self.run.end.get() {
+            self.before.push(width);
+            width += layout.col_width(col_of(u32::from(col)));
+        }
+        self.width = width;
+    }
+
+    // Unzoomed width of the run's columns left of `col`.
+    pub fn width_before(&self, col: ColIdx) -> f32 {
+        let index = usize::from(col.get().saturating_sub(self.run.start.get()));
+        self.before.get(index).copied().unwrap_or(self.width)
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RunRows {
+    rows: HashMap<RowIdx, Vec<LaidRun>>,
+}
+
+impl RunRows {
+    pub fn new(runs: Vec<StartedRun>, layout: &Layout) -> RunRows {
+        let mut rows: HashMap<RowIdx, Vec<LaidRun>> = HashMap::new();
+        for started in runs {
+            rows.entry(started.run.row)
+                .or_default()
+                .push(LaidRun::new(started, layout));
+        }
+        RunRows { rows }
+    }
+
+    pub fn lay_out(&mut self, layout: &Layout) {
+        for laid in self.rows.values_mut().flatten() {
+            laid.lay_out(layout);
+        }
+    }
+
+    pub fn covers(&self, pos: CellPos) -> bool {
+        self.rows
+            .get(&pos.row)
+            .is_some_and(|runs| runs.iter().any(|laid| laid.run.contains(pos)))
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = (&RowIdx, &Vec<LaidRun>)> {
+        self.rows.iter()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
-    use super::{CenterRun, MAX_RUN_COLS, Pane, RunCell, RunsWindow, pane_runs, window_runs};
-    use zenkai_types::{CellPos, ColIdx, HAlign, RowIdx};
+    use super::{
+        CenterRun, LaidRun, MAX_RUN_COLS, Pane, RunCell, RunRows, RunsWindow, StartedRun,
+        pane_runs, window_runs,
+    };
+    use crate::grid::GridCell;
+    use crate::layout::Layout;
+    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, RowIdx, ValueKind};
 
     fn row() -> RowIdx {
         RowIdx::clamped(1)
@@ -457,5 +551,65 @@ mod tests {
             count <= 2 + 31 + usize::from(MAX_RUN_COLS) * 2,
             "{count} probes"
         );
+    }
+
+    fn starter() -> GridCell {
+        GridCell {
+            text: "Quarterly results".into(),
+            kind: ValueKind::Text,
+            style: CellStyle {
+                align: HAlign::CenterContinuous,
+                ..CellStyle::default()
+            },
+        }
+    }
+
+    fn started(start: u16, end: u16) -> StartedRun {
+        StartedRun {
+            run: CenterRun {
+                row: row(),
+                start: col(start),
+                end: col(end),
+            },
+            starter: starter(),
+        }
+    }
+
+    #[test]
+    fn a_laid_run_knows_its_widths_without_walking_the_layout_again() {
+        let mut layout = Layout::default();
+        for c in 1..=6 {
+            layout.set_col_width(col(c), 100.0);
+        }
+        layout.set_col_width(col(3), 0.0);
+        let laid = LaidRun::new(started(1, 6), &layout);
+        assert_eq!(laid.width(), 500.0);
+        assert_eq!(laid.width_before(col(1)), 0.0);
+        assert_eq!(laid.width_before(col(4)), 200.0);
+        assert_eq!(laid.width_before(col(6)), 400.0);
+    }
+
+    #[test]
+    fn resizing_a_column_lays_the_runs_out_again() {
+        let mut layout = Layout::default();
+        for c in 1..=6 {
+            layout.set_col_width(col(c), 100.0);
+        }
+        let mut rows = RunRows::new(vec![started(1, 6)], &layout);
+        layout.set_col_width(col(2), 40.0);
+        rows.lay_out(&layout);
+        let (_, laid) = rows.rows().next().unwrap();
+        assert_eq!(laid[0].width(), 540.0);
+        assert_eq!(laid[0].width_before(col(4)), 240.0);
+    }
+
+    #[test]
+    fn the_run_map_covers_every_column_of_a_run_and_nothing_else() {
+        let rows = RunRows::new(vec![started(1, 3)], &Layout::default());
+        let at = |r: i64, c: u16| CellPos::new(RowIdx::clamped(r), col(c));
+        assert!(rows.covers(at(1, 1)));
+        assert!(rows.covers(at(1, 3)));
+        assert!(!rows.covers(at(1, 4)));
+        assert!(!rows.covers(at(2, 2)));
     }
 }

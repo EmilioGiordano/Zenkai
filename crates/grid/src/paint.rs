@@ -6,7 +6,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_types::{CellPos, ColIdx, HAlign, Range, Rgb, RowIdx, VAlign, ValueKind};
 
-use crate::center_runs::CenterRun;
+use crate::center_runs::{LaidRun, RunRows};
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
 use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
@@ -158,7 +158,7 @@ impl Colors {
 pub struct Frame {
     pub layout: Rc<Layout>,
     pub cells: Rc<HashMap<CellPos, GridCell>>,
-    pub center_runs: Rc<Vec<CenterRun>>,
+    pub center_runs: Rc<RunRows>,
     pub shown_rows: Vec<RowIdx>,
     pub shown_cols: Vec<ColIdx>,
     pub selection: Range,
@@ -327,15 +327,6 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
         .copied()
         .collect();
     let merged = |pos: CellPos| merges.iter().any(|m| m.contains(pos));
-    let mut run_rows: HashMap<RowIdx, Vec<&CenterRun>> = HashMap::new();
-    for run in frame.center_runs.iter() {
-        run_rows.entry(run.row).or_default().push(run);
-    }
-    let in_run = |pos: CellPos| {
-        run_rows
-            .get(&pos.row)
-            .is_some_and(|runs| runs.iter().any(|run| run.contains(pos)))
-    };
 
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for (row, y, h) in &rows.ys {
@@ -424,7 +415,7 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 if cell.style.border_right {
                     window.paint_quad(fill(rect(origin, x + w - 1.0, *y, 1.0, *h), c.foreground));
                 }
-                if cell.text.is_empty() || in_run(pos) {
+                if cell.text.is_empty() || frame.center_runs.covers(pos) {
                     continue;
                 }
                 let reserve = header_reserve(frame, pos, *w, *h);
@@ -447,9 +438,7 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             }
         }
 
-        paint_center_runs(
-            frame, &run_rows, &columns, &rows, origin, editing, &merged, window, cx,
-        );
+        paint_center_runs(frame, &columns, &rows, origin, &merges, window, cx);
 
         let divider = if frame.gridlines {
             c.frozen
@@ -740,138 +729,145 @@ fn paint_cell_text(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_center_runs(
     frame: &Frame,
-    run_rows: &HashMap<RowIdx, Vec<&CenterRun>>,
     columns: &Columns,
     rows: &Rows,
     origin: Point<Pixels>,
-    editing: Option<CellPos>,
-    merged: &impl Fn(CellPos) -> bool,
+    merges: &[Range],
     window: &mut Window,
     cx: &mut App,
 ) {
-    if run_rows.is_empty() {
-        return;
-    }
-    for (row, runs) in run_rows {
+    let editing = frame.editor.as_ref().map(|e| e.pos);
+    let merged = |pos: CellPos| merges.iter().any(|m| m.contains(pos));
+    for (row, runs) in frame.center_runs.rows() {
         let Some((y, h)) = rows.find(*row) else {
             continue;
         };
-        for run in runs {
-            paint_center_run(
-                frame, run, columns, y, h, origin, editing, merged, window, cx,
-            );
+        let free = |col: ColIdx| {
+            let pos = CellPos::new(*row, col);
+            Some(pos) != editing
+                && !merged(pos)
+                && !frame
+                    .cells
+                    .get(&pos)
+                    .is_some_and(|next| !next.text.is_empty())
+        };
+        for laid in runs {
+            let start = CellPos::new(*row, laid.run.start);
+            if editing == Some(start) || merged(start) {
+                continue;
+            }
+            if let Some(span) = run_span(laid, columns, frame.zoom, frame.frozen_cols, &free) {
+                let band = rect(origin, 0.0, y, 0.0, h);
+                paint_run_text(frame, &laid.starter, span, band, window, cx);
+            }
         }
     }
+}
+
+// Where a run sits, in pixels from the grid's left edge: the whole run, which may start
+// or end off screen, the part of it shown, and how far its text may spill past that part
+// over empty neighbours on its own side of the freeze line.
+#[derive(Clone, Copy, Debug)]
+struct RunSpan {
+    left: f32,
+    width: f32,
+    shown_left: f32,
+    shown_right: f32,
+    left_room: f32,
+    right_room: f32,
+}
+
+fn run_span(
+    laid: &LaidRun,
+    columns: &Columns,
+    zoom: f32,
+    frozen_cols: u16,
+    free: &impl Fn(ColIdx) -> bool,
+) -> Option<RunSpan> {
+    let first = columns
+        .xs
+        .partition_point(|(col, _, _)| *col < laid.run.start);
+    let &(first_col, first_x, _) = columns.xs.get(first)?;
+    if first_col > laid.run.end {
+        return None;
+    }
+    let past = columns
+        .xs
+        .partition_point(|(col, _, _)| *col <= laid.run.end);
+    let &(_, last_x, last_w) = columns.xs.get(past.checked_sub(1)?)?;
+    let frozen = |col: ColIdx| col.get() < frozen_cols;
+    let side = frozen(laid.run.start);
+    let open = |&&(col, _, _): &&(ColIdx, f32, f32)| frozen(col) == side && free(col);
+    let left_room = columns.xs[..first]
+        .iter()
+        .rev()
+        .take_while(&open)
+        .map(|&(_, _, w)| w)
+        .sum();
+    let right_room = columns.xs[past..]
+        .iter()
+        .take_while(&open)
+        .map(|&(_, _, w)| w)
+        .sum();
+    Some(RunSpan {
+        left: first_x - laid.width_before(first_col) * zoom,
+        width: laid.width() * zoom,
+        shown_left: first_x,
+        shown_right: last_x + last_w,
+        left_room,
+        right_room,
+    })
 }
 
 // The run's text is centred over the whole run, including the part scrolled off
 // screen, and spills equally to both sides over empty neighbours. A neighbour with
 // content stops the spill on that side and the text is cut there.
-#[allow(clippy::too_many_arguments)]
-fn paint_center_run(
+fn paint_run_text(
     frame: &Frame,
-    run: &CenterRun,
-    columns: &Columns,
-    y: f32,
-    h: f32,
-    origin: Point<Pixels>,
-    editing: Option<CellPos>,
-    merged: &impl Fn(CellPos) -> bool,
+    starter: &GridCell,
+    span: RunSpan,
+    band: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let start = CellPos::new(run.row, run.start);
-    if editing == Some(start) || merged(start) {
-        return;
-    }
-    let Some(cell) = frame.cells.get(&start) else {
-        return;
-    };
-    if cell.text.is_empty() {
-        return;
-    }
-    let at = columns.xs.partition_point(|(col, _, _)| *col < run.start);
-    let Some((first_col, first_x, _)) = columns.xs.get(at) else {
-        return;
-    };
-    if *first_col > run.end {
-        return;
-    }
-    let z = frame.zoom;
-    let width_of = |col: ColIdx| frame.layout.col_width(col) * z;
-    let before: f32 = (u32::from(run.start.get())..u32::from(first_col.get()))
-        .map(|col| width_of(ColIdx::clamped(col as i64)))
-        .sum();
-    let x_start = first_x - before;
-    let width_full: f32 = (u32::from(run.start.get())..=u32::from(run.end.get()))
-        .map(|col| width_of(ColIdx::clamped(col as i64)))
-        .sum();
-    let end_at = columns.xs.partition_point(|(col, _, _)| *col <= run.end);
-    let (_, last_x, last_w) = columns.xs[end_at - 1];
-    let (vis_x0, vis_x1) = (*first_x, last_x + last_w);
-    let frozen = frame.frozen_cols;
-    let side = |col: ColIdx| col.get() < frozen;
-    let in_frozen = side(run.start);
-    let spill_empty = |pos: CellPos| {
-        Some(pos) != editing
-            && !merged(pos)
-            && !frame
-                .cells
-                .get(&pos)
-                .is_some_and(|next| !next.text.is_empty())
-    };
-    let mut left_spill = 0.0;
-    let mut index = at;
-    while index > 0 {
-        let (col, _, w) = columns.xs[index - 1];
-        if side(col) != in_frozen || !spill_empty(CellPos::new(run.row, col)) {
-            break;
-        }
-        left_spill += w;
-        index -= 1;
-    }
-    let mut right_spill = 0.0;
-    let mut index = end_at;
-    while index < columns.xs.len() {
-        let (col, _, w) = columns.xs[index];
-        if side(col) != in_frozen || !spill_empty(CellPos::new(run.row, col)) {
-            break;
-        }
-        right_spill += w;
-        index += 1;
-    }
-    let metrics = text_metrics(frame, cell);
-    let line = single_line(frame, cell, &metrics, px(width_full), window);
-    let x_text = x_start + (width_full - f32::from(line.width)) / 2.0;
-    let left_use = (vis_x0 - x_text).max(0.0).min(left_spill);
-    let right_use = (x_text + f32::from(line.width) - vis_x1)
+    let metrics = text_metrics(frame, starter);
+    let line = single_line(frame, starter, &metrics, px(span.width), window);
+    let text_width = f32::from(line.width);
+    let text_left = span.left + (span.width - text_width) / 2.0;
+    let left_use = (span.shown_left - text_left).max(0.0).min(span.left_room);
+    let right_use = (text_left + text_width - span.shown_right)
         .max(0.0)
-        .min(right_spill);
-    let background = cell.style.fill.map_or(frame.colors.background, rgb_to_hsla);
+        .min(span.right_room);
+    let at = |x: f32| point(band.origin.x + px(x), band.origin.y);
+    let background = starter
+        .style
+        .fill
+        .map_or(frame.colors.background, rgb_to_hsla);
     if left_use > 0.0 {
+        let spill = size(px(left_use), band.size.height);
         window.paint_quad(fill(
-            rect(origin, vis_x0 - left_use, y, left_use, h),
+            Bounds::new(at(span.shown_left - left_use), spill),
             background,
         ));
     }
     if right_use > 0.0 {
-        window.paint_quad(fill(rect(origin, vis_x1, y, right_use, h), background));
+        let spill = size(px(right_use), band.size.height);
+        window.paint_quad(fill(Bounds::new(at(span.shown_right), spill), background));
     }
+    let clip_left = span.shown_left - left_use;
     let clip = Bounds::new(
-        point(origin.x + px(vis_x0 - left_use), origin.y + px(y)),
+        at(clip_left),
         size(
-            px(vis_x1 + right_use - (vis_x0 - left_use) - 1.0),
-            px(h - 1.0),
+            px(span.shown_right + right_use - clip_left - 1.0),
+            band.size.height - px(1.0),
         ),
     );
-    let row = Bounds::new(point(origin.x, origin.y + px(y)), size(px(1.0), px(h)));
-    let text_y = vertical_origin(cell.style.valign, row, metrics.line_height, z);
+    let text_y = vertical_origin(starter.style.valign, band, metrics.line_height, frame.zoom);
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         if let Err(error) = line.paint(
-            point(origin.x + px(x_text), text_y),
+            point(band.origin.x + px(text_left), text_y),
             metrics.line_height,
             TextAlign::Left,
             None,
@@ -1316,12 +1312,85 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect};
+    use super::{Columns, Rows, range_rect, run_span};
+    use crate::center_runs::{CenterRun, RunRows, StartedRun};
+    use crate::grid::GridCell;
+    use crate::layout::Layout;
     use gpui_kit::{point, px};
-    use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, RowIdx, ValueKind};
 
     fn row(index: u32) -> RowIdx {
         RowIdx::clamped(i64::from(index))
+    }
+
+    fn col(index: u16) -> ColIdx {
+        ColIdx::clamped(i64::from(index))
+    }
+
+    // Scrolled.html: the run B2:G2 holds its text in B2, and the sheet is scrolled to E.
+    fn scrolled_to_e(start: u16, end: u16) -> (RunRows, Columns) {
+        let mut layout = Layout::default();
+        for index in 0..16 {
+            layout.set_col_width(col(index), 100.0);
+        }
+        let started = StartedRun {
+            run: CenterRun {
+                row: row(1),
+                start: col(start),
+                end: col(end),
+            },
+            starter: GridCell {
+                text: "Quarterly results".into(),
+                kind: ValueKind::Text,
+                style: CellStyle {
+                    align: HAlign::CenterContinuous,
+                    ..CellStyle::default()
+                },
+            },
+        };
+        let columns = Columns {
+            xs: (4..12)
+                .map(|index| (col(index), 44.0 + 100.0 * f32::from(index - 4), 100.0))
+                .collect(),
+        };
+        (RunRows::new(vec![started], &layout), columns)
+    }
+
+    #[test]
+    fn a_run_whose_first_cell_is_scrolled_off_still_paints_centred_on_the_whole_run() {
+        let (runs, columns) = scrolled_to_e(1, 6);
+        let (_, laid) = runs.rows().next().unwrap();
+        assert_eq!(laid[0].starter.text.as_ref(), "Quarterly results");
+        let span = run_span(&laid[0], &columns, 1.0, 0, &|_| true).unwrap();
+        assert_eq!(span.left, 44.0 - 300.0);
+        assert_eq!(span.width, 600.0);
+        assert_eq!(span.left + span.width / 2.0, 44.0);
+        assert_eq!((span.shown_left, span.shown_right), (44.0, 344.0));
+        assert_eq!((span.left_room, span.right_room), (0.0, 500.0));
+    }
+
+    #[test]
+    fn zoom_scales_the_part_of_the_run_scrolled_off() {
+        let (runs, columns) = scrolled_to_e(1, 6);
+        let (_, laid) = runs.rows().next().unwrap();
+        let span = run_span(&laid[0], &columns, 2.0, 0, &|_| true).unwrap();
+        assert_eq!(span.left, 44.0 - 600.0);
+        assert_eq!(span.width, 1_200.0);
+    }
+
+    #[test]
+    fn a_neighbour_with_content_stops_the_spill_on_its_side() {
+        let (runs, columns) = scrolled_to_e(5, 6);
+        let (_, laid) = runs.rows().next().unwrap();
+        let span = run_span(&laid[0], &columns, 1.0, 0, &|c| c != col(8)).unwrap();
+        assert_eq!((span.left_room, span.right_room), (100.0, 100.0));
+    }
+
+    #[test]
+    fn a_run_entirely_left_of_the_screen_has_no_span() {
+        let (runs, columns) = scrolled_to_e(1, 3);
+        let (_, laid) = runs.rows().next().unwrap();
+        assert!(run_span(&laid[0], &columns, 1.0, 0, &|_| true).is_none());
     }
 
     #[test]

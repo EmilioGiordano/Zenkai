@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use zenkai_engine::{Engine, Workbook};
-use zenkai_grid::{CenterRun, GridCell, RunCell, RunsWindow, window_runs};
+use zenkai_grid::{GridCell, RunCell, RunsWindow, StartedRun, window_runs};
 use zenkai_types::{CellPos, HAlign, Range, SheetId};
 
 use crate::document::{contents_of, read_cell};
@@ -16,7 +16,7 @@ pub fn center_runs_for(
     ranges: &[Range],
     cells: &HashMap<CellPos, GridCell>,
     formulas: bool,
-) -> Vec<CenterRun> {
+) -> Vec<StartedRun> {
     // A run that reaches the screen has a cell with the alignment on it, and `read_cells`
     // keeps those even when they are blank.
     if !cells
@@ -41,6 +41,16 @@ pub fn center_runs_for(
         }
     };
     window_runs(window, &filled, &probe)
+        .into_iter()
+        .filter_map(|run| {
+            let start = CellPos::new(run.row, run.start);
+            let starter = match cells.get(&start) {
+                Some(cell) => cell.clone(),
+                None => read_cell(workbook, sheet, start, formulas)?,
+            };
+            Some(StartedRun { run, starter })
+        })
+        .collect()
 }
 
 fn run_cell(cell: Option<&GridCell>, filled: bool) -> RunCell {
@@ -92,14 +102,15 @@ mod tests {
     }
 
     #[test]
-    fn a_run_starting_off_screen_reaches_into_view() {
+    fn a_run_starting_off_screen_carries_its_text_into_view() {
         let workbook = titled(6);
         let shown = [Range::new(at(4), at(6))];
         let cells = read_cells(&workbook, SHEET, &shown, false);
         assert!(!cells.contains_key(&at(1)));
         let runs = center_runs_for(&workbook, SHEET, &window(0, 4, 6), &shown, &cells, false);
         assert_eq!(runs.len(), 1);
-        assert_eq!((runs[0].start, runs[0].end), (at(1).col, at(6).col));
+        assert_eq!((runs[0].run.start, runs[0].run.end), (at(1).col, at(6).col));
+        assert_eq!(runs[0].starter.text.as_ref(), "Quarterly results");
     }
 
     #[test]
@@ -109,7 +120,7 @@ mod tests {
         let cells = read_cells(&workbook, SHEET, &shown, false);
         let runs = center_runs_for(&workbook, SHEET, &window(3, 10, 14), &shown, &cells, false);
         assert_eq!(runs.len(), 1);
-        assert_eq!((runs[0].start, runs[0].end), (at(1).col, at(2).col));
+        assert_eq!((runs[0].run.start, runs[0].run.end), (at(1).col, at(2).col));
     }
 
     #[test]
