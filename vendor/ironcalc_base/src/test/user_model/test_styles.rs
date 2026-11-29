@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
+use crate::types::{Color, FontUnderline};
 
 use crate::{
     expressions::types::Area,
@@ -21,7 +21,7 @@ fn basic_fonts() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(!style.font.i);
     assert!(!style.font.b);
-    assert!(!style.font.u);
+    assert_eq!(style.font.u, FontUnderline::None);
     assert!(!style.font.strike);
     // Default font has no color set — see Font::default() in types.rs.
     assert_eq!(style.font.color, Color::None);
@@ -39,7 +39,7 @@ fn basic_fonts() {
     // underline
     model.update_range_style(&range, "font.u", "true").unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert!(style.font.u);
+    assert_eq!(style.font.u, FontUnderline::Single);
 
     // strike
     model
@@ -62,7 +62,7 @@ fn basic_fonts() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(!style.font.i);
     assert!(!style.font.b);
-    assert!(!style.font.u);
+    assert_eq!(style.font.u, FontUnderline::None);
     assert!(!style.font.strike);
     // After undo, font returns to the default — see Font::default() in types.rs.
     assert_eq!(style.font.color, Color::None);
@@ -74,7 +74,7 @@ fn basic_fonts() {
     let style = model.get_cell_style(0, 1, 1).unwrap();
     assert!(style.font.i);
     assert!(style.font.b);
-    assert!(style.font.u);
+    assert_eq!(style.font.u, FontUnderline::Single);
     assert!(style.font.strike);
     assert_eq!(style.font.color, Color::Rgb("#F1F1F1".to_owned()));
 
@@ -86,9 +86,51 @@ fn basic_fonts() {
     let style = model2.get_cell_style(0, 1, 1).unwrap();
     assert!(style.font.i);
     assert!(style.font.b);
-    assert!(style.font.u);
+    assert_eq!(style.font.u, FontUnderline::Single);
     assert!(style.font.strike);
     assert_eq!(style.font.color, Color::Rgb("#F1F1F1".to_owned()));
+}
+
+#[test]
+fn underline_kinds() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    let kinds = [
+        ("double", FontUnderline::Double),
+        ("singleAccounting", FontUnderline::SingleAccounting),
+        ("doubleAccounting", FontUnderline::DoubleAccounting),
+        ("single", FontUnderline::Single),
+        ("none", FontUnderline::None),
+        ("true", FontUnderline::Single),
+        ("false", FontUnderline::None),
+    ];
+    for (value, kind) in kinds {
+        model.update_range_style(&range, "font.u", value).unwrap();
+        let style = model.get_cell_style(0, 1, 1).unwrap();
+        assert_eq!(style.font.u, kind);
+    }
+    assert_eq!(
+        model.update_range_style(&range, "font.u", "wavy"),
+        Err("Invalid value for underline: 'wavy'.".to_string())
+    );
+
+    model
+        .update_range_style(&range, "font.u", "double")
+        .unwrap();
+    model.update_range_style(&range, "font.b", "true").unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.u, FontUnderline::Double);
+
+    model.undo().unwrap();
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.u, FontUnderline::None);
 }
 
 #[test]

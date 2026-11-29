@@ -16,8 +16,8 @@ use crate::{
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        HorizontalAlignment, SheetProperties, SheetState, Style, Theme, VerticalAlignment,
-        Workbook,
+        FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
+        VerticalAlignment, Workbook,
     },
 };
 
@@ -73,6 +73,18 @@ fn boolean(value: &str) -> Result<bool, String> {
     }
 }
 
+// "true" and "false" stand for a single underline and none.
+fn underline(value: &str) -> Result<FontUnderline, String> {
+    match value {
+        "true" | "single" => Ok(FontUnderline::Single),
+        "false" | "none" => Ok(FontUnderline::None),
+        "double" => Ok(FontUnderline::Double),
+        "singleAccounting" => Ok(FontUnderline::SingleAccounting),
+        "doubleAccounting" => Ok(FontUnderline::DoubleAccounting),
+        _ => Err(format!("Invalid value for underline: '{value}'.")),
+    }
+}
+
 fn horizontal(value: &str) -> Result<HorizontalAlignment, String> {
     match value {
         "center" => Ok(HorizontalAlignment::Center),
@@ -110,7 +122,7 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             style.font.i = boolean(value)?;
         }
         "font.u" => {
-            style.font.u = boolean(value)?;
+            style.font.u = underline(value)?;
         }
         "font.strike" => {
             style.font.strike = boolean(value)?;

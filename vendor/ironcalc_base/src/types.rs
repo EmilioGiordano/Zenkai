@@ -720,14 +720,44 @@ impl Display for FontScheme {
     }
 }
 
+// ST_UnderlineValues simple type (§18.18.85).
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FontUnderline {
+    #[default]
+    None,
+    Single,
+    Double,
+    SingleAccounting,
+    DoubleAccounting,
+}
+
+impl FontUnderline {
+    pub fn is_none(&self) -> bool {
+        *self == FontUnderline::None
+    }
+}
+
+impl Display for FontUnderline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            FontUnderline::None => write!(formatter, "none"),
+            FontUnderline::Single => write!(formatter, "single"),
+            FontUnderline::Double => write!(formatter, "double"),
+            FontUnderline::SingleAccounting => write!(formatter, "singleAccounting"),
+            FontUnderline::DoubleAccounting => write!(formatter, "doubleAccounting"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]
 pub struct Font {
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub strike: bool,
-    #[serde(default = "default_as_false")]
-    #[serde(skip_serializing_if = "is_false")]
-    pub u: bool, // seems that Excel supports a bit more - double underline / account underline etc.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "FontUnderline::is_none")]
+    pub u: FontUnderline,
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub b: bool,
@@ -753,7 +783,7 @@ impl Default for Font {
     fn default() -> Self {
         Font {
             strike: false,
-            u: false,
+            u: FontUnderline::None,
             b: false,
             i: false,
             sz: 12.0,
