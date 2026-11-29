@@ -13,6 +13,7 @@ mod extended_rules;
 mod file;
 mod filtered_clear;
 mod fingerprint;
+mod goal_seek;
 mod held;
 mod hibernation;
 mod inputs_plan;
@@ -51,6 +52,7 @@ pub use file::{
     Opened, Unsupported, open_xlsx, open_xlsx_cancellable, open_xlsx_with, scan_unsupported,
     write_atomic,
 };
+pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
