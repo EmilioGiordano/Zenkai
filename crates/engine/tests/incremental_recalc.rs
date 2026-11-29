@@ -8,7 +8,9 @@ use ironcalc::base::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, TextOperator, ValueOperator,
 };
 use ironcalc::base::expressions::types::Area;
-use ironcalc::base::types::{AutoFilter, Color, Dxf, Fill, FilterColumn, FilterCriteria};
+use ironcalc::base::types::{
+    AutoFilter, Color, DateSystem, Dxf, Fill, FilterColumn, FilterCriteria,
+};
 use ironcalc::base::{ClipboardData, Model, Recalculation, UserModel};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
@@ -109,6 +111,17 @@ fn formula() -> impl Strategy<Value = String> {
         1 => Just("=TEXTJOIN(\"-\",TRUE,Sheet2!A:D)".to_string()),
         4 => criteria_total(),
         2 => exact_lookup(),
+        2 => date_formula(),
+    ]
+}
+
+// Date functions and date criteria, which read serials in the workbook's date system.
+fn date_formula() -> impl Strategy<Value = String> {
+    prop_oneof![
+        cell().prop_map(|a| format!("=YEAR({a})+DAY(DATE(1904,1,{a}))")),
+        cell().prop_map(|a| format!("=TEXT({a},\"yyyy-mm-dd\")")),
+        range().prop_map(|r| format!("=COUNTIF({r},\">1/3/1904\")")),
+        cell().prop_map(|a| format!("=EDATE({a},1)-WORKDAY({a},2)")),
     ]
 }
 
@@ -147,6 +160,7 @@ fn criteria_total() -> impl Strategy<Value = String> {
         2 => cell().prop_map(|a| format!("=AVERAGEIFS($C$1:$C$1100,$A$1:$A$1100,{a})")),
         2 => Just("=COUNTIFS($A$1:$A$1100,\"b\",$B$1:$B$1100,\"<3\")".to_string()),
         1 => Just("=SUMIF($A$1:$A$1100,\">0\",$B$1:$B$1200)".to_string()),
+        1 => Just("=SUMIF($A$1:$A$1100,\">1/3/1904\",$C$1:$C$1100)".to_string()),
         1 => Just("=SUMIF(A:A,\"<3\",B:B)+COUNTIF(B:B,\"<>\")".to_string()),
     ]
 }
@@ -171,6 +185,7 @@ fn input() -> impl Strategy<Value = String> {
         3 => decimal(),
         1 => "[a-c]{1,2}",
         1 => Just(String::new()),
+        1 => Just("1/5/1904".to_string()),
         4 => formula(),
     ]
 }
@@ -531,8 +546,9 @@ fn evaluated_from_scratch(model: &UserModel) -> UserModel<'static> {
 }
 
 // Built on the model, so that undo cannot remove the second sheet.
-fn two_sheets() -> UserModel<'static> {
+fn two_sheets(date_system: DateSystem) -> UserModel<'static> {
     let mut model = Model::new_empty("book", "en", "UTC", "en").unwrap();
+    model.workbook.settings.date_system = date_system;
     model.new_sheet();
     UserModel::from_model(model)
 }
@@ -550,8 +566,10 @@ fn incremental_recalculation_matches_a_full_evaluation() {
     let accepted = std::cell::Cell::new(0u32);
     let incremental = std::cell::Cell::new(0u32);
     let deltas = std::cell::Cell::new(0u32);
-    let result = runner.run(&prop::collection::vec(op(), 1..25), |ops| {
-        let mut model = two_sheets();
+    let date_system = prop::sample::select(vec![DateSystem::Date1900, DateSystem::Date1904]);
+    let cases = (prop::collection::vec(op(), 1..25), date_system);
+    let result = runner.run(&cases, |(ops, date_system)| {
+        let mut model = two_sheets(date_system);
         for op in &ops {
             let deltas_before = model.get_model().criteria_deltas();
             if apply(&mut model, op) {
