@@ -273,7 +273,7 @@ mod tests {
         Range::parse_a1(a1).unwrap()
     }
 
-    fn state(a1: &str, names: &[&str], guess: HeaderRow) -> DialogState {
+    fn opened(a1: &str, names: &[&str], guess: HeaderRow) -> DialogState {
         DialogState::new(Prepared::new(
             range(a1),
             names.iter().map(|name| name.to_string()),
@@ -282,7 +282,7 @@ mod tests {
     }
 
     fn customers() -> DialogState {
-        state(
+        opened(
             "A1:C1001",
             &["Customer ID", "Name", "Email"],
             HeaderRow::Present,
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(state.focused(), 0);
         assert!(!state.refused());
         assert_eq!(
-            state("A1:B3", &["1", "2"], HeaderRow::Absent).headers(),
+            opened("A1:B3", &["1", "2"], HeaderRow::Absent).headers(),
             HeaderRow::Absent
         );
     }
@@ -367,7 +367,7 @@ mod tests {
 
     #[test]
     fn the_chosen_columns_are_sheet_columns_of_a_target_that_starts_to_the_right() {
-        let mut state = state("C5:E9", &["a", "b", "c"], HeaderRow::Absent);
+        let mut state = opened("C5:E9", &["a", "b", "c"], HeaderRow::Absent);
         state.toggle(1);
         let chosen = state.chosen().unwrap();
         assert_eq!(chosen.range, range("C5:E9"));
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn an_unnamed_column_shows_only_its_fallback() {
-        let state = state("C1:E5", &["Id", "", "Total"], HeaderRow::Present);
+        let state = opened("C1:E5", &["Id", "", "Total"], HeaderRow::Present);
         assert_eq!(state.label(1), label("Column D", None, "Column D"));
         assert_eq!(
             state.label(2),
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn without_headers_every_column_is_named_from_its_sheet_letter() {
-        let mut state = state("C1:E5", &["Id", "Name", "Total"], HeaderRow::Absent);
+        let mut state = opened("C1:E5", &["Id", "Name", "Total"], HeaderRow::Absent);
         assert_eq!(state.label(0), label("Column C", None, "Column C"));
         assert_eq!(state.label(2), label("Column E", None, "Column E"));
         state.toggle_headers();
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn identical_headers_stay_apart_by_letter_in_their_accessible_names() {
-        let state = state("C1:D4", &["Address", "Address"], HeaderRow::Present);
+        let state = opened("C1:D4", &["Address", "Address"], HeaderRow::Present);
         assert_eq!(state.label(0).accessible, "Address (column C)");
         assert_eq!(state.label(1).accessible, "Address (column D)");
     }
@@ -440,7 +440,7 @@ mod tests {
         );
         assert_eq!(header_name("a\u{200E}b\u{200F}c\u{061C}d"), "a b c d");
         assert_eq!(header_name("Name (é)"), "Name (é)");
-        let state = state("A1:A3", &["Ann\u{202E}evil"], HeaderRow::Present);
+        let state = opened("A1:A3", &["Ann\u{202E}evil"], HeaderRow::Present);
         assert_eq!(state.label(0).text, "Ann evil");
         assert_eq!(state.label(0).accessible, "Ann evil (column A)");
     }
@@ -452,9 +452,9 @@ mod tests {
         state.toggle_headers();
         assert_eq!(state.scope(), "A1:C1001, 1,001 rows");
         assert_eq!(state.data_rows(), 1001);
-        let single = self::state("A1:A2", &["h"], HeaderRow::Present);
+        let single = opened("A1:A2", &["h"], HeaderRow::Present);
         assert_eq!(single.scope(), "A1:A2, 1 row");
-        let header_only = self::state("A1:B1", &["h", "g"], HeaderRow::Present);
+        let header_only = opened("A1:B1", &["h", "g"], HeaderRow::Present);
         assert_eq!(header_only.data_rows(), 0);
         assert_eq!(header_only.scope(), "A1:B1, 0 rows");
     }
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_focused_row_moves_inside_the_list_and_toggles_its_own_column() {
-        let mut state = state("A1:E3", &["a", "b", "c", "d", "e"], HeaderRow::Absent);
+        let mut state = opened("A1:E3", &["a", "b", "c", "d", "e"], HeaderRow::Absent);
         state.move_focus(-1);
         assert_eq!(state.focused(), 0);
         state.move_focus(2);
