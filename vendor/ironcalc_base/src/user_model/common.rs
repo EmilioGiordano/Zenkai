@@ -144,7 +144,7 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let new_size: f64 = value
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
-            if !new_size.is_finite() || new_size < MIN_FONT_SIZE || new_size > MAX_FONT_SIZE {
+            if !new_size.is_finite() || !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&new_size) {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
             style.font.sz = new_size;
