@@ -121,8 +121,41 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-u", ToggleUnderline, CONTEXT),
         bind("ctrl-5", ToggleStrikethrough, CONTEXT),
         bind("ctrl-1", FormatCells, CONTEXT),
-        bind("enter", ApplyNumberFormat, Some("FormatDialog")),
+        bind("ctrl-shift-f", FormatCellsFont, CONTEXT),
+        bind(
+            "enter",
+            ApplyNumberFormat,
+            Some("FormatDialog && !FormatButton"),
+        ),
         bind("escape", CloseFormatDialog, Some("FormatDialog")),
+        bind("tab", FocusNextControl, Some("FormatDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("FormatDialog")),
+        bind("ctrl-tab", NextFormatTab, Some("FormatDialog")),
+        bind("ctrl-pagedown", NextFormatTab, Some("FormatDialog")),
+        bind("ctrl-shift-tab", PreviousFormatTab, Some("FormatDialog")),
+        bind("ctrl-pageup", PreviousFormatTab, Some("FormatDialog")),
+        bind("left", PreviousFormatTab, Some("FormatTabStrip")),
+        bind("right", NextFormatTab, Some("FormatTabStrip")),
+        bind("home", FormatListHome, Some("FormatTabStrip")),
+        bind("end", FormatListEnd, Some("FormatTabStrip")),
+        bind("up", FormatListUp, Some("FormatStyleList")),
+        bind("down", FormatListDown, Some("FormatStyleList")),
+        bind("home", FormatListHome, Some("FormatStyleList")),
+        bind("end", FormatListEnd, Some("FormatStyleList")),
+        bind("space", ToggleFormatCheck, Some("FormatCheck")),
+        bind("space", OpenFormatColor, Some("FormatColorButton")),
+        bind("enter", OpenFormatColor, Some("FormatColorButton")),
+        bind("down", OpenFormatColor, Some("FormatColorButton")),
+        bind("left", FormatListLeft, Some("FormatColorCard")),
+        bind("right", FormatListRight, Some("FormatColorCard")),
+        bind("up", FormatListUp, Some("FormatColorCard")),
+        bind("down", FormatListDown, Some("FormatColorCard")),
+        bind("home", FormatListHome, Some("FormatColorCard")),
+        bind("end", FormatListEnd, Some("FormatColorCard")),
+        bind("enter", ApplyFormatColor, Some("FormatColorCard")),
+        bind("escape", CloseFormatColor, Some("FormatColorCard")),
+        bind("tab", CloseFormatColor, Some("FormatColorCard")),
+        bind("shift-tab", CloseFormatColor, Some("FormatColorCard")),
         bind("escape", CloseLineSizeDialog, Some("LineSizeDialog")),
         bind("tab", FocusNextControl, Some("LineSizeDialog")),
         bind("shift-tab", FocusPreviousControl, Some("LineSizeDialog")),
@@ -1184,5 +1217,91 @@ mod tests {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
         }
+    }
+
+    #[test]
+    fn ctrl_shift_f_opens_format_cells_on_the_font_tab_and_ctrl_1_keeps_its_command() {
+        let bindings = defaults();
+        let action_of = |chord: &str, context: &str| {
+            let mut found = bindings
+                .iter()
+                .filter(|binding| {
+                    binding.chord.as_str() == chord && binding.context == Some(context)
+                })
+                .map(|binding| binding.action.name());
+            let first = found.next();
+            assert_eq!(found.next(), None, "{chord} is bound twice in {context}");
+            first
+        };
+        assert_eq!(
+            action_of("ctrl-shift-f", "Workspace"),
+            Some(<FormatCellsFont as Action>::name_for_type())
+        );
+        assert_eq!(
+            action_of("ctrl-1", "Workspace"),
+            Some(<FormatCells as Action>::name_for_type())
+        );
+        assert!(
+            !bindings
+                .iter()
+                .any(|binding| binding.chord.as_str() == "ctrl-shift-f"
+                    && binding.action.name() != <FormatCellsFont as Action>::name_for_type()),
+            "Ctrl+Shift+F is bound to something else too"
+        );
+    }
+
+    #[test]
+    fn the_format_dialog_changes_tab_on_its_own_context_only() {
+        let bindings = defaults();
+        let chords = |action: &'static str| -> Vec<(String, Option<&'static str>)> {
+            bindings
+                .iter()
+                .filter(|binding| binding.action.name() == action)
+                .map(|binding| (binding.chord.as_str().to_string(), binding.context))
+                .collect()
+        };
+        let in_dialog = |keys: &[&str]| -> Vec<(String, Option<&'static str>)> {
+            keys.iter()
+                .map(|key| (key.to_string(), Some("FormatDialog")))
+                .collect()
+        };
+        let mut next = chords(<NextFormatTab as Action>::name_for_type());
+        next.sort();
+        let mut expected = in_dialog(&["ctrl-pagedown", "ctrl-tab"]);
+        expected.push(("right".to_string(), Some("FormatTabStrip")));
+        expected.sort();
+        assert_eq!(next, expected);
+        let mut previous = chords(<PreviousFormatTab as Action>::name_for_type());
+        previous.sort();
+        let mut expected = in_dialog(&["ctrl-pageup", "ctrl-shift-tab"]);
+        expected.push(("left".to_string(), Some("FormatTabStrip")));
+        expected.sort();
+        assert_eq!(previous, expected);
+    }
+
+    #[test]
+    fn enter_applies_the_format_dialog_except_on_its_buttons_and_the_colour_button() {
+        let bindings = defaults();
+        let enter = |context: &str| {
+            bindings
+                .iter()
+                .find(|binding| {
+                    binding.chord.as_str() == "enter" && binding.context == Some(context)
+                })
+                .map(|binding| binding.action.name())
+        };
+        assert_eq!(
+            enter("FormatDialog && !FormatButton"),
+            Some(<ApplyNumberFormat as Action>::name_for_type())
+        );
+        assert_eq!(enter("FormatDialog"), None);
+        assert_eq!(
+            enter("FormatColorButton"),
+            Some(<OpenFormatColor as Action>::name_for_type())
+        );
+        assert_eq!(
+            enter("FormatColorCard"),
+            Some(<ApplyFormatColor as Action>::name_for_type())
+        );
     }
 }

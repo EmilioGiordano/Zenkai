@@ -7,24 +7,78 @@ use zenkai_engine::DateSystem;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
-use crate::actions::{ApplyNumberFormat, CloseFormatDialog};
 use crate::format_category::FormatCategory;
+use crate::format_font::FontPane;
 use crate::interface_scale::rem_px;
 
-pub struct FormatDialog {
-    pub code: Entity<InputState>,
-    pub sample: f64,
-    // The sample is a serial of the workbook's date system when the code shows a date.
-    pub date_system: DateSystem,
-    pub range: Range,
-    pub sheet: SheetId,
-    pub generation: u64,
-    pub focus: FocusHandle,
-    // Redraws the sample as the code is typed; dropped with the dialog.
-    pub _refresh: Subscription,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormatTab {
+    Number,
+    Font,
 }
 
-pub fn render(
+impl FormatTab {
+    pub(crate) const ALL: [FormatTab; 2] = [FormatTab::Number, FormatTab::Font];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            FormatTab::Number => t!("format.tab.number"),
+            FormatTab::Font => t!("format.tab.font"),
+        }
+    }
+
+    // Both ways round: with two tabs the next one and the previous one are the same.
+    pub(crate) fn other(self) -> FormatTab {
+        match self {
+            FormatTab::Number => FormatTab::Font,
+            FormatTab::Font => FormatTab::Number,
+        }
+    }
+}
+
+pub(crate) struct FormatDialog {
+    pub(crate) tab: FormatTab,
+    pub(crate) code: Entity<InputState>,
+    // The cell's own code, so OK writes the number format only when it was edited.
+    pub(crate) code_original: String,
+    pub(crate) sample: f64,
+    // The sample is a serial of the workbook's date system when the code shows a date.
+    pub(crate) date_system: DateSystem,
+    pub(crate) range: Range,
+    pub(crate) sheet: SheetId,
+    pub(crate) generation: u64,
+    pub(crate) focus: FocusHandle,
+    pub(crate) number_tab_focus: FocusHandle,
+    pub(crate) font_tab_focus: FocusHandle,
+    pub(crate) cancel_focus: FocusHandle,
+    pub(crate) ok_focus: FocusHandle,
+    pub(crate) font: FontPane,
+    // Redraw the sample and the preview as the fields are typed; dropped with the dialog.
+    pub(crate) _subscriptions: Vec<Subscription>,
+}
+
+impl FormatDialog {
+    pub(crate) fn tab_focus(&self, tab: FormatTab) -> &FocusHandle {
+        match tab {
+            FormatTab::Number => &self.number_tab_focus,
+            FormatTab::Font => &self.font_tab_focus,
+        }
+    }
+
+    pub(crate) fn number_edited(&self, cx: &App) -> bool {
+        self.code.read(cx).value().trim() != self.code_original.trim()
+    }
+
+    // Every tab stop of the tab shown, which Shift+Tab wraps around.
+    pub(crate) fn tab_stops(&self) -> usize {
+        match self.tab {
+            FormatTab::Number => FormatCategory::ALL.len() + 4,
+            FormatTab::Font => 9,
+        }
+    }
+}
+
+pub(crate) fn number_body(
     dialog: &FormatDialog,
     preview: String,
     on_category: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
@@ -51,76 +105,39 @@ pub fn render(
                 }
             })
     });
-    v_flex()
-        .key_context("FormatDialog")
-        .track_focus(&dialog.focus)
-        // Clicks on the dialog must not reach the grid underneath.
-        .occlude()
-        .w(rem_px(560.0))
-        .p_4()
-        .gap_3()
-        .bg(theme.background)
-        .border_1()
-        .border_color(theme.border)
-        .rounded_lg()
-        .shadow_lg()
+    h_flex()
+        .gap_4()
+        .items_start()
+        .child(v_flex().w(rem_px(150.0)).gap_0p5().children(categories))
         .child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(t!("format.title", category = current_category.label())),
-        )
-        .child(
-            h_flex()
-                .gap_4()
-                .items_start()
-                .child(v_flex().w(rem_px(150.0)).gap_0p5().children(categories))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(t!("format.sample")),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .border_1()
-                                .border_color(theme.border)
-                                .rounded_md()
-                                .child(preview),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(t!("format.type")),
-                        )
-                        .child(Input::new(&dialog.code)),
-                ),
-        )
-        .child(
-            h_flex()
+            v_flex()
+                .flex_1()
                 .gap_2()
-                .justify_end()
                 .child(
-                    Button::new("format-cancel")
-                        .label(t!("button.cancel"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(CloseFormatDialog), cx)
-                        }),
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("format.sample")),
                 )
                 .child(
-                    Button::new("format-ok")
-                        .primary()
-                        .label(t!("button.ok"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ApplyNumberFormat), cx)
-                        }),
-                ),
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded_md()
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("format.type")),
+                )
+                .child(Input::new(&dialog.code)),
         )
+}
+
+pub(crate) fn current_category(dialog: &FormatDialog, cx: &App) -> FormatCategory {
+    FormatCategory::of(&dialog.code.read(cx).value())
 }

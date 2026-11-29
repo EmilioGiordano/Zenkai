@@ -1,0 +1,845 @@
+use std::sync::PoisonError;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::*;
+use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_i18n::t;
+use zenkai_types::{
+    CellView, FontSize, FontSummary, MAX_FONT_NAME_CHARS, Range, Rgb, SheetId, StyleChange,
+};
+
+use super::{Severity, Workspace, widen_for_numbers};
+use crate::dialog_focus;
+use crate::font_draft::{self, FontDraft, FontStyle, size_text};
+use crate::font_names::{self, SystemFonts};
+use crate::format_dialog::{FormatDialog, FormatTab};
+use crate::format_font::{ColorAt, ColorCard, FontPane, Move, stepped_row};
+use crate::line_size::Separator;
+
+const PAGE_ROWS: usize = 5;
+const DEFAULT_PREVIEW_SIZE: u16 = 11;
+
+// What the dialog needs from the cell and the selection it opens on.
+struct Opening {
+    tab: FormatTab,
+    view: CellView,
+    date_system: zenkai_engine::DateSystem,
+    range: Range,
+    sheet: SheetId,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focused {
+    Strip,
+    Style,
+    Name,
+    Size,
+    Elsewhere,
+}
+
+// One OK is one undo step: the number format when it was edited, then each font setting that was.
+pub(super) fn apply_format(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    range: Range,
+    number: Option<&str>,
+    font: &[StyleChange],
+) -> Result<(), EngineError> {
+    wb.as_one_undo_step(|wb| {
+        if let Some(code) = number {
+            wb.set_number_format(sheet, range, code)?;
+            widen_for_numbers(wb, sheet, range)?;
+        }
+        for change in font {
+            wb.apply_style(sheet, range, change.clone())?;
+        }
+        Ok(())
+    })
+}
+
+fn decimal_comma() -> bool {
+    Separator::of(zenkai_i18n::active().language()) == Separator::Comma
+}
+
+impl Workspace {
+    // Excel's Ctrl+1 opens on the tab used last, Ctrl+Shift+F on the Font tab.
+    pub(super) fn open_format_dialog(
+        &mut self,
+        tab: Option<FormatTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.size_dialog.is_some() {
+            return;
+        }
+        let tab = tab.unwrap_or(self.format_tab);
+        let active = self.grid.read(cx).selection().active;
+        let range = self.selection(cx);
+        let Some(document) = self.documents.active() else {
+            return;
+        };
+        let (sheet, generation) = (document.sheet, document.generation());
+        let (view, date_system) = document
+            .workbook()
+            .map(|wb| (wb.cell(sheet, active), wb.date_system()))
+            .unwrap_or_default();
+        // Edits still queued leave the fields blank, which applies nothing and is always safe.
+        let shared = document.begin_read();
+        self.read_system_fonts(window, cx);
+        let opening = Opening {
+            tab,
+            view,
+            date_system,
+            range,
+            sheet,
+            generation,
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let summary = match shared {
+                Some(shared) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let workbook = shared.read().unwrap_or_else(PoisonError::into_inner);
+                            workbook.font_summary(sheet, range).unwrap_or_else(|error| {
+                                tracing::warn!(%error, "could not summarise the fonts of the selection");
+                                None
+                            })
+                        })
+                        .await
+                }
+                None => None,
+            };
+            let update = this.update_in(cx, |this, window, cx| {
+                this.show_format_dialog(opening, summary, window, cx)
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed while Format Cells opened");
+            }
+        })
+        .detach();
+    }
+
+    fn show_format_dialog(
+        &mut self,
+        opening: Opening,
+        summary: Option<FontSummary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.documents.active().is_some_and(|document| {
+            document.sheet == opening.sheet && document.generation() == opening.generation
+        });
+        if !current || self.size_dialog.is_some() {
+            return;
+        }
+        let draft = FontDraft::open(summary);
+        let comma = decimal_comma();
+        let name_text = draft.name_original.clone().unwrap_or_default();
+        let size_shown = draft
+            .size_original
+            .map(|size| size_text(size, comma))
+            .unwrap_or_default();
+        let preview_size = draft
+            .size_original
+            .unwrap_or(FontSize::from_whole_points(DEFAULT_PREVIEW_SIZE));
+        let code_original = opening.view.style.num_fmt.clone();
+        let code = cx.new(|cx| InputState::new(window, cx).default_value(code_original.clone()));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text.clone()));
+        let size = cx.new(|cx| InputState::new(window, cx).default_value(size_shown));
+        let subscriptions = vec![
+            cx.subscribe_in(&code, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
+                InputEvent::Change => this.font_name_changed(window, cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&size, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
+                InputEvent::Change => this.font_size_changed(cx),
+                _ => cx.notify(),
+            }),
+        ];
+        let font = FontPane {
+            draft,
+            name,
+            size,
+            last_name: name_text,
+            font_row: None,
+            missing: None,
+            preview_size,
+            size_refused: false,
+            color: None,
+            font_scroll: UniformListScrollHandle::new(),
+            size_scroll: UniformListScrollHandle::new(),
+            style_focus: cx.focus_handle().tab_stop(true),
+            underline_focus: cx.focus_handle().tab_stop(true),
+            strike_focus: cx.focus_handle().tab_stop(true),
+            color_focus: cx.focus_handle().tab_stop(true),
+        };
+        self.format_tab = opening.tab;
+        self.format_dialog = Some(FormatDialog {
+            tab: opening.tab,
+            code,
+            code_original,
+            sample: opening.view.number.unwrap_or(1234.5678),
+            date_system: opening.date_system,
+            range: opening.range,
+            sheet: opening.sheet,
+            generation: opening.generation,
+            focus: cx.focus_handle(),
+            number_tab_focus: cx.focus_handle().tab_stop(true),
+            font_tab_focus: cx.focus_handle().tab_stop(true),
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            ok_focus: cx.focus_handle().tab_stop(true),
+            font,
+            _subscriptions: subscriptions,
+        });
+        self.refresh_font_name(true, cx);
+        self.focus_format_body(window, cx);
+        cx.notify();
+    }
+
+    // The installed font families are read once per session, off the UI thread.
+    fn read_system_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.system_fonts, SystemFonts::NotRead) {
+            return;
+        }
+        self.system_fonts = SystemFonts::Reading;
+        let text_system = cx.text_system().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let names = cx
+                .background_executor()
+                .spawn(async move { font_names::sorted(text_system.all_font_names()) })
+                .await;
+            let update = this.update_in(cx, |this, _, cx| {
+                this.system_fonts = SystemFonts::Read(names);
+                this.refresh_font_name(true, cx);
+                cx.notify();
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed while the fonts were listed");
+            }
+        })
+        .detach();
+    }
+
+    // Where the name in the field sits in the installed list, and whether it is installed at all.
+    fn refresh_font_name(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let pane = &mut dialog.font;
+        let text = pane.name.read(cx).value().trim().to_string();
+        let names = self.system_fonts.names();
+        pane.font_row = font_names::position(names, &text);
+        pane.missing = (!names.is_empty() && !text.is_empty() && pane.font_row.is_none())
+            .then(|| text.clone());
+        if reveal && let Some(row) = pane.font_row {
+            pane.font_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn font_name_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let pane = &mut dialog.font;
+        let mut text = pane.name.read(cx).value().to_string();
+        if text.chars().count() > MAX_FONT_NAME_CHARS {
+            text = text.chars().take(MAX_FONT_NAME_CHARS).collect();
+            let shortened = text.clone();
+            pane.name
+                .update(cx, |state, cx| state.set_value(shortened, window, cx));
+        }
+        let typing = text.chars().count() > pane.last_name.chars().count();
+        pane.last_name = text.clone();
+        let names = self.system_fonts.names();
+        if typing && let Some(row) = font_names::completion(names, &text) {
+            let full = names[row].clone();
+            let typed_bytes = full
+                .char_indices()
+                .nth(text.chars().count())
+                .map_or(full.len(), |(at, _)| at);
+            if typed_bytes < full.len() {
+                pane.name.update(cx, |state, cx| {
+                    state.set_value(full.clone(), window, cx);
+                    state.set_selected_range(typed_bytes..full.len(), cx);
+                });
+            }
+        }
+        self.refresh_font_name(true, cx);
+    }
+
+    fn font_size_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let pane = &mut dialog.font;
+        if let Some(size) = font_draft::parse_size(&pane.size.read(cx).value()) {
+            pane.preview_size = size;
+        }
+        pane.size_refused = false;
+        cx.notify();
+    }
+
+    fn set_font_name(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        dialog.font.last_name = name.clone();
+        dialog
+            .font
+            .name
+            .update(cx, |state, cx| state.set_value(name, window, cx));
+        self.refresh_font_name(true, cx);
+    }
+
+    fn set_font_size(&mut self, size: FontSize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let pane = &mut dialog.font;
+        pane.preview_size = size;
+        pane.size_refused = false;
+        let shown = size_text(size, decimal_comma());
+        pane.size
+            .update(cx, |state, cx| state.set_value(shown, window, cx));
+        if let Some(row) = font_draft::standard_row(size) {
+            pane.size_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    // A click on a row of the font list names it in the field and moves focus there.
+    pub(super) fn pick_font(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.system_fonts.names().get(row).cloned() else {
+            return;
+        };
+        self.set_font_name(name, window, cx);
+        self.focus_font_name(window, cx);
+    }
+
+    pub(super) fn pick_size(&mut self, points: u16, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_font_size(FontSize::from_whole_points(points), window, cx);
+        self.focus_font_size(window, cx);
+    }
+
+    pub(super) fn pick_style(
+        &mut self,
+        style: FontStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        dialog.font.draft.pick_style(style);
+        let focus = dialog.font.style_focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_format_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let pane = &mut dialog.font;
+        if pane.underline_focus.is_focused(window) {
+            pane.draft.toggle_underline();
+        } else if pane.strike_focus.is_focused(window) {
+            pane.draft.toggle_strike();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn click_underline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        dialog.font.draft.toggle_underline();
+        let focus = dialog.font.underline_focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn click_strikethrough(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        dialog.font.draft.toggle_strike();
+        let focus = dialog.font.strike_focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_font_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let pane = &mut dialog.font;
+        let card = ColorCard::new(cx.focus_handle(), pane.draft.color());
+        window.focus(&card.focus, cx);
+        pane.color = Some(card);
+        cx.notify();
+    }
+
+    pub(super) fn close_font_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        if dialog.font.color.take().is_none() {
+            return;
+        }
+        let focus = dialog.font.color_focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn pick_font_color(
+        &mut self,
+        color: Option<Rgb>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.font.draft.pick_color(color);
+        }
+        self.close_font_color(window, cx);
+    }
+
+    pub(super) fn apply_font_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self
+            .format_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.font.color.as_ref())
+        else {
+            return;
+        };
+        let color = match card.at {
+            ColorAt::Automatic => None,
+            ColorAt::Swatch(swatch) => Some(swatch.rgb()),
+        };
+        self.pick_font_color(color, window, cx);
+    }
+
+    fn focused_in_format(&self, window: &Window, cx: &App) -> Focused {
+        let Some(dialog) = self.format_dialog.as_ref() else {
+            return Focused::Elsewhere;
+        };
+        let pane = &dialog.font;
+        if dialog.tab_focus(dialog.tab).is_focused(window) {
+            Focused::Strip
+        } else if dialog.tab == FormatTab::Font && pane.style_focus.is_focused(window) {
+            Focused::Style
+        } else if dialog.tab == FormatTab::Font && pane.name.focus_handle(cx).is_focused(window) {
+            Focused::Name
+        } else if dialog.tab == FormatTab::Font && pane.size.focus_handle(cx).is_focused(window) {
+            Focused::Size
+        } else {
+            Focused::Elsewhere
+        }
+    }
+
+    // The font and size fields hold arrow keys of their own; Up and Down there drive their lists.
+    pub(super) fn font_field_focused(&self, window: &Window, cx: &App) -> bool {
+        matches!(
+            self.focused_in_format(window, cx),
+            Focused::Name | Focused::Size
+        )
+    }
+
+    pub(super) fn move_format_list(
+        &mut self,
+        key: Move,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.focused_in_format(window, cx);
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        if let Some(card) = dialog.font.color.as_mut() {
+            card.go(key);
+            cx.notify();
+            return;
+        }
+        match focused {
+            Focused::Strip => {
+                let last = FormatTab::ALL.len() - 1;
+                match key {
+                    Move::Home => self.set_format_tab(FormatTab::ALL[0], true, window, cx),
+                    Move::End => self.set_format_tab(FormatTab::ALL[last], true, window, cx),
+                    _ => {}
+                }
+            }
+            Focused::Style => self.step_font_style(key, cx),
+            Focused::Name => self.step_font_name(key, window, cx),
+            Focused::Size => self.step_font_size(key, window, cx),
+            Focused::Elsewhere => {}
+        }
+    }
+
+    fn step_font_style(&mut self, key: Move, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        let draft = &mut dialog.font.draft;
+        let current = draft
+            .style()
+            .and_then(|style| FontStyle::ALL.iter().position(|each| *each == style));
+        if let Some(row) = stepped_row(current, key, FontStyle::ALL.len(), PAGE_ROWS) {
+            draft.pick_style(FontStyle::ALL[row]);
+            cx.notify();
+        }
+    }
+
+    fn step_font_name(&mut self, key: Move, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_ref() else {
+            return;
+        };
+        let names = self.system_fonts.names();
+        let Some(row) = stepped_row(dialog.font.font_row, key, names.len(), PAGE_ROWS) else {
+            return;
+        };
+        let name = names[row].clone();
+        self.set_font_name(name, window, cx);
+    }
+
+    fn step_font_size(&mut self, key: Move, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_ref() else {
+            return;
+        };
+        let up = match key {
+            Move::Up | Move::PageUp => true,
+            Move::Down | Move::PageDown => false,
+            Move::Left | Move::Right | Move::Home | Move::End => return,
+        };
+        let text = dialog.font.size.read(cx).value().to_string();
+        if let Some(size) = font_draft::stepped_size(&text, up) {
+            self.set_font_size(size, window, cx);
+        }
+    }
+
+    fn focus_font_name(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_ref() {
+            dialog.font.name.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        }
+    }
+
+    fn focus_font_size(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_ref() {
+            dialog.font.size.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        }
+    }
+
+    // The first field of the tab shown.
+    fn focus_format_body(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.format_dialog.as_ref() else {
+            return;
+        };
+        match dialog.tab {
+            FormatTab::Number => dialog.code.update(cx, |state, cx| state.focus(window, cx)),
+            FormatTab::Font => self.focus_font_name(window, cx),
+        }
+    }
+
+    // Ctrl+Tab lands on the first field of the new tab; the arrows on the strip stay on it.
+    pub(super) fn set_format_tab(
+        &mut self,
+        tab: FormatTab,
+        keep_on_strip: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        dialog.tab = tab;
+        dialog.font.color = None;
+        self.format_tab = tab;
+        if keep_on_strip {
+            let focus = dialog.tab_focus(tab).clone();
+            window.focus(&focus, cx);
+        } else {
+            self.focus_format_body(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn step_format_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_strip = self.focused_in_format(window, cx) == Focused::Strip;
+        let Some(tab) = self.format_dialog.as_ref().map(|dialog| dialog.tab.other()) else {
+            return;
+        };
+        self.set_format_tab(tab, on_strip, window, cx);
+    }
+
+    pub(super) fn cycle_format_focus(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.format_dialog.as_ref() else {
+            return;
+        };
+        dialog_focus::cycle(&dialog.focus, dialog.tab_stops(), forward, window, cx);
+    }
+
+    pub(super) fn apply_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_style = None;
+        let Some(dialog) = &self.format_dialog else {
+            return;
+        };
+        let range = dialog.range;
+        let number = dialog
+            .number_edited(cx)
+            .then(|| dialog.code.read(cx).value().trim().to_string());
+        // A fixed in-range sample: a date code is valid even when the active cell holds
+        // a number no date can show, as Excel accepts it and shows ####.
+        if let Some(code) = &number
+            && let Err(error) = zenkai_engine::format_preview(1234.5678, code, dialog.date_system)
+        {
+            self.notify(
+                Severity::Warning,
+                t!("notice.invalid_number_format", error = error),
+                cx,
+            );
+            return;
+        }
+        let name = dialog.font.name.read(cx).value().to_string();
+        let size = dialog.font.size.read(cx).value().to_string();
+        let Ok(font) = dialog.font.draft.changes(&name, &size) else {
+            self.refuse_font_size(window, cx);
+            return;
+        };
+        // Applied where it was opened, never to another sheet or document.
+        let unchanged = self.documents.active().is_some_and(|document| {
+            dialog.sheet == document.sheet && dialog.generation == document.generation()
+        });
+        if !unchanged {
+            self.close_format_dialog(window, cx);
+            self.notify(
+                Severity::Warning,
+                t!("notice.sheet_changed_reopen_format"),
+                cx,
+            );
+            return;
+        }
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        if number.is_some() || !font.is_empty() {
+            self.edit(window, cx, move |wb| {
+                apply_format(wb, sheet, range, number.as_deref(), &font)
+            });
+        }
+        self.close_format_dialog(window, cx);
+    }
+
+    fn refuse_font_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.tab = FormatTab::Font;
+            dialog.font.size_refused = true;
+            dialog.font.color = None;
+        }
+        self.format_tab = FormatTab::Font;
+        self.focus_font_size(window, cx);
+        self.notify(Severity::Warning, t!("notice.invalid_font_size"), cx);
+    }
+
+    pub(super) fn close_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.format_dialog = None;
+        let focus = self.grid.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, FontName, FontSize, Range, Rgb, SheetId, StyleChange, Underline};
+
+    use super::apply_format;
+    use crate::font_draft::{FontDraft, FontStyle};
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn at(text: &str) -> CellPos {
+        CellPos::parse_a1(text).unwrap()
+    }
+
+    fn range(text: &str) -> Range {
+        Range::parse_a1(text).unwrap()
+    }
+
+    fn name(text: &str) -> StyleChange {
+        StyleChange::FontName(FontName::new(text).unwrap())
+    }
+
+    fn size(points: f64) -> FontSize {
+        FontSize::from_points(points).unwrap()
+    }
+
+    // A1 is Georgia 14 bold, A2 is Arial 9 italic, as two cells a user formatted by hand.
+    fn two_fonts() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        for (cell, text) in [("A1", "one"), ("A2", "two")] {
+            book.set_input(SHEET, at(cell), text).unwrap();
+        }
+        let first = [
+            name("Georgia"),
+            StyleChange::FontSize(size(14.0)),
+            StyleChange::Bold(true),
+        ];
+        for change in first {
+            book.apply_style(SHEET, Range::single(at("A1")), change)
+                .unwrap();
+        }
+        let second = [
+            name("Arial"),
+            StyleChange::FontSize(size(9.0)),
+            StyleChange::Italic(true),
+        ];
+        for change in second {
+            book.apply_style(SHEET, Range::single(at("A2")), change)
+                .unwrap();
+        }
+        book
+    }
+
+    fn opened(book: &Workbook, cells: &str) -> FontDraft {
+        FontDraft::open(book.font_summary(SHEET, range(cells)).unwrap())
+    }
+
+    fn apply(book: &mut Workbook, cells: &str, draft: &FontDraft, name: &str, size: &str) {
+        let changes = draft.changes(name, size).unwrap();
+        apply_format(book, SHEET, range(cells), None, &changes).unwrap();
+    }
+
+    #[test]
+    fn an_ok_with_only_the_size_changed_leaves_the_name_and_bold_as_they_were() {
+        let mut book = two_fonts();
+        let draft = opened(&book, "A1");
+        apply(&mut book, "A1", &draft, "Georgia", "20");
+        let style = book.cell(SHEET, at("A1")).style;
+        assert_eq!(style.font_size, Some(20.0));
+        assert_eq!(style.font_name, "Georgia");
+        assert!(style.bold);
+        assert!(!style.italic);
+    }
+
+    #[test]
+    fn mixed_settings_stay_untouched_on_ok() {
+        let mut book = two_fonts();
+        let draft = opened(&book, "A1:A2");
+        assert_eq!(draft.style(), None);
+        assert_eq!(draft.name_original, None);
+        apply(&mut book, "A1:A2", &draft, "", "");
+        let first = book.cell(SHEET, at("A1")).style;
+        let second = book.cell(SHEET, at("A2")).style;
+        assert_eq!(
+            (first.font_name.as_str(), first.font_size),
+            ("Georgia", Some(14.0))
+        );
+        assert_eq!(
+            (second.font_name.as_str(), second.font_size),
+            ("Arial", Some(9.0))
+        );
+        assert!(first.bold && !first.italic);
+        assert!(second.italic && !second.bold);
+    }
+
+    #[test]
+    fn touching_one_mixed_setting_applies_it_to_every_cell_and_only_it() {
+        let mut book = two_fonts();
+        let mut draft = opened(&book, "A1:A2");
+        draft.toggle_strike();
+        apply(&mut book, "A1:A2", &draft, "", "");
+        for cell in ["A1", "A2"] {
+            assert!(book.cell(SHEET, at(cell)).style.strike, "{cell}");
+        }
+        let first = book.cell(SHEET, at("A1")).style;
+        assert_eq!(first.font_name, "Georgia");
+        assert!(first.bold);
+    }
+
+    #[test]
+    fn a_style_picked_sets_bold_and_italic_for_the_whole_selection() {
+        let mut book = two_fonts();
+        let mut draft = opened(&book, "A1:A2");
+        draft.pick_style(FontStyle::BoldItalic);
+        apply(&mut book, "A1:A2", &draft, "", "");
+        for cell in ["A1", "A2"] {
+            let style = book.cell(SHEET, at(cell)).style;
+            assert!(style.bold && style.italic, "{cell}");
+        }
+    }
+
+    #[test]
+    fn one_ok_is_one_undo_step() {
+        let mut book = two_fonts();
+        let mut draft = opened(&book, "A1");
+        draft.pick_style(FontStyle::Italic);
+        draft.toggle_underline();
+        draft.pick_color(Some(Rgb(0xC0_00_00)));
+        apply(&mut book, "A1", &draft, "Verdana", "12.5");
+        let after = book.cell(SHEET, at("A1")).style;
+        assert_eq!(after.font_name, "Verdana");
+        assert_eq!(after.font_size, Some(12.5));
+        assert!(after.italic && !after.bold);
+        assert_eq!(after.underline, Underline::Single);
+        assert_eq!(after.font_color, Some(Rgb(0xC0_00_00)));
+
+        book.undo().unwrap();
+        let before = book.cell(SHEET, at("A1")).style;
+        assert_eq!(before.font_name, "Georgia");
+        assert_eq!(before.font_size, Some(14.0));
+        assert!(before.bold && !before.italic);
+        assert_eq!(before.underline, Underline::None);
+        assert_eq!(before.font_color, None);
+    }
+
+    #[test]
+    fn the_number_format_goes_in_the_same_undo_step_when_it_was_edited() {
+        let mut book = two_fonts();
+        let changes = [StyleChange::Strike(true)];
+        apply_format(&mut book, SHEET, range("A1"), Some("0.00%"), &changes).unwrap();
+        let after = book.cell(SHEET, at("A1")).style;
+        assert_eq!(after.num_fmt, "0.00%");
+        assert!(after.strike);
+        book.undo().unwrap();
+        let before = book.cell(SHEET, at("A1")).style;
+        assert_ne!(before.num_fmt, "0.00%");
+        assert!(!before.strike);
+    }
+
+    #[test]
+    fn an_ok_without_a_number_format_leaves_mixed_formats_alone() {
+        let mut book = two_fonts();
+        book.apply_style(
+            SHEET,
+            Range::single(at("A1")),
+            StyleChange::NumberFormat(zenkai_types::NumberFormat::Percent),
+        )
+        .unwrap();
+        let draft = opened(&book, "A1:A2");
+        apply(&mut book, "A1:A2", &draft, "Verdana", "");
+        assert_eq!(book.cell(SHEET, at("A1")).style.num_fmt, "0.00%");
+        assert_ne!(book.cell(SHEET, at("A2")).style.num_fmt, "0.00%");
+    }
+}
