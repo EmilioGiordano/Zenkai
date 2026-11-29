@@ -93,6 +93,7 @@ impl Workspace {
         }
         if self.format_dialog.is_some()
             || self.size_dialog.is_some()
+            || self.paste_special.is_some()
             || self.unhide.is_some()
             || self.tab_color.is_some()
             || self.generate.is_some()

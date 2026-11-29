@@ -370,6 +370,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         let alignment = if alignment_nodes.len() == 1 {
             let alignment_node = alignment_nodes[0];
             let wrap_text = get_bool_false(alignment_node, "wrapText");
+            let shrink_to_fit = get_bool_false(alignment_node, "shrinkToFit");
 
             let horizontal = match alignment_node.attribute("horizontal") {
                 Some("center") => HorizontalAlignment::Center,
@@ -400,6 +401,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                 horizontal,
                 vertical,
                 wrap_text,
+                shrink_to_fit,
             })
         } else {
             None
@@ -615,6 +617,7 @@ pub(super) fn parse_dxf(
             }
             "alignment" => {
                 let wrap_text = matches!(child.attribute("wrapText"), Some("1"));
+                let shrink_to_fit = matches!(child.attribute("shrinkToFit"), Some("1"));
                 let horizontal = match child.attribute("horizontal") {
                     Some("center") => HorizontalAlignment::Center,
                     Some("left") => HorizontalAlignment::Left,
@@ -632,6 +635,7 @@ pub(super) fn parse_dxf(
                     horizontal,
                     vertical,
                     wrap_text,
+                    shrink_to_fit,
                 });
             }
             _ => {}

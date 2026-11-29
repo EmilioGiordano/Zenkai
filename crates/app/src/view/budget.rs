@@ -162,6 +162,7 @@ impl Workspace {
             && self.tab_color.is_none()
             && self.unhide.is_none()
             && self.size_dialog.is_none()
+            && self.paste_special.is_none()
             && matches!(self.duplicates, Duplicates::Idle)
             && matches!(self.goal_seek, Session::Idle)
             && self.chart.is_none();

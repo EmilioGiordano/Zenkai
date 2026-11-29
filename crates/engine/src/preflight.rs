@@ -48,10 +48,12 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
+        let protected = names.contains("workbookProtection") && is_workbook_locked(text);
         let kinds: BTreeSet<Unsupported> = names
             .into_iter()
             .filter_map(element_kind)
             .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
+            .chain(protected.then_some(Unsupported::WorkbookProtection))
             .collect();
         return Ok(kinds.into_iter().collect());
     }
@@ -78,7 +80,9 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
         }
         let dropped_rule = name == "cfRule" && extended_rules::is_dropped(node, &data_bar_ids);
         let placed = dropped_rule.then_some(Unsupported::ExtendedConditionalFormats);
-        if let Some(kind) = element_kind(name).or(placed)
+        let protection = (name == "workbookProtection" && locks_anything(node))
+            .then_some(Unsupported::WorkbookProtection);
+        if let Some(kind) = element_kind(name).or(placed).or(protection)
             && !found.contains(&kind)
         {
             found.push(kind);
@@ -128,6 +132,33 @@ fn is_filter_damaged(text: &str) -> bool {
     })
 }
 
+// Only a workbook part is built into a tree for its protection; any other part naming one,
+// or a workbook that does not parse, cannot show its locks are off and is judged by the name.
+fn is_workbook_locked(text: &str) -> bool {
+    if root_start_tag(text) != Some("workbook") {
+        return true;
+    }
+    match roxmltree::Document::parse(text) {
+        Ok(document) => document
+            .descendants()
+            .any(|node| node.tag_name().name() == "workbookProtection" && locks_anything(node)),
+        Err(_) => true,
+    }
+}
+
+// An empty <workbookProtection/>, which openpyxl writes in every workbook, locks nothing, and
+// neither does a lock set to false, as in Excel; every other attribute is a lock or a password.
+fn locks_anything(protection: roxmltree::Node<'_, '_>) -> bool {
+    protection
+        .attributes()
+        .any(|attribute| match attribute.name() {
+            "lockStructure" | "lockWindows" | "lockRevision" => {
+                !matches!(attribute.value().trim(), "0" | "false")
+            }
+            _ => !attribute.value().trim().is_empty(),
+        })
+}
+
 // What an element of this name holds, wherever in a part it is found.
 pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
     match name {
@@ -139,7 +170,6 @@ pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
         "customSheetViews" | "customWorkbookViews" => Some(Unsupported::CustomViews),
         "scenarios" => Some(Unsupported::Scenarios),
         "cellWatches" => Some(Unsupported::CellWatches),
-        "workbookProtection" => Some(Unsupported::WorkbookProtection),
         "rPh" => Some(Unsupported::Phonetic),
         _ => None,
     }
@@ -379,6 +409,52 @@ mod tests {
             kinds(xml),
             [Unsupported::CustomViews, Unsupported::WorkbookProtection]
         );
+    }
+
+    #[test]
+    fn workbook_protection_is_reported_only_when_it_locks_something() {
+        let hash_only = concat!(
+            r#"<workbookProtection workbookAlgorithmName="SHA-512" "#,
+            r#"workbookHashValue="aGFzaA==" workbookSaltValue="c2FsdA==" "#,
+            r#"workbookSpinCount="100000"/>"#
+        );
+        let cases = [
+            ("<workbookProtection/>", false),
+            (
+                r#"<workbookProtection lockStructure="0" lockWindows="false" lockRevision="0"/>"#,
+                false,
+            ),
+            (r#"<workbookProtection lockStructure="1"/>"#, true),
+            (r#"<workbookProtection lockWindows="true"/>"#, true),
+            (r#"<workbookProtection revisionsPassword="CC1A"/>"#, true),
+            (hash_only, true),
+        ];
+        // A defined name sends the part to the full parse; without one it is judged unparsed.
+        let defined = r#"<definedNames><definedName name="Rate">0.2</definedName></definedNames>"#;
+        for (protection, locks) in cases {
+            for names in ["", defined] {
+                let xml = format!(
+                    r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{protection}<sheets/>{names}</workbook>"#
+                );
+                let expected: &[Unsupported] = if locks {
+                    &[Unsupported::WorkbookProtection]
+                } else {
+                    &[]
+                };
+                assert_eq!(kinds(&xml), expected, "{xml}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_protection_that_cannot_be_read_is_reported() {
+        let unclosed = "<workbook><workbookProtection/><sheets>";
+        assert_eq!(kinds(unclosed), [Unsupported::WorkbookProtection]);
+        let elsewhere = "<worksheet><sheetData/><workbookProtection/></worksheet>";
+        assert_eq!(kinds(elsewhere), [Unsupported::WorkbookProtection]);
+        let commented =
+            "<workbook><!-- <workbookProtection lockStructure=\"1\"/> --><sheets/></workbook>";
+        assert!(kinds(commented).is_empty());
     }
 
     // A phonetic run holds the furigana of a text, which IronCalc reads past and a save that
