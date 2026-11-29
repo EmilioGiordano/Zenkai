@@ -1,6 +1,46 @@
+use gpui_kit::Modifiers;
 use zenkai_types::{CellPos, Range};
 
 const GRIP: f32 = 4.0;
+
+// Whether the key that swaps copying and a series is held: Ctrl, or Option on macOS, where
+// Control-click is a right click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FillGesture {
+    #[default]
+    Plain,
+    Toggled,
+}
+
+impl FillGesture {
+    pub(crate) fn of(modifiers: &Modifiers) -> FillGesture {
+        FillGesture::with_toggle_key(modifiers, cfg!(target_os = "macos"))
+    }
+
+    fn with_toggle_key(modifiers: &Modifiers, macos: bool) -> FillGesture {
+        let held = if macos {
+            modifiers.alt
+        } else {
+            modifiers.control
+        };
+        if held {
+            FillGesture::Toggled
+        } else {
+            FillGesture::Plain
+        }
+    }
+}
+
+// What the pointer is doing at the fill handle, for the status bar to describe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillFeedback {
+    Hover,
+    Dragging {
+        source: Range,
+        target: Range,
+        gesture: FillGesture,
+    },
+}
 
 pub(crate) fn on_handle(pointer: (f32, f32), corner: (f32, f32), zoom: f32) -> bool {
     let reach = GRIP * zoom;
@@ -21,6 +61,7 @@ pub(crate) fn target_for(source: Range, pos: CellPos) -> Range {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Modifiers;
     use zenkai_types::{ColIdx, RowIdx};
 
     use super::*;
@@ -54,6 +95,37 @@ mod tests {
     fn dragging_to_the_right_extends_right_keeping_the_source_rows() {
         let source = Range::new(at(0, 0), at(1, 1));
         assert_eq!(target_for(source, at(1, 4)), Range::new(at(0, 0), at(1, 4)));
+    }
+
+    #[test]
+    fn the_toggle_key_is_control_except_on_macos_where_it_is_option() {
+        let control = Modifiers::control();
+        let option = Modifiers::alt();
+        let none = Modifiers::default();
+        assert_eq!(
+            FillGesture::with_toggle_key(&control, false),
+            FillGesture::Toggled
+        );
+        assert_eq!(
+            FillGesture::with_toggle_key(&option, false),
+            FillGesture::Plain
+        );
+        assert_eq!(
+            FillGesture::with_toggle_key(&option, true),
+            FillGesture::Toggled
+        );
+        assert_eq!(
+            FillGesture::with_toggle_key(&control, true),
+            FillGesture::Plain
+        );
+        assert_eq!(
+            FillGesture::with_toggle_key(&none, false),
+            FillGesture::Plain
+        );
+        assert_eq!(
+            FillGesture::with_toggle_key(&none, true),
+            FillGesture::Plain
+        );
     }
 
     #[test]

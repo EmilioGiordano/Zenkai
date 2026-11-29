@@ -180,6 +180,7 @@ fn swallow_cell_edits(root: Stateful<Div>) -> Stateful<Div> {
     let root = swallow::<ToggleStrikethrough>(root);
     let root = swallow::<FillDown>(root);
     let root = swallow::<FillRight>(root);
+    let root = swallow::<FillDownToData>(root);
     let root = swallow::<AutoSum>(root);
     let root = swallow::<AutoSumAverage>(root);
     let root = swallow::<AutoSumCountNumbers>(root);
