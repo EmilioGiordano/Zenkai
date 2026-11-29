@@ -375,6 +375,30 @@ fn paint_format_refuses_more_than_the_cell_limit_without_mutating() {
     assert!(!model.get_cell_style(0, 2, 2).unwrap().font.b);
 }
 
+#[test]
+fn paint_format_refuses_by_the_cells_it_changes_not_by_the_painted_area() {
+    let mut model = new_empty_user_model();
+    model
+        .update_range_style(&area(0, 1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    let rows = area(0, 1, 1, LAST_COLUMN, 100);
+    let painted = model.paint_format(&area(0, 1, 1, 2, 1), &rows).unwrap();
+    assert_eq!(painted, Some(rows));
+    assert!(model.get_cell_style(0, 100, 3).unwrap().font.b);
+    assert!(!model.get_cell_style(0, 100, 4).unwrap().font.b);
+    assert!(model.get_cell_style(0, 50, LAST_COLUMN - 1).unwrap().font.b);
+    assert!(!model.get_cell_style(0, 50, LAST_COLUMN).unwrap().font.b);
+    model.undo().unwrap();
+    assert!(model.get_cell_style(0, 1, 1).unwrap().font.b);
+    assert!(!model.get_cell_style(0, 100, 3).unwrap().font.b);
+
+    let err = model
+        .paint_format(&area(0, 1, 1, 2, 1), &area(0, 1, 1, LAST_COLUMN, 1025))
+        .unwrap_err();
+    assert_eq!(err, PaintFormatError::TooManyCells);
+    assert!(!model.get_cell_style(0, 1, 3).unwrap().font.b);
+}
+
 fn line_entries_and_cells(model: &UserModel, sheet: u32) -> (Vec<Col>, Vec<Row>, CellStore) {
     let ws = model.model.workbook.worksheet(sheet).unwrap();
     (ws.cols.clone(), ws.rows.clone(), ws.sheet_data.clone())

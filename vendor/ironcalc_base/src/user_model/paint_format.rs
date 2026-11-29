@@ -576,42 +576,30 @@ fn plan_finite(
     tgt_ws: &Worksheet,
     painted: &Area,
 ) -> Result<PaintPlan, PaintFormatError> {
-    if i64::from(painted.height) * i64::from(painted.width) > MAX_PAINT_CHANGES as i64 {
-        return Err(PaintFormatError::TooManyCells);
-    }
+    let mut plan = PaintPlan::default();
+    plan.visit(i64::from(painted.height) * i64::from(painted.width))?;
     let sh = source.height;
     let sw = source.width;
     let src_row_styles = src_ws.row_styles();
     let src_col_styles = src_ws.column_styles(source.column, source.column + sw - 1)?;
-    let mut source_styles = Vec::with_capacity((sh as usize) * (sw as usize));
-    for dr in 0..sh {
-        let r = source.row + dr;
-        let row_style = src_row_styles.get(&r).copied();
-        for dc in 0..sw {
-            let c = source.column + dc;
-            let style = src_ws
-                .sheet_data
-                .get(r, c)
-                .map(Cell::get_style)
-                .or(row_style)
-                .unwrap_or(src_col_styles[dc as usize]);
-            source_styles.push(style);
-        }
-    }
-
     let tgt_row_styles = tgt_ws.row_styles();
     let tgt_col_styles =
         tgt_ws.column_styles(painted.column, painted.column + painted.width - 1)?;
-    let mut plan = PaintPlan::default();
     for dr in 0..painted.height {
         let r = painted.row + dr;
-        let row_style = tgt_row_styles.get(&r).copied();
-        let src_row_offset = ((dr % sh) as usize) * (sw as usize);
+        let src_row = source.row + dr % sh;
+        let src_row_style = src_row_styles.get(&src_row).copied();
+        let tgt_row_style = tgt_row_styles.get(&r).copied();
         for dc in 0..painted.width {
-            let c = painted.column + dc;
-            let desired = source_styles[src_row_offset + ((dc % sw) as usize)];
-            let inherited = row_style.unwrap_or(tgt_col_styles[dc as usize]);
-            plan.cell(tgt_ws, r, c, desired, inherited)?;
+            let src_dc = dc % sw;
+            let desired = src_ws
+                .sheet_data
+                .get(src_row, source.column + src_dc)
+                .map(Cell::get_style)
+                .or(src_row_style)
+                .unwrap_or(src_col_styles[src_dc as usize]);
+            let inherited = tgt_row_style.unwrap_or(tgt_col_styles[dc as usize]);
+            plan.cell(tgt_ws, r, painted.column + dc, desired, inherited)?;
         }
     }
     Ok(plan)
