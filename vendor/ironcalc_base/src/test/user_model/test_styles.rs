@@ -482,25 +482,25 @@ fn basic_font_size() {
     };
 
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 12);
+    assert_eq!(style.font.sz, 12.0);
 
     model.update_range_style(&range, "font.size", "24").unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 24);
+    assert_eq!(style.font.sz, 24.0);
 
     model.undo().unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 12);
+    assert_eq!(style.font.sz, 12.0);
 
     model.redo().unwrap();
     let style = model.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 24);
+    assert_eq!(style.font.sz, 24.0);
 
     let send_queue = model.flush_send_queue();
     let mut model2 = new_empty_user_model();
     model2.apply_external_diffs(&send_queue).unwrap();
     let style = model2.get_cell_style(0, 1, 1).unwrap();
-    assert_eq!(style.font.sz, 24);
+    assert_eq!(style.font.sz, 24.0);
 }
 
 #[test]
@@ -530,4 +530,40 @@ fn font_size_errors() {
         model.update_range_style(&range, "font.size", "-1"),
         Err("Invalid value for font size: '-1'.".to_string())
     );
+    assert_eq!(
+        model.update_range_style(&range, "font.size", "NaN"),
+        Err("Invalid value for font size: 'NaN'.".to_string())
+    );
+    assert_eq!(
+        model.update_range_style(&range, "font.size", "inf"),
+        Err("Invalid value for font size: 'inf'.".to_string())
+    );
+}
+
+#[test]
+fn fractional_font_size() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+
+    model
+        .update_range_style(&range, "font.size", "10.5")
+        .unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.sz, 10.5);
+
+    model
+        .update_range_style(&range, "font.size_delta", "2")
+        .unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.sz, 12.5);
+
+    model.undo().unwrap();
+    let style = model.get_cell_style(0, 1, 1).unwrap();
+    assert_eq!(style.font.sz, 10.5);
 }

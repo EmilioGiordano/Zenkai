@@ -734,7 +734,8 @@ pub struct Font {
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub i: bool,
-    pub sz: i32,
+    // In points; Excel allows fractional sizes such as 10.5.
+    pub sz: f64,
     #[serde(skip_serializing_if = "Color::is_none")]
     #[serde(default)]
     pub color: Color,
@@ -755,7 +756,7 @@ impl Default for Font {
             u: false,
             b: false,
             i: false,
-            sz: 12,
+            sz: 12.0,
             color: Color::None,
             name: "Inter".to_string(),
             family: 2,
