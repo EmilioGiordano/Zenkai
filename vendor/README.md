@@ -153,6 +153,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
+  which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
+  `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
+  the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
+  `shrink_to_fit_and_every_vertical_alignment_round_trip` in
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -809,6 +815,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own; it also covers `end_edit_group`, which comes from the edit group patch. Tests in
   `src/test/user_model/test_diff_queue.rs` (they use the edit group and `paint_format`
   patches).
+- `Alignment` gains `shrink_to_fit` (Excel's Shrink to fit), set through `update_range_style`
+  with `alignment.shrink_to_fit` and omitted when false (`src/types.rs`,
+  `src/user_model/common.rs`). Stands on its own. Tests: `basic_shrink_to_fit` in
+  `src/test/user_model/test_styles.rs`, `alignment_default` in `src/test/test_types.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -96,6 +96,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Every edit's undo step is kept in memory once instead of twice, so a large Format Painter
   paint or Remove Duplicates no longer holds a second copy of its changes for as long as the
   workbook is open ([#376](https://github.com/EmilioGiordano/Zenkai/issues/376)).
+- Align top, Align middle and Align bottom join the toolbar next to the horizontal ones,
+  and Shrink to fit scales the text down to the cell width instead of overflowing into the
+  neighbour or showing `####`. Both save to the file, undo in one step and repeat with F4;
+  Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
+  working with no button pressed
+  ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
 
 ### Safety
 

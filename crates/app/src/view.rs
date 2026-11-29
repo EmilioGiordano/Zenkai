@@ -22,7 +22,7 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, HAlign, LineAxis, LineSize,
-    NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, WorkbookId,
+    NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -2556,6 +2556,9 @@ impl Workspace {
                 if matches!(change, StyleChange::NumberFormat(_)) {
                     widen_for_numbers(wb, sheet, range)?;
                 }
+                if matches!(change, StyleChange::Wrap(true)) {
+                    grow_wrapped_rows(wb, sheet, range)?;
+                }
                 Ok(())
             })
         });
@@ -3365,7 +3368,6 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
         let active = self.grid.read(cx).selection().active;
         let Some(wrapped) = self
             .documents
@@ -3376,18 +3378,27 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let wrap = !wrapped;
-        self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.apply_style(sheet, range, StyleChange::Wrap(wrap))?;
-                if !wrap {
-                    return Ok(());
-                }
-                grow_wrapped_rows(wb, sheet, range)
-            })
-        });
+        self.style(StyleChange::Wrap(!wrapped), window, cx);
     }
 
+    fn toggle_shrink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        let active = self.grid.read(cx).selection().active;
+        let Some(shrunk) = self
+            .documents
+            .active()
+            .and_then(Document::workbook)
+            .map(|wb| wb.cell(sheet, active).style.shrink)
+        else {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return;
+        };
+        self.style(StyleChange::ShrinkToFit(!shrunk), window, cx);
+    }
+
+    // Selecting the selected vertical alignment changes nothing and adds no undo step.
     // The rows (or columns) the selection touches, as Excel's Hide and Unhide.
     fn hide(&mut self, rows: bool, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
@@ -4478,6 +4489,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AlignRight, window, cx| {
                 this.style(StyleChange::Align(HAlign::Right), window, cx)
             }))
+            .on_action(cx.listener(|this, _: &AlignTop, window, cx| {
+                this.style(StyleChange::VAlign(VAlign::Top), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlignMiddle, window, cx| {
+                this.style(StyleChange::VAlign(VAlign::Center), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlignBottom, window, cx| {
+                this.style(StyleChange::VAlign(VAlign::Bottom), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
             }))
@@ -4531,6 +4551,11 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &ToggleWrapText, window, cx| this.toggle_wrap(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleShrinkToFit, window, cx| {
+                    this.toggle_shrink(window, cx)
+                }),
             )
             .on_action(
                 cx.listener(|this, _: &HideRows, window, cx| this.hide(true, true, window, cx)),

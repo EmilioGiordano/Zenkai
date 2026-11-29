@@ -25,6 +25,11 @@ pub(crate) fn get_alignment(alignment: &Alignment) -> String {
     } else {
         ""
     };
+    let shrink_to_fit = if alignment.shrink_to_fit {
+        " shrinkToFit=\"1\""
+    } else {
+        ""
+    };
     let horizontal = if alignment.horizontal != HorizontalAlignment::default() {
         format!(" horizontal=\"{}\"", alignment.horizontal)
     } else {
@@ -35,7 +40,7 @@ pub(crate) fn get_alignment(alignment: &Alignment) -> String {
     } else {
         "".to_string()
     };
-    format!("<alignment{wrap_text}{horizontal}{vertical}/>")
+    format!("<alignment{wrap_text}{shrink_to_fit}{horizontal}{vertical}/>")
 }
 
 fn get_border_xml_inner(border: &Option<BorderItem>, name: &str) -> String {

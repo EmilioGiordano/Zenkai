@@ -1572,11 +1572,14 @@ impl Workbook {
         let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
             Some(VerticalAlignment::Top) => VAlign::Top,
             Some(VerticalAlignment::Center) => VAlign::Center,
+            Some(VerticalAlignment::Justify) => VAlign::Justify,
+            Some(VerticalAlignment::Distributed) => VAlign::Distributed,
             _ => VAlign::Bottom,
         };
         CellStyle {
             valign,
             wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
+            shrink: style.alignment.as_ref().is_some_and(|a| a.shrink_to_fit),
             bold: style.font.b,
             italic: style.font.i,
             underline: style.font.u,
@@ -1591,6 +1594,20 @@ impl Workbook {
             border_right: style.border.right.is_some(),
             num_fmt: style.num_fmt.clone(),
         }
+    }
+
+    fn apply_style_path(
+        &mut self,
+        sheet: SheetId,
+        target: Range,
+        path: &str,
+        value: &str,
+    ) -> Result<(), EngineError> {
+        self.model
+            .write_within(sheet, target, |model| {
+                model.update_range_style(&area(sheet, target), path, value)
+            })
+            .map_err(rejected)
     }
 }
 
@@ -2350,12 +2367,31 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         let flag = |on: bool| if on { "true" } else { "false" }.to_string();
         let hex = |color: Option<Rgb>| color.map_or_else(String::new, |c| format!("#{:06X}", c.0));
+        if matches!(
+            change,
+            StyleChange::Wrap(true) | StyleChange::ShrinkToFit(true)
+        ) {
+            let target = self.formattable(sheet, range)?;
+            let applied = self.as_one_undo_step(|book| {
+                let (first, second) = match change {
+                    StyleChange::Wrap(_) => ("alignment.wrap_text", "alignment.shrink_to_fit"),
+                    _ => ("alignment.shrink_to_fit", "alignment.wrap_text"),
+                };
+                book.apply_style_path(sheet, target, first, "true")?;
+                book.apply_style_path(sheet, target, second, "false")
+            });
+            if applied.is_ok() {
+                self.model.count_style_edit();
+            }
+            return applied;
+        }
         let (path, value) = match change {
             StyleChange::Bold(on) => ("font.b", flag(on)),
             StyleChange::Italic(on) => ("font.i", flag(on)),
             StyleChange::Underline(on) => ("font.u", flag(on)),
             StyleChange::Strike(on) => ("font.strike", flag(on)),
             StyleChange::Wrap(on) => ("alignment.wrap_text", flag(on)),
+            StyleChange::ShrinkToFit(on) => ("alignment.shrink_to_fit", flag(on)),
             // Excel's font sizes run from 1 to 409 points.
             StyleChange::FontSize(points) => ("font.size", points.clamp(1, 409).to_string()),
             StyleChange::Borders(preset) => {
@@ -2377,15 +2413,21 @@ impl Engine for Workbook {
                 }
                 .to_string(),
             ),
+            StyleChange::VAlign(align) => (
+                "alignment.vertical",
+                match align {
+                    VAlign::Top => "top",
+                    VAlign::Center => "center",
+                    VAlign::Bottom => "bottom",
+                    VAlign::Justify => "justify",
+                    VAlign::Distributed => "distributed",
+                }
+                .to_string(),
+            ),
             StyleChange::NumberFormat(format) => ("num_fmt", format.code().to_string()),
         };
         let target = self.formattable(sheet, range)?;
-        let applied = self
-            .model
-            .write_within(sheet, target, |model| {
-                model.update_range_style(&area(sheet, target), path, &value)
-            })
-            .map_err(rejected);
+        let applied = self.apply_style_path(sheet, target, path, &value);
         if applied.is_ok() {
             if matches!(change, StyleChange::NumberFormat(_)) {
                 self.model.count_number_format_edit();

@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_i18n::t;
-use zenkai_types::{CellStyle, HAlign};
+use zenkai_types::{CellStyle, HAlign, VAlign};
 
 use crate::actions::*;
 use crate::focus_ring::inset_focus_ring;
@@ -431,6 +431,37 @@ pub fn render(
             )
             .selected(style.align == HAlign::Right),
         )
+        .child(separator(cx))
+        .child(
+            tool(
+                cx,
+                "align-top",
+                IconName::AlignVerticalJustifyStart,
+                t!("toolbar.align_top"),
+                AlignTop,
+            )
+            .selected(style.valign == VAlign::Top),
+        )
+        .child(
+            tool(
+                cx,
+                "align-middle",
+                IconName::AlignVerticalJustifyCenter,
+                t!("toolbar.align_middle"),
+                AlignMiddle,
+            )
+            .selected(style.valign == VAlign::Center),
+        )
+        .child(
+            tool(
+                cx,
+                "align-bottom",
+                IconName::AlignVerticalJustifyEnd,
+                t!("toolbar.align_bottom"),
+                AlignBottom,
+            )
+            .selected(style.valign == VAlign::Bottom),
+        )
         .child(
             tool(
                 cx,
@@ -440,6 +471,16 @@ pub fn render(
                 ToggleWrapText,
             )
             .selected(style.wrap),
+        )
+        .child(
+            tool(
+                cx,
+                "shrink-to-fit",
+                IconName::Shrink,
+                t!("toolbar.shrink_to_fit"),
+                ToggleShrinkToFit,
+            )
+            .selected(style.shrink),
         )
         .child(separator(cx))
         .child(tool(
