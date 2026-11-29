@@ -14,6 +14,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after Align right and a command palette entry in the Format group (no default chord),
   saved and reopened as itself
   ([#385](https://github.com/EmilioGiordano/Zenkai/issues/385)).
+- Double-clicking the fill handle fills down to the end of the neighbouring column's data
+  (the left column, else the right one), stopping above any cell that already holds data
+  and skipping rows an AutoFilter hides; the same command is Fill down to the neighbouring
+  data in the command palette. Holding Ctrl (Option on macOS) while dragging the handle
+  swaps copying and continuing a series, the status bar names the mode and the pointer
+  shows the plus cursor. Each fill is one undo step, and a fill over 1,000,000 cells is
+  refused with a warning ([#386](https://github.com/EmilioGiordano/Zenkai/issues/386)).
 - A workbook in the 1904 date system (saved by Excel for Mac with "Use 1904 date system")
   shows its dates as Excel does instead of 4 years and 1 day early: typed dates, DATE,
   TODAY, YEAR, DATEVALUE and every other date function use that system, and saving keeps it

@@ -14,7 +14,7 @@ use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
 use crate::center_runs::{RunRows, RunsWindow, StartedRun};
-use crate::fill_handle;
+use crate::fill_handle::{self, FillFeedback, FillGesture};
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
 use crate::layout::Layout;
@@ -197,7 +197,13 @@ pub enum GridEvent {
     FillRequested {
         source: Range,
         target: Range,
+        gesture: FillGesture,
     },
+    FillDownRequested {
+        source: Range,
+        gesture: FillGesture,
+    },
+    FillFeedbackChanged,
     CommitToSelection {
         pos: CellPos,
         text: String,
@@ -320,6 +326,8 @@ pub struct Grid {
     resize_hover: Option<Edge>,
     fill_target: Option<Range>,
     fill_hover: bool,
+    fill_gesture: FillGesture,
+    fill_gesture_counts: bool,
     suggestion: Suggestion,
     used_end: CellPos,
     scroll_drag: Option<ScrollDrag>,
@@ -393,6 +401,8 @@ impl Grid {
             resize_hover: None,
             fill_target: None,
             fill_hover: false,
+            fill_gesture: FillGesture::Plain,
+            fill_gesture_counts: false,
             suggestion: Suggestion::default(),
             used_end: CellPos::default(),
             scroll_drag: None,
@@ -641,8 +651,8 @@ impl Grid {
         if self.painter != mode {
             self.painter = mode;
             if mode != PainterMode::Off {
-                self.fill_hover = false;
-                self.fill_target = None;
+                self.cancel_fill(cx);
+                self.change_fill(cx, |grid| grid.fill_hover = false);
             } else {
                 self.painting_drag = None;
             }
@@ -723,6 +733,14 @@ impl Grid {
         self.selection = Selection { active, corner };
         let (row, col) = reveal_axes(active, corner);
         self.reveal(row, col, cx);
+        cx.emit(GridEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    // Moves the selection without scrolling to it, for a result the user did not ask to see.
+    pub fn select_in_place(&mut self, active: CellPos, corner: CellPos, cx: &mut Context<Self>) {
+        self.tab_start = None;
+        self.selection = Selection { active, corner };
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -1149,6 +1167,41 @@ impl Grid {
         None
     }
 
+    pub fn fill_feedback(&self) -> Option<FillFeedback> {
+        match self.fill_target {
+            Some(target) => Some(FillFeedback::Dragging {
+                source: self.selection.range(),
+                target,
+                gesture: self.fill_gesture,
+            }),
+            None => self.fill_hover.then_some(FillFeedback::Hover),
+        }
+    }
+
+    // Whether the modifier changes what the drag in progress does; it then shows the plus cursor.
+    pub fn set_fill_gesture_counts(&mut self, counts: bool, cx: &mut Context<Self>) {
+        if self.fill_gesture_counts != counts {
+            self.fill_gesture_counts = counts;
+            cx.notify();
+        }
+    }
+
+    fn change_fill(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        let before = self.fill_feedback();
+        change(self);
+        if self.fill_feedback() != before {
+            cx.emit(GridEvent::FillFeedbackChanged);
+            cx.notify();
+        }
+    }
+
+    fn cancel_fill(&mut self, cx: &mut Context<Self>) {
+        self.change_fill(cx, |grid| {
+            grid.fill_target = None;
+            grid.fill_gesture = FillGesture::Plain;
+        });
+    }
+
     // The fill handle: the small square at the bottom-right corner of the selection.
     fn on_fill_handle(&self, position: Point<Pixels>) -> bool {
         if self.editor.is_some() || self.painter != PainterMode::Off {
@@ -1168,8 +1221,13 @@ impl Grid {
 
     // The release position decides the target, so a drag that moved once or not at all
     // between press and release still fills where it ended.
-    fn finish_fill_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(last) = self.fill_target.take() else {
+    fn finish_fill_drag(
+        &mut self,
+        position: Point<Pixels>,
+        gesture: FillGesture,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(last) = self.fill_target else {
             return;
         };
         let source = self.selection.range();
@@ -1177,8 +1235,13 @@ impl Grid {
             Hit::Cell(pos) => fill_handle::target_for(source, pos),
             _ => last,
         };
+        self.cancel_fill(cx);
         if target != source {
-            cx.emit(GridEvent::FillRequested { source, target });
+            cx.emit(GridEvent::FillRequested {
+                source,
+                target,
+                gesture,
+            });
             self.select(target.start, target.end, cx);
         }
         cx.notify();
@@ -1274,7 +1337,16 @@ impl Grid {
             return;
         }
         if self.on_fill_handle(event.position) {
-            self.fill_target = Some(self.selection.range());
+            let source = self.selection.range();
+            let gesture = FillGesture::of(&event.modifiers);
+            if event.click_count >= 2 {
+                cx.emit(GridEvent::FillDownRequested { source, gesture });
+                return;
+            }
+            self.change_fill(cx, |grid| {
+                grid.fill_target = Some(source);
+                grid.fill_gesture = gesture;
+            });
             return;
         }
         let hit = self.hit(event.position);
@@ -1430,23 +1502,24 @@ impl Grid {
             return;
         }
         if self.fill_target.is_some() {
+            let gesture = FillGesture::of(&event.modifiers);
             if event.pressed_button != Some(MouseButton::Left) {
-                self.finish_fill_drag(event.position, cx);
+                self.finish_fill_drag(event.position, gesture, cx);
                 return;
             }
-            if let Hit::Cell(pos) = self.hit(event.position) {
-                let target = fill_handle::target_for(self.selection.range(), pos);
-                if self.fill_target != Some(target) {
-                    self.fill_target = Some(target);
-                    cx.notify();
-                }
-            }
+            let target = match self.hit(event.position) {
+                Hit::Cell(pos) => Some(fill_handle::target_for(self.selection.range(), pos)),
+                _ => None,
+            };
+            self.change_fill(cx, |grid| {
+                grid.fill_target = target.or(grid.fill_target);
+                grid.fill_gesture = gesture;
+            });
             return;
         }
         let fill_hover = self.on_fill_handle(event.position);
         if fill_hover != self.fill_hover {
-            self.fill_hover = fill_hover;
-            cx.notify();
+            self.change_fill(cx, |grid| grid.fill_hover = fill_hover);
         }
         let hover = self.edge_at(event.position).map(|(edge, _)| edge);
         if hover != self.resize_hover {
@@ -1961,6 +2034,14 @@ impl Render for Grid {
         if self.painter != PainterMode::Off {
             key_context.add("FormatPainter");
         }
+        let fill_cursor = if self.fill_target.is_some()
+            && self.fill_gesture == FillGesture::Toggled
+            && self.fill_gesture_counts
+        {
+            CursorStyle::DragCopy
+        } else {
+            CursorStyle::Crosshair
+        };
         let painter_cursor = self.painter != PainterMode::Off
             && self.scroll_drag.is_none()
             && self.edge_drag.is_none()
@@ -2102,7 +2183,7 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &ConfirmLeft, _, cx| g.confirm(Direction::Left, cx)))
             .on_action(cx.listener(|g, _: &Cancel, _, cx| {
                 if g.editor.is_some() {
-                    g.fill_target = None;
+                    g.cancel_fill(cx);
                     g.cancel_edit(cx);
                     g.set_marquee(None, cx);
                     return;
@@ -2118,7 +2199,7 @@ impl Render for Grid {
                     cx.propagate();
                     return;
                 }
-                g.fill_target = None;
+                g.cancel_fill(cx);
                 g.set_marquee(None, cx);
             }))
             .on_action(
@@ -2162,7 +2243,13 @@ impl Render for Grid {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_hover(cx.listener(|g, hovered: &bool, _, cx| {
-                if !hovered && g.pointer.take().is_some() && g.painter != PainterMode::Off {
+                if *hovered {
+                    return;
+                }
+                if g.fill_target.is_none() {
+                    g.change_fill(cx, |grid| grid.fill_hover = false);
+                }
+                if g.pointer.take().is_some() && g.painter != PainterMode::Off {
                     cx.notify();
                 }
             }))
@@ -2172,16 +2259,22 @@ impl Render for Grid {
                     g.dragging = false;
                     g.end_scroll_drag(cx);
                     g.finish_edge_drag(cx);
-                    g.finish_fill_drag(event.position, cx);
+                    g.finish_fill_drag(event.position, FillGesture::of(&event.modifiers), cx);
                     if g.painting_drag.take().is_some() && g.painter != PainterMode::Off {
                         cx.emit(GridEvent::FormatPainterPaint(g.selection.range()));
                     }
                 }),
             )
+            .on_modifiers_changed(cx.listener(|g, event: &ModifiersChangedEvent, _, cx| {
+                if g.fill_target.is_some() {
+                    let gesture = FillGesture::of(&event.modifiers);
+                    g.change_fill(cx, |grid| grid.fill_gesture = gesture);
+                }
+            }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .when(
                 painter_cursor || self.fill_hover || self.fill_target.is_some(),
-                |grid| grid.cursor(CursorStyle::Crosshair),
+                |grid| grid.cursor(fill_cursor),
             )
             .when_some(
                 self.edge_drag.map(|drag| drag.edge).or(self.resize_hover),

@@ -1006,6 +1006,7 @@ mod tests {
         };
         for command in [
             <TabColor as Action>::name_for_type(),
+            <FillDownToData as Action>::name_for_type(),
             <HideSheet as Action>::name_for_type(),
             <UnhideSheet as Action>::name_for_type(),
         ] {
