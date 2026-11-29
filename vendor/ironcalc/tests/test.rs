@@ -914,3 +914,38 @@ fn test_default_records_for_missing_lists_use_excels_names() {
     assert_eq!(workbook.styles.fonts[0].name, "Calibri");
     assert_eq!(workbook.styles.fonts[0].sz, 11);
 }
+
+#[test]
+fn test_row_indexes_outside_the_sheet_are_an_error() {
+    for row in ["0", "-3", "1048577", "2000000", "2147483647"] {
+        let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+            let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+            let end = text.find("</sheetData>").unwrap();
+            format!(
+                "{}<row r=\"{row}\"><c r=\"A1\"><v>1</v></c></row>{}",
+                &text[..start],
+                &text[end..]
+            )
+        });
+        let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+        assert!(
+            error.to_string().contains("outside the sheet"),
+            "r={row}: {error:?}"
+        );
+    }
+    for cell in ["XFE1", "A1048577"] {
+        let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+            let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+            let end = text.find("</sheetData>").unwrap();
+            format!(
+                "{}<row r=\"1\"><c r=\"{cell}\"><v>1</v></c></row>{}",
+                &text[..start],
+                &text[end..]
+            )
+        });
+        assert!(
+            load_from_xlsx_bytes(&edited, "home", "en", "UTC").is_err(),
+            "{cell}"
+        );
+    }
+}
