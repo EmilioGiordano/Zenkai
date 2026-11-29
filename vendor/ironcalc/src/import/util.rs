@@ -45,6 +45,16 @@ pub(super) fn get_color(node: Node, theme: &Theme) -> Result<Color, XlsxError> {
 /// `indexed` is that override as `#RRGGBB` strings positioned by index; `None` (the common
 /// case, no override) keeps the legacy default indexed palette. An out-of-range or malformed
 /// override entry also falls back to the default palette.
+pub(super) fn parse_rgb(raw: &str) -> Option<String> {
+    // Byte length, not chars: `get` returns `None` off a char boundary instead of panicking.
+    let body = if raw.len() == 8 { raw.get(2..)? } else { raw };
+    if body.len() == 6 && body.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", body.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
 pub(super) fn get_color_indexed(
     node: Node,
     _theme: &Theme,
@@ -54,12 +64,10 @@ pub(super) fn get_color_indexed(
     if node.has_attribute("rgb") {
         let raw = node.attribute("rgb").unwrap();
         // Strip leading alpha byte from ARGB (e.g. "FF4472C4" → "#4472C4")
-        let hex = if raw.len() == 8 {
-            format!("#{}", raw[2..].to_ascii_uppercase())
-        } else {
-            format!("#{}", raw.to_ascii_uppercase())
-        };
-        Ok(Color::Rgb(hex))
+        match parse_rgb(raw) {
+            Some(hex) => Ok(Color::Rgb(hex)),
+            None => Ok(Color::None),
+        }
     } else if node.has_attribute("indexed") {
         let index = node.attribute("indexed").unwrap().parse::<i32>()?;
         if index == 64 {
@@ -181,6 +189,21 @@ mod tests {
         assert!(!get_bool_false(node, "yes"));
         assert!(!get_bool_false(node, "on"));
         assert!(!get_bool_false(node, "other"));
+    }
+
+    #[test]
+    fn parse_rgb_accepts_hex_and_rejects_the_rest() {
+        assert_eq!(parse_rgb("FF112233"), Some("#112233".to_string()));
+        assert_eq!(parse_rgb("112233"), Some("#112233".to_string()));
+        assert_eq!(parse_rgb("ff112233"), Some("#112233".to_string()));
+        // Eight bytes with a multibyte character: no panic, no colour.
+        assert_eq!(parse_rgb("#aéaaaa"), None);
+        assert_eq!(parse_rgb("aéaaaaa"), None);
+        // Not hex, short, empty: no colour, like any other invalid colour.
+        assert_eq!(parse_rgb("ZZZZZZZZ"), None);
+        assert_eq!(parse_rgb("ZZZZZZ"), None);
+        assert_eq!(parse_rgb("FFF"), None);
+        assert_eq!(parse_rgb(""), None);
     }
 
     #[test]

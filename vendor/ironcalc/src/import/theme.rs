@@ -87,16 +87,17 @@ fn read_color(slot: &Node) -> Option<String> {
     for child in slot.children().filter(|n| n.is_element()) {
         match child.tag_name().name() {
             "srgbClr" => {
-                if let Some(val) = child.attribute("val") {
-                    return Some(format_hex(val));
+                if let Some(hex) = child.attribute("val").and_then(format_hex) {
+                    return Some(hex);
                 }
             }
             "sysClr" => {
-                if let Some(val) = child
+                if let Some(hex) = child
                     .attribute("lastClr")
                     .or_else(|| child.attribute("val"))
+                    .and_then(format_hex)
                 {
-                    return Some(format_hex(val));
+                    return Some(hex);
                 }
             }
             _ => {}
@@ -105,14 +106,19 @@ fn read_color(slot: &Node) -> Option<String> {
     None
 }
 
-fn format_hex(raw: &str) -> String {
+fn format_hex(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start_matches('#');
+    // Byte length, not chars: `get` returns `None` off a char boundary instead of panicking.
     let rgb = if trimmed.len() == 8 {
-        &trimmed[2..]
+        trimmed.get(2..)?
     } else {
         trimmed
     };
-    format!("#{}", rgb.to_ascii_uppercase())
+    if rgb.len() == 6 && rgb.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", rgb.to_ascii_uppercase()))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +145,16 @@ mod tests {
         for (index, expected) in cases {
             assert_eq!(theme.resolve(index, 0.0), expected, "theme={index}");
         }
+    }
+
+    #[test]
+    fn format_hex_rejects_multibyte_and_non_hex() {
+        assert_eq!(format_hex("FF112233"), Some("#112233".to_string()));
+        assert_eq!(format_hex("112233"), Some("#112233".to_string()));
+        assert_eq!(format_hex("#aéaaaa"), None);
+        assert_eq!(format_hex("ZZZZZZZZ"), None);
+        assert_eq!(format_hex("FFF"), None);
+        assert_eq!(format_hex(""), None);
     }
 
     #[test]
