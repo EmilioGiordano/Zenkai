@@ -39,6 +39,7 @@ mod filter;
 mod find;
 mod focus_ring;
 mod font_draft;
+mod font_names;
 mod format_category;
 mod format_dialog;
 mod format_painter;
