@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::ops::ControlFlow;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
@@ -10,6 +12,7 @@ use ironcalc::base::types::{
 use ironcalc::base::{BorderArea, ClipboardData, Model, Recalculation, UserModel};
 use ironcalc::import::load_from_xlsx_bytes;
 
+use crate::auto_filter::SortedRuns;
 use crate::column_units;
 use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
@@ -26,9 +29,9 @@ use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, HAlign, LineAxis, LineChange, LineOp, LineSize, MAX_ROW_POINTS, Range, Rgb,
-    RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes, SheetVisibility, StyleChange, VAlign,
-    ValueKind,
+    DefinedName, FilterList, FilterView, HAlign, LineAxis, LineChange, LineOp, LineSize,
+    MAX_ROW_POINTS, Range, Rgb, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
+    SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -49,6 +52,20 @@ const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 const MAX_DATE_SERIAL: f64 = 2_958_465.0;
 // Excel's own limit for a number format code.
 const MAX_FORMAT_CODE: usize = 255;
+
+// A cell that keeps a cached value, which no input would give back, moved by a sort to
+// (`row`, `column`), 1-based, with its formula `text` already written for that row.
+pub(crate) struct KeptCell {
+    row: i32,
+    column: i32,
+    text: String,
+    cell: Cell,
+}
+
+pub(crate) struct SortedRows {
+    pub(crate) texts: Vec<Vec<String>>,
+    pub(crate) kept: Vec<KeptCell>,
+}
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -209,6 +226,27 @@ pub trait Engine: Send {
     fn hide_sheet(&mut self, sheet: SheetId) -> Result<(), EngineError>;
     fn unhide_sheets(&mut self, sheets: &[SheetId]) -> Result<(), EngineError>;
     fn to_xlsx(&self) -> Result<Vec<u8>, EngineError>;
+    fn auto_filter(&self, sheet: SheetId) -> Option<FilterView>;
+    fn toggle_auto_filter(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError>;
+    fn filter_values(
+        &self,
+        sheet: SheetId,
+        col: ColIdx,
+        search: &str,
+    ) -> Result<FilterList, EngineError>;
+    fn set_column_filter(
+        &mut self,
+        sheet: SheetId,
+        col: ColIdx,
+        shown: Option<ShownValues>,
+    ) -> Result<(), EngineError>;
+    fn clear_filters(&mut self, sheet: SheetId) -> Result<(), EngineError>;
+    fn sort_filter(
+        &mut self,
+        sheet: SheetId,
+        col: ColIdx,
+        descending: bool,
+    ) -> Result<(), EngineError>;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -489,7 +527,7 @@ fn paste_run(
     model.paste_csv_string(&area, &tsv).map_err(rejected)
 }
 
-fn area(sheet: SheetId, range: Range) -> Area {
+pub(crate) fn area(sheet: SheetId, range: Range) -> Area {
     Area {
         sheet: sheet.0,
         row: row_i32(range.start.row),
@@ -751,6 +789,32 @@ impl Workbook {
             .map_err(rejected)
     }
 
+    // `range` is whole rows or whole columns.
+    fn clear_filtered_lines(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST {
+            return self.clear_filtered_columns(sheet, range, skipped);
+        }
+        let runs = crate::auto_filter::rows_around(range, skipped);
+        // The contents go first: their clear refuses part of an array before it writes
+        // anything, so a refusal leaves no step behind.
+        self.as_one_undo_step(|book| {
+            book.clear(sheet, range)?;
+            for (first, last) in &runs {
+                let run = Range::new(
+                    CellPos::new(*first, range.start.col),
+                    CellPos::new(*last, range.end.col),
+                );
+                book.clear_formats(sheet, run)?;
+            }
+            Ok(())
+        })
+    }
+
     // Cells holding contents (not just a style) inside `range`, read straight from the
     // sheet data: cheaper than `filled_cells`, which formats every input of the sheet.
     fn content_cells_in(&self, sheet: SheetId, range: Range) -> Result<Vec<CellPos>, EngineError> {
@@ -832,6 +896,105 @@ impl Workbook {
             width,
             trend: Trend::fit_or_step(&numbers),
         })
+    }
+
+    // The contents of `rows`, which lie in `range`, reordered by the `key` column with
+    // Excel's order: numbers, text (ignoring case), logicals, errors, and blanks always last;
+    // ties keep their order. Formulas are rewritten for the row they land on, as Excel's sort
+    // does; formats stay put. `None` when the rows are in order already.
+    pub(crate) fn sorted_rows(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        rows: &[RowIdx],
+        key: ColIdx,
+        descending: bool,
+    ) -> Result<Option<SortedRows>, EngineError> {
+        if range.cell_count() > MAX_FILL_CELLS {
+            return Err(rejected(format!(
+                "sorting {} cells at once is not supported",
+                range.cell_count()
+            )));
+        }
+        // Excel refuses too: merged areas would stay put while their contents move.
+        if self
+            .merged(sheet)
+            .iter()
+            .any(|merge| merge.intersects(&range))
+        {
+            return Err(rejected(
+                "cells in the range are merged; unmerge them before sorting".to_string(),
+            ));
+        }
+        let keys: Vec<SortKey> = rows
+            .iter()
+            .map(|row| SortKey::of(&self.cell(sheet, CellPos::new(*row, key))))
+            .collect();
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by(|a, b| SortKey::compare(&keys[*a], &keys[*b], descending));
+        if order.iter().enumerate().all(|(at, from)| at == *from) {
+            return Ok(None);
+        }
+        let model = self.model.get_model();
+        let sheet_data = &model
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?
+            .sheet_data;
+        if holds_cached_array(sheet_data, range) {
+            return Err(rejected(
+                "the range holds an array with saved values that cannot be split".to_string(),
+            ));
+        }
+        // A cell that keeps a cached value moves as it is, with its formula rewritten for its
+        // row like any other, since no input would give the value back.
+        let mut kept = Vec::new();
+        let texts = order
+            .iter()
+            .zip(rows)
+            .map(|(from, to)| {
+                (range.start.col.get()..=range.end.col.get())
+                    .map(|col| {
+                        let (source_row, column) = (row_i32(rows[*from]), i32::from(col) + 1);
+                        let text = model
+                            .extend_to(sheet.0, source_row, column, row_i32(*to), column)
+                            .map_err(rejected)?;
+                        if let Some(cell) = sheet_data
+                            .get(source_row, column)
+                            .filter(|cell| cell.is_cached_value())
+                        {
+                            kept.push(KeptCell {
+                                row: row_i32(*to),
+                                column,
+                                text: text.clone(),
+                                cell: cell.clone(),
+                            });
+                        }
+                        Ok(text)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(SortedRows { texts, kept }))
+    }
+
+    // Written after the inputs of a sort, in the same undo step.
+    pub(crate) fn write_kept_cells(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        kept: Vec<KeptCell>,
+    ) -> Result<(), EngineError> {
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let cells = kept
+            .into_iter()
+            .map(|kept| (kept.row, kept.column, kept.text, kept.cell))
+            .collect();
+        self.model
+            .write_within(sheet, range, |model| model.set_kept_cells(sheet.0, cells))
+            .map_err(rejected)
     }
 
     pub fn new_empty() -> Result<Workbook, EngineError> {
@@ -965,7 +1128,7 @@ impl Workbook {
     pub(crate) fn from_book(
         book: ironcalc::base::types::Workbook,
     ) -> Result<Workbook, EngineError> {
-        let model = engine_model(book)?;
+        let model = engine_model(book, &AtomicBool::new(false))?;
         evaluated(model, Carried::default(), SavedSlot::default(), Vec::new())
     }
 
@@ -978,8 +1141,10 @@ impl Workbook {
         file: Option<FileOnDisk<'_>>,
         known: Option<KnownFile>,
         opened: &[Unsupported],
+        cancel: &AtomicBool,
     ) -> Result<Workbook, EngineError> {
-        let model = tracing::info_span!("open_engine_model").in_scope(|| engine_model(book))?;
+        let model =
+            tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
         let carried = carried_by_position(&model, settings);
         let saved = SavedSlot::default();
         saved.set_known(known);
@@ -1492,9 +1657,6 @@ impl Engine for Workbook {
         })
     }
 
-    // Rows of `range` reordered by the `key` column, with Excel's order: numbers, text
-    // (ignoring case), logicals, errors, and blanks always last; ties keep their order.
-    // Formulas are rewritten for their new row, as Excel's sort does; formats stay put.
     fn sort(
         &mut self,
         sheet: SheetId,
@@ -1502,83 +1664,30 @@ impl Engine for Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
-        if range.cell_count() > MAX_FILL_CELLS {
-            return Err(rejected(format!(
-                "sorting {} cells at once is not supported",
-                range.cell_count()
-            )));
-        }
-        // Excel refuses too: merged areas would stay put while their contents move.
-        if self
-            .merged(sheet)
-            .iter()
-            .any(|merge| merge.intersects(&range))
-        {
-            return Err(rejected(
-                "cells in the range are merged; unmerge them before sorting".to_string(),
-            ));
-        }
-        let rows: Vec<RowIdx> = (range.start.row.get()..=range.end.row.get())
-            .map(|row| RowIdx::clamped(i64::from(row)))
+        // As Excel does, only the rows a filter shows are sorted; those it hides stay put.
+        let skipped = self.skipped_rows(sheet, range)?;
+        let rows: Vec<i32> = (range.start.row.get()..=range.end.row.get())
+            .filter(|row| !skipped.contains(row))
+            .map(|row| row_i32(RowIdx::clamped(i64::from(row))))
             .collect();
-        let keys: Vec<SortKey> = rows
-            .iter()
-            .map(|row| SortKey::of(&self.cell(sheet, CellPos::new(*row, key))))
-            .collect();
-        let mut order: Vec<usize> = (0..rows.len()).collect();
-        order.sort_by(|a, b| SortKey::compare(&keys[*a], &keys[*b], descending));
-        if order.iter().enumerate().all(|(at, from)| at == *from) {
+        let Some(SortedRuns { runs, kept }) =
+            self.sorted_runs(sheet, range, &rows, key, descending)?
+        else {
             return Ok(());
-        }
-        let model = self.model.get_model();
-        let sheet_data = &model
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?
-            .sheet_data;
-        if holds_cached_array(sheet_data, range) {
-            return Err(rejected(
-                "the range holds an array with saved values that cannot be split".to_string(),
-            ));
-        }
-        // A cell that keeps a cached value moves as it is, with its formula rewritten for its
-        // row like any other, since no input would give the value back.
-        let mut kept = Vec::new();
-        let moved = order
-            .iter()
-            .zip(&rows)
-            .map(|(from, to)| {
-                (range.start.col.get()..=range.end.col.get())
-                    .map(|col| {
-                        let (source_row, column) = (row_i32(rows[*from]), i32::from(col) + 1);
-                        let text = model
-                            .extend_to(sheet.0, source_row, column, row_i32(*to), column)
-                            .map_err(rejected)?;
-                        if let Some(cell) = sheet_data
-                            .get(source_row, column)
-                            .filter(|cell| cell.is_cached_value())
-                        {
-                            kept.push((row_i32(*to), column, text.clone(), cell.clone()));
-                        }
-                        Ok(text)
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.as_one_undo_step(|book| {
-            book.set_inputs(sheet, range.start, &moved)?;
-            if kept.is_empty() {
-                return Ok(());
-            }
-            book.model
-                .write_within(sheet, range, |model| model.set_kept_cells(sheet.0, kept))
-                .map_err(rejected)
-        })
-        .inspect(|()| self.model.count_moved_edit())
+        };
+        let written = match runs.as_slice() {
+            [only] if kept.is_empty() => self.set_inputs(sheet, only.at, &only.rows),
+            _ => self.as_one_undo_step(|book| {
+                runs.iter()
+                    .try_for_each(|run| book.set_inputs(sheet, run.at, &run.rows))?;
+                book.write_kept_cells(sheet, range, kept)
+            }),
+        };
+        written.inspect(|()| self.model.count_moved_edit())
     }
 
     // Ctrl+Enter: `text` typed at `from` goes into every cell of `range`, formulas
-    // shifted for each cell, in one undo step.
+    // shifted for each cell, in one undo step. As in Excel, rows a filter hides are skipped.
     fn fill_with(
         &mut self,
         sheet: SheetId,
@@ -1618,7 +1727,22 @@ impl Engine for Workbook {
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?;
-        self.set_inputs(sheet, range.start, &rows)
+        let skipped = self.skipped_rows(sheet, range)?;
+        if skipped.is_empty() {
+            return self.set_inputs(sheet, range.start, &rows);
+        }
+        let runs = crate::auto_filter::rows_around(range, &skipped);
+        self.as_one_undo_step(|book| {
+            runs.iter().try_for_each(|(first, last)| {
+                let offset = (first.get() - range.start.row.get()) as usize;
+                let count = (last.get() - first.get()) as usize + 1;
+                book.set_inputs(
+                    sheet,
+                    CellPos::new(*first, range.start.col),
+                    &rows[offset..offset + count],
+                )
+            })
+        })
     }
 
     // The fill handle: the cells of `target` past `source` (below it or to its right)
@@ -1746,6 +1870,17 @@ impl Engine for Workbook {
                 text_formatted.then(|| (line, "@".to_string()))
             })
             .collect::<Vec<_>>();
+        // As `fill`, the rows a filter hides keep what they hold.
+        let skipped = self.skipped_rows(sheet, rest)?;
+        let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
+        let number_formats: Vec<(Range, String)> = number_formats
+            .into_iter()
+            .flat_map(|(line, format)| {
+                crate::auto_filter::lines_around(vec![(None, line)], &skipped)
+                    .into_iter()
+                    .map(move |(_, run)| (run, format.clone()))
+            })
+            .collect();
         let styled = self.range_has_style(sheet, source);
         self.fill_lines(
             sheet,
@@ -1829,19 +1964,18 @@ impl Engine for Workbook {
         let source_sheet: u32 = serde_json::from_value(field("sheet")?).map_err(parse)?;
         let source_range: (i32, i32, i32, i32) =
             serde_json::from_value(field("range")?).map_err(parse)?;
-        select(&mut self.model, sheet, Range::single(at))?;
         let (first_row, first_col, last_row, last_col) = source_range;
         let (height, width) = (
             i64::from(last_row) - i64::from(first_row),
             i64::from(last_col) - i64::from(first_col),
         );
-        self.log_content(
-            sheet,
-            Range::new(
-                at,
-                CellPos::new(at.row.offset(height), at.col.offset(width)),
-            ),
+        let target = Range::new(
+            at,
+            CellPos::new(at.row.offset(height), at.col.offset(width)),
         );
+        self.check_paste_rows(sheet, target)?;
+        select(&mut self.model, sheet, Range::single(at))?;
+        self.log_content(sheet, target);
         if cut {
             let corner = |row: i32, col: i32| {
                 CellPos::new(
@@ -1871,7 +2005,7 @@ impl Engine for Workbook {
 
     // Ctrl+D / Ctrl+R: the first row (or column) of the target is extended over the rest
     // with references shifted and its cells' formats copied whole, as in Excel; a single
-    // row (or column) extends the one above (or left).
+    // row (or column) extends the one above (or left). Rows a filter hides are skipped.
     fn fill(&mut self, sheet: SheetId, target: Range, down: bool) -> Result<(), EngineError> {
         let source_line = if down {
             if target.rows() == 1 {
@@ -1930,6 +2064,7 @@ impl Engine for Workbook {
                 })
                 .collect()
         };
+        let lines = crate::auto_filter::lines_around(lines, &self.skipped_rows(sheet, rest)?);
         let style_sources: Vec<(CellPos, Range)> = lines
             .iter()
             .filter_map(|(source, line)| source.map(|source| (source, *line)))
@@ -1994,8 +2129,12 @@ impl Engine for Workbook {
         // they need the formatting pass too (a second undo step). Otherwise one call on
         // the used part clears everything there is, in one step.
         if whole_lines(range) {
-            self.clear_formats(sheet, range)?;
-            return self.clear(sheet, range);
+            let skipped = self.skipped_rows(sheet, range)?;
+            if skipped.is_empty() {
+                self.clear_formats(sheet, range)?;
+                return self.clear(sheet, range);
+            }
+            return self.clear_filtered_lines(sheet, range, &skipped);
         }
         let Some(used) = range.clip_to(self.used_end(sheet)) else {
             return Ok(());
@@ -2003,18 +2142,38 @@ impl Engine for Workbook {
         let Some(used) = self.style_target(sheet, used)? else {
             return Ok(());
         };
-        self.model
-            .range_clear_all(&area(sheet, used))
-            .map_err(rejected)
+        // As `clear`, the rows a filter hides keep what they hold.
+        let skipped = self.skipped_rows(sheet, used)?;
+        if skipped.is_empty() {
+            return self
+                .model
+                .range_clear_all(&area(sheet, used))
+                .map_err(rejected);
+        }
+        let runs = crate::auto_filter::rows_around(used, &skipped);
+        self.as_one_undo_step(|book| {
+            runs.iter().try_for_each(|(first, last)| {
+                let run = Range::new(
+                    CellPos::new(*first, used.start.col),
+                    CellPos::new(*last, used.end.col),
+                );
+                book.model
+                    .range_clear_all(&area(sheet, run))
+                    .map_err(rejected)
+            })
+        })
     }
 
     // IronCalc visits every cell of an area it clears, so only the cells holding contents
     // are cleared, as rectangles of them: the work and the undo record follow the contents,
     // never the selection (a whole sheet has 17 billion cells), and gaps get no empty cells
-    // that would grow the used area. All rectangles go in one call, so one undo step.
+    // that would grow the used area. All rectangles go in one call, so one undo step. As
+    // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
         self.log_content(sheet, range);
-        let cells = self.content_cells_in(sheet, range)?;
+        let skipped = self.skipped_rows(sheet, range)?;
+        let mut cells = self.content_cells_in(sheet, range)?;
+        cells.retain(|cell| !skipped.contains(&cell.row.get()));
         if cells.is_empty() {
             return Ok(());
         }
@@ -2133,15 +2292,16 @@ impl Engine for Workbook {
         range: Range,
         hidden: bool,
     ) -> Result<(), EngineError> {
-        self.model
-            .edit_keeping_cells(|model| {
-                model.set_rows_hidden_in_bulk(
-                    sheet.0,
-                    row_i32(range.start.row),
-                    row_i32(range.end.row),
-                    hidden,
-                )
-            })
+        let updated = self.model.edit_keeping_cells(|model| {
+            model.set_rows_hidden_in_bulk(
+                sheet.0,
+                row_i32(range.start.row),
+                row_i32(range.end.row),
+                hidden,
+            )
+        });
+        self.model.invalidate_hidden_rows(sheet);
+        updated
             .map_err(rejected)
             .inspect(|()| self.model.count_style_edit())
     }
@@ -2551,9 +2711,19 @@ impl Engine for Workbook {
         at: ColIdx,
         count: u16,
     ) -> Result<(), EngineError> {
-        self.model
-            .delete_columns(sheet.0, col_i32(at), i32::from(count))
-            .map_err(rejected)?;
+        let delete = |book: &mut Workbook| {
+            book.model
+                .delete_columns(sheet.0, col_i32(at), i32::from(count))
+                .map_err(rejected)
+        };
+        if self.deletes_criteria(sheet, at, count)? {
+            self.as_one_undo_step(|book| {
+                delete(book)?;
+                book.reapply_filter(sheet)
+            })?;
+        } else {
+            delete(self)?;
+        }
         self.log_lines(
             sheet,
             LineOp {
@@ -2793,6 +2963,49 @@ impl Engine for Workbook {
         let (xlsx, _) = crate::save::write_full(plan, Cursor::new(Vec::new()))?;
         Ok(xlsx.into_inner())
     }
+
+    // Each filter command is an inherent method of the same name in `auto_filter`, which a
+    // call through `Workbook::` finds before the trait's.
+    fn auto_filter(&self, sheet: SheetId) -> Option<FilterView> {
+        Workbook::auto_filter(self, sheet)
+    }
+
+    // On: `range` gets the buttons, its first row the header. Off: every row it hid shows.
+    fn toggle_auto_filter(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+        Workbook::toggle_auto_filter(self, sheet, range)
+    }
+
+    fn filter_values(
+        &self,
+        sheet: SheetId,
+        col: ColIdx,
+        search: &str,
+    ) -> Result<FilterList, EngineError> {
+        Workbook::filter_values(self, sheet, col, search)
+    }
+
+    // `None` removes the column's criteria.
+    fn set_column_filter(
+        &mut self,
+        sheet: SheetId,
+        col: ColIdx,
+        shown: Option<ShownValues>,
+    ) -> Result<(), EngineError> {
+        Workbook::set_column_filter(self, sheet, col, shown)
+    }
+
+    fn clear_filters(&mut self, sheet: SheetId) -> Result<(), EngineError> {
+        Workbook::clear_filters(self, sheet)
+    }
+
+    fn sort_filter(
+        &mut self,
+        sheet: SheetId,
+        col: ColIdx,
+        descending: bool,
+    ) -> Result<(), EngineError> {
+        Workbook::sort_filter(self, sheet, col, descending)
+    }
 }
 
 enum SortKey {
@@ -3027,9 +3240,14 @@ pub fn format_preview(value: f64, code: &str) -> Result<String, EngineError> {
     }
 }
 
-fn engine_model(mut book: ironcalc::base::types::Workbook) -> Result<Model<'static>, EngineError> {
+fn engine_model(
+    mut book: ironcalc::base::types::Workbook,
+    cancel: &AtomicBool,
+) -> Result<Model<'static>, EngineError> {
     crate::theme_slots::sanitize(&mut book.theme);
-    Model::from_workbook(book, LANGUAGE).map_err(model_error)
+    let mut model = Model::from_workbook(book, LANGUAGE).map_err(model_error)?;
+    crate::auto_filter::narrow_kept_rows(&mut model, cancel)?;
+    Ok(model)
 }
 
 fn model_error(error: String) -> EngineError {

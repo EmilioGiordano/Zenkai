@@ -24,7 +24,7 @@ pub struct CopyShape {
 
 impl CopyShape {
     // The one place that says which hidden lines a copy leaves out. Excel's plain copy takes
-    // manually hidden lines but skips rows a filter hides; a filter will extend the plain case.
+    // manually hidden lines and skips rows a filter hides, which `leaving_out_rows` removes.
     pub fn of(range: Range, scope: CopyScope, layout: &Layout) -> CopyShape {
         match scope {
             CopyScope::Plain => CopyShape::whole(range),
@@ -57,6 +57,40 @@ impl CopyShape {
                 .filter(|(first, _)| *first <= end.col)
                 .map(|(first, last)| (*first, (*last).min(end.col)))
                 .collect(),
+        }
+    }
+
+    // Rows the filter hides stay out of a copy and a cut, as in Excel. Both lists are sorted,
+    // so one pass over them is enough however many runs there are.
+    pub fn leaving_out_rows(&self, hidden: &[(RowIdx, RowIdx)]) -> CopyShape {
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut earliest = 0;
+        for &(first, last) in &self.rows {
+            while hidden.get(earliest).is_some_and(|(_, to)| *to < first) {
+                earliest += 1;
+            }
+            let mut start = first;
+            let mut covered = false;
+            for &(from, to) in hidden[earliest..]
+                .iter()
+                .take_while(|(from, _)| *from <= last)
+            {
+                if from > start {
+                    rows.push((start, from.offset(-1)));
+                }
+                if to >= last {
+                    covered = true;
+                    break;
+                }
+                start = start.max(to.offset(1));
+            }
+            if !covered {
+                rows.push((start, last));
+            }
+        }
+        CopyShape {
+            rows,
+            cols: self.cols.clone(),
         }
     }
 
@@ -271,6 +305,57 @@ mod tests {
         assert_eq!(shape.row_count(), 10);
         assert_eq!(shape.col_count(), 3);
         assert_eq!(shape.blocks().len(), 1);
+    }
+
+    #[test]
+    fn a_plain_copy_leaves_out_the_rows_a_filter_hides() {
+        let layout = layout_hiding(&[], &[]);
+        let shape = CopyShape::of(range("A1:B10"), CopyScope::Plain, &layout);
+        let hidden = [
+            (RowIdx::clamped(2), RowIdx::clamped(4)),
+            (RowIdx::clamped(7), RowIdx::clamped(9)),
+        ];
+        let kept = shape.leaving_out_rows(&hidden);
+        assert_eq!(row_numbers(&kept), vec![1, 2, 6, 7]);
+        assert_eq!(kept.blocks().len(), 2);
+        assert_eq!(kept.col_count(), 2);
+    }
+
+    #[test]
+    fn a_filter_hiding_the_edges_leaves_one_block() {
+        let layout = layout_hiding(&[], &[]);
+        let shape = CopyShape::of(range("A1:A10"), CopyScope::Plain, &layout);
+        let kept = shape.leaving_out_rows(&[(RowIdx::clamped(0), RowIdx::clamped(2))]);
+        assert_eq!(row_numbers(&kept), vec![4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(kept.blocks().len(), 1);
+        let none = shape.leaving_out_rows(&[(RowIdx::clamped(0), RowIdx::clamped(9))]);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_run_spanning_several_row_runs_and_a_run_inside_one_are_both_left_out() {
+        let layout = layout_hiding(&[4, 5], &[]);
+        let shape = CopyShape::of(range("A1:A12"), CopyScope::VisibleOnly, &layout);
+        let hidden = [
+            (RowIdx::clamped(1), RowIdx::clamped(6)),
+            (RowIdx::clamped(8), RowIdx::clamped(8)),
+            (RowIdx::clamped(10), RowIdx::clamped(30)),
+        ];
+        assert_eq!(
+            row_numbers(&shape.leaving_out_rows(&hidden)),
+            vec![1, 8, 10]
+        );
+    }
+
+    #[test]
+    fn a_filter_that_hides_nothing_in_the_selection_changes_nothing() {
+        let layout = layout_hiding(&[], &[]);
+        let shape = CopyShape::of(range("A1:A5"), CopyScope::Plain, &layout);
+        assert_eq!(
+            shape.leaving_out_rows(&[(RowIdx::clamped(20), RowIdx::clamped(30))]),
+            shape
+        );
+        assert_eq!(shape.leaving_out_rows(&[]), shape);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use zenkai_xlsx_reader::start_tag_names;
@@ -5,6 +6,7 @@ use zenkai_xlsx_reader::start_tag_names;
 use crate::error::EngineError;
 use crate::extended_rules;
 use crate::file::Unsupported;
+use crate::sheet_settings::split_at_cell_data;
 
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 // Engine parsing and evaluation recurse on the formula tree; a dedicated stack
@@ -38,11 +40,23 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     let names: BTreeSet<&str> = start_tag_names(text.as_bytes())
         .filter_map(|name| std::str::from_utf8(name).ok())
         .collect();
+    // Judged on the sheet without its cells, so a part whose cell data does not parse still
+    // reports its filter.
+    let damaged_filter = names.contains("autoFilter")
+        && root_start_tag(text) == Some("worksheet")
+        && is_filter_damaged(text);
     // Shared strings with phonetic runs, or a sheet without formulas, are judged by their tag
     // names alone, so a large part is never built into a tree for them.
     if !names.iter().any(|name| PARSED_ELEMENTS.contains(name)) {
-        let kinds: BTreeSet<Unsupported> = names.into_iter().filter_map(element_kind).collect();
+        let kinds: BTreeSet<Unsupported> = names
+            .into_iter()
+            .filter_map(element_kind)
+            .chain(damaged_filter.then_some(Unsupported::DamagedFilter))
+            .collect();
         return Ok(kinds.into_iter().collect());
+    }
+    if damaged_filter {
+        found.push(Unsupported::DamagedFilter);
     }
     // The engine reads parts with this same roxmltree, so a part it cannot parse can
     // never feed it a formula; rejecting here would only refuse valid files (VML).
@@ -73,12 +87,52 @@ pub fn check_part(bytes: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
     Ok(found)
 }
 
+// Local name of the first element start tag, skipping XML prolog declarations and comments.
+fn root_start_tag(mut rest: &str) -> Option<&str> {
+    loop {
+        let start = rest.find('<')?;
+        rest = &rest[start + 1..];
+        if let Some(after) = rest.strip_prefix("!--") {
+            let end = after.find("-->")?;
+            rest = &after[end + 3..];
+        } else if let Some(after) = rest.strip_prefix('?') {
+            let end = after.find("?>")?;
+            rest = &after[end + 2..];
+        } else if let Some(after) = rest.strip_prefix('!') {
+            let end = after.find('>')?;
+            rest = &after[end + 1..];
+        } else if rest.starts_with('/') {
+            return None;
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/' | '<'))
+                .unwrap_or(rest.len());
+            let name = &rest[..end];
+            return name.rsplit(':').next().filter(|local| !local.is_empty());
+        }
+    }
+}
+
+// Whether the part is a sheet whose <autoFilter> holds something the reader drops, judged as
+// the reader judges it, on the sheet without its cells, which may be most of the part.
+fn is_filter_damaged(text: &str) -> bool {
+    let (head, data, tail) = split_at_cell_data(text);
+    let outside = if data.is_empty() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("{head}{tail}"))
+    };
+    roxmltree::Document::parse(&outside).is_ok_and(|document| {
+        let sheet = document.root_element();
+        sheet.tag_name().name() == "worksheet" && ironcalc::import::is_auto_filter_damaged(sheet)
+    })
+}
+
 // What an element of this name holds, wherever in a part it is found.
 pub(crate) fn element_kind(name: &str) -> Option<Unsupported> {
     match name {
         "hyperlinks" => Some(Unsupported::Hyperlinks),
         "dataValidations" => Some(Unsupported::DataValidation),
-        "autoFilter" => Some(Unsupported::AutoFilter),
         "sheetProtection" => Some(Unsupported::SheetProtection),
         "sparklineGroups" => Some(Unsupported::Sparklines),
         "slicerList" | "timelineRefs" => Some(Unsupported::Slicers),
@@ -168,6 +222,62 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_the_reader_drops_part_of_is_found_with_formulas_or_without() {
+        let filtered = |filter: &str, cell: &str| {
+            let xml = format!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">{cell}</row></sheetData>{filter}</worksheet>"#
+            );
+            check_part(xml.as_bytes()).unwrap()
+        };
+        let formula = r#"<c r="A1"><f>1+1</f></c>"#;
+        // A formula sends the part to the full parse, which this unclosed <v> fails.
+        let unparsable = r#"<c r="A1"><f>1+1</f></c><v>"#;
+        for cell in ["", formula, unparsable] {
+            assert!(filtered(r#"<autoFilter ref="A1:B2"/>"#, cell).is_empty());
+            for damaged in [
+                r#"<autoFilter ref="A0:B2"/>"#,
+                "<autoFilter/>",
+                r#"<autoFilter ref="A1:B2"><filterColumn colId="7"/></autoFilter>"#,
+            ] {
+                // A lookalike end tag in a comment must not hide the filter after the cells.
+                for after in ["", "<!-- </sheetData> -->"] {
+                    assert_eq!(
+                        filtered(format!("{damaged}{after}").as_str(), cell),
+                        [Unsupported::DamagedFilter],
+                        "{damaged}{after}"
+                    );
+                }
+            }
+        }
+        let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B2"><autoFilter/></table>"#;
+        assert!(check_part(table.as_bytes()).unwrap().is_empty());
+        let prefixed = concat!(
+            r#"<?xml version="1.0"?><!-- <table/> -->"#,
+            r#"<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<x:sheetData/><x:autoFilter/></x:worksheet>"#
+        );
+        assert_eq!(
+            check_part(prefixed.as_bytes()).unwrap(),
+            [Unsupported::DamagedFilter]
+        );
+    }
+
+    #[test]
+    fn root_start_tag_skips_prolog_and_strips_prefix() {
+        assert_eq!(root_start_tag("<worksheet/>"), Some("worksheet"));
+        assert_eq!(
+            root_start_tag(r#"<?xml version="1.0"?><!-- <worksheet/> --><table ref="A1"/>"#),
+            Some("table")
+        );
+        assert_eq!(
+            root_start_tag(r#"<?xml version="1.0"?><x:worksheet xmlns:x="urn:x"/>"#),
+            Some("worksheet")
+        );
+        assert_eq!(root_start_tag("</worksheet>"), None);
+        assert_eq!(root_start_tag("<!-- unclosed"), None);
+    }
+
+    #[test]
     fn checks_defined_names_and_skips_binary_parts() {
         let workbook = format!(
             r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><definedNames><definedName name="Foo">{}1</definedName></definedNames></workbook>"#,
@@ -204,9 +314,10 @@ mod tests {
         assert!(check_part(deep.as_bytes()).is_err());
     }
 
+    // The model keeps a filter and every rule in it, so a filter is nothing to warn about.
     #[test]
-    fn reports_hyperlinks_and_validation() {
-        let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/><sheetProtection sheet="1"/><autoFilter ref="A1:B2"/><dataValidations count="0"/><hyperlinks/></worksheet>"#;
+    fn reports_hyperlinks_and_validation_but_not_filters() {
+        let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/><sheetProtection sheet="1"/><autoFilter ref="A1:B2"><filterColumn colId="0"><customFilters><customFilter val="1"/></customFilters></filterColumn></autoFilter><dataValidations count="0"/><hyperlinks/></worksheet>"#;
         let mut found = check_part(xml.as_bytes()).unwrap();
         found.sort();
         assert_eq!(
@@ -214,7 +325,6 @@ mod tests {
             [
                 Unsupported::Hyperlinks,
                 Unsupported::DataValidation,
-                Unsupported::AutoFilter,
                 Unsupported::SheetProtection
             ]
         );

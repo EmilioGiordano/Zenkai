@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -10,6 +10,7 @@ use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
 };
 
+use crate::error::EngineError;
 use crate::workbook::{col_i32, row_i32};
 
 // IronCalc computes a sheet's dimension by walking every cell, which on a large sheet
@@ -20,6 +21,7 @@ pub struct CachedModel {
     model: UserModel<'static>,
     extents: Mutex<HashMap<SheetId, Extent>>,
     line_styles: Mutex<HashMap<SheetId, bool>>,
+    hidden_rows: Mutex<HashMap<SheetId, Vec<i32>>>,
     format_edits: FormatEdits,
     log: ChangeLog,
 }
@@ -219,6 +221,7 @@ impl CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
             line_styles: Mutex::new(HashMap::new()),
+            hidden_rows: Mutex::new(HashMap::new()),
             format_edits: FormatEdits::default(),
             log: ChangeLog::default(),
         }
@@ -255,6 +258,53 @@ impl CachedModel {
         worksheets
             .get(usize::try_from(index).ok()?)
             .map(|ws| ws.sheet_id)
+    }
+
+    // Sorted, unique 1-based hidden row numbers read by IronCalc's first-entry rule.
+    pub(crate) fn with_hidden_rows<T>(
+        &self,
+        sheet: SheetId,
+        read: impl FnOnce(&[i32]) -> T,
+    ) -> Result<T, EngineError> {
+        let mut cache = self
+            .hidden_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(rows) = cache.get(&sheet) {
+            return Ok(read(rows));
+        }
+        let ws = self
+            .model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?;
+        let mut seen = HashSet::with_capacity(ws.rows.len());
+        let mut hidden = Vec::new();
+        for row in &ws.rows {
+            if seen.insert(row.r) && row.hidden {
+                hidden.push(row.r);
+            }
+        }
+        hidden.sort_unstable();
+        let answer = read(&hidden);
+        cache.insert(sheet, hidden);
+        Ok(answer)
+    }
+
+    pub(crate) fn invalidate_hidden_rows(&mut self, sheet: SheetId) {
+        self.hidden_rows
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&sheet);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_hidden_rows(&self, sheet: SheetId) -> bool {
+        self.hidden_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&sheet)
     }
 
     // Whether any row or column of the sheet has a style of its own, which copying cells
@@ -374,6 +424,10 @@ impl CachedModel {
         };
         let evaluations = self.full_evaluations();
         let result = run(&mut self.model, take);
+        self.hidden_rows
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         match (reach, &result) {
             (
                 Some(StepCells {
@@ -514,6 +568,10 @@ impl DerefMut for CachedModel {
     fn deref_mut(&mut self) -> &mut UserModel<'static> {
         self.cache_mut().clear();
         self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.hidden_rows
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();

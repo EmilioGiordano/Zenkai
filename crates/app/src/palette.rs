@@ -11,6 +11,33 @@ pub struct Entry {
     pub label: &'static str,
     pub action: Box<dyn Action>,
     pub toggle: Option<Toggle>,
+    pub applies: Option<Applies>,
+}
+
+// The filter commands that only make sense in some states; the palette shows them disabled
+// the rest of the time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applies {
+    ClearFilters,
+    OpenFilterList,
+    CancelFilter,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterCommands {
+    pub clear_all: bool,
+    pub open_list: bool,
+    pub cancel: bool,
+}
+
+impl FilterCommands {
+    pub fn enabled(self, command: Applies) -> bool {
+        match command {
+            Applies::ClearFilters => self.clear_all,
+            Applies::OpenFilterList => self.open_list,
+            Applies::CancelFilter => self.cancel,
+        }
+    }
 }
 
 // The View commands that show or hide part of the screen; the palette checks the ones shown.
@@ -28,6 +55,7 @@ pub struct Toggles {
     pub gridlines: Option<bool>,
     pub headings: Option<bool>,
     pub formula_bar: bool,
+    pub filter: FilterCommands,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +101,14 @@ fn item(label: &'static str, action: impl Action) -> Entry {
         label,
         action: Box::new(action),
         toggle: None,
+        applies: None,
+    }
+}
+
+fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> Entry {
+    Entry {
+        applies: Some(applies),
+        ..item(label, action)
     }
 }
 
@@ -129,6 +165,10 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
                 .checked(row.checked)
                 .disabled(!row.enabled)
         }
+        None => command,
+    };
+    let command = match entry.applies {
+        Some(applies) => command.disabled(!toggles.filter.enabled(applies)),
         None => command,
     };
     command.action(entry.action)
@@ -262,6 +302,27 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.tab_color"), TabColor),
                 item(t!("palette.hide_sheet"), HideSheet),
                 item(t!("palette.unhide_sheet"), UnhideSheet),
+            ],
+        ),
+        group(
+            t!("palette.group.data"),
+            [
+                item(t!("palette.filter_toggle"), ToggleAutoFilter),
+                applies_item(
+                    t!("palette.clear_filters"),
+                    ClearAllFilters,
+                    Applies::ClearFilters,
+                ),
+                applies_item(
+                    t!("palette.open_filter_list"),
+                    OpenFilterList,
+                    Applies::OpenFilterList,
+                ),
+                applies_item(
+                    t!("palette.cancel_filter"),
+                    CancelFilter,
+                    Applies::CancelFilter,
+                ),
             ],
         ),
         group(
@@ -423,11 +484,12 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Toggle, Toggles, table};
+    use super::{Applies, FilterCommands, Toggle, Toggles, table};
     use crate::actions::{
-        AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, DeleteSheet,
-        DuplicateSheet, HideSheet, RenameSheet, TabColor, ToggleFormulaBar, ToggleFormulas,
-        ToggleGridlines, ToggleHeadings, UnhideSheet,
+        AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
+        ClearAllFilters, DeleteSheet, DuplicateSheet, HideSheet, OpenFilterList, RenameSheet,
+        TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
+        ToggleHeadings, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -461,6 +523,11 @@ mod tests {
         gridlines: Some(true),
         headings: Some(true),
         formula_bar: true,
+        filter: FilterCommands {
+            clear_all: false,
+            open_list: false,
+            cancel: false,
+        },
     };
 
     #[test]
@@ -469,6 +536,7 @@ mod tests {
             gridlines: Some(false),
             headings: Some(true),
             formula_bar: false,
+            filter: FilterCommands::default(),
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
         assert!(mixed.row(Toggle::Headings).checked);
@@ -508,6 +576,7 @@ mod tests {
             gridlines: None,
             headings: None,
             formula_bar: false,
+            filter: FilterCommands::default(),
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
             let row = none.row(toggle);
@@ -541,6 +610,70 @@ mod tests {
                 ToggleHeadings.name()
             ]
         );
+    }
+
+    #[test]
+    fn the_filter_commands_that_need_a_state_are_enabled_only_in_it() {
+        let none = FilterCommands::default();
+        let all = FilterCommands {
+            clear_all: true,
+            open_list: true,
+            cancel: true,
+        };
+        for command in [
+            Applies::ClearFilters,
+            Applies::OpenFilterList,
+            Applies::CancelFilter,
+        ] {
+            assert!(!none.enabled(command), "{command:?}");
+            assert!(all.enabled(command), "{command:?}");
+        }
+        let filtering = FilterCommands {
+            cancel: true,
+            ..none
+        };
+        assert!(filtering.enabled(Applies::CancelFilter));
+        assert!(!filtering.enabled(Applies::ClearFilters));
+    }
+
+    #[test]
+    fn the_keys_inside_the_filter_list_are_not_palette_commands() {
+        let names: Vec<&str> = table()
+            .iter()
+            .flat_map(|group| group.entries.iter().map(|entry| entry.action.name()))
+            .collect();
+        for action in [
+            crate::actions::FilterListUp.name(),
+            crate::actions::FilterListConfirm.name(),
+            crate::actions::CloseFilterList.name(),
+            crate::actions::DismissFilterList.name(),
+        ] {
+            assert!(!names.contains(&action), "{action}");
+        }
+    }
+
+    #[test]
+    fn the_data_group_holds_the_filter_commands_and_follows_insert() {
+        let table = table();
+        let labels: Vec<&str> = table.iter().map(|group| group.label).collect();
+        let data = labels
+            .iter()
+            .position(|label| *label == t!("palette.group.data"))
+            .unwrap();
+        assert_eq!(labels[data - 1], t!("palette.group.insert"));
+        let names: Vec<&str> = table[data]
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        for action in [
+            ToggleAutoFilter.name(),
+            ClearAllFilters.name(),
+            OpenFilterList.name(),
+            CancelFilter.name(),
+        ] {
+            assert!(names.contains(&action), "{action}");
+        }
     }
 
     #[test]
@@ -649,5 +782,14 @@ mod tests {
             assert!(model.default_keys(command).is_empty(), "{name}");
             assert!(command.home().is_some(), "{name} can be bound in Settings");
         }
+    }
+
+    #[test]
+    fn clear_all_filters_has_no_default_shortcut_because_excel_has_none() {
+        let model = crate::keymap::Model::build();
+        let name = ClearAllFilters.name();
+        let command = model.command(name).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some(), "it can be bound in Settings");
     }
 }

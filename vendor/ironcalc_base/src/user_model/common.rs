@@ -5,6 +5,7 @@ use std::{collections::HashMap, fmt::Debug};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
@@ -14,7 +15,7 @@ use crate::{
     },
     model::{FmtSettings, Model},
     types::{
-        Alignment, ArrayKind, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
+        Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
         HorizontalAlignment, SheetProperties, SheetState, Style, Theme, VerticalAlignment,
         Workbook,
     },
@@ -417,6 +418,18 @@ impl<'a> UserModel<'a> {
         }
         let undo_stack: Vec<DiffList> = read_section(reader, limit)?;
         let redo_stack: Vec<DiffList> = read_section(reader, limit)?;
+        // The filters a step would put back are checked as the sheets' own are.
+        if !undo_stack
+            .iter()
+            .chain(&redo_stack)
+            .flatten()
+            .all(Diff::filters_are_valid)
+        {
+            return Err(
+                "Error parsing workbook: a step of the history holds an AutoFilter outside its sheet"
+                    .to_string(),
+            );
+        }
         let mut extra = [0u8; 1];
         match reader.read(&mut extra) {
             Ok(0) => {}
@@ -1410,11 +1423,21 @@ impl<'a> UserModel<'a> {
     pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
         self.model.insert_rows(sheet, row, row_count)?;
 
-        let diff_list = vec![Diff::InsertRows {
+        let mut diff_list = vec![Diff::InsertRows {
             sheet,
             row,
             count: row_count,
         }];
+        let moved = LineMove::Insert {
+            at: row,
+            count: row_count,
+        };
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| filter.with_rows_moved(moved),
+            |row| moved.index(row),
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1440,11 +1463,22 @@ impl<'a> UserModel<'a> {
     ) -> Result<(), String> {
         self.model.insert_columns(sheet, column, column_count)?;
 
-        let diff_list = vec![Diff::InsertColumns {
+        let mut diff_list = vec![Diff::InsertColumns {
             sheet,
             column,
             count: column_count,
         }];
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| {
+                filter.with_columns_moved(LineMove::Insert {
+                    at: column,
+                    count: column_count,
+                })
+            },
+            Some,
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1484,12 +1518,22 @@ impl<'a> UserModel<'a> {
 
         self.model.delete_rows(sheet, row, row_count)?;
 
-        let diff_list = vec![Diff::DeleteRows {
+        let mut diff_list = vec![Diff::DeleteRows {
             sheet,
             row,
             count: row_count,
             old_data,
         }];
+        let moved = LineMove::Delete {
+            at: row,
+            count: row_count,
+        };
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| filter.with_rows_moved(moved),
+            |row| moved.index(row),
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1542,12 +1586,23 @@ impl<'a> UserModel<'a> {
 
         self.model.delete_columns(sheet, column, column_count)?;
 
-        let diff_list = vec![Diff::DeleteColumns {
+        let mut diff_list = vec![Diff::DeleteColumns {
             sheet,
             column,
             count: column_count,
             old_data,
         }];
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| {
+                filter.with_columns_moved(LineMove::Delete {
+                    at: column,
+                    count: column_count,
+                })
+            },
+            Some,
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1756,6 +1811,9 @@ impl<'a> UserModel<'a> {
                 old_value,
             });
             self.model.set_row_hidden(sheet, row, hidden)?;
+        }
+        if !hidden {
+            diff_list.extend(self.unfilter_rows(sheet, row_start, row_end)?);
         }
         // Select the next visible row if needed
         if hidden {
@@ -2307,7 +2365,7 @@ impl<'a> UserModel<'a> {
             .workbook
             .worksheet(sheet)?
             .plan_row_heights(heights);
-        self.apply_row_changes(sheet, changes)
+        self.apply_row_changes(sheet, changes, None)
     }
 
     /// Hides or shows the rows `row_start` to `row_end` in one pass and one diff. Hiding
@@ -2324,18 +2382,60 @@ impl<'a> UserModel<'a> {
             .workbook
             .worksheet(sheet)?
             .plan_rows_hidden(row_start, row_end, hidden);
-        self.apply_row_changes(sheet, changes)
+        let unfiltered = if hidden {
+            None
+        } else {
+            self.unfilter_rows(sheet, row_start, row_end)?
+        };
+        self.apply_row_changes(sheet, changes, unfiltered)
+    }
+
+    // A row shown by hand is no longer one the filter hides: takes the rows `row_start` to
+    // `row_end` out of the sheet's filter, and gives the diff of that when there was any.
+    fn unfilter_rows(
+        &mut self,
+        sheet: u32,
+        row_start: i32,
+        row_end: i32,
+    ) -> Result<Option<Diff>, String> {
+        let Some(filter) = &mut self.model.workbook.worksheet_mut(sheet)?.auto_filter else {
+            return Ok(None);
+        };
+        let first = filter.filtered_rows.partition_point(|r| *r < row_start);
+        let end = filter.filtered_rows.partition_point(|r| *r <= row_end);
+        // A range given last row first holds no row, and finds `end` before `first`.
+        if first >= end {
+            return Ok(None);
+        }
+        // Taking rows out of a sorted list of data rows leaves the filter valid.
+        let shown: Vec<i32> = filter.filtered_rows.drain(first..end).collect();
+        Ok(Some(Diff::SetAutoFilter {
+            sheet,
+            frames: FilterFrames::Same,
+            flipped: FlippedRows {
+                filtered: shown,
+                kept: Vec::new(),
+            },
+        }))
     }
 
     // An edit that changes nothing still pushes its diff: like the per-line setters, every
     // call that succeeds is one undo step, which callers counting undo steps depend on.
-    fn apply_row_changes(&mut self, sheet: u32, changes: Vec<RowChange>) -> Result<(), String> {
+    // `unfiltered` is the diff that took the rows shown out of the filter, in the same step.
+    fn apply_row_changes(
+        &mut self,
+        sheet: u32,
+        changes: Vec<RowChange>,
+        unfiltered: Option<Diff>,
+    ) -> Result<(), String> {
         let visibility = changes.iter().any(RowChange::changes_visibility);
         self.model
             .workbook
             .worksheet_mut(sheet)?
             .apply_row_changes(&changes, false);
-        self.push_diff_list(vec![Diff::SetRowEntries { sheet, changes }]);
+        let mut diff_list = vec![Diff::SetRowEntries { sheet, changes }];
+        diff_list.extend(unfiltered);
+        self.push_diff_list(diff_list);
         if visibility {
             self.evaluate_if_not_paused();
         }
@@ -2379,6 +2479,34 @@ impl<'a> UserModel<'a> {
             hidden,
         );
         self.apply_column_entries(sheet, planned)
+    }
+
+    /// Takes the style off the columns `column_start` to `column_end` in one pass and one
+    /// diff. Unlike [UserModel::range_clear_formatting] it leaves every cell as it is, and a
+    /// column keeps its width and whether it is hidden.
+    pub fn clear_column_styles(
+        &mut self,
+        sheet: u32,
+        column_start: i32,
+        column_end: i32,
+    ) -> Result<(), String> {
+        let planned = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_column_styles_cleared(column_start, column_end);
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Takes the style off each listed row in one pass and one diff, leaving its cells, its
+    /// height and whether it is hidden.
+    pub fn clear_row_styles(&mut self, sheet: u32, rows: &[i32]) -> Result<(), String> {
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_row_styles_cleared(rows);
+        self.apply_row_changes(sheet, changes, None)
     }
 
     fn apply_column_entries(
@@ -2444,6 +2572,124 @@ impl<'a> UserModel<'a> {
     /// Returns true when the row numbers and column letters of the sheet are shown
     pub fn get_show_row_col_headers(&self, sheet: u32) -> Result<bool, String> {
         Ok(self.model.workbook.worksheet(sheet)?.show_row_col_headers)
+    }
+
+    /// Gives the sheet an AutoFilter, or removes it with `None`, as one diff. No row is
+    /// hidden or shown; see [UserModel::set_scattered_rows_hidden].
+    pub fn set_auto_filter(
+        &mut self,
+        sheet: u32,
+        auto_filter: Option<AutoFilter>,
+    ) -> Result<(), String> {
+        let diff = Diff::auto_filter_set(
+            sheet,
+            self.model.workbook.worksheet(sheet)?.auto_filter.as_ref(),
+            auto_filter.as_ref(),
+        );
+        self.model.set_auto_filter(sheet, auto_filter)?;
+        self.push_diff_list(vec![diff]);
+        // SUBTOTAL skips the rows a filter hides.
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
+    /// Returns the AutoFilter of the sheet, if it has one
+    pub fn get_auto_filter(&self, sheet: u32) -> Result<Option<&AutoFilter>, String> {
+        Ok(self.model.workbook.worksheet(sheet)?.auto_filter.as_ref())
+    }
+
+    /// Hides (`true`) or shows (`false`) each listed row as one diff, in time proportional
+    /// to the rows of the sheet and those listed; the last entry for a row counts. Rows
+    /// already in that state are left out.
+    pub fn set_scattered_rows_hidden(
+        &mut self,
+        sheet: u32,
+        rows: &[(i32, bool)],
+    ) -> Result<(), String> {
+        if let Some((row, _)) = rows.iter().find(|(row, _)| !is_valid_row(*row)) {
+            return Err(format!("Row number '{row}' is not valid."));
+        }
+        let wanted: HashMap<i32, bool> = rows.iter().copied().collect();
+        let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
+        let mut flipped = Vec::new();
+        let mut created = Vec::new();
+        for (row, hidden) in wanted {
+            match current.get(&row) {
+                Some(now) if *now != hidden => flipped.push(row),
+                None if hidden => {
+                    created.push(row);
+                    flipped.push(row);
+                }
+                _ => {}
+            }
+        }
+        if flipped.is_empty() {
+            return Ok(());
+        }
+        flipped.sort_unstable();
+        created.sort_unstable();
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        worksheet.add_default_rows(&created);
+        worksheet.flip_rows_hidden(&flipped);
+        self.push_diff_list(vec![Diff::FlipRowsHidden {
+            sheet,
+            rows: flipped,
+            created,
+        }]);
+        // SUBTOTAL skips hidden rows, as Excel's does.
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
+    // The filter follows inserted and deleted rows and columns as a diff of its own after
+    // the move's. Replaying a move never touches the filter, so undo and redo give back
+    // exactly the filter each side had. `row_index` is where a row ends up.
+    fn move_auto_filter(
+        &mut self,
+        sheet: u32,
+        diff_list: &mut DiffList,
+        moved: impl FnOnce(&AutoFilter) -> Option<AutoFilter>,
+        row_index: impl Fn(i32) -> Option<i32>,
+    ) -> Result<(), String> {
+        let Some(old_value) = &self.model.workbook.worksheet(sheet)?.auto_filter else {
+            return Ok(());
+        };
+        let new_value = moved(old_value);
+        if new_value.as_ref() == Some(old_value) {
+            return Ok(());
+        }
+        // A row the filter hid that it no longer lists, now its header or left without a
+        // filter or a criterion, would stay hidden with no filter command to show it.
+        let orphans: Vec<i32> = old_value
+            .filtered_rows
+            .iter()
+            .filter_map(|row| row_index(*row))
+            .filter(|row| !new_value.as_ref().is_some_and(|f| f.is_filtered(*row)))
+            .collect();
+        diff_list.push(Diff::auto_filter_set(
+            sheet,
+            Some(old_value),
+            new_value.as_ref(),
+        ));
+        self.model.set_auto_filter(sheet, new_value)?;
+        if orphans.is_empty() {
+            return Ok(());
+        }
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let hidden = worksheet.hidden_by_row();
+        let rows: Vec<i32> = orphans
+            .into_iter()
+            .filter(|row| hidden.get(row) == Some(&true))
+            .collect();
+        if !rows.is_empty() {
+            worksheet.flip_rows_hidden(&rows);
+            diff_list.push(Diff::FlipRowsHidden {
+                sheet,
+                rows,
+                created: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     /// Returns the largest column in the row less than a column whose cell has a non empty value.

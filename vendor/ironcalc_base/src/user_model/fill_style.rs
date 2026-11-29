@@ -15,6 +15,18 @@ impl UserModel<'_> {
         let style_index = self
             .model
             .get_cell_style_index(target.sheet, source.0, source.1)?;
+        self.fill_style_index(style_index, target)
+    }
+
+    /// Gives every cell of `target` the cell format at `style_index` of the workbook's
+    /// styles, as one undo step, so a caller can put back a format it read before an edit
+    /// that cleared it. Cell contents are left alone.
+    pub fn fill_style_index(&mut self, style_index: i32, target: &Area) -> Result<(), String> {
+        let known = usize::try_from(style_index)
+            .is_ok_and(|index| index < self.model.workbook.styles.cell_xfs.len());
+        if !known {
+            return Err(format!("Invalid style index {style_index}"));
+        }
         let old_styles = self.write_filled_style(style_index, target)?;
         self.push_diff_list(vec![Diff::FillStyle {
             sheet: target.sheet,

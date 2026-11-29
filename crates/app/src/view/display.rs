@@ -24,6 +24,7 @@ impl Workspace {
             gridlines: on_screen.then_some(!hidden.gridlines),
             headings: on_screen.then_some(!hidden.headings),
             formula_bar: formula_bar_shown(cx),
+            filter: self.filter_commands(cx),
         }
     }
 
