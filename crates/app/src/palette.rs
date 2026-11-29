@@ -1,3 +1,4 @@
+use gpui_kit::base::Disableable;
 use gpui_kit::component::command::{CommandGroup, CommandItem};
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -9,6 +10,102 @@ use crate::actions::*;
 pub struct Entry {
     pub label: &'static str,
     pub action: Box<dyn Action>,
+    pub availability: Availability,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Always,
+    Toggle(Toggle),
+    FormatPainterActive,
+    Filter(Applies),
+}
+
+// The filter commands that only make sense in some states; the palette shows them disabled
+// the rest of the time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applies {
+    ClearFilters,
+    OpenFilterList,
+    CancelFilter,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterCommands {
+    pub clear_all: bool,
+    pub open_list: bool,
+    pub cancel: bool,
+}
+
+impl FilterCommands {
+    pub fn enabled(self, command: Applies) -> bool {
+        match command {
+            Applies::ClearFilters => self.clear_all,
+            Applies::OpenFilterList => self.open_list,
+            Applies::CancelFilter => self.cancel,
+        }
+    }
+}
+
+// The View commands that show or hide part of the screen; the palette checks the ones shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    Gridlines,
+    FormulaBar,
+    Headings,
+}
+
+// Read when the palette opens. Gridlines and Headings belong to the sheet on screen, so
+// they are `None` while no workbook is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Toggles {
+    pub gridlines: Option<bool>,
+    pub headings: Option<bool>,
+    pub formula_bar: bool,
+    pub format_painter_active: bool,
+    pub filter: FilterCommands,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToggleRow {
+    pub checked: bool,
+    pub enabled: bool,
+}
+
+impl Toggles {
+    pub fn row(self, toggle: Toggle) -> ToggleRow {
+        let sheet_flag = |shown: Option<bool>| ToggleRow {
+            checked: shown == Some(true),
+            enabled: shown.is_some(),
+        };
+        match toggle {
+            Toggle::Gridlines => sheet_flag(self.gridlines),
+            Toggle::Headings => sheet_flag(self.headings),
+            Toggle::FormulaBar => ToggleRow {
+                checked: self.formula_bar,
+                enabled: true,
+            },
+        }
+    }
+
+    pub fn enabled(self, availability: Availability) -> bool {
+        match availability {
+            Availability::Always => true,
+            Availability::Toggle(toggle) => self.row(toggle).enabled,
+            Availability::FormatPainterActive => self.format_painter_active,
+            Availability::Filter(applies) => self.filter.enabled(applies),
+        }
+    }
+}
+
+impl Toggle {
+    fn keywords(self) -> &'static str {
+        match self {
+            Toggle::Gridlines => t!("palette.keywords.gridlines"),
+            Toggle::FormulaBar => t!("palette.keywords.formula_bar"),
+            Toggle::Headings => t!("palette.keywords.headings"),
+        }
+    }
 }
 
 pub struct Group {
@@ -20,6 +117,28 @@ fn item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         label,
         action: Box::new(action),
+        availability: Availability::Always,
+    }
+}
+
+fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> Entry {
+    Entry {
+        availability: Availability::Filter(applies),
+        ..item(label, action)
+    }
+}
+
+fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entry {
+    Entry {
+        availability: Availability::Toggle(toggle),
+        ..item(label, action)
+    }
+}
+
+fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::FormatPainterActive,
+        ..item(label, action)
     }
 }
 
@@ -30,7 +149,7 @@ fn group(label: &'static str, entries: impl IntoIterator<Item = Entry>) -> Group
     }
 }
 
-pub fn groups(recent: &[std::path::PathBuf]) -> Vec<CommandGroup> {
+pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGroup> {
     let open_recent: [Box<dyn Action>; crate::recent::MAX_RECENT] = [
         Box::new(OpenRecent1),
         Box::new(OpenRecent2),
@@ -53,10 +172,27 @@ pub fn groups(recent: &[std::path::PathBuf]) -> Vec<CommandGroup> {
             group
                 .entries
                 .into_iter()
-                .map(|entry| CommandItem::new().label(entry.label).action(entry.action)),
+                .map(|entry| command_item(entry, toggles)),
         )
     }))
     .collect()
+}
+
+fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
+    let command = CommandItem::new().label(entry.label);
+    let enabled = toggles.enabled(entry.availability);
+    let command = match entry.availability {
+        Availability::Toggle(toggle) => {
+            let row = toggles.row(toggle);
+            command
+                .keywords(toggle.keywords().split(',').map(str::trim))
+                .checked(row.checked)
+                .disabled(!enabled)
+        }
+        Availability::FormatPainterActive | Availability::Filter(_) => command.disabled(!enabled),
+        Availability::Always => command,
+    };
+    command.action(entry.action)
 }
 
 pub fn table() -> Vec<Group> {
@@ -78,6 +214,9 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.previous_workbook"), PreviousDocument),
                 item(t!("palette.save"), Save),
                 item(t!("palette.save_as"), SaveAs),
+                item(t!("palette.csv_general"), SetColumnGeneral),
+                item(t!("palette.csv_text"), SetColumnText),
+                item(t!("palette.csv_keep_all"), ToggleKeepAllAsText),
                 item(t!("palette.cancel_export"), CancelExport),
                 item(t!("palette.close_window"), CloseWindow),
                 item(t!("palette.quit"), Quit),
@@ -103,6 +242,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.sort_ascending"), SortAscending),
                 item(t!("palette.sort_descending"), SortDescending),
                 item(t!("palette.autosum"), AutoSum),
+                item(t!("palette.autosum_average"), AutoSumAverage),
+                item(t!("palette.autosum_count"), AutoSumCountNumbers),
+                item(t!("palette.autosum_max"), AutoSumMax),
+                item(t!("palette.autosum_min"), AutoSumMin),
                 item(t!("palette.insert_date"), InsertDate),
                 item(t!("palette.insert_time"), InsertTime),
                 item(t!("palette.go_to"), GoTo),
@@ -113,12 +256,16 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.cycle_reference"), CycleReference),
                 item(t!("palette.insert_line_break"), InsertLineBreak),
                 item(t!("palette.select_region"), SelectCurrentRegion),
+                item(t!("palette.select_visible_cells"), SelectVisibleCells),
                 item(t!("palette.pdf_select_page"), SelectPdfPage),
             ],
         ),
         group(
             t!("palette.group.format"),
             [
+                item(t!("palette.format_painter"), FormatPainter),
+                item(t!("palette.format_painter_lock"), LockFormatPainter),
+                painter_active_item(t!("palette.paint_format"), PaintFormat),
                 item(t!("palette.bold"), ToggleBold),
                 item(t!("palette.italic"), ToggleItalic),
                 item(t!("palette.underline"), ToggleUnderline),
@@ -141,6 +288,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.format_percent"), FormatPercent),
                 item(t!("palette.format_date"), FormatDate),
                 item(t!("palette.format_cells"), FormatCells),
+                item(t!("palette.row_height"), RowHeight),
+                item(t!("palette.column_width"), ColumnWidth),
+                item(t!("palette.autofit_row_height"), AutoFitRowHeight),
+                item(t!("palette.autofit_column_width"), AutoFitColumnWidth),
                 item(t!("palette.increase_decimal"), IncreaseDecimal),
                 item(t!("palette.decrease_decimal"), DecreaseDecimal),
             ],
@@ -172,6 +323,31 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.move_sheet_left"), MoveSheetLeft),
                 item(t!("palette.move_sheet_right"), MoveSheetRight),
                 item(t!("palette.duplicate_sheet"), DuplicateSheet),
+                item(t!("palette.tab_color"), TabColor),
+                item(t!("palette.hide_sheet"), HideSheet),
+                item(t!("palette.unhide_sheet"), UnhideSheet),
+            ],
+        ),
+        group(
+            t!("palette.group.data"),
+            [
+                item(t!("palette.filter_toggle"), ToggleAutoFilter),
+                applies_item(
+                    t!("palette.clear_filters"),
+                    ClearAllFilters,
+                    Applies::ClearFilters,
+                ),
+                applies_item(
+                    t!("palette.open_filter_list"),
+                    OpenFilterList,
+                    Applies::OpenFilterList,
+                ),
+                applies_item(
+                    t!("palette.cancel_filter"),
+                    CancelFilter,
+                    Applies::CancelFilter,
+                ),
+                item(t!("palette.remove_duplicates"), RemoveDuplicates),
             ],
         ),
         group(
@@ -182,6 +358,13 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.zoom_reset"), ZoomReset),
                 item(t!("palette.reset_document_zoom"), ResetDocumentZoom),
                 item(t!("palette.toggle_formulas"), ToggleFormulas),
+                toggle_item(t!("palette.gridlines"), ToggleGridlines, Toggle::Gridlines),
+                toggle_item(
+                    t!("palette.formula_bar"),
+                    ToggleFormulaBar,
+                    Toggle::FormulaBar,
+                ),
+                toggle_item(t!("palette.headings"), ToggleHeadings, Toggle::Headings),
                 item(t!("palette.summary_average"), ToggleSummaryAverage),
                 item(t!("palette.summary_count"), ToggleSummaryCount),
                 item(
@@ -317,4 +500,396 @@ pub fn table() -> Vec<Group> {
             ],
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: with gpui_kit's glob, `#[test]` would resolve to gpui's own `test`
+    // macro, which expands to itself.
+    use gpui_kit::Action;
+    use zenkai_i18n::t;
+
+    use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
+    use crate::actions::{
+        AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
+        ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, HideSheet, LockFormatPainter,
+        OpenFilterList, PaintFormat, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
+        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
+    };
+
+    fn group_of(name: &str) -> Option<&'static str> {
+        table()
+            .into_iter()
+            .find(|group| {
+                group
+                    .entries
+                    .iter()
+                    .any(|entry| entry.action.name() == name)
+            })
+            .map(|group| group.label)
+    }
+
+    #[test]
+    fn the_tab_commands_are_listed_with_the_other_sheet_commands() {
+        let sheet_group = group_of(<RenameSheet as Action>::name_for_type());
+        assert!(sheet_group.is_some());
+        for name in [
+            <DeleteSheet as Action>::name_for_type(),
+            <DuplicateSheet as Action>::name_for_type(),
+            <TabColor as Action>::name_for_type(),
+            <HideSheet as Action>::name_for_type(),
+            <UnhideSheet as Action>::name_for_type(),
+        ] {
+            assert_eq!(group_of(name), sheet_group, "{name}");
+        }
+    }
+
+    const SHOWN: Toggles = Toggles {
+        gridlines: Some(true),
+        headings: Some(true),
+        formula_bar: true,
+        format_painter_active: false,
+        filter: FilterCommands {
+            clear_all: false,
+            open_list: false,
+            cancel: false,
+        },
+    };
+
+    #[test]
+    fn what_is_shown_is_checked_and_what_is_hidden_is_not() {
+        let mixed = Toggles {
+            gridlines: Some(false),
+            headings: Some(true),
+            formula_bar: false,
+            format_painter_active: false,
+            filter: FilterCommands::default(),
+        };
+        assert!(!mixed.row(Toggle::Gridlines).checked);
+        assert!(mixed.row(Toggle::Headings).checked);
+        assert!(!mixed.row(Toggle::FormulaBar).checked);
+        assert!(SHOWN.row(Toggle::FormulaBar).checked);
+        for toggle in [Toggle::Gridlines, Toggle::Headings, Toggle::FormulaBar] {
+            assert!(mixed.row(toggle).enabled && SHOWN.row(toggle).enabled);
+        }
+    }
+
+    #[test]
+    fn the_tab_commands_are_labelled_as_the_board_names_them() {
+        let label_of = |name: &str| {
+            table()
+                .into_iter()
+                .flat_map(|group| group.entries)
+                .find(|entry| entry.action.name() == name)
+                .map(|entry| entry.label)
+        };
+        assert_eq!(
+            label_of(<TabColor as Action>::name_for_type()),
+            Some("Tab color…")
+        );
+        assert_eq!(
+            label_of(<HideSheet as Action>::name_for_type()),
+            Some("Hide sheet")
+        );
+        assert_eq!(
+            label_of(<UnhideSheet as Action>::name_for_type()),
+            Some("Unhide sheet…")
+        );
+    }
+
+    #[test]
+    fn with_no_workbook_gridlines_and_headings_are_disabled_and_unchecked() {
+        let none = Toggles {
+            gridlines: None,
+            headings: None,
+            formula_bar: false,
+            format_painter_active: false,
+            filter: FilterCommands::default(),
+        };
+        for toggle in [Toggle::Gridlines, Toggle::Headings] {
+            let row = none.row(toggle);
+            assert!(!row.checked && !row.enabled, "{toggle:?}");
+        }
+        let row = none.row(Toggle::FormulaBar);
+        assert!(row.enabled && !row.checked);
+    }
+
+    #[test]
+    fn the_view_group_has_the_three_after_show_formulas_in_excels_order() {
+        let table = table();
+        let view = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.view"))
+            .unwrap();
+        let names: Vec<&str> = view
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let formulas = names
+            .iter()
+            .position(|name| *name == ToggleFormulas.name())
+            .unwrap();
+        assert_eq!(
+            names[formulas + 1..formulas + 4],
+            [
+                ToggleGridlines.name(),
+                ToggleFormulaBar.name(),
+                ToggleHeadings.name()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_filter_commands_that_need_a_state_are_enabled_only_in_it() {
+        let none = FilterCommands::default();
+        let all = FilterCommands {
+            clear_all: true,
+            open_list: true,
+            cancel: true,
+        };
+        for command in [
+            Applies::ClearFilters,
+            Applies::OpenFilterList,
+            Applies::CancelFilter,
+        ] {
+            assert!(!none.enabled(command), "{command:?}");
+            assert!(all.enabled(command), "{command:?}");
+        }
+        let filtering = FilterCommands {
+            cancel: true,
+            ..none
+        };
+        assert!(filtering.enabled(Applies::CancelFilter));
+        assert!(!filtering.enabled(Applies::ClearFilters));
+    }
+
+    #[test]
+    fn the_keys_inside_the_filter_list_are_not_palette_commands() {
+        let names: Vec<&str> = table()
+            .iter()
+            .flat_map(|group| group.entries.iter().map(|entry| entry.action.name()))
+            .collect();
+        for action in [
+            crate::actions::FilterListUp.name(),
+            crate::actions::FilterListConfirm.name(),
+            crate::actions::CloseFilterList.name(),
+            crate::actions::DismissFilterList.name(),
+        ] {
+            assert!(!names.contains(&action), "{action}");
+        }
+    }
+
+    #[test]
+    fn the_data_group_holds_the_filter_commands_and_follows_insert() {
+        let table = table();
+        let labels: Vec<&str> = table.iter().map(|group| group.label).collect();
+        let data = labels
+            .iter()
+            .position(|label| *label == t!("palette.group.data"))
+            .unwrap();
+        assert_eq!(labels[data - 1], t!("palette.group.insert"));
+        let names: Vec<&str> = table[data]
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        for action in [
+            ToggleAutoFilter.name(),
+            ClearAllFilters.name(),
+            OpenFilterList.name(),
+            CancelFilter.name(),
+        ] {
+            assert!(names.contains(&action), "{action}");
+        }
+    }
+
+    #[test]
+    fn the_edit_group_lists_the_five_autosum_commands_in_a_row() {
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let first = names
+            .iter()
+            .position(|name| *name == AutoSum.name())
+            .unwrap();
+        assert_eq!(
+            names[first..first + 5],
+            [
+                AutoSum.name(),
+                AutoSumAverage.name(),
+                AutoSumCountNumbers.name(),
+                AutoSumMax.name(),
+                AutoSumMin.name()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_autosum_commands_are_found_by_their_function_names() {
+        let label_of = |name: &str| {
+            table()
+                .into_iter()
+                .flat_map(|group| group.entries)
+                .find(|entry| entry.action.name() == name)
+                .map(|entry| entry.label.to_lowercase())
+                .unwrap()
+        };
+        for (name, word) in [
+            (AutoSum.name(), "autosum"),
+            (AutoSumAverage.name(), "average"),
+            (AutoSumCountNumbers.name(), "count"),
+            (AutoSumMax.name(), "max"),
+            (AutoSumMin.name(), "min"),
+        ] {
+            assert!(label_of(name).contains(word), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_search_finds_each_command_by_the_whole_phrases_people_type() {
+        let found = |toggle: Toggle, phrase: &str| {
+            toggle
+                .keywords()
+                .split(',')
+                .map(str::trim)
+                .any(|keyword| keyword.contains(phrase))
+        };
+        assert!(found(Toggle::Gridlines, "hide gridlines"));
+        assert!(found(Toggle::Gridlines, "show gridlines"));
+        assert!(found(Toggle::Headings, "hide row and column headings"));
+        assert!(found(Toggle::Headings, "show row and column headings"));
+        assert!(found(Toggle::Headings, "column letters"));
+        assert!(found(Toggle::Headings, "row numbers"));
+        assert!(found(Toggle::FormulaBar, "hide formula bar"));
+        assert!(found(Toggle::FormulaBar, "name box"));
+    }
+
+    #[test]
+    fn the_format_group_ends_the_cell_formats_with_the_line_size_commands_in_order() {
+        let groups = table();
+        let format = groups.iter().find(|group| group.label == "Format").unwrap();
+        let entries: Vec<(&str, &str)> = format
+            .entries
+            .iter()
+            .map(|entry| (entry.label, entry.action.name()))
+            .collect();
+        let at = entries
+            .iter()
+            .position(|(_, name)| *name == "zenkai::FormatCells")
+            .unwrap();
+        assert_eq!(
+            entries[at + 1..at + 5],
+            [
+                ("Row height…", "zenkai::RowHeight"),
+                ("Column width…", "zenkai::ColumnWidth"),
+                ("AutoFit row height", "zenkai::AutoFitRowHeight"),
+                ("AutoFit column width", "zenkai::AutoFitColumnWidth"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_line_size_commands_have_no_default_shortcut() {
+        let names = [
+            "zenkai::RowHeight",
+            "zenkai::ColumnWidth",
+            "zenkai::AutoFitRowHeight",
+            "zenkai::AutoFitColumnWidth",
+        ];
+        let model = crate::keymap::Model::build();
+        for name in names {
+            let command = model.command(name).unwrap();
+            assert!(model.default_keys(command).is_empty(), "{name}");
+            assert!(command.home().is_some(), "{name} can be bound in Settings");
+        }
+    }
+
+    #[test]
+    fn format_painter_commands_are_in_format_group_and_paint_format_tracks_active_state() {
+        let groups = table();
+        let format = groups
+            .iter()
+            .find(|group| group.label == t!("palette.group.format"))
+            .unwrap();
+        let find = |action: &dyn Action| {
+            format
+                .entries
+                .iter()
+                .find(|entry| entry.action.name() == action.name())
+        };
+        let painter = find(&FormatPainter).unwrap();
+        let lock = find(&LockFormatPainter).unwrap();
+        let paint = find(&PaintFormat).unwrap();
+
+        assert_eq!(painter.availability, Availability::Always);
+        assert_eq!(lock.availability, Availability::Always);
+        assert_eq!(paint.availability, Availability::FormatPainterActive);
+
+        let off = Toggles {
+            format_painter_active: false,
+            ..SHOWN
+        };
+        let on = Toggles {
+            format_painter_active: true,
+            ..SHOWN
+        };
+        assert!(!off.enabled(paint.availability));
+        assert!(on.enabled(paint.availability));
+        assert!(off.enabled(painter.availability));
+        assert!(off.enabled(lock.availability));
+    }
+
+    #[test]
+    fn clear_all_filters_has_no_default_shortcut_because_excel_has_none() {
+        let model = crate::keymap::Model::build();
+        let name = ClearAllFilters.name();
+        let command = model.command(name).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some(), "it can be bound in Settings");
+    }
+
+    #[test]
+    fn the_data_group_ends_with_remove_duplicates_after_the_filter_commands_and_before_view() {
+        let groups = table();
+        let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
+        let at = |label: &str| labels.iter().position(|found| *found == label).unwrap();
+        assert_eq!(
+            at(t!("palette.group.view")),
+            at(t!("palette.group.data")) + 1
+        );
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| **label == t!("palette.group.data"))
+                .count(),
+            1
+        );
+        let data = &groups[at(t!("palette.group.data"))];
+        let names: Vec<&str> = data
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let last = names.len() - 1;
+        assert_eq!(names[last], RemoveDuplicates.name());
+        assert_eq!(names[0], ToggleAutoFilter.name());
+        assert_eq!(data.entries[last].label, "Remove duplicates…");
+        assert_eq!(data.entries[last].availability, Availability::Always);
+    }
+
+    #[test]
+    fn remove_duplicates_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        let command = model.command(RemoveDuplicates.name()).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some());
+    }
 }

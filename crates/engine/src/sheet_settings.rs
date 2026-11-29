@@ -5,12 +5,15 @@
 // output declares only the main and relationship namespaces. The elements written back
 // only into the file they were read from are `sheet_elements`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write};
 
+use ironcalc::base::types::{Color, DefaultSizes};
 use roxmltree::Node;
 
 use crate::carried_moves::{LostKind, MoveTaken, Moves, Restored, Taken};
+use crate::column_units;
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
@@ -49,11 +52,10 @@ const OUTLINE_PROPERTIES: &[(&str, Value)] = &[
 ];
 const PAGE_SETUP_PROPERTIES: &[(&str, Value)] =
     &[("autoPageBreaks", Value::Bool), ("fitToPage", Value::Bool)];
-// IronCalc writes workbookViewId, tabSelected and showGridLines itself; repeating one
-// would make the element malformed.
+// IronCalc writes workbookViewId, tabSelected, showGridLines and showRowColHeaders itself;
+// repeating one would make the element malformed.
 const SHEET_VIEW: &[(&str, Value)] = &[
     ("showFormulas", Value::Bool),
-    ("showRowColHeaders", Value::Bool),
     ("showZeros", Value::Bool),
     ("rightToLeft", Value::Bool),
     ("showRuler", Value::Bool),
@@ -70,8 +72,14 @@ const SHEET_VIEW: &[(&str, Value)] = &[
 ];
 const SHEET_FORMAT: &[(&str, Value)] = &[
     ("baseColWidth", Value::Int(0, 255)),
-    ("defaultColWidth", Value::Real(0.0, 255.0)),
-    ("defaultRowHeight", Value::Real(0.0, 409.5)),
+    (
+        "defaultColWidth",
+        Value::Real(0.0, column_units::MAX_STORED_WIDTH),
+    ),
+    (
+        "defaultRowHeight",
+        Value::Real(0.0, zenkai_types::MAX_ROW_POINTS),
+    ),
     ("customHeight", Value::Bool),
     ("zeroHeight", Value::Bool),
     ("thickTop", Value::Bool),
@@ -222,6 +230,9 @@ impl Indexed {
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct SheetSettings {
     pub properties: String,
+    // The sheet's tab color as the model held it when the file was read, by `color_key`: a
+    // save keeps the file's own tabColor element for as long as the model still says that.
+    pub tab_color_read: String,
     pub view: String,
     pub format: Option<String>,
     pub print: String,
@@ -232,11 +243,25 @@ pub struct SheetSettings {
 
 impl SheetSettings {
     pub fn is_empty(&self) -> bool {
-        *self == SheetSettings::default()
+        let written = SheetSettings {
+            tab_color_read: String::new(),
+            ..self.clone()
+        };
+        written == SheetSettings::default()
     }
 
-    // The width Excel gives a column with no <col>: defaultColWidth, else baseColWidth
-    // (8) plus the 3/7 character Excel adds for padding, which is its 8.43.
+    // `color` is what the model holds now; a color that differs from what was read is
+    // written from it, else the file's element stays.
+    pub(crate) fn with_tab_color(mut self, color: &Color) -> SheetSettings {
+        let element_missing = *color != Color::None && !self.properties.contains("<tabColor");
+        if element_missing || color_key(color) != self.tab_color_read {
+            self.properties = properties_with_tab_color(&self.properties, color);
+        }
+        self
+    }
+
+    // The width, as stored, that Excel gives a column with no <col>: defaultColWidth, else
+    // what baseColWidth (8 characters unless the file says) comes to, 9.140625 for 8.
     pub fn default_column_width(&self) -> String {
         if let Some(width) = self.format_attribute("defaultColWidth") {
             return width.to_string();
@@ -245,13 +270,61 @@ impl SheetSettings {
             .format_attribute("baseColWidth")
             .and_then(|base| base.parse().ok())
             .unwrap_or(8.0);
-        format!("{:.2}", base + 3.0 / 7.0)
+        column_units::default_stored_width(base).to_string()
     }
 
     fn format_attribute(&self, name: &str) -> Option<&str> {
         let format = self.format.as_deref()?;
         let (_, rest) = format.split_once(&format!(" {name}=\""))?;
         rest.split_once('"').map(|(value, _)| value)
+    }
+
+    // Points; only a height the file marks as set by hand counts, as Excel's own default
+    // follows the font.
+    pub(crate) fn file_row_height(&self) -> Option<f64> {
+        (self.format_attribute("customHeight") == Some("1"))
+            .then(|| self.format_number("defaultRowHeight"))
+            .flatten()
+    }
+
+    // The width as stored: defaultColWidth, else what baseColWidth comes to.
+    pub(crate) fn file_column_width(&self) -> Option<f64> {
+        self.format_number("defaultColWidth").or_else(|| {
+            self.format_number("baseColWidth")
+                .map(column_units::default_stored_width)
+        })
+    }
+
+    fn format_number(&self, name: &str) -> Option<f64> {
+        let number: f64 = self.format_attribute(name)?.parse().ok()?;
+        (number.is_finite() && number > 0.0).then_some(number)
+    }
+
+    // The sizes set in the model win over the ones the file carried, and a row height
+    // set by hand is marked as such.
+    fn with_default_sizes(mut self, sizes: DefaultSizes) -> SheetSettings {
+        if sizes == DefaultSizes::default() {
+            return self;
+        }
+        let written = |name: &str, set: Option<f64>| match set {
+            Some(value) => Some(value.to_string()),
+            None => self.format_attribute(name).map(str::to_string),
+        };
+        let custom_height = sizes
+            .row_height
+            .map(|_| "1".to_string())
+            .or_else(|| self.format_attribute("customHeight").map(str::to_string));
+        let values = SHEET_FORMAT.iter().filter_map(|(name, _)| {
+            let value = match *name {
+                "defaultColWidth" => written(name, sizes.column_width),
+                "defaultRowHeight" => written(name, sizes.row_height),
+                "customHeight" => custom_height.clone(),
+                _ => self.format_attribute(name).map(str::to_string),
+            }?;
+            Some(format!(" {name}=\"{value}\""))
+        });
+        self.format = Some(values.collect());
+        self
     }
 
     pub fn format_element(&self) -> String {
@@ -297,6 +370,7 @@ impl SheetSettings {
     pub(crate) fn left_in(&self, remains: Remains) -> SheetSettings {
         SheetSettings {
             properties: self.properties.clone(),
+            tab_color_read: self.tab_color_read.clone(),
             view: self.view.clone(),
             format: self.format.clone(),
             print: self.print.clone(),
@@ -305,6 +379,67 @@ impl SheetSettings {
             elements: self.elements.left_in(remains),
         }
     }
+}
+
+// What a sheet writes for its tab color, with sheets that have no settings of their own
+// getting some only when they have a color.
+pub(crate) fn tab_colored(settings: Option<SheetSettings>, color: &Color) -> Option<SheetSettings> {
+    let settings = settings.unwrap_or_default().with_tab_color(color);
+    (!settings.is_empty()).then_some(settings)
+}
+
+pub(crate) fn color_key(color: &Color) -> String {
+    match color {
+        Color::None => String::new(),
+        Color::Rgb(hex) => hex.to_ascii_uppercase(),
+        Color::Theme(index, tint) => format!("theme:{index}:{tint}"),
+    }
+}
+
+fn tab_color_element(color: &Color) -> String {
+    match color {
+        Color::None => String::new(),
+        Color::Rgb(hex) => hex
+            .strip_prefix('#')
+            .filter(|digits| digits.len() == 6)
+            .and_then(|digits| valid(Value::Hex, digits))
+            .map(|digits| format!("<tabColor rgb=\"FF{}\"/>", digits.to_ascii_uppercase()))
+            .unwrap_or_default(),
+        Color::Theme(index, tint) => {
+            let theme = u32::try_from(*index)
+                .ok()
+                .and_then(|index| valid(Value::Int(0, 11), &index.to_string()));
+            let tint = valid(Value::Real(-1.0, 1.0), &tint.to_string());
+            match (theme, tint) {
+                (Some(theme), Some(tint)) => {
+                    format!("<tabColor theme=\"{theme}\" tint=\"{tint}\"/>")
+                }
+                (Some(theme), None) => format!("<tabColor theme=\"{theme}\"/>"),
+                (None, _) => String::new(),
+            }
+        }
+    }
+}
+
+// `properties` is `<sheetPr>` with the elements `properties()` rebuilt, or empty; every
+// one is self-closing and tabColor comes first, as CT_SheetPr orders them.
+fn properties_with_tab_color(properties: &str, color: &Color) -> String {
+    let inner = properties
+        .strip_prefix("<sheetPr>")
+        .and_then(|rest| rest.strip_suffix("</sheetPr>"))
+        .unwrap_or_default();
+    let others = match inner.find("<tabColor") {
+        Some(start) => match inner[start..].find("/>") {
+            Some(length) => format!("{}{}", &inner[..start], &inner[start + length + 2..]),
+            None => inner[..start].to_string(),
+        },
+        None => inner.to_string(),
+    };
+    let element = tab_color_element(color);
+    if element.is_empty() && others.is_empty() {
+        return String::new();
+    }
+    format!("<sheetPr>{element}{others}</sheetPr>")
 }
 
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
@@ -354,13 +489,23 @@ impl Carried {
         self.sheets.get(&sheet_id)
     }
 
-    // What a save writes for the sheet; empty settings write nothing.
+    // What a save writes for the sheet; empty settings write nothing. The sizes the sheet
+    // sets in the model are part of it.
     pub(crate) fn written(
         &self,
         sheet: &ironcalc::base::types::Worksheet,
-    ) -> Option<&SheetSettings> {
-        self.get(sheet.sheet_id)
-            .filter(|settings| !settings.is_empty())
+    ) -> Option<Cow<'_, SheetSettings>> {
+        let sizes = sheet.default_sizes;
+        let settings = match self.get(sheet.sheet_id) {
+            Some(settings) if sizes == DefaultSizes::default() => Cow::Borrowed(settings),
+            carried => Cow::Owned(
+                carried
+                    .cloned()
+                    .unwrap_or_default()
+                    .with_default_sizes(sizes),
+            ),
+        };
+        (!settings.is_empty()).then_some(settings)
     }
 
     pub fn rows_moved(&mut self, sheet_id: u32, from: u32) {
@@ -607,7 +752,7 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
     let mut settings = SheetSettings {
         properties: properties(sheet),
         view: child(sheet, "sheetViews")
-            .and_then(|views| child(views, "sheetView"))
+            .and_then(main_view)
             .map(|view| attributes(view, SHEET_VIEW))
             .unwrap_or_default(),
         format: child(sheet, "sheetFormatPr").map(|format| attributes(format, SHEET_FORMAT)),
@@ -622,6 +767,18 @@ pub fn read(part: &str, budget: &mut ElementBudget) -> SheetSettings {
         read_row_outline(data, &mut settings.rows);
     }
     settings
+}
+
+// The view of the first workbook window, else the first view: the one IronCalc keeps.
+fn main_view<'a, 'input>(views: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    let all = || {
+        views
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "sheetView")
+    };
+    all()
+        .find(|view| view.attribute("workbookViewId").map(str::trim) == Some("0"))
+        .or_else(|| all().next())
 }
 
 fn properties(sheet: Node) -> String {
@@ -863,7 +1020,7 @@ pub fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 // Splits a sheet part into what comes before <sheetData>, the cell data, and what comes
 // after it. A part without cell data is all head.
-fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
+pub(crate) fn split_at_cell_data(part: &str) -> (&str, &str, &str) {
     let Some((start, open_end)) = cell_data_start(part) else {
         return (part, "", "");
     };
@@ -894,23 +1051,72 @@ fn cell_data_start(part: &str) -> Option<(usize, usize)> {
     None
 }
 
+// The last </sheetData> from `from` on. It is looked for from the end, since what follows
+// the cell data is short; only a part whose end holds a comment, a CDATA section or a
+// processing instruction, which could hide a lookalike, is read through from `from`.
 fn cell_data_end(part: &str, from: usize) -> Option<(usize, usize)> {
     let at = part[from..].rfind("sheetData>")? + from;
+    let after = &part[at..];
+    let hidden = ["-->", "]]>", "?>"].iter().any(|end| after.contains(end));
+    match end_tag_at(part, from, at) {
+        Some(close) if !hidden => Some((close, at + "sheetData>".len())),
+        _ => last_cell_data_end_tag(part, from),
+    }
+}
+
+// Where the end tag whose `sheetData>` is at `at` starts, if that is one.
+fn end_tag_at(part: &str, from: usize, at: usize) -> Option<usize> {
     let before = &part[from..at];
-    let close = if before.ends_with("</") {
-        at - 2
-    } else {
-        let prefix_start = before.rfind("</")?;
-        let prefix = &before[prefix_start + 2..];
-        let valid_prefix = prefix.len() > 1
-            && prefix.ends_with(':')
-            && !prefix.contains(|c: char| c.is_ascii_whitespace() || c == '<' || c == '>');
-        if !valid_prefix {
-            return None;
+    if before.ends_with("</") {
+        return Some(at - 2);
+    }
+    let prefix_start = before.rfind("</")?;
+    let prefix = &before[prefix_start + 2..];
+    let valid_prefix = prefix.len() > 1
+        && prefix.ends_with(':')
+        && !prefix.contains(|c: char| c.is_ascii_whitespace() || c == '<' || c == '>');
+    valid_prefix.then_some(from + prefix_start)
+}
+
+// Read the way an XML reader reads it: `<` only ever opens markup, and comments, CDATA
+// sections and processing instructions are skipped whole.
+fn last_cell_data_end_tag(part: &str, from: usize) -> Option<(usize, usize)> {
+    let mut found = None;
+    let mut offset = from;
+    while let Some(at) = part[offset..].find('<') {
+        let start = offset + at;
+        let rest = &part[start..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skipped {
+            let Some(end) = rest[open.len()..].find(close) else {
+                return found;
+            };
+            offset = start + open.len() + end + close.len();
+            continue;
         }
-        from + prefix_start
-    };
-    Some((close, at + "sheetData>".len()))
+        offset = start + 1;
+        let Some(tag) = rest.strip_prefix("</") else {
+            continue;
+        };
+        let name_end = tag
+            .find(|c: char| c.is_ascii_whitespace() || c == '>')
+            .unwrap_or(tag.len());
+        let (prefix, local) = tag[..name_end]
+            .rsplit_once(':')
+            .unwrap_or(("_", &tag[..name_end]));
+        if local != "sheetData" || prefix.is_empty() {
+            continue;
+        }
+        let Some(close) = tag[name_end..].find('>') else {
+            return found;
+        };
+        if tag[name_end..name_end + close].trim().is_empty() {
+            found = Some((start, start + 2 + name_end + close + 1));
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -934,9 +1140,9 @@ mod tests {
             }
             .default_column_width()
         };
-        assert_eq!(width(None), "8.43");
-        assert_eq!(width(Some(r#" baseColWidth="8""#)), "8.43");
-        assert_eq!(width(Some(r#" baseColWidth="10""#)), "10.43");
+        assert_eq!(width(None), "9.140625");
+        assert_eq!(width(Some(r#" baseColWidth="8""#)), "9.140625");
+        assert_eq!(width(Some(r#" baseColWidth="10""#)), "11.42578125");
         assert_eq!(
             width(Some(r#" baseColWidth="10" defaultColWidth="12.5""#)),
             "12.5"
@@ -1095,6 +1301,29 @@ mod tests {
     }
 
     #[test]
+    fn cell_data_ends_at_its_own_end_tag_and_never_at_one_inside_markup() {
+        let data = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
+        for tail in [
+            "<!-- </sheetData> --><autoFilter ref=\"A1:B2\"/>",
+            "<autoFilter ref=\"A1:B2\"/><!-- </sheetData> -->",
+            "<autoFilter ref=\"A1:B2\"/><?pi </sheetData> ?>",
+            "<autoFilter ref=\"A1:B2\"/><!-- <![CDATA[ --><!-- ]]> </x:sheetData > -->",
+            "<headerFooter><oddHeader>sheetData></oddHeader></headerFooter>",
+        ] {
+            let part = sheet(&format!("<sheetData>{data}</sheetData>{tail}"));
+            let (_, cells, after) = split_at_cell_data(&part);
+            assert_eq!(cells, data, "{part}");
+            assert!(after.starts_with(tail), "{after}");
+        }
+        let prefixed = format!("<x:sheetData>{data}</x:sheetData ><!-- </x:sheetData> -->");
+        let (_, cells, after) = split_at_cell_data(&prefixed);
+        assert_eq!(cells, data);
+        assert_eq!(after, "<!-- </x:sheetData> -->");
+        let commented = format!("<sheetData>{data}<!-- </sheetData> -->");
+        assert_eq!(split_at_cell_data(&commented), (commented.as_str(), "", ""));
+    }
+
+    #[test]
     fn cell_data_split_survives_lookalike_text() {
         let part = sheet(
             r#"<sheetPr codeName="sheetData"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>sheetData&gt;</t></is></c></row></sheetData><headerFooter><oddHeader>sheetData&gt;</oddHeader></headerFooter>"#,
@@ -1126,5 +1355,171 @@ mod tests {
         assert_eq!(attribute(tag, "r"), Some("4"));
         assert_eq!(attribute(tag, "customHeight"), Some("1"));
         assert_eq!(attribute(tag, "Height"), None);
+    }
+
+    #[test]
+    fn with_tab_color_keeps_the_file_element_when_the_color_matches_what_was_read() {
+        let themed = SheetSettings {
+            properties: r#"<sheetPr><tabColor theme="4" tint="0.4"/></sheetPr>"#.to_string(),
+            tab_color_read: color_key(&Color::Theme(4, 0.4)),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            themed
+                .clone()
+                .with_tab_color(&Color::Theme(4, 0.4))
+                .properties,
+            r#"<sheetPr><tabColor theme="4" tint="0.4"/></sheetPr>"#
+        );
+        assert_eq!(
+            themed
+                .clone()
+                .with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+        assert_eq!(themed.with_tab_color(&Color::None).properties, "");
+    }
+
+    #[test]
+    fn with_tab_color_keeps_an_unmodeled_color_until_a_color_is_chosen() {
+        let auto = SheetSettings {
+            properties: r#"<sheetPr><tabColor auto="1"/></sheetPr>"#.to_string(),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            auto.clone().with_tab_color(&Color::None).properties,
+            r#"<sheetPr><tabColor auto="1"/></sheetPr>"#
+        );
+        assert_eq!(
+            auto.with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+    }
+
+    #[test]
+    fn a_colour_whose_element_was_not_carried_is_written_from_the_model() {
+        let unread = SheetSettings {
+            tab_color_read: color_key(&Color::Rgb("#00B050".to_string())),
+            ..SheetSettings::default()
+        };
+        assert_eq!(
+            unread
+                .clone()
+                .with_tab_color(&Color::Rgb("#00B050".to_string()))
+                .properties,
+            r#"<sheetPr><tabColor rgb="FF00B050"/></sheetPr>"#
+        );
+        assert_eq!(unread.with_tab_color(&Color::None).properties, "");
+    }
+
+    fn with_format(format: &str) -> SheetSettings {
+        SheetSettings {
+            format: Some(format.to_string()),
+            ..SheetSettings::default()
+        }
+    }
+
+    const SET_BY_HAND: DefaultSizes = DefaultSizes {
+        row_height: Some(22.5),
+        column_width: Some(20.0),
+    };
+
+    #[test]
+    fn the_sizes_of_the_model_replace_the_attributes_of_the_file_and_keep_the_others() {
+        let file = with_format(r#" baseColWidth="8" defaultRowHeight="15" thickTop="1""#);
+        let sized = file.with_default_sizes(SET_BY_HAND);
+        assert_eq!(
+            sized.format.as_deref(),
+            Some(
+                r#" baseColWidth="8" defaultColWidth="20" defaultRowHeight="22.5" customHeight="1" thickTop="1""#
+            )
+        );
+        assert_eq!(sized.file_row_height(), Some(22.5));
+        assert_eq!(sized.file_column_width(), Some(20.0));
+    }
+
+    #[test]
+    fn a_sheet_that_carried_no_format_gets_one_with_the_sizes() {
+        let sized = SheetSettings::default().with_default_sizes(DefaultSizes {
+            row_height: None,
+            column_width: Some(12.5),
+        });
+        assert_eq!(sized.format.as_deref(), Some(r#" defaultColWidth="12.5""#));
+        assert!(sized.format_element().contains(r#" defaultRowHeight="15""#));
+        assert_eq!(sized.file_row_height(), None);
+    }
+
+    #[test]
+    fn without_sizes_in_the_model_the_settings_are_as_the_file_had_them() {
+        let file = with_format(r#" defaultRowHeight="18" customHeight="1""#);
+        assert_eq!(
+            file.clone().with_default_sizes(DefaultSizes::default()),
+            file
+        );
+        assert_eq!(file.file_row_height(), Some(18.0));
+    }
+
+    #[test]
+    fn the_widest_default_column_survives_a_read() {
+        let part = sheet(
+            r#"<sheetFormatPr defaultColWidth="255.7109375" defaultRowHeight="15"/><sheetData/>"#,
+        );
+        let settings = read(&part, &mut ElementBudget::workbook());
+        assert_eq!(settings.file_column_width(), Some(255.710_937_5));
+        let past =
+            sheet(r#"<sheetFormatPr defaultColWidth="255.72" defaultRowHeight="15"/><sheetData/>"#);
+        assert_eq!(
+            read(&past, &mut ElementBudget::workbook()).file_column_width(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_base_column_width_alone_sets_the_default_column() {
+        assert_eq!(
+            with_format(r#" baseColWidth="10""#).file_column_width(),
+            Some(11.425_781_25)
+        );
+        assert_eq!(
+            with_format(r#" baseColWidth="8" defaultColWidth="20.7109375""#).file_column_width(),
+            Some(20.710_937_5)
+        );
+        assert_eq!(
+            with_format(r#" defaultRowHeight="15""#).file_column_width(),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_row_height_the_file_marks_as_custom_counts() {
+        assert_eq!(
+            with_format(r#" defaultRowHeight="18""#).file_row_height(),
+            None
+        );
+        assert_eq!(
+            with_format(r#" defaultRowHeight="18" customHeight="0""#).file_row_height(),
+            None
+        );
+        assert_eq!(
+            with_format(r#" defaultRowHeight="0" customHeight="1""#).file_row_height(),
+            None
+        );
+        assert_eq!(
+            with_format(r#" defaultColWidth="0""#).file_column_width(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_settings_a_sheet_writes_include_the_sizes_of_the_model() {
+        let mut model = ironcalc::base::Model::new_empty("b", "en", "UTC", "en").unwrap();
+        let carried = Carried::default();
+        assert!(carried.written(&model.workbook.worksheets[0]).is_none());
+        model.workbook.worksheets[0].default_sizes = SET_BY_HAND;
+        let written = carried.written(&model.workbook.worksheets[0]).unwrap();
+        assert_eq!(written.file_row_height(), Some(22.5));
+        assert_eq!(written.file_column_width(), Some(20.0));
     }
 }

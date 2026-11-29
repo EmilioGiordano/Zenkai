@@ -14,6 +14,10 @@ use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, styl
 
 const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
+pub const WORKBOOK_PART: &str = "xl/workbook.xml";
+// The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
+const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
+const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 // The file on disk a save copies its unchanged parts from, read under the same caps as
 // an open.
@@ -40,16 +44,176 @@ fn unreadable(error: impl ToString) -> ReadError {
     ReadError::Unreadable(error.to_string())
 }
 
-fn without_ranges(text: &str, mut ranges: Vec<Range<usize>>) -> Vec<u8> {
-    ranges.sort_by_key(|range| range.start);
+// `text` with each range replaced by its text; the ranges never overlap.
+fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
+    edits.sort_by_key(|(range, _)| range.start);
     let mut kept = Vec::with_capacity(text.len());
     let mut from = 0;
-    for range in ranges {
+    for (range, replacement) in edits {
         kept.extend_from_slice(&text.as_bytes()[from..range.start]);
+        kept.extend_from_slice(replacement.as_bytes());
         from = range.end;
     }
     kept.extend_from_slice(&text.as_bytes()[from..]);
     kept
+}
+
+fn without_ranges(text: &str, ranges: Vec<Range<usize>>) -> Vec<u8> {
+    spliced(
+        text,
+        ranges
+            .into_iter()
+            .map(|range| (range, String::new()))
+            .collect(),
+    )
+}
+
+// The prefix of an element's name in its start tag, `x` in `<x:workbook ...>`.
+fn tag_prefix(start_tag: &str) -> Option<&str> {
+    let name = start_tag
+        .trim_start_matches('<')
+        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        .next()?;
+    name.split_once(':').map(|(prefix, _)| prefix)
+}
+
+// The one element of the main namespace named `name`, whatever prefix it is bound to, as a
+// child of `root`. One elsewhere, or a second, leaves no way to tell which a reader takes.
+fn main_child<'a, 'input>(
+    document: &'a roxmltree::Document<'input>,
+    name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, ReadError> {
+    let root = document.root_element();
+    let mut found = document
+        .descendants()
+        .filter(|node| node.has_tag_name((MAIN_NAMESPACE, name)));
+    let first = found.next();
+    if found.next().is_some() || first.is_some_and(|node| node.parent_element() != Some(root)) {
+        return Err(unreadable(format!(
+            "the workbook part holds {name} where a save cannot tell which one counts"
+        )));
+    }
+    Ok(first)
+}
+
+// The workbook part with the `_xlnm._FilterDatabase` names scoped to the sheets at the
+// positions `replaced` taken out and `names`, whole <definedName> elements of the main
+// namespace written without a prefix, put in. Only elements of the main namespace count; a
+// part that does not parse, or where the names' place is not certain, is refused.
+fn with_filter_names(text: &str, replaced: &[usize], names: &str) -> Result<Vec<u8>, ReadError> {
+    let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+    let root = document.root_element();
+    if !root.has_tag_name((MAIN_NAMESPACE, "workbook")) {
+        return Err(unreadable(
+            "the workbook part is not a SpreadsheetML workbook",
+        ));
+    }
+    let defined = main_child(&document, "definedNames")?;
+    let sheets = main_child(&document, "sheets")?
+        .ok_or_else(|| unreadable("the workbook part lists no sheets"))?;
+    // The prefix an element's name carries is bound to its own namespace there and inside it.
+    let container = defined.unwrap_or(root);
+    let qualified = |name: &str| match tag_prefix(&text[container.range()]) {
+        Some(prefix) => format!("{prefix}:{name}"),
+        None => name.to_string(),
+    };
+    let names = names
+        .replace("<definedName ", &format!("<{} ", qualified("definedName")))
+        .replace(
+            "</definedName>",
+            &format!("</{}>", qualified("definedName")),
+        );
+    let mut edits: Vec<(Range<usize>, String)> = defined
+        .iter()
+        .flat_map(|node| node.children())
+        .filter(|node| {
+            node.has_tag_name((MAIN_NAMESPACE, "definedName"))
+                && node
+                    .attribute("name")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(FILTER_DATABASE))
+                && node
+                    .attribute("localSheetId")
+                    .and_then(|id| id.trim().parse::<usize>().ok())
+                    .is_some_and(|id| replaced.contains(&id))
+        })
+        .map(|node| (node.range(), String::new()))
+        .collect();
+    if names.is_empty() {
+        return Ok(spliced(text, edits));
+    }
+    let list = |inner: &str| {
+        let element = qualified("definedNames");
+        format!("<{element}>{inner}</{element}>")
+    };
+    match defined {
+        // Its own end tag closes the range, so the last `</` is it even when a comment or a
+        // CDATA section inside holds another; a self-closing element has none.
+        Some(node) => match text[node.range()].rfind("</") {
+            Some(end) => {
+                let at = node.range().start + end;
+                edits.push((at..at, names));
+            }
+            None => edits.push((node.range(), list(&names))),
+        },
+        // CT_Workbook puts definedNames right after these, which follow sheets; elements of
+        // other namespaces are not part of that order and are stepped over, but one that
+        // wraps these (mc:AlternateContent) stands for them.
+        None => {
+            let stepped: Vec<_> =
+                std::iter::successors(sheets.next_sibling(), |node| node.next_sibling())
+                    .take_while(|node| {
+                        !node.is_element()
+                            || node.tag_name().namespace() != Some(MAIN_NAMESPACE)
+                            || follows_sheets(node)
+                    })
+                    .filter(follows_sheets)
+                    .collect();
+            if stepped.iter().any(precedes_other_names) {
+                return Err(unreadable(
+                    "the workbook part wraps elements on both sides of where a save puts definedNames",
+                ));
+            }
+            let at = stepped.last().unwrap_or(&sheets).range().end;
+            edits.push((at..at, list(&names)));
+        }
+    }
+    Ok(spliced(text, edits))
+}
+
+fn follows_sheets(node: &roxmltree::Node) -> bool {
+    fn is_listed(node: &roxmltree::Node) -> bool {
+        ["functionGroups", "externalReferences"]
+            .iter()
+            .any(|name| node.has_tag_name((MAIN_NAMESPACE, *name)))
+    }
+    if node.is_element() && node.tag_name().namespace() != Some(MAIN_NAMESPACE) {
+        node.descendants().any(|inner| is_listed(&inner))
+    } else {
+        is_listed(node)
+    }
+}
+
+// A foreign wrapper that holds an element CT_Workbook puts after definedNames as well as one
+// it puts before them has no side to take.
+fn precedes_other_names(node: &roxmltree::Node) -> bool {
+    node.is_element()
+        && node.tag_name().namespace() != Some(MAIN_NAMESPACE)
+        && node.descendants().any(|inner| {
+            [
+                "calcPr",
+                "oleSize",
+                "customWorkbookViews",
+                "pivotCaches",
+                "smartTagPr",
+                "smartTagTypes",
+                "webPublishing",
+                "fileRecoveryPr",
+                "webPublishObjects",
+                "extLst",
+            ]
+            .iter()
+            .any(|name| inner.has_tag_name((MAIN_NAMESPACE, *name)))
+        })
 }
 
 impl BasePackage {
@@ -132,6 +296,17 @@ impl BasePackage {
             ],
             dropped: parts,
         }))
+    }
+
+    // The workbook part with the filter names of the sheets at the positions `replaced`
+    // replaced by `names`, so a save follows a moved filter and copies the rest of the part.
+    pub fn workbook_with_filter_names(
+        &mut self,
+        replaced: &[usize],
+        names: &str,
+    ) -> Result<Vec<u8>, ReadError> {
+        let text = self.read_text(WORKBOOK_PART)?;
+        with_filter_names(&text, replaced, names)
     }
 
     // The shared strings part with `appended`, whole <si> elements, before </sst>. The
@@ -292,5 +467,218 @@ mod tests {
             .read_to_string(&mut body)
             .unwrap();
         assert_eq!(body, "raw");
+    }
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const NAME_0: &str = r#"<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">A!$A$2:$B$7</definedName>"#;
+
+    fn filter_names(workbook: &str, replaced: &[usize], names: &str) -> String {
+        String::from_utf8(with_filter_names(workbook, replaced, names).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_filter_names_of_the_replaced_sheets_are_swapped_and_the_rest_kept() {
+        let workbook = format!(
+            concat!(
+                r#"<workbook xmlns="{}"><sheets><sheet name="A"/><sheet name="B"/></sheets>"#,
+                r#"<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" "#,
+                r#"hidden="1">A!$A$1:$B$6</definedName><definedName name="Total">A!$C$1</definedName>"#,
+                r#"<definedName name="_XLNM._FilterDatabase" localSheetId=" 1 ">B!$A$1</definedName>"#,
+                r#"</definedNames><calcPr/></workbook>"#
+            ),
+            MAIN
+        );
+        assert_eq!(
+            filter_names(&workbook, &[0, 1], NAME_0),
+            format!(
+                concat!(
+                    r#"<workbook xmlns="{}"><sheets><sheet name="A"/><sheet name="B"/></sheets>"#,
+                    r#"<definedNames><definedName name="Total">A!$C$1</definedName>{}"#,
+                    r#"</definedNames><calcPr/></workbook>"#
+                ),
+                MAIN, NAME_0
+            )
+        );
+        assert_eq!(filter_names(&workbook, &[2], ""), workbook);
+    }
+
+    #[test]
+    fn filter_names_get_a_list_where_the_workbook_has_none_and_take_its_prefix() {
+        let bare = format!(r#"<workbook xmlns="{MAIN}"><sheets/><calcPr/></workbook>"#);
+        assert_eq!(
+            filter_names(&bare, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames>{NAME_0}</definedNames><calcPr/></workbook>"#
+            )
+        );
+        let closed = format!(r#"<workbook xmlns="{MAIN}"><sheets/><definedNames/></workbook>"#);
+        assert_eq!(
+            filter_names(&closed, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames>{NAME_0}</definedNames></workbook>"#
+            )
+        );
+        let prefixed = format!(r#"<x:workbook xmlns:x="{MAIN}"><x:sheets/></x:workbook>"#);
+        let written = filter_names(&prefixed, &[0], NAME_0);
+        assert!(
+            written.contains(r#"<x:definedNames><x:definedName name="_xlnm._FilterDatabase""#),
+            "{written}"
+        );
+        assert!(
+            written.ends_with("</x:definedName></x:definedNames></x:workbook>"),
+            "{written}"
+        );
+        assert!(roxmltree::Document::parse(&written).is_ok());
+        assert!(with_filter_names("<workbook><definedNames>", &[0], NAME_0).is_err());
+        let no_sheets = format!(r#"<workbook xmlns="{MAIN}"/>"#);
+        assert!(with_filter_names(&no_sheets, &[0], NAME_0).is_err());
+    }
+
+    #[test]
+    fn only_main_namespace_elements_count_and_an_uncertain_place_is_refused() {
+        let foreign_list = format!(
+            concat!(
+                r#"<workbook xmlns="{}" xmlns:foo="urn:x"><sheets><sheet name="A"/></sheets>"#,
+                r#"<foo:definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0">"#,
+                r#"A!$A$1</definedName></foo:definedNames>"#,
+                r#"<definedNames><definedName name="Keep">A!$C$1</definedName></definedNames>"#,
+                r#"</workbook>"#
+            ),
+            MAIN
+        );
+        assert_eq!(
+            filter_names(&foreign_list, &[0], NAME_0),
+            foreign_list.replace(
+                "A!$C$1</definedName>",
+                &format!("A!$C$1</definedName>{NAME_0}")
+            )
+        );
+
+        let prefixed_name = NAME_0
+            .replace("<definedName ", "<x:definedName ")
+            .replace("</definedName>", "</x:definedName>");
+        let prefixed = format!(
+            concat!(
+                r#"<x:workbook xmlns="urn:other" xmlns:x="{}"><x:sheets/><definedNames/>"#,
+                r#"<x:definedNames><x:definedName name="_xlnm._FilterDatabase" localSheetId="0">"#,
+                r#"A!$A$1</x:definedName></x:definedNames></x:workbook>"#
+            ),
+            MAIN
+        );
+        assert_eq!(
+            filter_names(&prefixed, &[0], NAME_0),
+            format!(
+                r#"<x:workbook xmlns="urn:other" xmlns:x="{MAIN}"><x:sheets/><definedNames/><x:definedNames>{prefixed_name}</x:definedNames></x:workbook>"#
+            )
+        );
+        let prefixed_without = format!(
+            r#"<x:workbook xmlns="urn:other" xmlns:x="{MAIN}"><x:sheets/><definedNames/></x:workbook>"#
+        );
+        assert_eq!(
+            filter_names(&prefixed_without, &[0], NAME_0),
+            format!(
+                r#"<x:workbook xmlns="urn:other" xmlns:x="{MAIN}"><x:sheets/><x:definedNames>{prefixed_name}</x:definedNames><definedNames/></x:workbook>"#
+            )
+        );
+
+        let foreign_sheets = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><functionGroups/><foo:sheets/><calcPr/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&foreign_sheets, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><functionGroups/><definedNames>{NAME_0}</definedNames><foo:sheets/><calcPr/></workbook>"#
+            )
+        );
+
+        let foreign_before_references = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><foo:sheets/><externalReferences/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&foreign_before_references, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><sheets/><foo:sheets/><externalReferences/><definedNames>{NAME_0}</definedNames></workbook>"#
+            )
+        );
+
+        let wrapped_references = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><externalReferences/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&wrapped_references, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><externalReferences/></mc:Choice></mc:AlternateContent><definedNames>{NAME_0}</definedNames><calcPr/></workbook>"#
+            )
+        );
+        let wrapper_without_references = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><calcPr/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
+        );
+        assert_eq!(
+            filter_names(&wrapper_without_references, &[0], NAME_0),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><definedNames>{NAME_0}</definedNames><mc:AlternateContent><mc:Choice><calcPr/></mc:Choice></mc:AlternateContent><calcPr/></workbook>"#
+            )
+        );
+
+        // With nothing to insert the part is copied as it is, so only a real insertion is refused.
+        let wrapper_on_both_sides = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><mc:Choice><externalReferences/><calcPr/></mc:Choice></mc:AlternateContent></workbook>"#
+        );
+        assert!(with_filter_names(&wrapper_on_both_sides, &[0], NAME_0).is_err());
+        assert_eq!(
+            filter_names(&wrapper_on_both_sides, &[0], ""),
+            wrapper_on_both_sides
+        );
+
+        for refused in [
+            format!(r#"<workbook xmlns="{MAIN}" xmlns:foo="urn:x"><foo:sheets/></workbook>"#),
+            format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames/><definedNames/></workbook>"#
+            ),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:mc="urn:mc"><sheets/><mc:AlternateContent><definedNames/></mc:AlternateContent></workbook>"#
+            ),
+            r#"<workbook xmlns="urn:other"><sheets/></workbook>"#.to_string(),
+        ] {
+            assert!(
+                with_filter_names(&refused, &[0], NAME_0).is_err(),
+                "{refused}"
+            );
+            assert!(with_filter_names(&refused, &[0], "").is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_new_name_goes_before_the_real_end_tag_whatever_the_list_holds() {
+        for inside in [
+            "<!-- </definedNames> -->",
+            "<?pi </definedNames> ?>",
+            "<![CDATA[ </definedNames> ]]>",
+            "<!-- </definedNames> --> <![CDATA[</definedNames>]]> ",
+        ] {
+            let workbook = format!(
+                r#"<workbook xmlns="{MAIN}"><sheets/><definedNames><definedName name="Keep">A!$C$1</definedName>{inside}</definedNames></workbook>"#
+            );
+            let written = filter_names(&workbook, &[0], NAME_0);
+            assert_eq!(
+                written,
+                format!(
+                    r#"<workbook xmlns="{MAIN}"><sheets/><definedNames><definedName name="Keep">A!$C$1</definedName>{inside}{NAME_0}</definedNames></workbook>"#
+                )
+            );
+            let document = roxmltree::Document::parse(&written).unwrap();
+            assert!(document.descendants().any(|node| {
+                node.has_tag_name((MAIN, "definedName"))
+                    && node.attribute("name") == Some(FILTER_DATABASE)
+            }));
+        }
+    }
+
+    #[test]
+    fn the_package_gives_its_workbook_part_with_the_filter_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let workbook = format!(r#"<workbook xmlns="{MAIN}"><sheets/></workbook>"#);
+        let mut base = package(dir.path(), &[(WORKBOOK_PART, workbook.as_bytes())]);
+        let written = base.workbook_with_filter_names(&[0], NAME_0).unwrap();
+        assert!(String::from_utf8(written).unwrap().contains(NAME_0));
     }
 }

@@ -16,6 +16,8 @@ Functionality outside the current spec, proposed here instead of implemented.
 - Pick a font or fill colour from the keyboard: an action that opens the toolbar picker
   with focus on its swatches (today the palette has only "No fill" and "Automatic font
   colour"; Excel itself has no default colour shortcut).
+- Format Painter follow-ups: copy data validation and merged ranges, copy column widths and
+  row heights for whole-line sources, and paint across workbooks with style mapping.
 
 ## Agents inside Zenkai (beyond Phase 6)
 
@@ -89,3 +91,12 @@ local computation); Zenkai's edge is being native: faster start, less memory, lo
     signing certificate, used by the release job, would remove the warning once the signature
     earns reputation. It would sit next to the minisign signature the updater checks, never
     replace it.
+
+14. **Formula Bar in Settings.** The View command Formula Bar is only in the command palette;
+    a row in the Settings window, next to the other general options, would show it where
+    people look for display settings.
+
+15. **Reapply the filter (Ctrl+Alt+L).** Excel's Reapply runs the filter again after the data
+    changed, because rows that were filtered in or out do not move when a cell is edited.
+    Zenkai keeps the rows as they were until the filter is applied again from its list, so a
+    Reapply command in the Data group, bound to Ctrl+Alt+L as in Excel, would close the gap.

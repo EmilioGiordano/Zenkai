@@ -1,11 +1,13 @@
 // Spec: open, edit, save, reopen never changes what the user sees. Every cell's input and
-// value, its style, the sizes, hidden lines, frozen panes and merges survive a save.
+// value, its style, the sizes, hidden lines, frozen panes and merges survive a save, in
+// both of Excel's date systems.
 #![allow(clippy::unwrap_used)]
 
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{DateSystem, Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{
     CellPos, ColIdx, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
 };
@@ -45,7 +47,52 @@ fn input() -> impl Strategy<Value = String> {
         Just("=1/0".to_string()),
         Just("=\"x\"&A1".to_string()),
         Just("TRUE".to_string()),
+        (1u32..=12, 1u32..=28, 1900u32..2100).prop_map(|(m, d, y)| format!("{m}/{d}/{y}")),
+        prop::sample::select(vec!["1/1/1904", "2/29/1904", "12/31/1903", "2/29/1900"])
+            .prop_map(str::to_string),
+        Just("=DATE(2020,2,29)".to_string()),
+        Just("=EDATE(A1,1)".to_string()),
+        Just("=TEXT(B1,\"yyyy-mm-dd\")".to_string()),
     ]
+}
+
+fn date_system() -> impl Strategy<Value = DateSystem> {
+    prop::sample::select(vec![DateSystem::Date1900, DateSystem::Date1904])
+}
+
+// An empty workbook in `date_system`. A 1904 one is read from a file that says so, the way
+// Excel for Mac writes it.
+fn empty_book(date_system: DateSystem, dir: &Path) -> Workbook {
+    let book = Workbook::new_empty().unwrap();
+    if date_system == DateSystem::Date1900 {
+        return book;
+    }
+    let plain = dir.join("plain.xlsx");
+    save_xlsx(book.save_snapshot(&plain, SaveTarget::Document).unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&plain).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if name == "xl/workbook.xml" {
+            let xml = String::from_utf8(body).unwrap();
+            assert!(xml.contains("<bookViews>"));
+            body = xml
+                .replacen("<bookViews>", r#"<workbookPr date1904="1"/><bookViews>"#, 1)
+                .into_bytes();
+        }
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(&body).unwrap();
+    }
+    let mac = dir.join("mac.xlsx");
+    std::fs::write(&mac, writer.finish().unwrap().into_inner()).unwrap();
+    let book = open_xlsx(&mac).unwrap().workbook;
+    assert_eq!(book.date_system(), DateSystem::Date1904);
+    book
 }
 
 fn style() -> impl Strategy<Value = StyleChange> {
@@ -108,7 +155,7 @@ fn apply(book: &mut Workbook, op: &Op) {
 }
 
 fn snapshot(book: &Workbook) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines = vec![format!("date system {:?}", book.date_system())];
     for sheet in book.sheets() {
         lines.push(format!("sheet {:?}", sheet));
         for row in 0..SIDE + 2 {
@@ -158,9 +205,9 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
     #[test]
-    fn save_then_reopen_keeps_every_cell_style_size_and_pane(ops in prop::collection::vec(op(), 1..20)) {
+    fn save_then_reopen_keeps_every_cell_style_size_and_pane(ops in prop::collection::vec(op(), 1..20), date_system in date_system()) {
         let dir = tempfile::tempdir().unwrap();
-        let mut book = Workbook::new_empty().unwrap();
+        let mut book = empty_book(date_system, dir.path());
         for op in &ops {
             apply(&mut book, op);
         }

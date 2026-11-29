@@ -3,7 +3,7 @@ use chrono::{Datelike, Months, NaiveDate};
 use crate::{
     calc_result::CalcResult,
     expressions::{parser::Node, token::Error, types::CellReferenceIndex},
-    formatter::dates::{convert_to_serial_number, from_excel_date},
+    formatter::dates::{convert_to_serial_number, from_excel_date, DATE_OUT_OF_RANGE_MESSAGE},
     model::Model,
 };
 
@@ -694,13 +694,14 @@ fn parse_coupon_args(
     if !(3..=4).contains(&arg_count) {
         return Err(CalcResult::new_args_number_error(cell));
     }
+    let date_system = model.workbook.settings.date_system;
     let settlement = {
         let f = model.get_number_no_bools(&args[0], cell)?;
-        f.floor() as i64
+        date_system.to_1900(f.floor() as i64)
     };
     let maturity = {
         let f = model.get_number_no_bools(&args[1], cell)?;
-        f.floor() as i64
+        date_system.to_1900(f.floor() as i64)
     };
     let frequency = {
         let f = model.get_number_no_bools(&args[2], cell)?;
@@ -730,7 +731,20 @@ fn parse_coupon_args(
 // Model implementations
 // ============================================================
 
+// The helpers above count days in the 1900 system, so every bond function reads its dates
+// as the 1900 serials of their days and returns a coupon date in the workbook's system.
 impl<'a> Model<'a> {
+    fn coupon_date(&self, serial: Result<i64, String>, cell: CellReferenceIndex) -> CalcResult {
+        let serial = match serial {
+            Ok(serial) => serial,
+            Err(e) => return map_date_err(e, cell),
+        };
+        match self.workbook.settings.date_system.from_1900(serial) {
+            Some(serial) => CalcResult::Number(serial as f64),
+            None => CalcResult::new_error(Error::NUM, cell, DATE_OUT_OF_RANGE_MESSAGE.to_string()),
+        }
+    }
+
     // DURATION(settlement, maturity, coupon, yld, frequency, [basis])
     pub(crate) fn fn_duration(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
@@ -738,11 +752,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[2], cell) {
@@ -854,11 +868,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[2], cell) {
@@ -922,11 +936,11 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[2], cell) {
@@ -989,19 +1003,19 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let issue = match self.get_number_no_bools(&args[2], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let first_coupon = match self.get_number_no_bools(&args[3], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[4], cell) {
@@ -1069,19 +1083,19 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let issue = match self.get_number_no_bools(&args[2], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let first_coupon = match self.get_number_no_bools(&args[3], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[4], cell) {
@@ -1154,15 +1168,15 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let last_interest = match self.get_number_no_bools(&args[2], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[3], cell) {
@@ -1229,15 +1243,15 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let settlement = match self.get_number_no_bools(&args[0], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let maturity = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let last_interest = match self.get_number_no_bools(&args[2], cell) {
-            Ok(f) => f.floor() as i64,
+            Ok(f) => self.workbook.settings.date_system.to_1900(f.floor() as i64),
             Err(e) => return e,
         };
         let rate = match self.get_number_no_bools(&args[3], cell) {
@@ -1370,10 +1384,7 @@ impl<'a> Model<'a> {
             Ok(v) => v,
             Err(e) => return e,
         };
-        match next_coupon_date(settlement, maturity, frequency) {
-            Ok(serial) => CalcResult::Number(serial as f64),
-            Err(e) => map_date_err(e, cell),
-        }
+        self.coupon_date(next_coupon_date(settlement, maturity, frequency), cell)
     }
 
     // COUPNUM(settlement, maturity, frequency, [basis])
@@ -1396,9 +1407,6 @@ impl<'a> Model<'a> {
             Ok(v) => v,
             Err(e) => return e,
         };
-        match prev_coupon_date(settlement, maturity, frequency) {
-            Ok(serial) => CalcResult::Number(serial as f64),
-            Err(e) => map_date_err(e, cell),
-        }
+        self.coupon_date(prev_coupon_date(settlement, maturity, frequency), cell)
     }
 }

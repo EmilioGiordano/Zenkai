@@ -181,8 +181,18 @@ fn swallow_cell_edits(root: Stateful<Div>) -> Stateful<Div> {
     let root = swallow::<FillDown>(root);
     let root = swallow::<FillRight>(root);
     let root = swallow::<AutoSum>(root);
+    let root = swallow::<AutoSumAverage>(root);
+    let root = swallow::<AutoSumCountNumbers>(root);
+    let root = swallow::<AutoSumMax>(root);
+    let root = swallow::<AutoSumMin>(root);
     let root = swallow::<InsertDate>(root);
     let root = swallow::<InsertTime>(root);
     let root = swallow::<FormatCells>(root);
-    swallow::<SelectCurrentRegion>(root)
+    let root = swallow::<RowHeight>(root);
+    let root = swallow::<ColumnWidth>(root);
+    let root = swallow::<SelectCurrentRegion>(root);
+    let root = swallow::<SelectVisibleCells>(root);
+    let root = swallow::<FormatPainter>(root);
+    let root = swallow::<LockFormatPainter>(root);
+    swallow::<PaintFormat>(root)
 }

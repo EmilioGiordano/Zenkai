@@ -414,6 +414,11 @@ impl Workspace {
         };
         let (sheet, block) = (plan.sheet(), plan.input_block());
         let (done, finished) = async_channel::bounded::<Result<Vec<CellChange>, String>>(1);
+        // An armed painter belongs to the active workbook, so only a write there can move its
+        // source.
+        if self.documents.active_id() == Some(id) {
+            self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
+        }
         let accepted = self.edit_document(id, window, cx, move |workbook| {
             let before = block.map(|block| inputs_in(workbook, sheet, block));
             let applied = plan.apply(workbook);
@@ -678,7 +683,9 @@ impl Workspace {
         if self.documents.active_id() != Some(id) {
             return;
         }
-        self.switch_sheet(sheet, window, cx);
+        if !self.show_sheet(sheet, window, cx) {
+            return;
+        }
         self.grid.update(cx, |grid, cx| {
             grid.show_range(target, cx);
         });

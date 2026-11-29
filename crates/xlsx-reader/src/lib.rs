@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::types::Workbook;
 
-pub use base::{BaseFacts, BasePackage, CalcChain};
+pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
@@ -895,6 +895,47 @@ mod tests {
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/worksheet\" Target=\"{target}\"/></Relationships>"
         );
         (workbook.into_bytes(), rels.into_bytes())
+    }
+
+    // The fast reader hands the workbook part as it is to IronCalc's importer, so the date
+    // system it names reaches the model the same way on both paths.
+    #[test]
+    fn the_fast_reader_reads_the_1904_date_system_as_ironcalc_does() {
+        let shape = crate::test_sheets::SheetShape::plain(30, 5);
+        let sheet = crate::test_sheets::sheet_xml(&shape).into_bytes();
+        let plain = crate::test_sheets::workbook_with_sheets(&[sheet]);
+        let mut archive = zip::ZipArchive::new(Cursor::new(plain)).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            if entry.name() == WORKBOOK_PART {
+                let xml = String::from_utf8(body).unwrap();
+                assert!(xml.contains("<bookViews>"));
+                body = xml
+                    .replacen("<bookViews>", "<workbookPr date1904=\"1\"/><bookViews>", 1)
+                    .into_bytes();
+            }
+            entries.push((entry.name().to_string(), body));
+        }
+        let entries: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_slice()))
+            .collect();
+        let bytes = zipped(&entries, true);
+        let fast = read_xlsx(&bytes, "Book", "en", "UTC", &|_, _| Ok(()))
+            .unwrap()
+            .book;
+        let ironcalc = ironcalc::import::load_from_xlsx_bytes(&bytes, "Book", "en", "UTC").unwrap();
+        assert_eq!(
+            fast.settings.date_system,
+            ironcalc::base::types::DateSystem::Date1904
+        );
+        assert_eq!(
+            workbook_differences(&ironcalc, &fast, 10),
+            Vec::<String>::new()
+        );
     }
 
     fn read_with_flag(bytes: &[u8], cancel: &Arc<AtomicBool>) -> Result<OpenedBook, ReadError> {

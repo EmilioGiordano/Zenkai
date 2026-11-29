@@ -18,6 +18,7 @@ use crate::entry::{FileSeen, display_name};
 use crate::files;
 use crate::find::FindBar;
 use crate::pending_save::{AfterJob, JobEnd, PendingSave};
+use crate::sheet_tabs::{self, StripTab, UnhideOrigin};
 use crate::spaces::SpaceId;
 use crate::stale_view::{StaleRequest, StaleSlot};
 
@@ -40,6 +41,16 @@ pub enum FileJob {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadOnlyRefusal;
 
+// What queueing a user edit changes about a document, taken before it so an edit that ends up
+// changing nothing can put it back.
+#[derive(Clone, Copy, Debug)]
+pub struct EditMark {
+    dirty: bool,
+    edit_count: u64,
+    last_edited: Option<Instant>,
+    recovery_stale_since: Option<Instant>,
+}
+
 pub struct Document {
     pub id: WorkbookId,
     pub space: SpaceId,
@@ -54,6 +65,19 @@ pub struct Document {
     pub dirty: bool,
     pub sheet: SheetId,
     pub sheets: Vec<SheetInfo>,
+    // What the last Unhide commands did, so undoing one goes back to the sheet it left.
+    unhidden: Vec<UnhideOrigin>,
+    // The tabs the strip draws and their ids, rebuilt only when the sheets change.
+    strip: Vec<StripTab>,
+    strip_ids: Vec<SheetId>,
+    visible_count: usize,
+    can_hide: bool,
+    has_hidden: bool,
+    // The name of the hidden sheet the strip stopped showing when a visible one appeared, for
+    // one notice.
+    left_hidden: Option<String>,
+    // Bumped whenever the sheet list changes, which closes what a dialog chose from the old one.
+    sheets_version: u64,
     // What the document's file holds that this workbook may not, for the open notice and a
     // restored session.
     pub unsupported: Vec<Unsupported>,
@@ -101,6 +125,20 @@ pub fn copy_lacks_notice(lacks: &[Unsupported]) -> Option<String> {
     (!lacks.is_empty()).then(|| t!("notice.copy_lacks", list = labels(lacks)))
 }
 
+const MAX_UNKNOWN_FUNCTION_NAMES: usize = 5;
+
+pub fn unknown_functions_notice(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let shown = &names[..names.len().min(MAX_UNKNOWN_FUNCTION_NAMES)];
+    let mut list = shown.join(", ");
+    if names.len() > MAX_UNKNOWN_FUNCTION_NAMES {
+        list.push_str(", ...");
+    }
+    Some(t!("notice.unknown_functions", names = list))
+}
+
 fn unsupported_label(unsupported: Unsupported) -> &'static str {
     match unsupported {
         Unsupported::Charts => t!("unsupported.charts"),
@@ -112,7 +150,6 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::Hyperlinks => t!("unsupported.hyperlinks"),
         Unsupported::DataValidation => t!("unsupported.data_validation"),
         Unsupported::ExternalLinks => t!("unsupported.external_links"),
-        Unsupported::AutoFilter => t!("unsupported.auto_filter"),
         Unsupported::SheetProtection => t!("unsupported.sheet_protection"),
         Unsupported::Outline => t!("unsupported.outline"),
         Unsupported::PageBreaks => t!("unsupported.page_breaks"),
@@ -129,6 +166,7 @@ fn unsupported_label(unsupported: Unsupported) -> &'static str {
         Unsupported::DataModel => t!("unsupported.data_model"),
         Unsupported::WorkbookProtection => t!("unsupported.workbook_protection"),
         Unsupported::PrinterSettings => t!("unsupported.printer_settings"),
+        Unsupported::DamagedFilter => t!("unsupported.damaged_filter"),
     }
 }
 
@@ -151,6 +189,12 @@ impl Document {
         unsupported: Vec<Unsupported>,
     ) -> Document {
         let sheets = workbook.sheets();
+        let sheet = sheet_tabs::first_shown(&sheets);
+        let strip = sheet_tabs::strip(&sheets);
+        let strip_ids = strip.iter().map(|tab| tab.id).collect();
+        let visible_count = sheet_tabs::visible_count(&sheets);
+        let can_hide = sheet_tabs::can_hide_with(visible_count, &sheets, sheet);
+        let has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
         let csv = path
             .as_deref()
             .filter(|path| files::opens_as_itself(path))
@@ -167,8 +211,16 @@ impl Document {
             pending_save: PendingSave::None,
             path,
             dirty: false,
-            sheet: SheetId(0),
+            sheet,
             sheets,
+            unhidden: Vec::new(),
+            strip,
+            strip_ids,
+            visible_count,
+            can_hide,
+            has_hidden,
+            left_hidden: None,
+            sheets_version: 0,
             unsupported,
             restored: false,
             read_only: false,
@@ -252,6 +304,29 @@ impl Document {
         Ok(())
     }
 
+    pub fn edit_mark(&self) -> EditMark {
+        EditMark {
+            dirty: self.dirty,
+            edit_count: self.edit_count,
+            last_edited: self.last_edited,
+            recovery_stale_since: self.recovery_stale_since,
+        }
+    }
+
+    // For an edit that wrote nothing: the document is as clean as before it was queued, so
+    // the title, the close prompt and autosave do not see a change. Another edit queued
+    // meanwhile keeps the mark, and the document stays as the edits left it.
+    pub fn forget_unchanged_edit(&mut self, mark: EditMark) -> bool {
+        if self.edit_count != mark.edit_count + 1 {
+            return false;
+        }
+        self.dirty = mark.dirty;
+        self.edit_count = mark.edit_count;
+        self.last_edited = mark.last_edited;
+        self.recovery_stale_since = mark.recovery_stale_since;
+        true
+    }
+
     #[cfg(test)]
     pub fn queue_in_test(&mut self, edit: Edit) {
         self.queue(edit);
@@ -329,6 +404,7 @@ impl Document {
             return None;
         }
         let shared = self.begin_read()?;
+        self.select_in_engine();
         self.file_job = job;
         if job == FileJob::Autosaving {
             self.autosave_cancel = Arc::new(AtomicBool::new(false));
@@ -537,15 +613,89 @@ impl Document {
 
     // A busy workbook leaves the sheet list as it was and marks it stale for a retry.
     pub fn sync_sheets(&mut self) {
-        let Some(sheets) = self.workbook().map(|workbook| workbook.sheets()) else {
+        let Some((sheets, last_change)) = self
+            .workbook()
+            .map(|workbook| (workbook.sheets(), workbook.last_sheet_change()))
+        else {
             self.sheets_stale = true;
             return;
         };
         self.sheets_stale = false;
-        self.sheets = sheets;
-        let last = u32::try_from(self.sheets.len().saturating_sub(1)).unwrap_or(0);
-        if self.sheet.0 > last {
-            self.sheet = SheetId(last);
+        let last = u32::try_from(sheets.len().saturating_sub(1)).unwrap_or(0);
+        let before = self.sheet;
+        self.sheet = sheet_tabs::settled_active(
+            &self.sheets,
+            &sheets,
+            SheetId(self.sheet.0.min(last)),
+            last_change,
+            &self.unhidden,
+        );
+        let changed = self.sheets != sheets;
+        if changed {
+            let strip = sheet_tabs::strip(&sheets);
+            self.left_hidden = sheet_tabs::hidden_sheet_left(&self.strip, &sheets, &strip);
+            self.strip_ids = strip.iter().map(|tab| tab.id).collect();
+            self.strip = strip;
+            self.visible_count = sheet_tabs::visible_count(&sheets);
+            self.can_hide = sheet_tabs::can_hide_with(self.visible_count, &sheets, self.sheet);
+            self.has_hidden = !sheet_tabs::hidden(&sheets).is_empty();
+            self.sheets = sheets;
+            self.sheets_version += 1;
+        }
+        if changed || self.sheet != before {
+            self.select_in_engine();
+        }
+    }
+
+    // What a save writes as the active tab is the sheet the user is on; best effort, as a
+    // busy workbook is written next time.
+    pub fn select_in_engine(&self) {
+        if let Some(mut workbook) = self.workbook_mut() {
+            workbook.select_sheet(self.sheet);
+        }
+    }
+
+    pub fn strip(&self) -> &[StripTab] {
+        &self.strip
+    }
+
+    pub fn strip_ids(&self) -> &[SheetId] {
+        &self.strip_ids
+    }
+
+    pub fn take_left_hidden(&mut self) -> Option<String> {
+        self.left_hidden.take()
+    }
+
+    pub fn has_hidden_sheets(&self) -> bool {
+        self.has_hidden
+    }
+
+    pub fn can_hide(&self) -> bool {
+        self.can_hide
+    }
+
+    pub fn sheets_version(&self) -> u64 {
+        self.sheets_version
+    }
+
+    // Whether the strip lists the sheet, so it can be the active one.
+    pub fn is_shown(&self, sheet: SheetId) -> bool {
+        self.strip_ids.binary_search(&sheet).is_ok()
+    }
+
+    pub fn note_unhide(&mut self, sheets: Vec<SheetId>) {
+        let origin = UnhideOrigin {
+            sheets,
+            active_before: self.sheet,
+        };
+        sheet_tabs::remember(&mut self.unhidden, origin);
+    }
+
+    // The sheet after an edit that named one: it may be a sheet the strip does not list.
+    pub fn keep_sheet_shown(&mut self) {
+        if let Some(nearest) = sheet_tabs::nearest(&self.strip_ids, self.sheet) {
+            self.sheet = nearest;
         }
     }
 
@@ -951,6 +1101,42 @@ mod tests {
         assert_eq!(document.queue_user_edit(noop()), Err(ReadOnlyRefusal));
         assert!(!document.dirty);
         assert!(document.take_batch().is_none());
+    }
+
+    #[test]
+    fn an_edit_that_wrote_nothing_leaves_a_clean_document_clean() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(document.dirty);
+        assert!(document.forget_unchanged_edit(mark));
+        assert!(!document.dirty);
+        assert!(document.is_pristine());
+        assert_eq!(document.edit_count(), 0);
+        assert!(document.since_last_edit().is_none());
+        assert!(document.recovery_stale_for().is_none());
+    }
+
+    #[test]
+    fn an_edit_that_wrote_nothing_leaves_a_dirty_document_dirty() {
+        let mut document = document();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(document.forget_unchanged_edit(mark));
+        assert!(document.dirty);
+        assert_eq!(document.edit_count(), 1);
+    }
+
+    #[test]
+    fn an_edit_queued_after_the_one_that_wrote_nothing_keeps_the_document_dirty() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(!document.forget_unchanged_edit(mark));
+        assert!(document.dirty);
+        assert_eq!(document.edit_count(), 2);
     }
 
     #[test]
@@ -1601,13 +1787,13 @@ mod tests {
 
     #[test]
     fn a_save_goes_ahead_only_when_it_drops_nothing_unaccepted() {
-        let filter = [Unsupported::AutoFilter];
-        let both = [Unsupported::Charts, Unsupported::AutoFilter];
+        let links = [Unsupported::Hyperlinks];
+        let both = [Unsupported::Charts, Unsupported::Hyperlinks];
         assert!(allows(&[], &[]));
-        assert!(!allows(&[], &filter));
-        assert!(allows(&filter, &filter));
-        assert!(!allows(&filter, &both));
-        assert!(allows(&both, &filter));
+        assert!(!allows(&[], &links));
+        assert!(allows(&links, &links));
+        assert!(!allows(&links, &both));
+        assert!(allows(&both, &links));
     }
 
     #[test]
@@ -1627,13 +1813,16 @@ mod tests {
         assert!(std::fs::read(&target).unwrap().starts_with(b"PK"));
     }
 
-    fn filtered_file(path: &Path) {
+    // A link on the first sheet to a cell of the second.
+    fn linked_file(path: &Path) {
         let mut source = rust_xlsxwriter::Workbook::new();
         let sheet = source.add_worksheet();
         for row in 0..3 {
             sheet.write_number(row, 0, f64::from(row)).unwrap();
         }
-        sheet.autofilter(0, 0, 2, 0).unwrap();
+        sheet.write_url(6, 0, "internal:Other!A5").unwrap();
+        let other = source.add_worksheet().set_name("Other").unwrap();
+        other.write_number(4, 0, 5.0).unwrap();
         source.save(path).unwrap();
     }
 
@@ -1644,13 +1833,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.xlsx");
         let copy = dir.path().join("copy.xlsx");
-        filtered_file(&original);
+        linked_file(&original);
         let before = std::fs::read(&original).unwrap();
         let opened = zenkai_engine::open_xlsx(&original).unwrap();
-        assert_eq!(opened.unsupported, [Unsupported::AutoFilter]);
+        assert_eq!(opened.unsupported, [Unsupported::Hyperlinks]);
         let mut book = opened.workbook;
-        // Zenkai cannot shift the range a filter names, so a row inserted through it drops it.
-        book.insert_rows(SheetId(0), RowIdx::clamped(1), 1).unwrap();
+        // Zenkai cannot shift where a link points, so a row inserted on its target drops it.
+        book.insert_rows(SheetId(1), RowIdx::clamped(1), 1).unwrap();
         let shared = RwLock::new(book);
 
         let written = write_document_copy(&shared, &copy, zenkai_engine::save_xlsx).unwrap();
@@ -1659,12 +1848,12 @@ mod tests {
             written,
             CopyWritten {
                 kept: Vec::new(),
-                lacks: vec![Unsupported::AutoFilter],
+                lacks: vec![Unsupported::Hyperlinks],
             }
         );
         assert_eq!(
             copy_lacks_notice(&written.lacks).unwrap(),
-            "The copy does not include: filters (AutoFilter)"
+            "The copy does not include: hyperlinks"
         );
         assert!(zenkai_engine::open_xlsx(&copy).is_ok());
         assert_eq!(std::fs::read(&original).unwrap(), before);
@@ -1675,12 +1864,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.xlsx");
         let copy = dir.path().join("copy.xlsx");
-        filtered_file(&original);
+        linked_file(&original);
         let shared = RwLock::new(zenkai_engine::open_xlsx(&original).unwrap().workbook);
 
         let written = write_document_copy(&shared, &copy, zenkai_engine::save_xlsx).unwrap();
 
-        assert_eq!(written.kept, [Unsupported::AutoFilter]);
+        assert_eq!(written.kept, [Unsupported::Hyperlinks]);
         assert!(written.lacks.is_empty());
         assert_eq!(copy_lacks_notice(&written.lacks), None);
     }
@@ -1913,5 +2102,166 @@ mod tests {
         assert!(written.is_ok(), "{written:?}");
         assert_eq!(saved_text(&recovery), "mine");
         assert_eq!(std::fs::read(&target).unwrap(), before);
+    }
+
+    #[test]
+    fn unknown_functions_notice_caps_the_list_at_five_names() {
+        let names = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+        assert_eq!(unknown_functions_notice(&[]), None);
+        assert_eq!(
+            unknown_functions_notice(&names(&["BDP", "COPILOT"])).unwrap(),
+            "This workbook uses functions Zenkai does not know: BDP, COPILOT. Their last saved values are kept and not recalculated."
+        );
+        assert_eq!(
+            unknown_functions_notice(&names(&["A", "B", "C", "D", "E"])).unwrap(),
+            "This workbook uses functions Zenkai does not know: A, B, C, D, E. Their last saved values are kept and not recalculated."
+        );
+        assert_eq!(
+            unknown_functions_notice(&names(&["A", "B", "C", "D", "E", "F", "G"])).unwrap(),
+            "This workbook uses functions Zenkai does not know: A, B, C, D, E, .... Their last saved values are kept and not recalculated."
+        );
+    }
+
+    fn three_sheets() -> Document {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook.add_sheet().unwrap();
+        workbook.add_sheet().unwrap();
+        Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new())
+    }
+
+    fn hide(document: &mut Document, sheet: u32) {
+        document
+            .workbook_mut()
+            .unwrap()
+            .hide_sheet(SheetId(sheet))
+            .unwrap();
+        document.sync_sheets();
+    }
+
+    #[test]
+    fn hiding_the_active_sheet_activates_the_next_visible_one_and_undo_brings_it_back() {
+        let mut document = three_sheets();
+        document.sheet = SheetId(1);
+        hide(&mut document, 1);
+        assert_eq!(document.sheet, SheetId(2));
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn hiding_the_last_sheet_of_the_strip_activates_the_one_on_its_left() {
+        let mut document = three_sheets();
+        document.sheet = SheetId(2);
+        hide(&mut document, 2);
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn unhiding_activates_the_leftmost_sheet_and_undoing_goes_back_to_where_it_was() {
+        let mut document = three_sheets();
+        hide(&mut document, 1);
+        hide(&mut document, 2);
+        assert_eq!(document.sheet, SheetId(0));
+        document.note_unhide(vec![SheetId(1), SheetId(2)]);
+        document
+            .workbook_mut()
+            .unwrap()
+            .unhide_sheets(&[SheetId(1), SheetId(2)])
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+        document.workbook_mut().unwrap().undo().unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(0));
+    }
+
+    #[test]
+    fn a_new_document_opens_on_its_first_visible_sheet() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        workbook.add_sheet().unwrap();
+        workbook.hide_sheet(SheetId(0)).unwrap();
+        let document = Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new());
+        assert_eq!(document.sheet, SheetId(1));
+    }
+
+    #[test]
+    fn the_strip_and_the_version_follow_the_sheet_list_only() {
+        let mut document = three_sheets();
+        assert_eq!(document.strip().len(), 3);
+        assert!(document.is_shown(SheetId(1)));
+        assert!(!document.has_hidden_sheets());
+        let version = document.sheets_version();
+        document.sync_sheets();
+        assert_eq!(document.sheets_version(), version);
+        hide(&mut document, 1);
+        assert_eq!(document.sheets_version(), version + 1);
+        assert!(!document.is_shown(SheetId(1)));
+        assert!(document.is_shown(SheetId(2)));
+        assert!(document.has_hidden_sheets());
+        let tabs: Vec<_> = document.strip().iter().map(|tab| tab.id).collect();
+        assert_eq!(tabs, [SheetId(0), SheetId(2)]);
+    }
+
+    #[test]
+    fn a_color_changes_the_sheet_list_and_so_the_version() {
+        let mut document = three_sheets();
+        let version = document.sheets_version();
+        document
+            .workbook_mut()
+            .unwrap()
+            .set_sheet_color(SheetId(0), Some(zenkai_types::Rgb(0x00B050)))
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheets_version(), version + 1);
+        assert_eq!(document.strip()[0].color, Some(zenkai_types::Rgb(0x00B050)));
+    }
+
+    #[test]
+    fn strip_ids_stays_in_sync_with_strip() {
+        let mut document = three_sheets();
+        assert_eq!(document.strip_ids(), [SheetId(0), SheetId(1), SheetId(2)]);
+        assert_eq!(document.visible_count, 3);
+        assert!(document.can_hide());
+        hide(&mut document, 1);
+        assert_eq!(document.strip_ids(), [SheetId(0), SheetId(2)]);
+        assert_eq!(document.visible_count, 2);
+        assert!(document.can_hide());
+        hide(&mut document, 2);
+        assert_eq!(document.strip_ids(), [SheetId(0)]);
+        assert_eq!(document.visible_count, 1);
+        assert!(!document.can_hide());
+    }
+
+    #[test]
+    fn a_batch_with_an_undo_followed_by_a_hide_uses_command_cause() {
+        let mut document = three_sheets();
+        hide(&mut document, 1);
+        assert_eq!(document.sheet, SheetId(0));
+        document.note_unhide(vec![SheetId(1)]);
+        document
+            .workbook_mut()
+            .unwrap()
+            .unhide_sheets(&[SheetId(1)])
+            .unwrap();
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(1));
+
+        // A cell edit undone in the same batch as hiding Sheet2 must not make sync_sheets
+        // treat the hide as an undo of the earlier unhide.
+        document
+            .workbook_mut()
+            .unwrap()
+            .set_input(SheetId(1), CellPos::default(), "10")
+            .unwrap();
+        document.sync_sheets();
+        {
+            let mut wb = document.workbook_mut().unwrap();
+            wb.undo().unwrap();
+            wb.hide_sheet(SheetId(1)).unwrap();
+        }
+        document.sync_sheets();
+        assert_eq!(document.sheet, SheetId(2));
     }
 }

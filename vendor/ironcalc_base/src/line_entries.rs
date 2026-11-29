@@ -1,0 +1,489 @@
+//! Row and column entries changed many at a time, in one pass over the sheet's entries.
+//! The per-line setters scan the entries for every line, which is quadratic over a
+//! selection of many lines.
+//!
+//! IronCalc reads the first entry that names a row or a column, and a file can hold
+//! several. These edits change that first entry and keep the others as they are, and the
+//! entries they do not touch keep their order, so undoing an edit gives the sheet back
+//! exactly.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::constants::{self, LAST_COLUMN, LAST_ROW};
+use crate::types::{Col, Row, Worksheet};
+use crate::user_model::history::RowChange;
+
+fn same_column_properties(a: &Col, b: &Col) -> bool {
+    a.width == b.width
+        && a.custom_width == b.custom_width
+        && a.hidden == b.hidden
+        && a.style == b.style
+}
+
+// Joins neighbouring columns that have the same properties into ranges.
+fn compress(slots: &[Option<Col>], first: i32) -> Vec<Col> {
+    let mut cols: Vec<Col> = Vec::new();
+    for (offset, slot) in slots.iter().enumerate() {
+        let Some(col) = slot else { continue };
+        let at = first + offset as i32;
+        match cols.last_mut() {
+            Some(last) if last.max + 1 == at && same_column_properties(last, col) => last.max = at,
+            _ => cols.push(Col {
+                min: at,
+                max: at,
+                width: col.width,
+                custom_width: col.custom_width,
+                hidden: col.hidden,
+                style: col.style,
+            }),
+        }
+    }
+    cols
+}
+
+// The first entry of each row: the one IronCalc reads and the only one an edit changes.
+struct RowIndex<'a> {
+    first: HashMap<i32, &'a Row>,
+    repeated: HashSet<i32>,
+}
+
+impl<'a> RowIndex<'a> {
+    fn of(rows: &'a [Row]) -> RowIndex<'a> {
+        let mut first = HashMap::new();
+        let mut repeated = HashSet::new();
+        for row in rows {
+            if first.contains_key(&row.r) {
+                repeated.insert(row.r);
+            } else {
+                first.insert(row.r, row);
+            }
+        }
+        RowIndex { first, repeated }
+    }
+
+    // The change that gives `row` the entry `new` as its first, if that is a change.
+    fn change(&self, row: i32, new: Option<Row>) -> Option<RowChange> {
+        let old = self.first.get(&row).map(|entry| (*entry).clone());
+        (old != new).then_some(RowChange { row, old, new })
+    }
+}
+
+impl Worksheet {
+    /// The changes that give each listed row its height (in the unit of
+    /// [crate::Model::set_row_height]) and mark it as set by hand.
+    pub(crate) fn plan_row_heights(&self, heights: &[(i32, f64)]) -> Vec<RowChange> {
+        let wanted: HashMap<i32, f64> = heights
+            .iter()
+            .copied()
+            .filter(|(row, _)| (1..=LAST_ROW).contains(row))
+            .collect();
+        let index = RowIndex::of(&self.rows);
+        let mut changes: Vec<RowChange> = wanted
+            .into_iter()
+            .filter_map(|(row, height)| {
+                let mut new = index
+                    .first
+                    .get(&row)
+                    .map(|entry| (*entry).clone())
+                    .unwrap_or(Row {
+                        r: row,
+                        height: 0.0,
+                        custom_format: false,
+                        custom_height: true,
+                        s: 0,
+                        hidden: false,
+                    });
+                new.height = height / constants::ROW_HEIGHT_FACTOR;
+                new.custom_height = true;
+                index.change(row, Some(new))
+            })
+            .collect();
+        changes.sort_by_key(|change| change.row);
+        changes
+    }
+
+    /// The changes that hide or show the rows `first` to `last`. Showing touches only the
+    /// rows that have an entry; hiding gives the others one.
+    pub(crate) fn plan_rows_hidden(&self, first: i32, last: i32, hidden: bool) -> Vec<RowChange> {
+        let (first, last) = (first.max(1), last.min(LAST_ROW));
+        let index = RowIndex::of(&self.rows);
+        let mut changes: Vec<RowChange> = index
+            .first
+            .iter()
+            .filter(|(row, entry)| (first..=last).contains(row) && entry.hidden != hidden)
+            .filter_map(|(row, entry)| {
+                index.change(
+                    *row,
+                    Some(Row {
+                        hidden,
+                        ..(*entry).clone()
+                    }),
+                )
+            })
+            .collect();
+        if hidden {
+            changes.extend(
+                (first..=last)
+                    .filter(|row| !index.first.contains_key(row))
+                    .filter_map(|row| {
+                        index.change(
+                            row,
+                            Some(Row {
+                                r: row,
+                                height: constants::DEFAULT_ROW_HEIGHT
+                                    / constants::ROW_HEIGHT_FACTOR,
+                                custom_format: false,
+                                custom_height: false,
+                                s: 0,
+                                hidden: true,
+                            }),
+                        )
+                    }),
+            );
+        }
+        changes.sort_by_key(|change| change.row);
+        changes
+    }
+
+    /// Sets each changed row to its new entry, or to its old one when `undo`. A row that
+    /// has an entry changes it where it stands, so no entry moves; one that has none gets
+    /// it (or loses it) with the other rows in order when they are in order, else at the end.
+    pub(crate) fn apply_row_changes(&mut self, changes: &[RowChange], undo: bool) {
+        let mut first_at: HashMap<i32, usize> = HashMap::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            first_at.entry(row.r).or_insert(at);
+        }
+        let mut removed: HashSet<usize> = HashSet::new();
+        let mut fresh: Vec<&Row> = Vec::new();
+        for change in changes {
+            let (from, to) = if undo {
+                (&change.new, &change.old)
+            } else {
+                (&change.old, &change.new)
+            };
+            let at = from.as_ref().and_then(|_| first_at.get(&change.row));
+            match (at, to) {
+                (Some(at), Some(row)) => self.rows[*at] = row.clone(),
+                (Some(at), None) => {
+                    removed.insert(*at);
+                }
+                (None, Some(row)) => fresh.push(row),
+                (None, None) => {}
+            }
+        }
+        if !removed.is_empty() {
+            let mut at = 0;
+            self.rows.retain(|_| {
+                at += 1;
+                !removed.contains(&(at - 1))
+            });
+        }
+        fresh.sort_by_key(|row| row.r);
+        if self.rows.windows(2).all(|pair| pair[0].r <= pair[1].r) {
+            let rows = std::mem::take(&mut self.rows);
+            let mut merged = Vec::with_capacity(rows.len() + fresh.len());
+            let mut pending = fresh.into_iter().peekable();
+            for row in rows {
+                while let Some(new) = pending.next_if(|new| new.r < row.r) {
+                    merged.push(new.clone());
+                }
+                merged.push(row);
+            }
+            merged.extend(pending.cloned());
+            self.rows = merged;
+        } else {
+            self.rows.extend(fresh.into_iter().cloned());
+        }
+    }
+
+    // The first entry that names each of the columns `first` to `last`, as one column each.
+    fn column_slots(&self, first: i32, last: i32) -> Vec<Option<Col>> {
+        let len = (last - first + 1) as usize;
+        let mut slots: Vec<Option<Col>> = vec![None; len];
+        // `next[i]` leads to the first column from `i` on that no entry has named yet.
+        let mut next: Vec<usize> = (0..=len).collect();
+        fn find(next: &mut [usize], mut at: usize) -> usize {
+            while next[at] != at {
+                next[at] = next[next[at]];
+                at = next[at];
+            }
+            at
+        }
+        for col in &self.cols {
+            let (from, to) = (col.min.max(first), col.max.min(last));
+            if from > to {
+                continue;
+            }
+            let mut at = find(&mut next, (from - first) as usize);
+            while at < len && first + at as i32 <= to {
+                slots[at] = Some(Col {
+                    min: first + at as i32,
+                    max: first + at as i32,
+                    width: col.width,
+                    custom_width: col.custom_width,
+                    hidden: col.hidden,
+                    style: col.style,
+                });
+                next[at] = at + 1;
+                at = find(&mut next, at + 1);
+            }
+        }
+        slots
+    }
+
+    // `self.cols` with the columns `first` to `last` given as `slots`. An entry that
+    // reaches outside is cut at the edge, and the entries outside keep their order.
+    // `None` when that changes nothing.
+    fn cols_with_slots(&self, first: i32, last: i32, slots: &[Option<Col>]) -> Option<Vec<Col>> {
+        let pieces = compress(slots, first);
+        let mut cols = Vec::with_capacity(self.cols.len() + pieces.len() + 2);
+        let mut placed = false;
+        for col in &self.cols {
+            if col.max < first || col.min > last {
+                if !placed && col.min > last {
+                    cols.extend(pieces.iter().cloned());
+                    placed = true;
+                }
+                cols.push(col.clone());
+                continue;
+            }
+            if col.min < first {
+                cols.push(Col {
+                    max: first - 1,
+                    ..col.clone()
+                });
+            }
+            if !placed {
+                cols.extend(pieces.iter().cloned());
+                placed = true;
+            }
+            if col.max > last {
+                cols.push(Col {
+                    min: last + 1,
+                    ..col.clone()
+                });
+            }
+        }
+        if !placed {
+            cols.extend(pieces);
+        }
+        (cols != self.cols).then_some(cols)
+    }
+
+    /// The entries of the sheet's columns after each column of the runs
+    /// `(first, last, width)` takes its width (in the unit of
+    /// [crate::Model::set_column_width]), keeping its style and whether it is hidden.
+    /// `None` when nothing changes.
+    pub(crate) fn plan_column_widths(&self, runs: &[(i32, i32, f64)]) -> Option<Vec<Col>> {
+        let runs: Vec<(i32, i32, f64)> = runs
+            .iter()
+            .map(|(first, last, width)| ((*first).max(1), (*last).min(LAST_COLUMN), *width))
+            .filter(|(first, last, _)| first <= last)
+            .collect();
+        let first = runs.iter().map(|(first, _, _)| *first).min()?;
+        let last = runs.iter().map(|(_, last, _)| *last).max()?;
+        let mut slots = self.column_slots(first, last);
+        for (run_first, run_last, width) in &runs {
+            let width = width / constants::COLUMN_WIDTH_FACTOR;
+            for at in *run_first..=*run_last {
+                match &mut slots[(at - first) as usize] {
+                    Some(col) => {
+                        col.width = width;
+                        col.custom_width = true;
+                    }
+                    slot => {
+                        *slot = Some(Col {
+                            min: at,
+                            max: at,
+                            width,
+                            custom_width: true,
+                            hidden: false,
+                            style: None,
+                        })
+                    }
+                }
+            }
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    /// The entries of the sheet's columns after the columns `first` to `last` are hidden
+    /// or shown. A column keeps the width and the custom flag it has, so showing gives back
+    /// what hiding took; one with no entry gets one at the default width, and showing drops
+    /// the entry of a column that has nothing left to say: no style and the default width,
+    /// not set by hand. `None` when nothing changes.
+    pub(crate) fn plan_columns_hidden(
+        &self,
+        first: i32,
+        last: i32,
+        hidden: bool,
+    ) -> Option<Vec<Col>> {
+        let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+        if first > last {
+            return None;
+        }
+        let mut slots = self.column_slots(first, last);
+        for (offset, slot) in slots.iter_mut().enumerate() {
+            let at = first + offset as i32;
+            let col = slot.take();
+            *slot = if hidden {
+                let mut col = col.unwrap_or(Col {
+                    min: at,
+                    max: at,
+                    width: constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR,
+                    custom_width: false,
+                    hidden: true,
+                    style: None,
+                });
+                col.hidden = true;
+                Some(col)
+            } else {
+                col.and_then(|mut col| {
+                    col.hidden = false;
+                    (col.style.is_some() || !col.has_default_width()).then_some(col)
+                })
+            };
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    /// Index 0 is column `first`.
+    pub fn column_styles(&self, first: i32, last: i32) -> Result<Vec<i32>, String> {
+        if first < 1 || last > LAST_COLUMN || first > last {
+            return Err(format!("Invalid column range {first}:{last}"));
+        }
+        Ok(self
+            .column_slots(first, last)
+            .iter()
+            .map(|slot| slot.as_ref().and_then(|col| col.style).unwrap_or(0))
+            .collect())
+    }
+
+    pub(crate) fn row_styles(&self) -> HashMap<i32, i32> {
+        RowIndex::of(&self.rows)
+            .first
+            .into_iter()
+            .filter(|(row, entry)| entry.custom_format && (1..=LAST_ROW).contains(row))
+            .map(|(row, entry)| (row, entry.s))
+            .collect()
+    }
+
+    pub(crate) fn plan_column_styles_cleared(&self, first: i32, last: i32) -> Option<Vec<Col>> {
+        let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+        if first > last {
+            return None;
+        }
+        let mut slots = self.column_slots(first, last);
+        for slot in slots.iter_mut() {
+            *slot = slot.take().and_then(|mut col| {
+                col.style = None;
+                (col.hidden || !col.has_default_width()).then_some(col)
+            });
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    pub(crate) fn plan_column_styles(
+        &self,
+        first: i32,
+        last: i32,
+        styles: &[Option<i32>],
+    ) -> Option<Vec<Col>> {
+        let (first, last) = (first.max(1), last.min(LAST_COLUMN));
+        if first > last {
+            return None;
+        }
+        let mut slots = self.column_slots(first, last);
+        for (offset, (slot, desired)) in slots.iter_mut().zip(styles).enumerate() {
+            let at = first + offset as i32;
+            let style = desired.filter(|&s| s != 0);
+            let existing = slot.take();
+            *slot = match (existing, style) {
+                (Some(col), style) if col.style.unwrap_or(0) == style.unwrap_or(0) => Some(col),
+                (Some(mut col), style) => {
+                    col.style = style;
+                    (col.style.is_some() || col.hidden || !col.has_default_width()).then_some(col)
+                }
+                (None, Some(s)) => Some(Col {
+                    min: at,
+                    max: at,
+                    width: constants::DEFAULT_COLUMN_WIDTH / constants::COLUMN_WIDTH_FACTOR,
+                    custom_width: false,
+                    hidden: false,
+                    style: Some(s),
+                }),
+                (None, None) => None,
+            };
+        }
+        self.cols_with_slots(first, last, &slots)
+    }
+
+    pub(crate) fn plan_row_styles_cleared(&self, rows: &[i32]) -> Vec<RowChange> {
+        let index = RowIndex::of(&self.rows);
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        rows.dedup();
+        rows.into_iter()
+            .filter_map(|row| {
+                let entry = index.first.get(&row)?;
+                index.change(
+                    row,
+                    Some(Row {
+                        custom_format: false,
+                        s: 0,
+                        ..(*entry).clone()
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    // `None` when more than `limit` rows would change.
+    pub(crate) fn plan_row_styles(
+        &self,
+        styles: impl IntoIterator<Item = (i32, Option<i32>)>,
+        limit: usize,
+    ) -> Option<Vec<RowChange>> {
+        let index = RowIndex::of(&self.rows);
+        let default_height = constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR;
+        let mut changes: Vec<RowChange> = Vec::new();
+        for (row, style) in styles {
+            if !(1..=LAST_ROW).contains(&row) {
+                continue;
+            }
+            let existing = index.first.get(&row).map(|entry| (*entry).clone());
+            let new = match (existing, style) {
+                (Some(mut entry), Some(s)) => {
+                    entry.custom_format = true;
+                    entry.s = s;
+                    Some(entry)
+                }
+                (None, Some(s)) => Some(Row {
+                    r: row,
+                    height: default_height,
+                    custom_format: true,
+                    custom_height: false,
+                    s,
+                    hidden: false,
+                }),
+                (Some(mut entry), None) => {
+                    entry.custom_format = false;
+                    entry.s = 0;
+                    let is_default =
+                        !entry.custom_height && !entry.hidden && entry.height == default_height;
+                    // Dropping the first of a row's repeated entries would put the next in force.
+                    (!is_default || index.repeated.contains(&row)).then_some(entry)
+                }
+                (None, None) => None,
+            };
+            if let Some(change) = index.change(row, new) {
+                if changes.len() == limit {
+                    return None;
+                }
+                changes.push(change);
+            }
+        }
+        changes.sort_by_key(|change| change.row);
+        Some(changes)
+    }
+}

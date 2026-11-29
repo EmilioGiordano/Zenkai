@@ -28,7 +28,10 @@ pub(crate) fn copied_sheet(
         frozen_columns,
         views,
         show_grid_lines,
+        show_row_col_headers,
         conditional_formatting,
+        auto_filter,
+        default_sizes,
     } = sheet;
     let copy_rows = |sheet_data: &CellStore, rows: &[i32]| {
         rows.iter()
@@ -65,7 +68,10 @@ pub(crate) fn copied_sheet(
         frozen_columns: *frozen_columns,
         views: views.clone(),
         show_grid_lines: *show_grid_lines,
+        show_row_col_headers: *show_row_col_headers,
         conditional_formatting: conditional_formatting.clone(),
+        auto_filter: auto_filter.clone(),
+        default_sizes: *default_sizes,
     };
     Ok((copied, formulas))
 }

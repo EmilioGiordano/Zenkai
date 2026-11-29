@@ -1,4 +1,4 @@
-use super::{super::utils::quote_name, Node, Reference};
+use super::{super::utils::quote_name, unknown_function_name, Node, Reference};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
@@ -89,16 +89,27 @@ pub fn to_localized_string(
 /// This is the mode used to export the formula to Excel
 /// Internally the locale and language are always "en"
 pub fn to_excel_string(node: &Node, context: &CellReferenceRC) -> String {
-    #[allow(clippy::expect_used)]
-    let locale = get_locale("en").expect("");
-    #[allow(clippy::expect_used)]
-    let language = get_language("en").expect("");
     // The internal representation stores every implicit intersection as `@`,
     // without the `automatic` flag. Drop the operators that Excel would re-insert
     // automatically on import; the rest are kept as `_xlfn.SINGLE` while
     // stringifying. See `remove_redundant_implicit_intersection`.
     let mut node = node.clone();
     remove_redundant_implicit_intersection(&mut node, true);
+    to_excel_string_as_is(node, context)
+}
+
+/// The mode used to export the formula of an array or dynamic array cell. No implicit
+/// intersection is added when such a formula is imported, so every `@` it holds is
+/// meaningful and is exported as `_xlfn.SINGLE`.
+pub fn to_excel_array_string(node: &Node, context: &CellReferenceRC) -> String {
+    to_excel_string_as_is(node.clone(), context)
+}
+
+fn to_excel_string_as_is(mut node: Node, context: &CellReferenceRC) -> String {
+    #[allow(clippy::expect_used)]
+    let locale = get_locale("en").expect("");
+    #[allow(clippy::expect_used)]
+    let language = get_language("en").expect("");
     prefix_bound_variables(&mut node, &mut Vec::new());
     stringify(
         &node,
@@ -901,7 +912,7 @@ fn stringify(
             format!("{x}^{y}")
         }
         NamedFunctionKind { name, args, id: _ } => format_function(
-            &name.to_lowercase(),
+            &unknown_function_name(language, name),
             args,
             context,
             displace_data,

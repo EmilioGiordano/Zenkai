@@ -1,0 +1,620 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::{
+    expressions::parser::{NamedVariable, Node},
+    functions::Function,
+    language::get_default_language,
+    model::{Model, ParsedDefinedName},
+    types::FormulaValue,
+};
+
+pub(crate) enum UnknownFunctionOpen {
+    Freeze,
+    Preserve,
+}
+
+type NameKey = (Option<u32>, String);
+type ParsedNames = HashMap<NameKey, ParsedDefinedName>;
+
+enum Step<'n> {
+    Visit(&'n Node),
+    PushBound(&'n str),
+    PopBound(usize),
+}
+
+// What a formula or a LAMBDA name's body calls: the functions IronCalc does not know, and the
+// LAMBDA names, whose own bodies are walked once each instead of inside every caller.
+#[derive(Default)]
+struct Calls {
+    unknown: Vec<String>,
+    lambdas: Vec<NameKey>,
+}
+
+// The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
+// the evaluation resolves it.
+fn lambda_key(name: &str, sheet: u32, names: &ParsedNames) -> Option<NameKey> {
+    let lower = name.to_lowercase();
+    let scoped = (Some(sheet), lower);
+    let key = if names.contains_key(&scoped) {
+        scoped
+    } else {
+        (None, scoped.1)
+    };
+    is_lambda(names, &key).then_some(key)
+}
+
+fn is_lambda(names: &ParsedNames, key: &NameKey) -> bool {
+    matches!(
+        names.get(key),
+        Some(ParsedDefinedName::LambdaDefinition(..))
+    )
+}
+
+fn normalize_unknown_name(name: &str) -> String {
+    let upper = name.to_uppercase();
+    upper
+        .strip_prefix("_XLFN._XLWS.")
+        .or_else(|| upper.strip_prefix("_XLFN."))
+        .or_else(|| upper.strip_prefix("_XLL."))
+        .or_else(|| upper.strip_prefix("_XLUDF."))
+        .unwrap_or(&upper)
+        .to_string()
+}
+
+fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNames) -> Calls {
+    let mut calls = Calls::default();
+    let mut bound: Vec<&str> = params.iter().map(|param| param.name.as_str()).collect();
+    let mut stack = vec![Step::Visit(root)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::PushBound(name) => bound.push(name),
+            Step::PopBound(depth) => bound.truncate(depth),
+            Step::Visit(node) => match node {
+                Node::NamedFunctionKind { name, args, id } => {
+                    let is_bound = id.is_some() || bound.iter().any(|b| *b == name.as_str());
+                    if !is_bound {
+                        match lambda_key(name, sheet, names) {
+                            Some(key) => calls.lambdas.push(key),
+                            None => calls.unknown.push(normalize_unknown_name(name)),
+                        }
+                    }
+                    for arg in args.iter().rev() {
+                        stack.push(Step::Visit(arg));
+                    }
+                }
+                // Recognized, but the stub only ever gives #N/IMPL!, so the file's value is kept.
+                Node::FunctionKind { kind, args } if kind.is_stub() => {
+                    calls
+                        .unknown
+                        .push(kind.to_localized_name(get_default_language()));
+                    for arg in args.iter().rev() {
+                        stack.push(Step::Visit(arg));
+                    }
+                }
+                Node::FunctionKind {
+                    kind: Function::Let,
+                    args,
+                } if args.len() >= 3 && args.len() % 2 == 1 => {
+                    let depth = bound.len();
+                    let pair_count = (args.len() - 1) / 2;
+                    stack.push(Step::PopBound(depth));
+                    stack.push(Step::Visit(&args[2 * pair_count]));
+                    for i in (0..pair_count).rev() {
+                        stack.push(Step::Visit(&args[2 * i + 1]));
+                        if let Node::NamedVariableKind { name, .. } = &args[2 * i] {
+                            stack.push(Step::PushBound(name.as_str()));
+                        }
+                    }
+                }
+                Node::FunctionKind {
+                    kind: Function::Lambda,
+                    args,
+                } if !args.is_empty() => {
+                    let depth = bound.len();
+                    let last = args.len() - 1;
+                    stack.push(Step::PopBound(depth));
+                    stack.push(Step::Visit(&args[last]));
+                    for param in args[..last].iter().rev() {
+                        if let Node::NamedVariableKind { name, .. } = param {
+                            let clean = name
+                                .strip_prefix("_xlop.")
+                                .or_else(|| name.strip_prefix("_xlpm."))
+                                .unwrap_or(name.as_str());
+                            stack.push(Step::PushBound(clean));
+                        }
+                    }
+                }
+                Node::FunctionKind { args, .. } => {
+                    for arg in args.iter().rev() {
+                        stack.push(Step::Visit(arg));
+                    }
+                }
+                Node::LambdaDefKind { parameters, body } => {
+                    let depth = bound.len();
+                    stack.push(Step::PopBound(depth));
+                    stack.push(Step::Visit(body));
+                    for param in parameters.iter().rev() {
+                        stack.push(Step::PushBound(param.name.as_str()));
+                    }
+                }
+                Node::LambdaCallKind { lambda, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push(Step::Visit(arg));
+                    }
+                    stack.push(Step::Visit(lambda));
+                }
+                Node::OpRangeKind { left, right }
+                | Node::OpConcatenateKind { left, right }
+                | Node::OpSumKind { left, right, .. }
+                | Node::OpProductKind { left, right, .. }
+                | Node::OpPowerKind { left, right }
+                | Node::CompareKind { left, right, .. } => {
+                    stack.push(Step::Visit(right));
+                    stack.push(Step::Visit(left));
+                }
+                Node::UnaryKind { right: child, .. }
+                | Node::ImplicitIntersection { child, .. }
+                | Node::SpillRangeOperator { child } => {
+                    stack.push(Step::Visit(child));
+                }
+                Node::DefinedNameKind((name, scope, _)) => {
+                    let key = (*scope, name.to_lowercase());
+                    if is_lambda(names, &key) {
+                        calls.lambdas.push(key);
+                    }
+                }
+                Node::BooleanKind(_)
+                | Node::NumberKind(_)
+                | Node::StringKind(_)
+                | Node::ReferenceKind { .. }
+                | Node::RangeKind { .. }
+                | Node::WrongReferenceKind { .. }
+                | Node::WrongRangeKind { .. }
+                | Node::ArrayKind(_)
+                | Node::TableNameKind(_)
+                | Node::NamedVariableKind { .. }
+                | Node::ErrorKind(_)
+                | Node::ParseErrorKind { .. }
+                | Node::EmptyArgKind => {}
+            },
+        }
+    }
+    calls
+}
+
+// The LAMBDA names a sheet's formulas reach through any chain of calls, each body walked once,
+// and those among them that reach a function IronCalc does not know.
+struct LambdaReach {
+    calls: HashMap<NameKey, Calls>,
+    tainted: HashSet<NameKey>,
+}
+
+impl LambdaReach {
+    fn of<'k>(roots: impl Iterator<Item = &'k NameKey>, sheet: u32, names: &ParsedNames) -> Self {
+        let mut calls: HashMap<NameKey, Calls> = HashMap::new();
+        let mut pending: Vec<NameKey> = roots.cloned().collect();
+        while let Some(key) = pending.pop() {
+            if calls.contains_key(&key) {
+                continue;
+            }
+            let Some(ParsedDefinedName::LambdaDefinition(params, body)) = names.get(&key) else {
+                continue;
+            };
+            let found = calls_in(body, params, sheet, names);
+            pending.extend(
+                found
+                    .lambdas
+                    .iter()
+                    .filter(|callee| !calls.contains_key(*callee))
+                    .cloned(),
+            );
+            calls.insert(key, found);
+        }
+        let mut tainted = HashSet::new();
+        {
+            let mut callers: HashMap<&NameKey, Vec<&NameKey>> = HashMap::new();
+            for (key, found) in &calls {
+                for callee in &found.lambdas {
+                    callers.entry(callee).or_default().push(key);
+                }
+            }
+            let mut pending: Vec<&NameKey> = calls
+                .iter()
+                .filter(|(_, found)| !found.unknown.is_empty())
+                .map(|(key, _)| key)
+                .collect();
+            while let Some(key) = pending.pop() {
+                if tainted.insert(key.clone()) {
+                    pending.extend(callers.get(key).into_iter().flatten().copied());
+                }
+            }
+        }
+        LambdaReach { calls, tainted }
+    }
+
+    fn reaches_unknown(&self, calls: &Calls) -> bool {
+        !calls.unknown.is_empty() || calls.lambdas.iter().any(|key| self.tainted.contains(key))
+    }
+
+    fn unknown_reached_from<'k>(
+        &self,
+        roots: impl Iterator<Item = &'k NameKey>,
+        reported: &mut BTreeSet<String>,
+    ) {
+        let mut seen: HashSet<&NameKey> = HashSet::new();
+        let mut pending: Vec<&NameKey> = roots.collect();
+        while let Some(key) = pending.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some(found) = self.calls.get(key) {
+                reported.extend(found.unknown.iter().cloned());
+                pending.extend(found.lambdas.iter());
+            }
+        }
+    }
+}
+
+impl Model<'_> {
+    pub(crate) fn apply_unknown_function_cells(&mut self, open: UnknownFunctionOpen) {
+        let mut reported = BTreeSet::new();
+        let names = &self.parsed_defined_names;
+        for (sheet_index, (worksheet, parsed)) in self
+            .workbook
+            .worksheets
+            .iter_mut()
+            .zip(&self.parsed_formulas)
+            .enumerate()
+        {
+            if parsed.is_empty() {
+                continue;
+            }
+            let sheet = sheet_index as u32;
+            let per_formula: Vec<Calls> = parsed
+                .iter()
+                .map(|(node, _)| calls_in(node, &[], sheet, names))
+                .collect();
+            let reach = LambdaReach::of(per_formula.iter().flat_map(|c| &c.lambdas), sheet, names);
+            if !per_formula.iter().any(|calls| reach.reaches_unknown(calls)) {
+                continue;
+            }
+            let mut kept_roots: HashSet<&NameKey> = HashSet::new();
+            for (_, _, cell) in worksheet.sheet_data.iter_mut() {
+                let Some(formula_index) = cell.get_formula() else {
+                    continue;
+                };
+                let Some(calls) = usize::try_from(formula_index)
+                    .ok()
+                    .and_then(|idx| per_formula.get(idx))
+                else {
+                    continue;
+                };
+                if !reach.reaches_unknown(calls) {
+                    continue;
+                }
+                let kept = match open {
+                    UnknownFunctionOpen::Freeze => {
+                        cell.formula_value_mut().is_some_and(FormulaValue::freeze)
+                    }
+                    UnknownFunctionOpen::Preserve => cell.is_cached_value(),
+                };
+                if kept {
+                    reported.extend(calls.unknown.iter().cloned());
+                    kept_roots.extend(calls.lambdas.iter());
+                }
+            }
+            reach.unknown_reached_from(kept_roots.into_iter(), &mut reported);
+        }
+        self.unknown_functions = reported.into_iter().collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use crate::{
+        cell::CellValue,
+        expressions::token::Error,
+        types::{Cell, CellType, FormulaValue},
+        Model, UserModel,
+    };
+
+    fn workbook_with_unknown_functions() -> crate::types::Workbook {
+        let mut seed = Model::new_empty("unknown", "en", "UTC", "en").unwrap();
+        seed.set_user_input(0, 1, 1, "10".to_string()).unwrap();
+        seed.set_user_input(0, 1, 2, "=_xlfn.COPILOT(\"x\",A1)".to_string())
+            .unwrap();
+        seed.set_user_input(0, 1, 3, "=BDP(\"IBM US Equity\",\"PX_LAST\")".to_string())
+            .unwrap();
+        seed.set_user_input(0, 1, 4, "=CIQ(\"IBM\",\"IQ_REV\")".to_string())
+            .unwrap();
+        seed.set_user_input(0, 1, 5, "=MYFLAG(A1)".to_string())
+            .unwrap();
+        seed.set_user_input(0, 1, 6, "=C1*2".to_string()).unwrap();
+        seed.set_user_input(0, 1, 7, "=UNCACHED_FN(1)".to_string())
+            .unwrap();
+        seed.set_user_input(0, 2, 1, "=LET(f,LAMBDA(x,x+1),f(5))".to_string())
+            .unwrap();
+        seed.new_defined_name("MyDouble", None, "=LAMBDA(x,x*2)")
+            .unwrap();
+        seed.set_user_input(0, 2, 2, "=MyDouble(6)".to_string())
+            .unwrap();
+
+        let mut book = seed.workbook;
+        let sheet = &mut book.worksheets[0];
+        let set_cached =
+            |sheet: &mut crate::types::Worksheet, row: i32, col: i32, value: FormulaValue| {
+                let cell = sheet.sheet_data.get_mut(row, col).unwrap();
+                *cell.formula_value_mut().unwrap() = value;
+            };
+        set_cached(sheet, 1, 2, FormulaValue::Text("Summary".to_string()));
+        set_cached(sheet, 1, 3, FormulaValue::Number(185.5));
+        set_cached(
+            sheet,
+            1,
+            4,
+            FormulaValue::error(Error::NA, "Sheet1!D1".to_string(), "#N/A".to_string()),
+        );
+        set_cached(sheet, 1, 5, FormulaValue::Boolean(true));
+        set_cached(sheet, 1, 7, FormulaValue::Unevaluated);
+        book
+    }
+
+    #[test]
+    fn unknown_functions_keep_cached_values_across_recalculations() {
+        let mut model = Model::from_workbook(workbook_with_unknown_functions(), "en").unwrap();
+        assert_eq!(
+            model.unknown_functions(),
+            &["BDP", "CIQ", "COPILOT", "MYFLAG"]
+        );
+        model.evaluate_opened().unwrap();
+
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 2).unwrap(),
+            CellValue::String("Summary".to_string())
+        );
+        assert_eq!(model.get_cell_type(0, 1, 2).unwrap(), CellType::Text);
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 3).unwrap(),
+            CellValue::Number(185.5)
+        );
+        assert_eq!(model.get_cell_type(0, 1, 3).unwrap(), CellType::Number);
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 4).unwrap(),
+            CellValue::String("#N/A".to_string())
+        );
+        assert_eq!(model.get_cell_type(0, 1, 4).unwrap(), CellType::ErrorValue);
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 5).unwrap(),
+            CellValue::Boolean(true)
+        );
+        assert_eq!(
+            model.get_cell_type(0, 1, 5).unwrap(),
+            CellType::LogicalValue
+        );
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 6).unwrap(),
+            CellValue::Number(371.0)
+        );
+        // Uncached unknown function still evaluates to #NAME?.
+        assert_eq!(model.get_formatted_cell_value(0, 1, 7).unwrap(), "#NAME?");
+        // LET-bound and defined-name LAMBDAs evaluate normally.
+        assert_eq!(
+            model.get_cell_value_by_index(0, 2, 1).unwrap(),
+            CellValue::Number(6.0)
+        );
+        assert_eq!(
+            model.get_cell_value_by_index(0, 2, 2).unwrap(),
+            CellValue::Number(12.0)
+        );
+
+        // Editing a precedent and re-evaluating in full never overwrites the kept values.
+        model.set_user_input(0, 1, 1, "99".to_string()).unwrap();
+        model.evaluate();
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 2).unwrap(),
+            CellValue::String("Summary".to_string())
+        );
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 3).unwrap(),
+            CellValue::Number(185.5)
+        );
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 6).unwrap(),
+            CellValue::Number(371.0)
+        );
+    }
+
+    #[test]
+    fn editing_and_undoing_restores_cached_value_and_not_recalculable_state() {
+        let mut model = Model::from_workbook(workbook_with_unknown_functions(), "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+
+        // Replacing the BDP cell replaces its value and updates dependents.
+        user.set_user_input(0, 1, 3, "5").unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 1, 3).unwrap(), "5");
+        assert_eq!(user.get_formatted_cell_value(0, 1, 6).unwrap(), "10");
+
+        // Undoing brings back both the kept cached value and the not-recalculable state.
+        user.undo().unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 1, 3).unwrap(), "185.5");
+        assert_eq!(user.get_formatted_cell_value(0, 1, 6).unwrap(), "371");
+        assert!(user
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(1, 3)
+            .is_some_and(Cell::is_cached_value));
+
+        // A later edit and full evaluation still keep the restored cached value.
+        user.set_user_input(0, 1, 1, "42").unwrap();
+        user.evaluate();
+        assert_eq!(user.get_formatted_cell_value(0, 1, 3).unwrap(), "185.5");
+        assert_eq!(user.get_formatted_cell_value(0, 1, 6).unwrap(), "371");
+
+        // Entering a new formula with an unknown function evaluates to #NAME? as before.
+        user.set_user_input(0, 3, 1, "=BDP(\"AAPL\",\"PX_LAST\")")
+            .unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 3, 1).unwrap(), "#NAME?");
+    }
+
+    #[test]
+    fn moving_cells_keeps_cached_value_and_not_recalculable_state() {
+        let mut model = Model::from_workbook(workbook_with_unknown_functions(), "en").unwrap();
+        model.evaluate_opened().unwrap();
+
+        model.insert_rows(0, 1, 1).unwrap();
+        model.evaluate();
+
+        assert_eq!(
+            model.get_cell_value_by_index(0, 2, 3).unwrap(),
+            CellValue::Number(185.5)
+        );
+        assert!(model
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(2, 3)
+            .is_some_and(Cell::is_cached_value));
+        assert_eq!(
+            model.get_cell_value_by_index(0, 2, 6).unwrap(),
+            CellValue::Number(371.0)
+        );
+    }
+
+    #[test]
+    fn restoring_with_history_keeps_cached_cells_without_freezing_new_unknowns() {
+        let mut model = Model::from_workbook(workbook_with_unknown_functions(), "en").unwrap();
+        model.evaluate_opened().unwrap();
+        let mut user = UserModel::from_model(model);
+        user.set_user_input(0, 3, 1, "=NEWFN(1)").unwrap();
+        assert_eq!(user.get_formatted_cell_value(0, 3, 1).unwrap(), "#NAME?");
+
+        let bytes = user.to_bytes_with_history().unwrap();
+        let restored = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+
+        assert_eq!(
+            restored.unknown_functions(),
+            &["BDP", "CIQ", "COPILOT", "MYFLAG"]
+        );
+        assert!(restored
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(1, 3)
+            .is_some_and(Cell::is_cached_value));
+        assert!(!restored
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(3, 1)
+            .is_some_and(Cell::is_cached_value));
+        assert_eq!(restored.get_formatted_cell_value(0, 1, 3).unwrap(), "185.5");
+        assert_eq!(
+            restored.get_formatted_cell_value(0, 3, 1).unwrap(),
+            "#NAME?"
+        );
+    }
+
+    // A workbook whose cells hold the formulas with the cached values a file would give them.
+    fn book_with_cached(
+        names: &[(&str, &str)],
+        cells: &[(i32, i32, &str, FormulaValue)],
+    ) -> crate::types::Workbook {
+        let mut seed = Model::new_empty("cached", "en", "UTC", "en").unwrap();
+        seed.set_user_input(0, 10, 1, "4".to_string()).unwrap();
+        for (name, formula) in names {
+            seed.new_defined_name(name, None, formula).unwrap();
+        }
+        for (row, column, formula, _) in cells {
+            seed.set_user_input(0, *row, *column, formula.to_string())
+                .unwrap();
+        }
+        let mut book = seed.workbook;
+        for (row, column, _, value) in cells {
+            let cell = book.worksheets[0]
+                .sheet_data
+                .get_mut(*row, *column)
+                .unwrap();
+            *cell.formula_value_mut().unwrap() = value.clone();
+        }
+        book
+    }
+
+    fn is_cached(model: &Model, row: i32, column: i32) -> bool {
+        model
+            .workbook
+            .worksheet(0)
+            .unwrap()
+            .cell(row, column)
+            .is_some_and(Cell::is_cached_value)
+    }
+
+    #[test]
+    fn a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value() {
+        let book = book_with_cached(
+            &[
+                ("MyFn", "=LAMBDA(x,BDP(x))"),
+                ("Outer", "=LAMBDA(x,MyFn(x)+1)"),
+                ("Fact", "=LAMBDA(n,IF(n<=1,1,n*Fact(n-1)))"),
+                ("Ping", "=LAMBDA(n,IF(n>0,Pong(n-1),BDQ(n)))"),
+                ("Pong", "=LAMBDA(n,Ping(n))"),
+            ],
+            &[
+                (1, 1, "=MyFn(1)", FormulaValue::Number(42.0)),
+                (2, 1, "=Outer(1)", FormulaValue::Number(43.0)),
+                (3, 1, "=Fact(A10)", FormulaValue::Number(1.0)),
+                (4, 1, "=MAP(A10,MyFn)", FormulaValue::Number(44.0)),
+                (5, 1, "=Ping(1)", FormulaValue::Number(5.0)),
+            ],
+        );
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        assert_eq!(model.unknown_functions(), &["BDP", "BDQ"]);
+        model.evaluate_opened().unwrap();
+
+        assert!(is_cached(&model, 1, 1));
+        assert!(is_cached(&model, 2, 1));
+        assert!(is_cached(&model, 4, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "42");
+        assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "43");
+        assert_eq!(model.get_formatted_cell_value(0, 4, 1).unwrap(), "44");
+        // A recursive LAMBDA that only calls known functions is evaluated as before.
+        assert!(!is_cached(&model, 3, 1));
+        // Names that call each other in a loop are walked once each, and reach BDQ.
+        assert!(is_cached(&model, 5, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 5, 1).unwrap(), "5");
+    }
+
+    #[test]
+    fn forecast_ets_stubs_and_xll_add_in_calls_keep_their_cached_values() {
+        let book = book_with_cached(
+            &[],
+            &[
+                (
+                    1,
+                    1,
+                    "=FORECAST.ETS(A10,A10:A12,A10:A12)",
+                    FormulaValue::Number(7.5),
+                ),
+                (
+                    2,
+                    1,
+                    "=_xll.BDP(\"IBM\",\"PX_LAST\")",
+                    FormulaValue::Number(185.5),
+                ),
+            ],
+        );
+        let mut model = Model::from_workbook(book, "en").unwrap();
+        assert_eq!(model.unknown_functions(), &["BDP", "FORECAST.ETS"]);
+        model.evaluate_opened().unwrap();
+        assert!(is_cached(&model, 1, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "7.5");
+        assert!(is_cached(&model, 2, 1));
+        assert_eq!(model.get_formatted_cell_value(0, 2, 1).unwrap(), "185.5");
+    }
+}

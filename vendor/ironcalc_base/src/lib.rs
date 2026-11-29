@@ -27,6 +27,7 @@
 
 #![warn(clippy::print_stdout)]
 
+pub mod auto_filter;
 pub mod builtin_styles;
 pub mod calc_result;
 pub mod cell;
@@ -36,6 +37,7 @@ pub mod colors;
 pub mod expressions;
 pub mod formatter;
 pub mod language;
+mod line_entries;
 pub mod locale;
 pub mod new_empty;
 pub mod number_format;
@@ -70,6 +72,7 @@ mod styles;
 mod text_limit;
 mod tz;
 mod units;
+mod unknown_functions;
 mod user_model;
 mod utils;
 mod workbook;
@@ -80,6 +83,7 @@ mod test;
 #[cfg(any(test, feature = "mock_time"))]
 pub mod mock_time;
 
+pub use functions::implemented_function_names;
 pub use incremental::Recalculation;
 pub use locale::get_supported_locales;
 pub use model::get_milliseconds_since_epoch;
@@ -87,6 +91,9 @@ pub use model::FmtSettings;
 pub use model::Model;
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;
+pub use user_model::PaintFormatError;
+pub use user_model::RemoveDuplicatesError;
+pub use user_model::RemovedRows;
 pub use user_model::StepCells;
 pub use user_model::UserModel;
 pub use utils::get_all_timezones;

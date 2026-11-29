@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub mod aside;
+mod filter;
 mod go_to;
 
+pub use filter::{
+    ColumnCriteria, FilterItem, FilterList, FilterView, MAX_FILTER_ITEMS, ShownValues,
+};
 pub use go_to::{DefinedName, GoToTarget, parse_go_to};
 
 use std::fmt;
@@ -243,11 +247,10 @@ pub enum VAlign {
 impl Rgb {
     pub fn parse_hex(text: &str) -> Option<Rgb> {
         let hex = text.trim_start_matches('#');
-        let hex = if hex.len() == 8 { &hex[2..] } else { hex };
-        (hex.len() == 6)
-            .then(|| u32::from_str_radix(hex, 16).ok())
-            .flatten()
-            .map(Rgb)
+        if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(&hex[hex.len() - 6..], 16).ok().map(Rgb)
     }
 }
 
@@ -324,6 +327,7 @@ pub struct SheetInfo {
     pub id: SheetId,
     pub name: String,
     pub visibility: SheetVisibility,
+    pub color: Option<Rgb>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -439,6 +443,8 @@ impl NumberFormat {
 }
 
 pub const DEFAULT_COL_WIDTH: f32 = 64.0;
+// Excel's tallest row, in points.
+pub const MAX_ROW_POINTS: f64 = 409.5;
 pub const DEFAULT_ROW_HEIGHT: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -448,10 +454,21 @@ pub struct ColumnSpan {
     pub width: f32,
 }
 
+// What a row or column measures and whether it has a size of its own, as opposed to
+// taking the sheet's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineSize {
+    pub pixels: f32,
+    pub own: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SheetSizes {
     pub columns: Vec<ColumnSpan>,
     pub rows: Vec<(RowIdx, f32)>,
+    // What a column or row with no entry measures, when the sheet sets it.
+    pub default_column_width: Option<f32>,
+    pub default_row_height: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -477,6 +494,23 @@ impl Language {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hex_color_is_six_ascii_digits_with_an_optional_alpha_and_never_panics() {
+        assert_eq!(Rgb::parse_hex("#4472C4"), Some(Rgb(0x4472C4)));
+        assert_eq!(Rgb::parse_hex("FF4472C4"), Some(Rgb(0x4472C4)));
+        for hostile in [
+            "#a\u{e9}aaaaa",
+            "#\u{e9}\u{e9}\u{e9}\u{e9}",
+            "\u{e9}aaaaaa",
+            "#+12345",
+            "#12345",
+            "",
+            "#",
+        ] {
+            assert_eq!(Rgb::parse_hex(hostile), None, "{hostile:?}");
+        }
+    }
 
     #[test]
     fn ranges_intersect_only_where_they_overlap() {

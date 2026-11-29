@@ -14,8 +14,8 @@ use ironcalc_base::{
         utils::{column_to_number, parse_reference_a1},
     },
     types::{
-        ArrayKind, Cell, Col, Color, Comment, DefinedName, Dxf, FormulaValue, Row, SheetState,
-        SpillValue, Table, Theme, Worksheet, WorksheetView,
+        ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
+        SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
     },
     LAST_COLUMN,
 };
@@ -25,10 +25,11 @@ use thiserror::Error;
 use crate::error::XlsxError;
 
 use super::{
+    auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text},
     tables::load_table,
-    util::{get_attribute, get_bool_false, get_color, get_number},
+    util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
 };
 
 pub(crate) struct Sheet {
@@ -41,6 +42,7 @@ pub(crate) struct Sheet {
 pub(crate) struct WorkbookXML {
     pub(crate) worksheets: Vec<Sheet>,
     pub(crate) defined_names: Vec<DefinedName>,
+    pub(crate) date_system: DateSystem,
 }
 
 pub(crate) struct Relationship {
@@ -517,18 +519,22 @@ fn get_cell_from_excel(
                         _ => error_name,
                     }
                 }
-                make_cell(FormulaValue::error(
+                make_cell(FormulaValue::read_as_error(
+                    StoredKind::Error,
                     get_error_by_english_name(error_name).unwrap_or(Error::ERROR),
                     format!("{sheet_name}!{cell_ref}"),
-                    cell_value.unwrap_or("#ERROR!").to_string(),
+                    cell_value,
+                    value_metadata,
                 ))
             }
             "s" => {
                 // Not implemented
-                make_cell(FormulaValue::error(
+                make_cell(FormulaValue::read_as_error(
+                    StoredKind::SharedString,
                     Error::NIMPL,
                     format!("{sheet_name}!{cell_ref}"),
-                    Error::NIMPL.to_string(),
+                    cell_value,
+                    value_metadata,
                 ))
             }
             "str" => {
@@ -539,10 +545,12 @@ fn get_cell_from_excel(
             }
             "d" => {
                 // Not implemented
-                make_cell(FormulaValue::error(
+                make_cell(FormulaValue::read_as_error(
+                    StoredKind::Date,
                     Error::NIMPL,
                     format!("{sheet_name}!{cell_ref}"),
-                    Error::NIMPL.to_string(),
+                    cell_value,
+                    value_metadata,
                 ))
             }
             "inlineStr" => {
@@ -642,6 +650,7 @@ struct SheetView {
     frozen_rows: i32,
     range: [i32; 4],
     show_grid_lines: bool,
+    show_row_col_headers: bool,
 }
 
 impl Default for SheetView {
@@ -654,6 +663,7 @@ impl Default for SheetView {
             frozen_columns: 0,
             range: [1, 1, 1, 1],
             show_grid_lines: true,
+            show_row_col_headers: true,
         }
     }
 }
@@ -684,7 +694,7 @@ fn get_sheet_view(ws: Node) -> SheetView {
     let mut frozen_rows = 0;
     let mut frozen_columns = 0;
 
-    // In IronCalc there can only be one sheetView
+    // IronCalc keeps one view per sheet: the one of the first workbook window
     let sheet_views = ws
         .children()
         .filter(|n| n.has_tag_name("sheetViews"))
@@ -695,19 +705,23 @@ fn get_sheet_view(ws: Node) -> SheetView {
         return SheetView::default();
     }
 
-    let sheet_view = sheet_views[0]
+    // A workbook saved with several windows has a sheetView for each; the one of the first
+    // window (workbookViewId 0), else the first, is the one that is read.
+    let views = sheet_views[0]
         .children()
         .filter(|n| n.has_tag_name("sheetView"))
         .collect::<Vec<Node>>();
-
-    // We are only expecting one `sheetView` element. Otherwise return a default
-    if sheet_view.len() != 1 {
+    let Some(sheet_view) = views
+        .iter()
+        .find(|n| n.attribute("workbookViewId").map(str::trim) == Some("0"))
+        .or(views.first())
+        .copied()
+    else {
         return SheetView::default();
-    }
-
-    let sheet_view = sheet_view[0];
-    let is_selected = sheet_view.attribute("tabSelected").unwrap_or("0") == "1";
-    let show_grid_lines = sheet_view.attribute("showGridLines").unwrap_or("1") == "1";
+    };
+    let is_selected = get_bool_false(sheet_view, "tabSelected");
+    let show_grid_lines = get_bool(sheet_view, "showGridLines");
+    let show_row_col_headers = get_bool(sheet_view, "showRowColHeaders");
 
     let pane = sheet_view
         .children()
@@ -755,6 +769,7 @@ fn get_sheet_view(ws: Node) -> SheetView {
             selected_column,
             is_selected,
             show_grid_lines,
+            show_row_col_headers,
             range: [row1, column1, row2, column2],
         }
     } else {
@@ -763,6 +778,7 @@ fn get_sheet_view(ws: Node) -> SheetView {
             frozen_columns,
             is_selected,
             show_grid_lines,
+            show_row_col_headers,
             ..Default::default()
         }
     }
@@ -1211,27 +1227,29 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         },
     );
 
-    Ok((
-        Worksheet {
-            dimension,
-            cols,
-            rows,
-            shared_formulas,
-            sheet_data,
-            name: sheet_name.to_string(),
-            sheet_id,
-            state: state.to_owned(),
-            color,
-            merge_cells,
-            comments: settings.comments,
-            frozen_rows: sheet_view.frozen_rows,
-            frozen_columns: sheet_view.frozen_columns,
-            show_grid_lines: sheet_view.show_grid_lines,
-            views,
-            conditional_formatting,
-        },
-        sheet_view.is_selected,
-    ))
+    let mut worksheet = Worksheet {
+        dimension,
+        cols,
+        rows,
+        shared_formulas,
+        sheet_data,
+        name: sheet_name.to_string(),
+        sheet_id,
+        state: state.to_owned(),
+        color,
+        merge_cells,
+        comments: settings.comments,
+        frozen_rows: sheet_view.frozen_rows,
+        frozen_columns: sheet_view.frozen_columns,
+        show_grid_lines: sheet_view.show_grid_lines,
+        show_row_col_headers: sheet_view.show_row_col_headers,
+        views,
+        conditional_formatting,
+        auto_filter: load_auto_filter(ws),
+        default_sizes: Default::default(),
+    };
+    worksheet.mark_filtered_rows();
+    Ok((worksheet, sheet_view.is_selected))
 }
 
 pub(super) fn load_sheets<R: Read + std::io::Seek>(

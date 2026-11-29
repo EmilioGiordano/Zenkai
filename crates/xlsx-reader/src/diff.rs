@@ -132,10 +132,20 @@ impl Differences {
             &expected.show_grid_lines,
             &actual.show_grid_lines,
         );
+        self.value(
+            &field("row and column headers"),
+            &expected.show_row_col_headers,
+            &actual.show_row_col_headers,
+        );
         self.list(
             &field("conditional format"),
             &expected.conditional_formatting,
             &actual.conditional_formatting,
+        );
+        self.value(
+            &field("AutoFilter"),
+            &expected.auto_filter,
+            &actual.auto_filter,
         );
         let rows: BTreeSet<i32> = expected
             .sheet_data

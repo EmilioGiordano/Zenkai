@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ironcalc::base::cell_store::CellStore;
 use ironcalc::base::types::{
-    Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
+    CachedValue, Cell, Col, Comment, FormulaValue, Row, SpillValue, Workbook, Worksheet,
 };
 
 use crate::error::EngineError;
@@ -155,6 +155,21 @@ fn hash_formula_value(hasher: &mut DefaultHasher, value: &FormulaValue) {
             std::mem::discriminant(&error.ei).hash(hasher);
             error.o.hash(hasher);
             error.m.hash(hasher);
+            error.stored.hash(hasher);
+        }
+        FormulaValue::Cached(cached) => {
+            std::mem::discriminant(&**cached).hash(hasher);
+            match &**cached {
+                CachedValue::Boolean(v) => v.hash(hasher),
+                CachedValue::Number(v) => v.to_bits().hash(hasher),
+                CachedValue::Text(v) => v.hash(hasher),
+                CachedValue::Error(error) => {
+                    std::mem::discriminant(&error.ei).hash(hasher);
+                    error.o.hash(hasher);
+                    error.m.hash(hasher);
+                    error.stored.hash(hasher);
+                }
+            }
         }
     }
 }
@@ -354,7 +369,11 @@ pub(crate) fn sheet_print(
         // The selection is not worth rewriting a sheet for.
         views: _,
         show_grid_lines,
+        show_row_col_headers,
         conditional_formatting,
+        auto_filter,
+        // Part of the settings the sheet writes, which `Carried::written` merges in.
+        default_sizes: _,
     } = sheet;
     let formulas = formula_hashes(formulas)?;
     let (shares, ()) = over_rows(
@@ -381,9 +400,18 @@ pub(crate) fn sheet_print(
     let mut frame = DefaultHasher::new();
     hash_frame(&mut frame, cols, comments);
     (name, sheet_id, merge_cells).hash(&mut frame);
-    (frozen_rows, frozen_columns, show_grid_lines).hash(&mut frame);
+    (
+        frozen_rows,
+        frozen_columns,
+        show_grid_lines,
+        show_row_col_headers,
+    )
+        .hash(&mut frame);
     settings.hash(&mut frame);
-    hash_debug(&mut frame, &(state, color, conditional_formatting))?;
+    hash_debug(
+        &mut frame,
+        &(state, color, conditional_formatting, auto_filter),
+    )?;
     let frame = frame.finish();
     let mut hasher = DefaultHasher::new();
     (frame, cells).hash(&mut hasher);
@@ -395,6 +423,30 @@ pub(crate) fn sheet_print(
         dynamic_arrays,
         moves,
     })
+}
+
+// A sheet's AutoFilter range, which workbook.xml names in `_xlnm._FilterDatabase`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FilterArea {
+    first_row: i32,
+    first_column: i32,
+    last_row: i32,
+    last_column: i32,
+}
+
+// By sheet position.
+pub(crate) fn filter_areas(book: &Workbook) -> Vec<Option<FilterArea>> {
+    book.worksheets
+        .iter()
+        .map(|sheet| {
+            sheet.auto_filter.as_ref().map(|filter| FilterArea {
+                first_row: filter.first_row,
+                first_column: filter.first_column,
+                last_row: filter.last_row,
+                last_column: filter.last_column,
+            })
+        })
+        .collect()
 }
 
 // What the parts shared by every sheet depend on: the sheet list, the names and the rest
@@ -416,6 +468,8 @@ pub(crate) fn book_print(book: &Workbook) -> Result<u64, EngineError> {
         theme,
     } = book;
     let mut hasher = DefaultHasher::new();
+    // The filter ranges workbook.xml names are compared apart (`filter_areas`): a patch
+    // save writes those names into the part it copies.
     let sheets: Vec<_> = worksheets
         .iter()
         .map(|sheet| (&sheet.name, sheet.sheet_id, &sheet.state))

@@ -28,6 +28,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`<f t="shared" ref=".." si="..">` once, then `<f t="shared" si=".."/>`), so the
   formula is stringified once per run and the part is smaller (`src/export/worksheets.rs`).
   Tests: `src/export/test/test_export.rs`.
+- The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
+  instead of dropping it where a plain formula's import would add it again, which the import
+  of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
+  (`src/export/worksheets.rs`). Needs `to_excel_array_string` from the `ironcalc_base` patch.
+  Test: `an_intersection_in_a_dynamic_array_survives_save_and_load` in
+  `src/export/test/test_export.rs`.
 - `write_rows_xml` writes only the `<row>` elements a caller lists, with the shared formula
   encoding (`SharedFormula`) the caller chooses for each formula cell, so rows can be
   placed among rows copied from an existing part without clashing with its `si` numbers
@@ -94,6 +100,59 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/import/shared_strings.rs`, `src/import/worksheets.rs`). Stands on its own. Tests:
   `test_phonetic_runs_are_not_part_of_the_text` in `src/import/shared_strings.rs`,
   `test_phonetic_runs_are_not_part_of_inline_text` in `tests/test.rs`.
+- The xlsx import reads a sheet's `<autoFilter>` into `Worksheet::auto_filter`: its range,
+  each `<filterColumn>` with its value list (`<filters>`, with `blank`) or, for any other
+  rule (custom, dynamic, colour, top 10, icon), the rule's XML rebuilt as text and kept,
+  extension lists and nested elements included, its `<sortState>`, dropped alone when it
+  lies outside the sheet, and the `<extLst>` of the filter and of its sort. Only elements
+  of the main namespace are read. Every other namespace of a rebuilt fragment gets one
+  prefix, the file's when free, declared once on each root using it, and the rebuilt
+  fragments of a filter never take more than its bytes in the file plus 4 KB for those
+  declarations; a rule past that is dropped. Capped in columns (a duplicate `colId` is
+  found with one flag per column), values and sort conditions. `is_auto_filter_damaged`
+  says whether the reader drops part of a sheet's `<autoFilter>` (a range outside the
+  sheet, a column, a rule, values, a sort or an unknown child), for the caller to report.
+  The rows a filter with criteria hides are counted as hidden by it, and by its kept rules
+  when it has some. The export writes the filter back right after `</sheetData>`, values
+  escaped (`src/import/auto_filter.rs`, `src/import/mod.rs`, `src/import/worksheets.rs`,
+  `src/export/auto_filter.rs`, `src/export/worksheets.rs`). Needs the AutoFilter model of
+  the `ironcalc_base` patch. Tests: the module tests of `src/import/auto_filter.rs` and
+  `an_auto_filter_round_trips_with_the_rows_it_hides` in `src/export/test/test_export.rs`.
+- The export escapes tabs in attribute values (`&#x9;`), as it does line breaks, since a
+  reader turns a raw tab in an attribute into a space (`src/export/escape.rs`). Stands on
+  its own. Test: `test_white_space_an_attribute_would_lose_is_encoded` there.
+- The export writes a hidden, sheet-scoped `_xlnm._FilterDatabase` defined name for each
+  sheet with an AutoFilter, from the filter, so it follows the filter's range; the import
+  drops the file's own one for a filtered sheet so it is never written twice
+  (`src/export/auto_filter.rs`, `src/export/workbook.rs`, `src/import/mod.rs`). Needs the
+  AutoFilter import and export above. Test:
+  `a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter` in
+  `src/export/test/test_export.rs`. `get_filter_database_xml`, which writes those names, is
+  public so a caller that copies the workbook part from an existing file can put in the
+  names a moved filter needs (`src/export/auto_filter.rs`, `src/export/mod.rs`).
+- The xlsx export writes `FormulaValue::Cached` formula cells with their formula, cached
+  `<v>` and `t` attribute unchanged, and model comparison compares cached formula values
+  by their inner value (`src/export/worksheets.rs`, `src/compare.rs`). Needs the unknown
+  function cached values patch in `ironcalc_base`. Test:
+  `cached_unknown_function_values_export_with_their_formula_and_type` in
+  `src/export/test/test_export.rs`.
+- The xlsx import keeps what a formula cell of type `e`, `s` or `d` wrote, with its `vm`,
+  through `FormulaValue::read_as_error`, and the export writes a cached value kept that way
+  with its original `t`, text and, when the package written holds the file's metadata part
+  (`ValueMetadata::Kept`, a new argument of `write_worksheet_xml` and `write_rows_xml`), its
+  `vm`; IronCalc's own save writes its own metadata part and drops it
+  (`src/import/worksheets.rs`, `src/export/worksheets.rs`, `src/export/mod.rs`). Needs the
+  kept file values patch in `ironcalc_base`. Test:
+  `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in
+  `src/export/test/test_export.rs`.
+- The xlsx import reads `workbookPr date1904` (`1`, `true`, `0`, `false`) into
+  `WorkbookSettings::date_system` and refuses any other value, which read as the 1900 system
+  would shift every date by 1462 days; the export writes `<workbookPr date1904="1"/>` for a
+  workbook in the 1904 system (`src/import/workbook.rs`, `src/import/mod.rs`,
+  `src/export/workbook.rs`). Needs the date system patch in `ironcalc_base`. Tests:
+  `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
+  `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
+  `src/export/test/test_export.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -163,6 +222,31 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Hiding or showing rows recalculates what reads them, for SUBTOTAL
   (`src/user_model/common.rs`, `src/user_model/undo_redo.rs`). Needs the incremental
   recalculation: it records the row's cells as edited.
+- A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
+  sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
+  and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`
+  as one undoable diff that stores each side without its lists of rows and the rows it
+  moves in or out of them, with `set_scattered_rows_hidden` hiding or showing any set of
+  rows as one diff that stores only the rows it flips. Inserting or deleting rows and
+  columns moves the filter, its rows and its sort, in a diff of its own after the move's so
+  undo and redo restore it exactly; a filtered row the move leaves the filter no longer
+  lists (the new header, or every row once the last criterion or the filter goes) is shown
+  in the same step. A row shown by hand, one at a time or through `set_rows_hidden_in_bulk`,
+  leaves the filter's list in the same step. Deleting a sheet and undoing brings its filter
+  back (`src/auto_filter.rs`, `src/types.rs`, `src/model.rs`,
+  `src/user_model/common.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`).
+  `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
+  is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
+  whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
+  above: both diffs record the rows whose cells SUBTOTAL must read again
+  (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
+- SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
+  rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
+  `src/test/user_model/test_filtered_subtotal.rs`.
+- Hiding or showing a sheet leaves nothing to recalculate: a sheet's visibility changes no
+  value, so `Diff::SetSheetState` no longer makes the next evaluation a full one
+  (`src/user_model/recalculation.rs`). Needs the incremental recalculation. Test:
+  `hiding_and_showing_a_sheet_change_no_value` in `src/test/test_recalculation_fallbacks.rs`.
 - Text criteria as in Excel: `<=` and `>=` compared the wrong way round, and `<>text`
   skipped non-text cells (`src/functions/util.rs`). Tests:
   `src/test/test_criteria_semantics.rs`.
@@ -371,6 +455,35 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undo step, storing the style index once and each cell's old one (8 bytes) instead of a
   full style per cell (new `Diff::FillStyle`). Stands on its own (`src/user_model/fill_style.rs`).
   Tests: `src/test/user_model/test_fill_style.rs`.
+- `UserModel::fill_style_index` does the same with a style index the caller read earlier, so a
+  format a later edit cleared can be put back, and refuses an index the workbook's styles lack;
+  `fill_style` now reads its source's index and calls it. Needs the `fill_style` patch above
+  (`src/user_model/fill_style.rs`). Tests: `fill_style_index_puts_back_a_format_read_before_it_was_cleared`
+  and `fill_style_index_rejects_a_style_the_workbook_lacks` in
+  `src/test/user_model/test_fill_style.rs`.
+- `UserModel::set_row_heights`, `set_rows_hidden_in_bulk`, `set_column_widths` and
+  `set_columns_hidden_in_bulk` change many rows or columns in one pass over the sheet's
+  entries and one diff (`Diff::SetRowEntries`, which stores each changed row's entry before
+  and after, and `Diff::SetColumnEntries`, the column entries before and after), where the
+  per-line setters scan the entries for every line. Each edit changes the first entry of a
+  row or column where it stands, the one IronCalc reads, and keeps the entries it does not
+  touch in order, so undo restores them exactly; hiding and showing a column keep its width
+  and custom flag, and showing drops an entry left with nothing to say. A call that changes
+  nothing is still one undo step, as with the per-line setters. A change of visibility
+  recalculates what reads the rows; the AutoFilter patch above also takes rows shown in bulk
+  out of the filter. The bitcode encoding of the history changes. Needs the patch that
+  recalculates what reads rows hidden or shown (`src/line_entries.rs`,
+  `src/user_model/common.rs`, `history.rs`, `undo_redo.rs`, `recalculation.rs`). Tests:
+  `src/test/user_model/test_line_entries.rs`.
+- `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
+  columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
+  the formats of whole columns in time that follows the sheet's entries and cells, where
+  `range_clear_formatting` reads the style of every row entry and data row once per column;
+  a column keeps its width and whether it is hidden, which `delete_column_style` drops.
+  `Worksheet::column_styles` gives the style each column of a range takes from its first
+  entry, in one pass. Needs the bulk row and column entry edits (`src/line_entries.rs`,
+  `src/user_model/common.rs`). Tests: `clearing_column_styles_*` and `clearing_row_styles_*`
+  in `src/test/user_model/test_line_entries.rs`.
 - `UserModel::is_evaluation_paused` says whether evaluation is paused, by a pause or an open
   edit group, so a caller that pauses it for a batch of edits can leave it as it found it.
   Stands on its own (`src/user_model/common.rs`). Test: `evaluation_is_paused_by_a_pause_or_a_group`
@@ -516,6 +629,179 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `Error parsing workbook: ` prefix, since bitcode replaces its reason with `bitcode error`
   without debug assertions, so the test failed under `cargo test --release`. Stands on its own.
 - Date and time formats accept fractional seconds (`.0`, `.00`, `.000`) after a seconds token, rounding the serial to that precision with carry and using the locale decimal separator (`src/formatter/parser.rs`, `src/formatter/format.rs`; tests in `src/formatter/test/test_time.rs`). Stands on its own.
+- XLOOKUP returns the row of return_array at the match for a lookup_array that is a column,
+  and the column for one that is a row, as a reference the way INDEX does, so a return_array
+  of several columns (or rows) spills it as in Excel instead of giving `#VALUE!`; return_array
+  must still have as many rows (or columns) as lookup_array. A one-cell lookup_array returns a
+  one-row return_array whole, as for a table with one row. A typed XLOOKUP is stored as a
+  plain formula only when its return_array and if_not_found are sure to give one cell, as
+  Excel writes a single-value XLOOKUP; any shape the parser cannot see (a name, a table, a
+  function, a range whose ends mix `$`) makes it a dynamic formula, as for INDEX, and one in a
+  plain cell of a file gets the `@` legacy Excel reads it with (`src/functions/xlookup.rs`,
+  `static_analysis_xlookup` in `src/expressions/parser/static_analysis.rs`). Applies on top of
+  the lookup index patch, whose code it shares; its tests use `Cell::dynamic_range` from the
+  `CellStore` patch. Tests: `src/test/lookup_and_reference/test_fn_xlookup.rs`,
+  `xlookup_in_a_plain_cell_keeps_its_text` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- `to_excel_array_string` stringifies the formula of an array or dynamic array cell keeping
+  every `@` as `_xlfn.SINGLE`, since importing one adds no implicit intersection; the export
+  of `ironcalc` uses it (`src/expressions/parser/stringify.rs`). Stands on its own. Test:
+  `array_formulas_keep_every_intersection` in
+  `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+- Moving string cells (inserting or deleting rows or columns, `move_columns_action`,
+  `move_rows_action`) keeps them strings, and `extend_to` gives a string cell with the quote
+  prefix style — or any string cell whose text `set_user_input` would retype, such as after
+  Clear Formats drops the quote prefix — as `'text`, so sorting, filling and the fill handle
+  keep it a string too. They read the text back through `set_user_input`, so a text cell
+  holding `00123` became the number 123 and one holding `=1+1` became a formula
+  (`src/actions.rs`, `move_cell`, `move_column_unchecked`, `move_row_unchecked`;
+  `src/model.rs`, `extend_to`, `text_would_retype`). Stands on its own. Tests:
+  `test_moving_a_text_cell_keeps_it_text`,
+  `test_moving_columns_and_rows_keeps_text_cells_text`,
+  `test_extending_a_text_cell_gives_text_to_type_again` and
+  `test_extending_a_string_cell_without_quote_prefix_keeps_it_text` in
+  `src/test/test_actions.rs`.
+- `Model::set_user_input` checks the cell's effective number format (cell style, else row
+  style, else column style) for `@` before leading-apostrophe handling, as Excel does, so
+  typing `0008`, `08/10/2026`, `=1+1` or `'abc` into a Text-formatted cell, row or column
+  keeps it text verbatim and clears any prior `quote_prefix`. `Model::extend_to` omits the
+  leading `'` when the target has effective `@`, and `UserModel::paste_from_clipboard` applies
+  the pasted style before `set_user_input` when either side uses `@`, for literal text only
+  (`ClipboardCell::input`, `Literal` for a string cell; a payload without it keeps the text
+  of an `@` cell as it always did). A formula, number, boolean or error is typed under
+  General first and gets its style after, so a copy or cut
+  of an `@` cell keeps it, as Excel does; the three diffs replay in that order on redo
+  (`src/model.rs`, `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`,
+  `paste_from_clipboard`; `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
+  `input_under_text_format_stays_text` and
+  `leading_apostrophe_under_text_format_stays_literal` in `src/test/test_set_user_input.rs`;
+  the `pasting_*` and `undo_and_redo_of_a_paste_that_sets_the_text_format_first` tests in
+  `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::set_cell_with_string` is public so callers importing known strings (such as CSV
+  Text columns) can store them with their style without a per-cell style lookup
+  (`src/model.rs`). Stands on its own.
+- `number_format::get_num_fmt_str` returns the format code for a `numFmtId` as `&str` without
+  allocating, handling negative ids as `"general"`, and `get_num_fmt` delegates to it
+  (`src/number_format.rs`). Stands on its own.
+- Formula cells whose formula calls a function IronCalc does not know keep their cached
+  value from an opened file (`FormulaValue::Cached(Box<CachedValue>)`, preserving the
+  32-byte `Cell` size) and are never recalculated on open or after later edits, while
+  dependents read the kept value; replacing a cell evaluates normally and undoing restores
+  the kept value and not-recalculable state; `Model::unknown_functions` and
+  `UserModel::unknown_functions` report the deduplicated, uppercase, sorted names found on
+  open; `stringify` keeps the original spelling of `NamedFunctionKind` instead of
+  lowercasing it (`src/unknown_functions.rs`, `src/types.rs`, `src/cell.rs`,
+  `src/cell_store.rs`, `src/model.rs`, `src/incremental.rs`, `src/criteria_ranges.rs`,
+  `src/actions.rs`, `src/new_empty.rs`, `src/open_budget.rs`,
+  `src/expressions/parser/stringify.rs`, `src/user_model/common.rs`). Needs the `CellStore`,
+  incremental recalculation, criteria ranges and `from_reader_with_history` patches. Tests
+  in `src/unknown_functions.rs`.
+- A function the model does not know whose name one it knows shares, such as `TRUE()` typed
+  in Spanish, is written `_xludf.TRUE()`, as Excel writes it, and `_xludf.` before a known
+  name reads back as that unknown function; before, keeping the spelling above made its
+  stored formula text that of the known function, so it took the known function's shared
+  formula (`is_known_function` and `unknown_function_name` in
+  `src/expressions/parser/mod.rs`, `src/expressions/parser/stringify.rs`,
+  `src/expressions/parser/move_formula.rs`, `src/unknown_functions.rs`). Needs the unknown
+  function cached values patch. Tests: `simple_language` and
+  `an_unknown_function_marked_as_one_reads_back_as_unknown` in
+  `src/expressions/parser/tests/test_languages.rs`, `spanish` in
+  `src/test/test_language.rs`.
+- The FORECAST.ETS stubs, which only return `#N/IMPL!`, count as unknown functions, so their
+  cached values are kept, and an `_xll.` add-in prefix is dropped from a reported name
+  (`Function::is_stub` in `src/functions/mod.rs`, `src/unknown_functions.rs`). Needs the
+  unknown function cached values patch. Test:
+  `forecast_ets_stubs_and_xll_add_in_calls_keep_their_cached_values` in
+  `src/unknown_functions.rs`.
+- A formula that calls a defined LAMBDA name whose body reaches an unknown function, through
+  any chain of names, keeps its cached value too. Each name's body is walked once per sheet,
+  without recursion, and a loop of names ends the walk (`src/unknown_functions.rs`). Needs
+  the unknown function cached values patch. Test:
+  `a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value` in
+  `src/unknown_functions.rs`.
+- A cell with a cached value moves as it is when rows or columns are inserted, deleted or
+  moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
+  one block: the anchor keeps its kind, range and value, and the cells of its range are
+  lifted out before the move and put back around the anchor where it lands. A cached
+  dynamic array is kept whole like a CSE array, so a step that would split it is refused.
+  `Model::store_formula` is split out of `set_cell_with_formula` for this. The undo of a
+  row or column delete, and of an array formula entered over cells, keeps the cells of a
+  cached array as they were instead of their style alone, since no evaluation brings them
+  back (`src/actions.rs`, `src/model.rs`, `src/cell.rs`, `src/user_model/common.rs`). Needs
+  the unknown function cached values patch. Tests:
+  `src/test/user_model/test_cached_arrays.rs`.
+- A cell of a cached dynamic array other than its anchor cannot be typed over or cleared on
+  its own, as a CSE array, while typing over or clearing the anchor replaces the whole array.
+  The undo step of that edit, and of a paste over the anchor, puts back the anchor and every
+  cell of the array, since no evaluation brings them back
+  (`Model::cached_arrays_reaching_out` and `arrays_inside` in `src/model.rs`,
+  `UserModel::cached_array_restores` in `src/user_model/common.rs`,
+  `src/user_model/clipboard.rs`, `src/actions.rs`). Needs the cached array moves above.
+  Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A cut and paste moves a cell that keeps a cached value, and the cells of a cached array,
+  as they are, with formulas rewritten for where they land; a cut that would split a cached
+  array or drop it onto its own cells is refused. A copy stays a new formula that is
+  evaluated. `Diff::SetCell` records a cell written as it is, and
+  `UserModel::set_kept_cells` lets a caller such as a sort write such cells as one undo
+  step (`src/user_model/clipboard.rs`, `src/user_model/common.rs`,
+  `src/user_model/history.rs`, `src/user_model/undo_redo.rs`,
+  `src/user_model/recalculation.rs`, `src/model.rs`). Needs the cached array patches above.
+  Tests: `src/test/user_model/test_cached_arrays.rs`.
+- A formula value a file wrote that the model reads as an error keeps what the file wrote
+  (`ErrorValue::stored`: its `t` of `e`, `s` or `d`, the text of its `<v>` and its `vm`)
+  whenever the error would not write it back: an error with no name in the model, such as
+  `#GETTING_DATA`, an error with value metadata, a shared string or a date
+  (`FormulaValue::read_as_error` in `src/types.rs`, `src/open_budget.rs`). Stands on its
+  own; the xlsx export of `ironcalc` writes it for cached values. Test:
+  `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in `ironcalc`'s
+  `src/export/test/test_export.rs`.
+- `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
+- `UserModel::remove_duplicate_rows` removes the rows of an area, below its header rows, whose
+  cells in the chosen columns match an earlier row's, as Excel's Remove Duplicates does: cells
+  match on the text they show, lowercased, so the number 1 and the text "1" match and so do
+  blank cells; the first of each set is kept, the rows below move up within the area only,
+  formats moving with them and formulas rewritten for their new row, and the freed rows at
+  the bottom are emptied. Row entries stay with the sheet row, so a slot without a cell moved
+  to a row whose own style differs is written as an empty cell with the style it showed. One
+  `Diff::RemoveDuplicateRows` undo step keeps the area's cells from the first removed row on
+  and the rows removed; redo compacts again from those rows, and a write that fails while
+  compacting puts the cells back. Nothing is written when no row matches. It refuses, with a
+  typed `RemoveDuplicatesError` and changing nothing, no key column, a key column outside the
+  area, merged cells in the area, an array of more than one cell in the rows that would move,
+  and `TooManyCells`: more than 20,000,000 rows times key columns (80 MB of keys), or more
+  than 4,000,000 empty cells to write for the moved styles; it returns the rows removed,
+  remaining and removed from hidden rows in `RemovedRows`
+  (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
+  `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`,
+  `src/user_model/mod.rs`, `src/lib.rs`). Moved formulas are stored through
+  `Model::store_formula_known`, which checks the formula's own shared formula first and then
+  a map of the sheet's shared formulas by text built once, instead of `store_formula`'s scan
+  of all of them, which made moving n distinct formulas quadratic; `store_formula` shares its
+  parsing and storing with it (`src/model.rs`). The style a slot without a cell shows is
+  read through `Worksheet::row_styles` and `Worksheet::column_styles`. Needs the `CellStore`,
+  incremental recalculation, `undo_cells` and cached array move (`Model::store_formula`,
+  `Cell::set_formula`) patches, and builds on the bulk row/column line-entries patch and the
+  `paint_format` patch, which adds `Worksheet::row_styles`. Tests:
+  `src/test/user_model/test_remove_duplicates.rs` and the module's own.
+- `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing, with a typed `PaintFormatError` (`PastSheetEdge`, `PatternNotSupported`, `TooManyCells`), blocks past the sheet edge, patterns that cannot cover whole columns or the whole sheet, more than a million changes (a cell style or a row entry each, counted as planned so memory follows the cap) and plans that would look at more than 2^24 positions, snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles` with a change limit, `Worksheet::row_styles` and `Worksheet::column_styles` read from the first entries) for whole-row, whole-column and whole-sheet ranges, walking only source columns while keeping only cells whose style differs from the covering row or column style, skipping rows outside 1 to 1,048,576 that IronCalc's own reader can leave, checking every cell change before writing so a paint, undo or redo applies whole or not at all, and keeping the first of a row's repeated entries in place when it clears its style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). `Area` derives `Debug` and `PartialEq` so the tests can compare painted areas (`src/expressions/types.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
+- Excel's 1904 date system: `WorkbookSettings::date_system` (`DateSystem::Date1900` or
+  `Date1904`, `src/types.rs`), set by the xlsx import. Every conversion in
+  `src/formatter/dates.rs` keeps working on 1900 serials; `DateSystem::to_1900` and
+  `from_1900` move a workbook's serials into that system where they are read and back where
+  a date is returned (a 1904 serial is the 1900 serial of the same day minus 1462, and no
+  1904 serial is negative, so a negative one stays out of range). Number formats
+  (`format_number_with_date_system`; `format_number` keeps the 1900 system), TEXT, typed
+  dates, VALUE, text coerced to a number, criteria (`build_criteria` and `criterion_key` take
+  the date system), every date function, the financial functions that count on a calendar
+  (bonds, ACCRINT, AMORLINC, AMORDEGRC, TBILL*, XNPV, XIRR), and time period rules of conditional
+  formatting read it. As in Excel, a negative date or time of the 1904 system shows its size
+  after a minus sign, a function result before 1 January 1904 is `#NUM!` and a typed date
+  before it stays text. Builds on the early date serial patches (`excel_serial_to_ymd`,
+  `ymd_to_excel_serial`) and the kept SUMIF totals patch, whose criteria it passes the date
+  system; the `date1904` import and export in `ironcalc` need it. Tests: `src/formatter/dates.rs`, `src/formatter/test/test_date_system.rs`,
+  `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
+  in `src/test/test_criteria.rs` and the 1904 tests at the end of
+  `src/test/conditional_formatting/time_period.rs`.
 
 Zenkai-only, not for upstream:
 

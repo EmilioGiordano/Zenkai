@@ -3,9 +3,13 @@ use std::collections::HashMap;
 use bitcode::{Decode, Encode};
 
 use crate::{
+    auto_filter::{FilterFrames, FlippedRows},
     cf_types::CfRule,
     expressions::types::Area,
-    types::{Cell, Col, Color, Row, SheetState, Style, StyleIncludes, Theme, Worksheet},
+    types::{
+        AutoFilter, Cell, Col, Color, DefaultSizes, Row, SheetState, Style, StyleIncludes, Theme,
+        Worksheet,
+    },
 };
 
 #[derive(Clone, Encode, Decode)]
@@ -18,6 +22,40 @@ pub(crate) struct RowData {
 pub(crate) struct ColumnData {
     pub(crate) column: Option<Col>,
     pub(crate) data: HashMap<i32, Cell>,
+}
+
+// A cell as it was at `row`, `column`.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct KeptCell {
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    pub(crate) cell: Cell,
+}
+
+// A cell's own style index before and after a format paint; `None` means no cell entry.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct CellStyleChange {
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    pub(crate) old: Option<i32>,
+    pub(crate) new: Option<i32>,
+}
+
+// A row's entry before and after an edit that changes many rows; `None` is no entry.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct RowChange {
+    pub(crate) row: i32,
+    // The first entry that names the row, which is the one IronCalc reads.
+    pub(crate) old: Option<Row>,
+    pub(crate) new: Option<Row>,
+}
+
+impl RowChange {
+    // Hiding or showing a row changes what SUBTOTAL reads.
+    pub(crate) fn changes_visibility(&self) -> bool {
+        let hidden = |row: &Option<Row>| row.as_ref().is_some_and(|row| row.hidden);
+        hidden(&self.old) != hidden(&self.new)
+    }
 }
 
 #[derive(Clone, Encode, Decode)]
@@ -211,6 +249,42 @@ pub(crate) enum Diff {
         old_value: bool,
         new_value: bool,
     },
+    SetDefaultSizes {
+        sheet: u32,
+        old_value: DefaultSizes,
+        new_value: DefaultSizes,
+    },
+    // Many rows given a height or hidden at once.
+    SetRowEntries {
+        sheet: u32,
+        changes: Vec<RowChange>,
+    },
+    // The sheet's column entries before and after many columns are given a width, hidden or
+    // shown at once, whole so that undoing restores them exactly.
+    SetColumnEntries {
+        sheet: u32,
+        old: Vec<Col>,
+        new: Vec<Col>,
+    },
+    SetShowRowColHeaders {
+        sheet: u32,
+        old_value: bool,
+        new_value: bool,
+    },
+    // Each side without its lists of rows, which `flipped` gives as changes, so a step
+    // never stores every hidden row twice, nor the criteria when only the rows change.
+    SetAutoFilter {
+        sheet: u32,
+        frames: FilterFrames,
+        flipped: FlippedRows,
+    },
+    // The rows whose hidden flag the step flips. `created` lists those of them that had no
+    // entry and got the one hiding a row gives, which undo removes again.
+    FlipRowsHidden {
+        sheet: u32,
+        rows: Vec<i32>,
+        created: Vec<i32>,
+    },
     SetTheme {
         old_value: Box<Theme>,
         new_value: Box<Theme>,
@@ -318,10 +392,73 @@ pub(crate) enum Diff {
         style_index: i32,
         old_styles: Vec<Option<i32>>,
     },
+    PaintFormat {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        old_cols: Option<Vec<Col>>,
+        new_cols: Option<Vec<Col>>,
+        row_changes: Vec<RowChange>,
+        cell_changes: Vec<CellStyleChange>,
+    },
+    // A cell written as it is, such as one keeping a cached value that no input gives back;
+    // `None` is no cell.
+    SetCell {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        new_value: Box<Cell>,
+        old_value: Box<Option<Cell>>,
+    },
+    // The rows of an area that matched an earlier row removed, the rows below moved up
+    // within it and the rows freed at its bottom emptied. The area starts at the first
+    // removed row; `old_cells` holds its cells as they were and `empty_rows` its rows that
+    // were there without a cell. Redo compacts the area again from `removed_rows`.
+    RemoveDuplicateRows {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        removed_rows: Vec<i32>,
+        old_cells: Vec<KeptCell>,
+        empty_rows: Vec<i32>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
 pub(crate) type DiffList = Vec<Diff>;
+
+impl Diff {
+    /// The step from the sheet's filter `old` to `new`.
+    pub(crate) fn auto_filter_set(
+        sheet: u32,
+        old: Option<&AutoFilter>,
+        new: Option<&AutoFilter>,
+    ) -> Diff {
+        Diff::SetAutoFilter {
+            sheet,
+            frames: FilterFrames::between(old, new),
+            flipped: FlippedRows::between(old, new),
+        }
+    }
+
+    /// Whether every AutoFilter the diff holds is valid.
+    pub(crate) fn filters_are_valid(&self) -> bool {
+        match self {
+            Diff::SetAutoFilter {
+                frames, flipped, ..
+            } => frames.are_valid() && flipped.is_valid(),
+            Diff::DeleteSheet { old_data, .. } => old_data
+                .auto_filter
+                .as_ref()
+                .is_none_or(AutoFilter::is_valid),
+            _ => true,
+        }
+    }
+}
 
 // The indices of the sheets whose rows or columns the list inserts or deletes. A list that
 // also adds, removes or moves sheets changes what an index means, so it answers None.
@@ -377,6 +514,9 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
         match diff {
             Diff::SetCellValue {
                 sheet, row, column, ..
+            }
+            | Diff::SetCell {
+                sheet, row, column, ..
             } => {
                 cells.areas.push(cell_area(*sheet, *row, *column, 1, 1));
                 cells.content.push(cell_area(*sheet, *row, *column, 1, 1));
@@ -421,6 +561,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 width,
                 height,
                 ..
+            }
+            | Diff::RemoveDuplicateRows {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
             } => {
                 cells
                     .areas
@@ -439,6 +587,21 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             } => cells
                 .areas
                 .push(cell_area(*sheet, *row, *column, *width, *height)),
+            Diff::PaintFormat {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                cell_changes,
+                ..
+            } => {
+                if !cell_changes.is_empty() {
+                    cells
+                        .areas
+                        .push(cell_area(*sheet, *row, *column, *width, *height));
+                }
+            }
             Diff::InsertRows { sheet, .. }
             | Diff::DeleteRows { sheet, .. }
             | Diff::InsertColumns { sheet, .. }
@@ -456,6 +619,12 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::SetFrozenRowsCount { .. }
             | Diff::SetFrozenColumnsCount { .. }
             | Diff::SetShowGridLines { .. }
+            | Diff::SetDefaultSizes { .. }
+            | Diff::SetRowEntries { .. }
+            | Diff::SetColumnEntries { .. }
+            | Diff::SetShowRowColHeaders { .. }
+            | Diff::SetAutoFilter { .. }
+            | Diff::FlipRowsHidden { .. }
             | Diff::AddConditionalFormatting { .. }
             | Diff::DeleteConditionalFormatting { .. }
             | Diff::UpdateConditionalFormatting { .. }

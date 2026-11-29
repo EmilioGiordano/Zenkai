@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
-use crate::types::Color;
+use crate::cell::CellValue;
+use crate::types::{Cell, Color};
 
 use crate::expressions::types::Area;
 use crate::test::user_model::util::new_empty_user_model;
 use crate::test::util::new_empty_model;
-use crate::UserModel;
+use crate::{ClipboardData, UserModel};
 
 #[test]
 fn cun_n_paste_same_area() {
@@ -732,4 +733,233 @@ fn undo_cut_paste_removes_style_from_target() {
         Color::None,
         "H3 should have no style after undo (it was empty before the paste)"
     );
+}
+
+const SOURCE: (i32, i32) = (1, 3);
+const TARGET: (i32, i32) = (2, 3);
+
+fn text_format(model: &mut UserModel, (row, column): (i32, i32)) {
+    let area = Area {
+        sheet: 0,
+        row,
+        column,
+        width: 1,
+        height: 1,
+    };
+    model.update_range_style(&area, "num_fmt", "@").unwrap();
+}
+
+// A1 = 1, B1 = 2, A2 = 10, B2 = 20, `input` at the source, then Text format on the chosen cells.
+fn text_format_paste_model<'a>(
+    input: &str,
+    text_source: bool,
+    text_target: bool,
+    text_input_after_format: bool,
+) -> UserModel<'a> {
+    let mut model = new_empty_user_model();
+    for (row, column, value) in [(1, 1, "1"), (1, 2, "2"), (2, 1, "10"), (2, 2, "20")] {
+        model.set_user_input(0, row, column, value).unwrap();
+    }
+    if text_input_after_format && text_source {
+        text_format(&mut model, SOURCE);
+    }
+    model.set_user_input(0, SOURCE.0, SOURCE.1, input).unwrap();
+    if !text_input_after_format && text_source {
+        text_format(&mut model, SOURCE);
+    }
+    if text_target {
+        text_format(&mut model, TARGET);
+    }
+    model
+}
+
+fn paste_source_onto_target(model: &mut UserModel, is_cut: bool) {
+    model.set_selected_cell(SOURCE.0, SOURCE.1).unwrap();
+    let clipboard = model.copy_to_clipboard().unwrap();
+    model.set_selected_cell(TARGET.0, TARGET.1).unwrap();
+    let range = (SOURCE.0, SOURCE.1, SOURCE.0, SOURCE.1);
+    model
+        .paste_from_clipboard(0, range, &clipboard.data, is_cut)
+        .unwrap();
+}
+
+fn value_at(model: &UserModel, (row, column): (i32, i32)) -> CellValue {
+    model.model.get_cell_value_by_index(0, row, column).unwrap()
+}
+
+fn num_fmt_at(model: &UserModel, (row, column): (i32, i32)) -> String {
+    model.get_cell_style(0, row, column).unwrap().num_fmt
+}
+
+const TEXT_COMBINATIONS: [(bool, bool); 3] = [(true, false), (false, true), (true, true)];
+
+#[test]
+fn pasting_a_formula_from_or_onto_a_text_cell_keeps_the_formula() {
+    for (text_source, text_target) in TEXT_COMBINATIONS {
+        for is_cut in [false, true] {
+            let mut model = text_format_paste_model("=A1+B1", text_source, text_target, false);
+            paste_source_onto_target(&mut model, is_cut);
+
+            // Excel shifts the references of a copy and leaves a cut formula's as they are.
+            let expected = if is_cut { "=A1+B1" } else { "=A2+B2" };
+            let case = format!("source @ {text_source}, target @ {text_target}, cut {is_cut}");
+            assert_eq!(model.get_cell_content(0, 2, 3).unwrap(), expected, "{case}");
+            assert_eq!(
+                value_at(&model, TARGET),
+                CellValue::Number(if is_cut { 3.0 } else { 30.0 }),
+                "{case}"
+            );
+            let source_format = if text_source { "@" } else { "general" };
+            assert_eq!(num_fmt_at(&model, TARGET), source_format, "{case}");
+        }
+    }
+}
+
+#[test]
+fn pasting_a_number_from_or_onto_a_text_cell_stays_a_number() {
+    for (text_source, text_target) in TEXT_COMBINATIONS {
+        for is_cut in [false, true] {
+            let mut model = text_format_paste_model("123", text_source, text_target, false);
+            paste_source_onto_target(&mut model, is_cut);
+
+            let case = format!("source @ {text_source}, target @ {text_target}, cut {is_cut}");
+            assert_eq!(value_at(&model, TARGET), CellValue::Number(123.0), "{case}");
+            let source_format = if text_source { "@" } else { "general" };
+            assert_eq!(num_fmt_at(&model, TARGET), source_format, "{case}");
+            if is_cut {
+                assert_eq!(model.get_cell_content(0, 1, 3).unwrap(), "", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pasting_literal_text_from_a_text_cell_stays_text() {
+    for input in ["00123", "=1+1", "TRUE"] {
+        for text_target in [false, true] {
+            for is_cut in [false, true] {
+                let mut model = text_format_paste_model(input, true, text_target, true);
+                paste_source_onto_target(&mut model, is_cut);
+
+                let case = format!("{input}, target @ {text_target}, cut {is_cut}");
+                assert_eq!(
+                    value_at(&model, TARGET),
+                    CellValue::String(input.to_string()),
+                    "{case}"
+                );
+                assert_eq!(model.model.get_cell_formula(0, 2, 3), Ok(None), "{case}");
+                assert_eq!(num_fmt_at(&model, TARGET), "@", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pasting_a_quoted_literal_from_a_text_cell_gets_no_extra_apostrophe() {
+    for text_target in [false, true] {
+        for is_cut in [false, true] {
+            let mut model = text_format_paste_model("'00123", false, text_target, false);
+            let mut style = model.get_cell_style(0, SOURCE.0, SOURCE.1).unwrap();
+            assert!(style.quote_prefix);
+            style.num_fmt = "@".to_string();
+            model
+                .model
+                .set_cell_style(0, SOURCE.0, SOURCE.1, &style)
+                .unwrap();
+            paste_source_onto_target(&mut model, is_cut);
+
+            let case = format!("target @ {text_target}, cut {is_cut}");
+            assert_eq!(
+                value_at(&model, TARGET),
+                CellValue::String("00123".to_string()),
+                "{case}"
+            );
+            let pasted = model.get_cell_style(0, TARGET.0, TARGET.1).unwrap();
+            assert_eq!(pasted.num_fmt, "@", "{case}");
+            assert!(pasted.quote_prefix, "{case}");
+        }
+    }
+}
+
+#[test]
+fn pasting_an_error_value_from_a_text_cell_stays_an_error() {
+    for text_target in [false, true] {
+        for is_cut in [false, true] {
+            let mut model = text_format_paste_model("#DIV/0!", true, text_target, false);
+            let source_cell = model.model.workbook.worksheet(0).unwrap().cell(1, 3);
+            assert!(matches!(source_cell, Some(Cell::ErrorCell { .. })));
+            paste_source_onto_target(&mut model, is_cut);
+
+            let case = format!("target @ {text_target}, cut {is_cut}");
+            let pasted = model.model.workbook.worksheet(0).unwrap().cell(2, 3);
+            assert!(matches!(pasted, Some(Cell::ErrorCell { .. })), "{case}");
+            assert_eq!(num_fmt_at(&model, TARGET), "@", "{case}");
+        }
+    }
+}
+
+// A clipboard payload from before the cells recorded what they hold has no `input` field.
+#[test]
+fn pasting_a_legacy_payload_from_a_text_cell_keeps_the_text() {
+    for input in ["00123", "TRUE", "=1+1"] {
+        for text_target in [false, true] {
+            for is_cut in [false, true] {
+                let mut model = text_format_paste_model(input, true, text_target, true);
+                model.set_selected_cell(SOURCE.0, SOURCE.1).unwrap();
+                let clipboard = model.copy_to_clipboard().unwrap();
+                let mut payload = serde_json::to_value(&clipboard.data).unwrap();
+                for row in payload.as_object_mut().unwrap().values_mut() {
+                    for cell in row.as_object_mut().unwrap().values_mut() {
+                        assert!(cell.as_object_mut().unwrap().remove("input").is_some());
+                    }
+                }
+                let legacy: ClipboardData = serde_json::from_value(payload).unwrap();
+                model.set_selected_cell(TARGET.0, TARGET.1).unwrap();
+                let range = (SOURCE.0, SOURCE.1, SOURCE.0, SOURCE.1);
+                model
+                    .paste_from_clipboard(0, range, &legacy, is_cut)
+                    .unwrap();
+
+                let case = format!("{input}, target @ {text_target}, cut {is_cut}");
+                assert_eq!(
+                    value_at(&model, TARGET),
+                    CellValue::String(input.to_string()),
+                    "{case}"
+                );
+                assert_eq!(model.model.get_cell_formula(0, 2, 3), Ok(None), "{case}");
+                assert_eq!(num_fmt_at(&model, TARGET), "@", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_and_redo_of_a_paste_that_sets_the_text_format_first() {
+    let snapshot = |model: &UserModel| {
+        (
+            model.get_cell_content(0, 2, 3).unwrap(),
+            value_at(model, TARGET),
+            num_fmt_at(model, TARGET),
+        )
+    };
+    for input in ["=A1+B1", "123", "00123"] {
+        for text_target in [false, true] {
+            let mut model = text_format_paste_model(input, true, text_target, true);
+            if text_target {
+                model.set_user_input(0, TARGET.0, TARGET.1, "old").unwrap();
+            }
+            let before = snapshot(&model);
+
+            paste_source_onto_target(&mut model, false);
+            let after = snapshot(&model);
+            assert_ne!(before, after, "{input}, target @ {text_target}");
+
+            model.undo().unwrap();
+            assert_eq!(snapshot(&model), before, "{input}, target @ {text_target}");
+            model.redo().unwrap();
+            assert_eq!(snapshot(&model), after, "{input}, target @ {text_target}");
+            model.undo().unwrap();
+            assert_eq!(snapshot(&model), before, "{input}, target @ {text_target}");
+        }
+    }
 }

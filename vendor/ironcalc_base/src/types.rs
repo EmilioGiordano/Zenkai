@@ -102,10 +102,21 @@ pub struct Metadata {
     pub last_modified: String, //"2020-11-20T16:24:35"
 }
 
+/// The day a workbook's date serials count from (`workbookPr date1904` in xlsx).
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum DateSystem {
+    /// Serial 1 is 1 January 1900, and serial 60 Excel's fictitious 29 February 1900.
+    #[default]
+    Date1900,
+    /// Serial 0 is 1 January 1904, as in Excel for Mac before 2011.
+    Date1904,
+}
+
 #[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
 pub struct WorkbookSettings {
     pub tz: String,
     pub locale: String,
+    pub date_system: DateSystem,
 }
 
 /// A Workbook View tracks of the selected sheet for each view
@@ -198,7 +209,94 @@ pub struct Worksheet {
     pub views: HashMap<u32, WorksheetView>,
     /// Whether or not to show the grid lines in the worksheet
     pub show_grid_lines: bool,
+    /// Whether or not to show the row numbers and column letters of the worksheet
+    pub show_row_col_headers: bool,
     pub conditional_formatting: Vec<ConditionalFormatting>,
+    /// The sheet's AutoFilter, if it has one
+    pub auto_filter: Option<AutoFilter>,
+    /// The sizes rows and columns take when they have no entry of their own.
+    pub default_sizes: DefaultSizes,
+}
+
+/// What `sheetFormatPr` sets for the rows and columns of a sheet that have no entry.
+/// `None` leaves the size to the file or the application.
+#[derive(Encode, Decode, Debug, PartialEq, Clone, Copy, Default)]
+pub struct DefaultSizes {
+    /// Row height in points.
+    pub row_height: Option<f64>,
+    /// Column width in the unit of [Col::width].
+    pub column_width: Option<f64>,
+}
+
+/// A sheet's AutoFilter: the area it covers, its header row first, the criteria of its
+/// columns and the rows it hides. Rows it hides are hidden rows of the sheet too; they are
+/// listed here so that removing a criterion never shows a row hidden by hand.
+// ECMA-376-1:2016 section 18.3.1.2
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+pub struct AutoFilter {
+    pub first_row: i32,
+    pub first_column: i32,
+    pub last_row: i32,
+    pub last_column: i32,
+    /// At most one per column, sorted by `column`
+    pub columns: Vec<FilterColumn>,
+    /// The data rows the filter hides, sorted
+    pub filtered_rows: Vec<i32>,
+    /// The data rows the `Kept` rules hide, sorted. A file does not say which rule hid a
+    /// row, so the kept rules share them.
+    pub kept_rows: Vec<i32>,
+    /// The last sort of the range, kept for Excel's Reapply
+    pub sort_state: Option<SortState>,
+    /// Its `<extLst>` as written in the file, written back as it is; empty when it has none
+    pub extensions: String,
+}
+
+// ECMA-376-1:2016 section 18.3.2.7
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+pub struct FilterColumn {
+    /// Offset from the first column of the filter, the file's `colId`
+    pub column: i32,
+    pub criteria: FilterCriteria,
+    pub hidden_button: bool,
+    pub show_button: bool,
+}
+
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+pub enum FilterCriteria {
+    /// The column filters nothing
+    None,
+    /// Rows whose shown text matches one of `values`, ignoring case, are shown, and empty
+    /// cells when `blank`
+    Values { values: Vec<String>, blank: bool },
+    /// A rule IronCalc does not evaluate (custom, dynamic, colour, icon, top 10 or date
+    /// filters), as the children of its `<filterColumn>`, written back as they are
+    Kept(String),
+}
+
+// ECMA-376-1:2016 section 18.3.1.92
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+pub struct SortState {
+    pub first_row: i32,
+    pub first_column: i32,
+    pub last_row: i32,
+    pub last_column: i32,
+    pub conditions: Vec<SortCondition>,
+    /// Its other attributes as written in the file, escaped, each with a leading space
+    pub attributes: String,
+    /// Its `<extLst>` as written in the file; empty when it has none
+    pub extensions: String,
+}
+
+// ECMA-376-1:2016 section 18.3.1.91
+#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+pub struct SortCondition {
+    pub first_row: i32,
+    pub first_column: i32,
+    pub last_row: i32,
+    pub last_column: i32,
+    pub descending: bool,
+    /// Its other attributes as written in the file, escaped, each with a leading space
+    pub attributes: String,
 }
 
 // ECMA-376-1:2016 section 18.3.1.73
@@ -258,6 +356,16 @@ pub enum FormulaValue {
     Text(String),
     // Boxed so the common variants keep `Cell` small.
     Error(Box<ErrorValue>),
+    // Kept from an opened file for a formula calling an unknown function; never recalculated.
+    Cached(Box<CachedValue>),
+}
+
+#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+pub enum CachedValue {
+    Boolean(bool),
+    Number(f64),
+    Text(String),
+    Error(ErrorValue),
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq)]
@@ -267,11 +375,98 @@ pub struct ErrorValue {
     pub o: String,
     // Human-readable error message, e.g. "Not implemented function"
     pub m: String,
+    // What a file wrote for a value read as this error that the error does not write back.
+    pub stored: Option<Box<StoredValue>>,
+}
+
+/// The type a file gave a formula value the model reads as an error.
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredKind {
+    Error,
+    SharedString,
+    Date,
+}
+
+/// A formula value as a file wrote it: its type, the text of its `<v>` and its value
+/// metadata index `vm`.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StoredValue {
+    pub kind: StoredKind,
+    pub text: String,
+    pub vm: Option<u32>,
 }
 
 impl FormulaValue {
     pub fn error(ei: Error, o: String, m: String) -> Self {
-        FormulaValue::Error(Box::new(ErrorValue { ei, o, m }))
+        FormulaValue::Error(Box::new(ErrorValue {
+            ei,
+            o,
+            m,
+            stored: None,
+        }))
+    }
+
+    /// A formula value a file wrote as `kind`, with `value` and value metadata `vm`, that the
+    /// model reads as `ei`. What the file wrote is kept whenever `ei` would not write it back.
+    pub fn read_as_error(
+        kind: StoredKind,
+        ei: Error,
+        o: String,
+        value: Option<&str>,
+        vm: Option<&str>,
+    ) -> Self {
+        // A vm that is not an index points nowhere and is not written back.
+        let vm = vm.and_then(|vm| vm.parse::<u32>().ok());
+        let (m, text) = match kind {
+            StoredKind::Error => {
+                let text = value.unwrap_or("#ERROR!");
+                let as_named = vm.is_none() && text == ei.to_string();
+                (text.to_string(), (!as_named).then_some(text))
+            }
+            StoredKind::SharedString | StoredKind::Date => (ei.to_string(), value),
+        };
+        let stored = text.map(|text| {
+            Box::new(StoredValue {
+                kind,
+                text: text.to_string(),
+                vm,
+            })
+        });
+        FormulaValue::Error(Box::new(ErrorValue { ei, o, m, stored }))
+    }
+
+    pub fn is_cached(&self) -> bool {
+        matches!(self, FormulaValue::Cached(_))
+    }
+
+    pub fn freeze(&mut self) -> bool {
+        let cached = match std::mem::replace(self, FormulaValue::Unevaluated) {
+            FormulaValue::Unevaluated => return false,
+            FormulaValue::Boolean(b) => CachedValue::Boolean(b),
+            FormulaValue::Number(n) => CachedValue::Number(n),
+            FormulaValue::Text(s) => CachedValue::Text(s),
+            FormulaValue::Error(error) => CachedValue::Error(*error),
+            already @ FormulaValue::Cached(_) => {
+                *self = already;
+                return true;
+            }
+        };
+        *self = FormulaValue::Cached(Box::new(cached));
+        true
+    }
+
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            FormulaValue::Number(n) => Some(*n),
+            FormulaValue::Cached(cached) => match &**cached {
+                CachedValue::Number(n) => Some(*n),
+                CachedValue::Boolean(_) | CachedValue::Text(_) | CachedValue::Error(_) => None,
+            },
+            FormulaValue::Unevaluated
+            | FormulaValue::Boolean(_)
+            | FormulaValue::Text(_)
+            | FormulaValue::Error(_) => None,
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use crate::{
 };
 
 use crate::user_model::common::selected_sheet_after_move;
-use crate::user_model::history::{Diff, DiffList};
+use crate::user_model::history::{Diff, DiffList, RowChange};
 
 impl<'a> UserModel<'a> {
     pub(super) fn apply_undo_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
@@ -69,6 +69,20 @@ impl<'a> UserModel<'a> {
                         }
                     }
                 }
+                Diff::SetCell {
+                    sheet,
+                    row,
+                    column,
+                    new_value: _,
+                    old_value,
+                } => {
+                    needs_evaluation = true;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    match old_value.as_ref() {
+                        Some(cell) => worksheet.update_cell(*row, *column, cell.clone())?,
+                        None => worksheet.remove_cell(*row, *column)?,
+                    }
+                }
                 Diff::FillFormula {
                     sheet,
                     row,
@@ -90,6 +104,29 @@ impl<'a> UserModel<'a> {
                         old_values,
                     )?;
                 }
+                Diff::RemoveDuplicateRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    old_cells,
+                    empty_rows,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.restore_rows(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        old_cells,
+                        empty_rows,
+                    )?;
+                }
                 Diff::FillStyle {
                     sheet,
                     row,
@@ -108,6 +145,21 @@ impl<'a> UserModel<'a> {
                             height: *height,
                         },
                         old_styles,
+                    )?;
+                }
+                Diff::PaintFormat {
+                    sheet,
+                    old_cols,
+                    row_changes,
+                    cell_changes,
+                    ..
+                } => {
+                    self.apply_paint_format(
+                        *sheet,
+                        old_cols.as_deref(),
+                        row_changes,
+                        cell_changes,
+                        true,
                     )?;
                 }
                 Diff::SetArrayValue {
@@ -385,6 +437,50 @@ impl<'a> UserModel<'a> {
                 } => {
                     self.model.set_show_grid_lines(*sheet, *old_value)?;
                 }
+                Diff::SetDefaultSizes {
+                    sheet,
+                    old_value,
+                    new_value: _,
+                } => {
+                    self.model.set_default_sizes(*sheet, *old_value)?;
+                }
+                Diff::SetRowEntries { sheet, changes } => {
+                    needs_evaluation |= changes.iter().any(RowChange::changes_visibility);
+                    self.model
+                        .workbook
+                        .worksheet_mut(*sheet)?
+                        .apply_row_changes(changes, true);
+                }
+                Diff::SetColumnEntries { sheet, old, new: _ } => {
+                    self.model.workbook.worksheet_mut(*sheet)?.cols = old.clone()
+                }
+                Diff::SetShowRowColHeaders {
+                    sheet,
+                    old_value,
+                    new_value: _,
+                } => {
+                    self.model.set_show_row_col_headers(*sheet, *old_value)?;
+                }
+                Diff::SetAutoFilter {
+                    sheet,
+                    frames,
+                    flipped,
+                } => {
+                    needs_evaluation = true;
+                    let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
+                    let filter = flipped.applied(frames.before(current), current);
+                    self.model.set_auto_filter(*sheet, filter)?;
+                }
+                Diff::FlipRowsHidden {
+                    sheet,
+                    rows,
+                    created,
+                } => {
+                    needs_evaluation = true;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.flip_rows_hidden(rows);
+                    worksheet.remove_row_entries(created);
+                }
                 Diff::SetTheme {
                     old_value,
                     new_value: _,
@@ -459,6 +555,9 @@ impl<'a> UserModel<'a> {
                     worksheet.rows = old_data.rows.clone();
                     worksheet.cols = old_data.cols.clone();
                     worksheet.show_grid_lines = old_data.show_grid_lines;
+                    worksheet.default_sizes = old_data.default_sizes;
+                    worksheet.show_row_col_headers = old_data.show_row_col_headers;
+                    worksheet.auto_filter = old_data.auto_filter.clone();
                     worksheet.frozen_columns = old_data.frozen_columns;
                     worksheet.frozen_rows = old_data.frozen_rows;
                     worksheet.state = old_data.state.clone();
@@ -672,6 +771,20 @@ impl<'a> UserModel<'a> {
                     self.model
                         .set_user_input(*sheet, *row, *column, new_value.to_string())?;
                 }
+                Diff::SetCell {
+                    sheet,
+                    row,
+                    column,
+                    new_value,
+                    old_value: _,
+                } => {
+                    needs_evaluation = true;
+                    self.model.workbook.worksheet_mut(*sheet)?.update_cell(
+                        *row,
+                        *column,
+                        new_value.as_ref().clone(),
+                    )?;
+                }
                 Diff::FillFormula {
                     sheet,
                     source_row,
@@ -697,6 +810,27 @@ impl<'a> UserModel<'a> {
                         return Err("Cannot fill the formula again".to_string());
                     }
                 }
+                Diff::RemoveDuplicateRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    removed_rows,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.compact_rows(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        removed_rows,
+                    )?;
+                }
                 Diff::FillStyle {
                     sheet,
                     row,
@@ -715,6 +849,21 @@ impl<'a> UserModel<'a> {
                             width: *width,
                             height: *height,
                         },
+                    )?;
+                }
+                Diff::PaintFormat {
+                    sheet,
+                    new_cols,
+                    row_changes,
+                    cell_changes,
+                    ..
+                } => {
+                    self.apply_paint_format(
+                        *sheet,
+                        new_cols.as_deref(),
+                        row_changes,
+                        cell_changes,
+                        false,
                     )?;
                 }
                 Diff::SetArrayValue {
@@ -927,6 +1076,50 @@ impl<'a> UserModel<'a> {
                     new_value,
                 } => {
                     self.model.set_show_grid_lines(*sheet, *new_value)?;
+                }
+                Diff::SetDefaultSizes {
+                    sheet,
+                    old_value: _,
+                    new_value,
+                } => {
+                    self.model.set_default_sizes(*sheet, *new_value)?;
+                }
+                Diff::SetRowEntries { sheet, changes } => {
+                    needs_evaluation |= changes.iter().any(RowChange::changes_visibility);
+                    self.model
+                        .workbook
+                        .worksheet_mut(*sheet)?
+                        .apply_row_changes(changes, false);
+                }
+                Diff::SetColumnEntries { sheet, old: _, new } => {
+                    self.model.workbook.worksheet_mut(*sheet)?.cols = new.clone()
+                }
+                Diff::SetShowRowColHeaders {
+                    sheet,
+                    old_value: _,
+                    new_value,
+                } => {
+                    self.model.set_show_row_col_headers(*sheet, *new_value)?;
+                }
+                Diff::SetAutoFilter {
+                    sheet,
+                    frames,
+                    flipped,
+                } => {
+                    needs_evaluation = true;
+                    let current = self.model.workbook.worksheet(*sheet)?.auto_filter.as_ref();
+                    let filter = flipped.applied(frames.after(current), current);
+                    self.model.set_auto_filter(*sheet, filter)?;
+                }
+                Diff::FlipRowsHidden {
+                    sheet,
+                    rows,
+                    created,
+                } => {
+                    needs_evaluation = true;
+                    let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.add_default_rows(created);
+                    worksheet.flip_rows_hidden(rows);
                 }
                 Diff::SetTheme {
                     old_value: _,

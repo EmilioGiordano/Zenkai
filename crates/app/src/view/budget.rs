@@ -5,6 +5,7 @@ use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
 use super::lifecycle::Lifecycle;
+use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace};
 use crate::agent_settings;
 use crate::document;
@@ -157,6 +158,10 @@ impl Workspace {
             && !self.typing_in_a_field(cx)
             && !self.prompts.blocks_input()
             && self.format_dialog.is_none()
+            && self.tab_color.is_none()
+            && self.unhide.is_none()
+            && self.size_dialog.is_none()
+            && matches!(self.duplicates, Duplicates::Idle)
             && self.chart.is_none();
         let wanted = self.documents.wanted();
         let awaiting_approval = self.awaiting_approval();

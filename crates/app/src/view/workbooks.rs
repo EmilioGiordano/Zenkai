@@ -5,10 +5,11 @@ use std::time::Instant;
 
 use gpui_kit::*;
 use zenkai_agent::protected_view::FileOrigin;
-use zenkai_engine::{Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable};
+use zenkai_engine::{Engine, Stamp, Unsupported, Workbook, XlsxReader, open_xlsx_cancellable};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
+use super::remove_duplicates::Duplicates;
 use super::{Severity, Workspace, file_label};
 use crate::agent_settings;
 use crate::csv_io;
@@ -18,6 +19,7 @@ use crate::entry::{CsvLoad, Entry, FileSeen, Link, LinkStatus};
 use crate::failure::open_failure;
 use crate::files::{self, FileLoad, LoadFailure};
 use crate::recovery;
+use crate::sheet_tabs;
 use crate::text_document::DocumentKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,12 +28,24 @@ enum OpenSource {
     ReopenClosed,
 }
 
-// Whether the user asked for the file just now or its tab loaded lazily; only the first is news
-// worth a Protected View card.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// Whether the user asked for the file just now, its tab loaded lazily, or it came back from
+// rest; only the first is news worth a Protected View card, and the last showed its notices
+// when it first loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Opened {
     Requested,
     Lazy,
+    Woken,
+}
+
+// A workbook that rested showed its notices when it first loaded, so coming back from rest
+// is no news even when the memory copy was lost and the work came from its file or a copy.
+fn opened_as(provenance: Provenance, dump_lost: bool) -> Opened {
+    if provenance == Provenance::Dump || dump_lost {
+        Opened::Woken
+    } else {
+        Opened::Lazy
+    }
 }
 
 fn with_time(text: String, started: Option<Instant>) -> String {
@@ -201,7 +215,12 @@ fn read_link(link: &Link, reader: XlsxReader, cancel: &Arc<AtomicBool>) -> Optio
         return Some(LinkLoad::Missing);
     };
     let loaded = if files::opens_as_itself(path) {
-        csv_io::load_csv(path, link.csv.as_ref().and_then(|binding| binding.options))
+        csv_io::load_csv(
+            path,
+            link.csv
+                .as_ref()
+                .and_then(|binding| binding.options.clone()),
+        )
     } else {
         files::load_workbook(path, reader, cancel)
     };
@@ -264,6 +283,13 @@ impl Workspace {
         let id = self.documents.open(workbook, path, unsupported);
         self.refuse_orphaned_agent_change(window, cx);
         self.present_active(window, cx);
+        if self
+            .documents
+            .get(id)
+            .is_some_and(|document| sheet_tabs::nothing_visible(&document.sheets))
+        {
+            self.notify(Severity::Info, t!("notice.all_sheets_hidden"), cx);
+        }
         id
     }
 
@@ -350,8 +376,13 @@ impl Workspace {
             document.view = view;
         }
         self.clipboard_source = None;
+        self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         self.format_dialog = None;
+        self.tab_color = None;
+        self.unhide = None;
+        self.size_dialog = None;
+        self.duplicates = Duplicates::Idle;
         self.chart = None;
         self.rename = None;
         self.go_to = None;
@@ -377,8 +408,9 @@ impl Workspace {
             self.show_empty(window, cx);
             return;
         };
+        self.filter_list = None;
         self.forget_find_results();
-        let sheet = self.sheet_view();
+        let sheet = self.shown_sheet_view();
         self.grid.update(cx, |grid, cx| {
             grid.reset(sheet, cx);
             grid.restore_view(view, cx);
@@ -393,6 +425,8 @@ impl Workspace {
 
     fn show_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stats = None;
+        self.filter_list = None;
+        self.filter_bar = None;
         self.forget_find_results();
         window.set_window_title(&self.window_title());
         window.focus(&self.focus, cx);
@@ -598,12 +632,27 @@ impl Workspace {
         true
     }
 
+    fn unknown_functions_text(&self, opened: Opened) -> Option<String> {
+        if opened == Opened::Woken {
+            return None;
+        }
+        let workbook = self.documents.active()?.workbook()?;
+        document::unknown_functions_notice(workbook.unknown_functions())
+    }
+
+    fn announce_unknown_functions(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        if let Some(text) = self.unknown_functions_text(opened) {
+            self.notify(Severity::Info, text, cx);
+        }
+    }
+
     fn announce_opened(
         &mut self,
         started: Option<Instant>,
         opened: Opened,
         cx: &mut Context<Self>,
     ) {
+        let unknown = self.unknown_functions_text(opened);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -619,8 +668,11 @@ impl Workspace {
         } else if document.origin == FileOrigin::Internet && opened == Opened::Requested {
             let text = with_time(t!("notice.protected_view").to_string(), started);
             self.notify(Severity::Warning, text, cx);
-        } else if let Some(started) = started {
+        } else if let Some(started) = started.filter(|_| unknown.is_none()) {
             let text = t!("notice.opened_in", ms = started.elapsed().as_millis());
+            self.notify(Severity::Info, text, cx);
+        }
+        if let Some(text) = unknown {
             self.notify(Severity::Info, text, cx);
         }
     }
@@ -823,21 +875,22 @@ impl Workspace {
         started: Option<Instant>,
         cx: &mut Context<Self>,
     ) {
+        let opened = opened_as(provenance, dump_lost);
         if dump_lost {
             let text = hibernation_lost_text(name, provenance);
             self.notify(Severity::Warning, text, cx);
         } else if recovery_lost {
             let text = t!("notice.recovery_lost", name = name);
             self.notify(Severity::Warning, text, cx);
+            self.announce_unknown_functions(opened, cx);
         } else {
             match provenance {
                 Provenance::Recovery => {
                     let text = with_time(t!("notice.recovered", name = name).to_string(), started);
                     self.notify(Severity::Warning, text, cx);
+                    self.announce_unknown_functions(opened, cx);
                 }
-                Provenance::File | Provenance::Dump => {
-                    self.announce_opened(started, Opened::Lazy, cx)
-                }
+                Provenance::File | Provenance::Dump => self.announce_opened(started, opened, cx),
             }
         }
     }
@@ -895,14 +948,16 @@ mod tests {
 
     use zenkai_agent::protected_view::FileOrigin;
     use zenkai_engine::{Engine, SaveTarget, Stamp, Workbook, XlsxReader};
-    use zenkai_formats::{DateOrder, DecimalMark, Delimiter, Encoding, LineEnding};
+    use zenkai_formats::{DateOrder, DecimalMark, Delimiter, Encoding, LineEnding, TextColumns};
     use zenkai_grid::ViewState;
     use zenkai_types::{CellPos, SheetId, WorkbookId};
 
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use super::{Arrival, LinkLoad, arrival, changed_while_out_of_memory, read_link};
+    use super::{
+        Arrival, LinkLoad, Opened, arrival, changed_while_out_of_memory, opened_as, read_link,
+    };
     use crate::csv_options::{CsvBinding, CsvOptions};
     use crate::documents::Provenance;
     use crate::entry::{FileSeen, Hibernation, Link, LinkStatus, Rested};
@@ -1093,8 +1148,9 @@ mod tests {
             line_ending: LineEnding::Crlf,
             decimal_mark: DecimalMark::Comma,
             date_order: DateOrder::MonthFirst,
+            text: TextColumns::default(),
         };
-        csv_link(&mut setup, options);
+        csv_link(&mut setup, options.clone());
         let (file, provenance, _) = loaded(read(&setup.link));
         assert_eq!(provenance, Provenance::File);
         assert_eq!(text(&file.workbook), "1.5");
@@ -1350,5 +1406,14 @@ mod tests {
         assert!(file_changed);
         assert!(!dump_lost);
         assert_eq!(text(&file.workbook), "changed elsewhere");
+    }
+
+    #[test]
+    fn only_a_workbook_read_for_the_first_time_is_news() {
+        assert_eq!(opened_as(Provenance::File, false), Opened::Lazy);
+        assert_eq!(opened_as(Provenance::Recovery, false), Opened::Lazy);
+        assert_eq!(opened_as(Provenance::Dump, false), Opened::Woken);
+        assert_eq!(opened_as(Provenance::File, true), Opened::Woken);
+        assert_eq!(opened_as(Provenance::Recovery, true), Opened::Woken);
     }
 }

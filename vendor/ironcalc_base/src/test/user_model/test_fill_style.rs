@@ -132,3 +132,37 @@ fn fills_on_the_undo_and_redo_stacks_survive_the_history_round_trip() {
     restored.redo().unwrap();
     assert_eq!(restored.get_cell_style(0, 2, 1).unwrap(), source);
 }
+
+#[test]
+fn fill_style_index_puts_back_a_format_read_before_it_was_cleared() {
+    let mut model = new_empty_user_model();
+    let column = area(1, 2, 1, crate::constants::LAST_ROW);
+    model.update_range_style(&column, "font.b", "true").unwrap();
+    let bold = model.model.get_cell_style_index(0, 3, 2).unwrap();
+    model.range_clear_formatting(&column).unwrap();
+    assert!(!model.get_cell_style(0, 3, 2).unwrap().font.b);
+
+    model.fill_style_index(bold, &area(3, 2, 1, 2)).unwrap();
+    assert!(model.get_cell_style(0, 3, 2).unwrap().font.b);
+    assert!(model.get_cell_style(0, 4, 2).unwrap().font.b);
+    assert!(!model.get_cell_style(0, 5, 2).unwrap().font.b);
+    model.undo().unwrap();
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(3, 2)
+        .is_none());
+    model.redo().unwrap();
+    assert!(model.get_cell_style(0, 4, 2).unwrap().font.b);
+}
+
+#[test]
+fn fill_style_index_rejects_a_style_the_workbook_lacks() {
+    let mut model = new_empty_user_model();
+    let count = i32::try_from(model.model.workbook.styles.cell_xfs.len()).unwrap();
+    assert!(model.fill_style_index(count, &area(1, 1, 1, 1)).is_err());
+    assert!(model.fill_style_index(-1, &area(1, 1, 1, 1)).is_err());
+    assert!(!model.can_undo());
+}

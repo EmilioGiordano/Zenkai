@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::{h_flex, v_flex};
@@ -12,15 +12,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
-use zenkai_engine::{Copied, Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
-use zenkai_formats::{Delimiter, apply, guess, parse_csv};
+use zenkai_engine::{Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
 use zenkai_grid::{
-    CycleReference, DeleteForward, Direction, EditMode, Grid, GridEvent, Layout, SheetView,
+    CycleReference, Direction, EditMode, FilterBar, Grid, GridEvent, Hidden, Layout, SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, Contents, HAlign, NumberFormat, Range, Rgb, SheetId,
-    StyleChange, WorkbookId,
+    BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, HAlign, LineAxis, LineSize,
+    NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, WorkbookId,
 };
 
 mod agent_access;
@@ -32,17 +31,29 @@ mod chat_dock;
 mod close_dialog;
 mod closing;
 mod csv_files;
+mod display;
+mod duplicate_actions;
+mod duplicate_removal;
+mod filters;
+mod format_painter;
 mod messages;
 mod notice_card;
 mod notices;
 mod pdfs;
+mod remove_duplicates;
+mod remove_duplicates_dialog;
+mod remove_duplicates_warning;
 mod save_flow;
 mod settings_gate;
+mod sheet_commands;
+mod size_dialog;
 mod space_panel;
+mod tab_color;
 mod text_actions;
 mod text_save;
 mod text_watch;
 mod texts;
+mod unhide;
 #[cfg(windows)]
 mod update_cards;
 mod updates;
@@ -51,12 +62,12 @@ mod whats_new;
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
 use chat_dock::ChatDock;
-use zenkai_agent::protected_view::file_origin;
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
 use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
+use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, height_of_lines, wrapped_lines};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -64,19 +75,22 @@ use crate::clipboard;
 use crate::close_prompt::{CloseGoal, Departure};
 use crate::csv_export_size::ExportSize;
 use crate::csv_io;
-use crate::csv_options::CsvOptions;
-use crate::csv_preview::{self, CsvPreview};
+use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
 use crate::document::{self, ChangedFile, Document, DocumentSave, FileJob};
 use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
+use crate::filter::texts::records_found;
+use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
 use crate::find::{self, FindBar, FindResults};
 use crate::format_dialog::{self, FormatDialog};
 use crate::go_to::{self, GoToError};
 use crate::interface_scale::{self, rem_px};
+use crate::internal_clip::{CopyOutcome, CopyStamp, InternalClip, copy_still_current};
 use crate::jump::jump_target;
 use crate::keymap;
+use crate::line_size::Lines;
 use crate::memory;
 use crate::open_loads::OpenLoads;
 use crate::palette;
@@ -87,18 +101,24 @@ use crate::recent;
 use crate::recovery;
 use crate::refresh::{CellsRefresh, MissedRefreshes};
 use crate::region;
+use crate::selection_menu;
 use crate::session::{SaveOrder, Session};
+use crate::sheet_tabs::{self, StripTab};
 use crate::sidebar_item::human_size;
 use crate::space_appearance::SpaceAppearance;
 use crate::spaces::Neighbour;
 use crate::stale_view::StaleRequest;
 use crate::start_view;
 use crate::stats::{self, SelectionStats, StatsJob};
+use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
+use crate::unhide_dialog::UnhideDialog;
+use crate::visible_cells::{CopyScope, CopyShape, VisibleMark};
 use zenkai_agent::status_summary::{StatusSummary, SummaryItem};
 
 mod budget;
+mod csv_import;
 mod generate;
 mod lifecycle;
 mod main_window;
@@ -124,6 +144,7 @@ use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
 use search::SearchOverlay;
 use sidebar::SidebarState;
+use size_dialog::SizeDialog;
 use theme_picker::ThemePicker;
 
 struct FormulaBarEdit {
@@ -134,14 +155,6 @@ struct FormulaBarEdit {
     generation: u64,
     original: String,
     _events: Subscription,
-}
-
-#[derive(Clone)]
-struct InternalClip {
-    copied: Copied,
-    cut: bool,
-    range: Range,
-    sheet: SheetId,
 }
 
 #[derive(Clone, Copy)]
@@ -172,10 +185,10 @@ const SAVE_AGAIN_LIMIT: Duration = Duration::from_secs(300);
 const CHANGED_FILE_REPLACE: usize = 1;
 const CHANGED_FILE_SAVE_AS: usize = 2;
 const MAX_AUTOSUM_SCAN: usize = 10_000;
-const MAX_AUTOFIT_CELLS: usize = 100_000;
-const AUTOFIT_CHAR_WIDTH: f32 = 7.5;
 
 const MAX_REPLACE_CELLS: usize = 100_000;
+// A single copied cell pasted over this many visible cells or fewer keeps its formats.
+const MAX_FORMATTED_FILL: u64 = 5_000;
 const FONT_SIZES: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 
 struct CsvExport {
@@ -209,12 +222,20 @@ pub struct Workspace {
     escape_cancelled_open: bool,
     last_recalc: Option<Duration>,
     diagnostics: bool,
-    clipboard_source: Option<InternalClip>,
+    clipboard_source: Option<Arc<InternalClip>>,
+    format_painter: crate::format_painter::FormatPainter,
+    pending_paints: Vec<format_painter::PendingPaint>,
+    visible_mark: VisibleMark,
+    copy_request: u64,
+    // The AutoFilter of the sheet on screen, as the grid last drew it.
+    filter_bar: Option<Arc<FilterBar>>,
+    filter_list: Option<filters::FilterSession>,
+    filter_job: Option<filters::FilterJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
     search: Option<SearchOverlay>,
     theme_picker: Option<ThemePicker>,
-    csv_preview: Option<CsvPreview>,
+    csv_preview: Option<csv_import::CsvSession>,
     // Bumped by every CSV read, re-parse, import and cancel; a background result is
     // applied only if no newer request started meanwhile.
     csv_request: u64,
@@ -225,8 +246,19 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     recent_saves: Arc<AtomicU64>,
     format_dialog: Option<FormatDialog>,
+    tab_color: Option<TabColorCard>,
+    unhide: Option<UnhideDialog>,
+    // A dialog closed without a window at hand, so the next frame gives the grid focus back.
+    refocus_grid: bool,
+    size_dialog: Option<SizeDialog>,
+    duplicates: remove_duplicates::Duplicates,
+    duplicates_requests: u64,
+    removal: Option<duplicate_removal::Removal>,
+    // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
+    retitle: bool,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
+    autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
     name_box_focus: FocusHandle,
     session_lock: Option<recovery::SessionLock>,
@@ -440,6 +472,13 @@ impl Workspace {
             last_recalc: None,
             diagnostics: false,
             clipboard_source: None,
+            format_painter: crate::format_painter::FormatPainter::Off,
+            pending_paints: Vec::new(),
+            visible_mark: VisibleMark::default(),
+            copy_request: 0,
+            filter_bar: None,
+            filter_list: None,
+            filter_job: None,
             chart: None,
             palette: None,
             search: None,
@@ -452,8 +491,17 @@ impl Workspace {
             recent: Vec::new(),
             recent_saves: Arc::new(AtomicU64::new(0)),
             format_dialog: None,
+            tab_color: None,
+            unhide: None,
+            refocus_grid: false,
+            size_dialog: None,
+            duplicates: remove_duplicates::Duplicates::default(),
+            duplicates_requests: 0,
+            removal: None,
+            retitle: false,
             generate: None,
             colors,
+            autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
             name_box_focus: cx.focus_handle().tab_stop(true),
             session_lock: None,
@@ -546,11 +594,25 @@ impl Workspace {
 
     fn load_sheet_view(&mut self, cx: &mut Context<Self>) {
         self.forget_find_results();
-        let view = self.sheet_view();
+        self.filter_list = None;
+        let view = self.shown_sheet_view();
         self.grid.update(cx, |grid, cx| grid.reset(view, cx));
+        self.sync_format_painter_grid(cx);
         self.sync_pending_highlight(cx);
         self.sync_review_marks(cx);
         self.refresh_cells(cx);
+    }
+
+    // The view the grid is about to show; the filter in it is what the workspace answers
+    // copies, totals and pastes from until the next one.
+    fn shown_sheet_view(&mut self) -> SheetView {
+        let view = self.sheet_view();
+        self.filter_bar = view.filter.clone();
+        view
+    }
+
+    fn filter_view(&self) -> Option<&FilterView> {
+        self.filter_bar.as_deref().map(|bar| &bar.view)
     }
 
     fn sheet_view(&self) -> SheetView {
@@ -567,7 +629,12 @@ impl Workspace {
                     layout: Layout::from_sizes(&wb.sizes(sheet)),
                     frozen_rows,
                     frozen_cols,
+                    hidden: Hidden {
+                        gridlines: !wb.gridlines_shown(sheet),
+                        headings: !wb.headings_shown(sheet),
+                    },
                     merges: wb.merged(sheet),
+                    filter: filters::filter_bar(&wb, sheet),
                 }
             })
             .unwrap_or_default()
@@ -669,10 +736,22 @@ impl Workspace {
         if document.sheets_stale() {
             let sheet_before = document.sheet;
             document.sync_sheets();
+            let sheets_version = document.sheets_version();
+            let left_hidden = document.take_left_hidden();
             if document.sheets_stale() {
                 self.wait_for_workbook(id, cx);
-            } else if shown && self.active_sheet() != Some(sheet_before) {
-                self.load_sheet_view(cx);
+            } else {
+                self.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                if let Some(name) = left_hidden {
+                    self.notify(
+                        Severity::Info,
+                        t!("notice.hidden_sheet_left", name = name),
+                        cx,
+                    );
+                }
+                if shown && self.active_sheet() != Some(sheet_before) {
+                    self.load_sheet_view(cx);
+                }
             }
             cx.notify();
         }
@@ -716,15 +795,17 @@ impl Workspace {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        let focus = self.grid.focus_handle(cx);
+        let focus = self
+            .csv_preview_focus(cx)
+            .unwrap_or_else(|| self.grid.focus_handle(cx));
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    fn render_palette(&self) -> Option<impl IntoElement> {
+    fn render_palette(&self, cx: &App) -> Option<impl IntoElement> {
         let state = self.palette.as_ref()?;
         Some(command_overlay(
-            palette::groups(&self.recent)
+            palette::groups(&self.recent, self.palette_toggles(cx))
                 .into_iter()
                 .fold(Command::new(state), Command::group)
                 .placeholder(t!("palette.placeholder"))
@@ -1077,7 +1158,12 @@ impl Workspace {
         if let Some(wb) = document.workbook() {
             self.missed.stats_done(generation);
             if inline {
-                self.stats = stats::compute(&wb, sheet, range);
+                self.stats = stats::compute(
+                    &wb,
+                    sheet,
+                    range,
+                    crate::filter::visible::filtered_out(self.filter_view()),
+                );
             }
             self.active_input = wb.input(sheet, selection.active).into();
             self.active_style = wb.cell(sheet, selection.active).style;
@@ -1114,10 +1200,20 @@ impl Workspace {
             return;
         };
         let (request, generation) = (self.stats_request, document.generation());
+        let filter = self.filter_bar.clone();
         cx.spawn(async move |this, cx| {
             let stats = cx
                 .background_executor()
-                .spawn(async move { stats::compute(&document::read_shared(&shared), sheet, range) })
+                .spawn(async move {
+                    stats::compute(
+                        &document::read_shared(&shared),
+                        sheet,
+                        range,
+                        crate::filter::visible::filtered_out(
+                            filter.as_deref().map(|bar| &bar.view),
+                        ),
+                    )
+                })
                 .await;
             let update = this.update(cx, |this, cx| {
                 let current = this
@@ -1192,6 +1288,7 @@ impl Workspace {
     ) {
         match event {
             GridEvent::SelectionChanged => {
+                self.visible_mark.clear();
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
@@ -1201,13 +1298,19 @@ impl Workspace {
                 if read_only && self.grid.read(cx).editor().is_some() {
                     self.grid.update(cx, |grid, cx| grid.take_edit(cx));
                     self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+                } else if self.editing_blocked() && self.grid.read(cx).editor().is_some() {
+                    self.grid.update(cx, |grid, cx| grid.take_edit(cx));
+                } else if self.grid.read(cx).editor().is_some() {
+                    self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 }
                 cx.notify();
             }
             GridEvent::EditRequested(_) if self.documents.active().is_some_and(|d| d.read_only) => {
                 self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             }
+            GridEvent::EditRequested(_) if self.editing_blocked() => {}
             GridEvent::EditRequested(pos) => {
+                self.disarm_format_painter(crate::format_painter::Input::EditStarted, cx);
                 // Unknown while a recalculation holds the workbook: editing an empty
                 // text would clear the cell on Enter.
                 let Some(text) = self
@@ -1221,7 +1324,8 @@ impl Workspace {
                 };
                 let pos = *pos;
                 self.grid.update(cx, |grid, cx| {
-                    grid.begin_edit(pos, text, EditMode::Edit, cx)
+                    let caret = text.len();
+                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx)
                 });
             }
             GridEvent::Commit { pos, text } => {
@@ -1269,7 +1373,15 @@ impl Workspace {
                 let (source, target) = (*source, *target);
                 self.edit(window, cx, move |wb| wb.extend(sheet, source, target));
             }
-            GridEvent::AutoFitRequested(col) => self.auto_fit(*col, window, cx),
+            GridEvent::AutoFitRequested(col) => {
+                let lines = Lines::single(LineAxis::Column, u32::from(col.get()));
+                self.auto_fit(lines, window, cx)
+            }
+            GridEvent::AutoFitRowRequested(row) => {
+                let lines = Lines::single(LineAxis::Row, row.get());
+                self.auto_fit(lines, window, cx)
+            }
+            GridEvent::FilterButton(col) => self.open_filter_list(*col, window, cx),
             GridEvent::EndRequested { extend } => {
                 let Some(end) = self
                     .documents
@@ -1284,6 +1396,12 @@ impl Workspace {
                     let active = if extend { grid.selection().active } else { end };
                     grid.select(active, end, cx);
                 });
+            }
+            GridEvent::FormatPainterPaint(target) => {
+                self.paint_format_range(*target, window, cx);
+            }
+            GridEvent::FormatPainterCancelled => {
+                self.handle_format_painter_esc(cx);
             }
         }
     }
@@ -1319,9 +1437,23 @@ impl Workspace {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
     ) -> bool {
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.editing_blocked() {
             return false;
         }
+        self.disarm_format_painter(crate::format_painter::Input::OtherEdit, cx);
+        self.edit_keeping_format_painter(window, cx, edit)
+    }
+
+    fn edit_keeping_format_painter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
+    ) -> bool {
+        if self.prompts.blocks_input() || self.editing_blocked() {
+            return false;
+        }
+        self.cancel_filter_for_edit(cx);
         // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
         // sheets that changed since the copy.
         if self.clipboard_source.take().is_some() {
@@ -1344,6 +1476,8 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(id) else {
             return false;
         };
+        // A copy still running describes cells this edit is about to change.
+        self.copy_request += 1;
         if document.queue_user_edit(Box::new(edit)).is_err() {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return false;
@@ -1394,7 +1528,9 @@ impl Workspace {
             let update = this.update(cx, |this, cx| {
                 this.previews.batch_finished(generation);
                 let shown = this.documents.active_id() == Some(id);
+                this.finish_filter_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
+                    this.abandon_removal(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1409,15 +1545,19 @@ impl Workspace {
                 };
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
+                    this.abandon_removal(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
                 let lossy_changed = lossy_state(document) != lossy_before;
+                let sheets_version = document.sheets_version();
+                let left_hidden = document.take_left_hidden();
                 document.revalidate_review();
                 if let Some(target) = pending_sheet
                     && errors.is_empty()
                 {
                     document.sheet = target;
+                    document.keep_sheet_shown();
                 }
                 let sheet_changed =
                     document.sheet != sheet_before || document.sheets.len() != sheets_before;
@@ -1425,25 +1565,38 @@ impl Workspace {
                     this.wait_for_workbook(id, cx);
                 }
                 this.last_recalc = Some(started.elapsed());
+                this.close_sheet_dialogs_gone_stale(generation, sheets_version);
+                if let Some(name) = left_hidden {
+                    this.notify(
+                        Severity::Info,
+                        t!("notice.hidden_sheet_left", name = name),
+                        cx,
+                    );
+                }
                 if let Some(error) = errors.first() {
-                    this.notify(Severity::Error, error.to_string(), cx);
+                    this.notify_edit_error(error, cx);
                 }
                 if shown {
                     if sheet_changed {
+                        this.check_format_painter_source_sheet(cx);
                         this.load_sheet_view(cx);
                     } else {
                         // Edits can insert rows, resize, merge or freeze; refresh the
                         // layout without moving the selection.
-                        let view = this.sheet_view();
+                        let view = this.shown_sheet_view();
                         this.grid.update(cx, |grid, cx| grid.update_view(view, cx));
                     }
+                    this.finish_pending_paints(id, generation, true, cx);
                     this.sync_review_marks(cx);
                     this.refresh_cells(cx);
                     this.refresh_stats(cx);
                     this.refresh_chart();
                     this.forget_find_results();
+                } else {
+                    this.finish_pending_paints(id, generation, false, cx);
                 }
                 this.clear_calculating(cx);
+                this.finish_removal(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -1501,180 +1654,6 @@ impl Workspace {
         }
     }
 
-    fn import_csv(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let read = self
-            .open_loads
-            .start(t!("busy.reading", name = file_label(&path)));
-        cx.notify();
-        let request = self.next_csv_request();
-        cx.spawn_in(window, async move |this, cx| {
-            let task_path = path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    csv_io::read_csv(&task_path).map(|read| {
-                        let guess = guess(&read.parsed);
-                        (read, guess)
-                    })
-                })
-                .await;
-            let update = this.update_in(cx, |this, window, cx| {
-                this.open_loads.finish(read);
-                cx.notify();
-                if this.csv_request != request {
-                    return;
-                }
-                match result {
-                    Ok((read, guess)) => {
-                        this.csv_preview = Some(CsvPreview::new(
-                            path,
-                            Arc::new(read.bytes),
-                            read.parsed,
-                            guess,
-                            read.seen,
-                        ));
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    }
-                    Err(error) => this.notify(Severity::Error, error, cx),
-                }
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed while reading a CSV");
-            }
-        })
-        .detach();
-    }
-
-    fn reparse_csv(&mut self, delimiter: Delimiter, cx: &mut Context<Self>) {
-        let Some(preview) = &self.csv_preview else {
-            return;
-        };
-        let bytes = preview.bytes.clone();
-        let request = self.next_csv_request();
-        cx.spawn(async move |this, cx| {
-            let parsed = cx
-                .background_executor()
-                .spawn(async move {
-                    parse_csv(&bytes, Some(delimiter)).map(|parsed| {
-                        let guess = guess(&parsed);
-                        (parsed, guess)
-                    })
-                })
-                .await;
-            let update = this.update(cx, |this, cx| match parsed {
-                _ if this.csv_request != request => {}
-                Ok((parsed, guess)) => {
-                    if let Some(preview) = &mut this.csv_preview {
-                        preview.guess = guess;
-                        preview.parsed = parsed;
-                        preview.rebuild();
-                    }
-                    cx.notify();
-                }
-                Err(error) => this.notify(Severity::Error, error.to_string(), cx),
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed while parsing a CSV");
-            }
-        })
-        .detach();
-    }
-
-    fn confirm_csv_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(preview) = self.csv_preview.take() else {
-            return;
-        };
-        let request = self.next_csv_request();
-        let name = preview
-            .path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let delimiter = crate::csv_preview::delimiter_label(preview.parsed.delimiter);
-        let encoding = preview.parsed.encoding.label();
-        let summary = t!(
-            "csv.imported",
-            name = name,
-            delimiter = delimiter,
-            encoding = encoding
-        );
-        let untitled_summary = t!(
-            "csv.imported_untitled",
-            name = name,
-            delimiter = delimiter,
-            encoding = encoding
-        );
-        self.busy = Some(t!("busy.importing").into());
-        cx.notify();
-        let CsvPreview {
-            path,
-            bytes,
-            parsed,
-            guess,
-            seen,
-            ..
-        } = preview;
-        let options = CsvOptions::from_read(&parsed, &guess);
-        let mut rows = parsed.rows;
-        let origin_path = path.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let task_bytes = bytes.clone();
-            let (result, origin) = cx
-                .background_executor()
-                .spawn(async move {
-                    let origin = file_origin(&origin_path);
-                    apply(options.decimal_mark, options.date_order, &mut rows);
-                    // On failure, parse again so the preview comes back as it was.
-                    let result = csv_io::workbook_from_rows(rows).map_err(|error| {
-                        (error, parse_csv(&task_bytes, Some(options.delimiter)).ok())
-                    });
-                    (result, origin)
-                })
-                .await;
-            let update = this.update_in(cx, |this, window, cx| {
-                this.clear_busy(t!("busy.importing"), cx);
-                match result {
-                    Ok(_) if this.csv_request != request => {}
-                    Ok(workbook) if files::opens_as_itself(&path) => {
-                        this.remember_recent(&path, cx);
-                        if let Some(open) = this.documents.find_by_path(&path) {
-                            this.switch_to(open, window, cx);
-                            return;
-                        }
-                        let id = this.open_document(workbook, Some(path), Vec::new(), window, cx);
-                        if let Some(document) = this.documents.get_mut(id) {
-                            document.origin = origin;
-                            document.bind_csv(options);
-                            document.guard_file(seen);
-                        }
-                        this.notify(Severity::Info, summary, cx);
-                    }
-                    Ok(workbook) => {
-                        let id = this.open_document(workbook, None, Vec::new(), window, cx);
-                        if let Some(document) = this.documents.get_mut(id) {
-                            document.origin = origin;
-                        }
-                        this.notify(Severity::Info, untitled_summary, cx);
-                    }
-                    Err((error, parsed)) => {
-                        if let Some(parsed) = parsed
-                            && this.csv_request == request
-                        {
-                            this.csv_preview =
-                                Some(CsvPreview::new(path, bytes, parsed, guess, seen));
-                            window.focus(&this.focus, cx);
-                        }
-                        this.notify(Severity::Error, error, cx);
-                    }
-                }
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed during import");
-            }
-        })
-        .detach();
-    }
-
     fn announce_interface_size(&mut self, cx: &mut Context<Self>) {
         self.notify(
             Severity::Info,
@@ -1684,48 +1663,6 @@ impl Workspace {
             ),
             cx,
         );
-    }
-
-    fn next_csv_request(&mut self) -> u64 {
-        self.csv_request += 1;
-        self.csv_request
-    }
-
-    fn render_csv_preview(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let preview = self.csv_preview.as_ref()?;
-        let entity = cx.entity().downgrade();
-        let on_event = move |event: csv_preview::PreviewEvent, _: &mut Window, cx: &mut App| {
-            let result = entity.update(cx, |this, cx| match event {
-                csv_preview::PreviewEvent::Delimiter(delimiter) => this.reparse_csv(delimiter, cx),
-                csv_preview::PreviewEvent::DecimalMark(mark) => {
-                    if let Some(preview) = &mut this.csv_preview {
-                        preview.guess.decimal_mark = mark;
-                        preview.rebuild();
-                        cx.notify();
-                    }
-                }
-                csv_preview::PreviewEvent::DateOrder(order) => {
-                    if let Some(preview) = &mut this.csv_preview {
-                        preview.guess.date_order = order;
-                        preview.rebuild();
-                        cx.notify();
-                    }
-                }
-            });
-            if let Err(error) = result {
-                tracing::debug!(%error, "workspace dropped");
-            }
-        };
-        Some(
-            div()
-                .absolute()
-                .top(rem_px(96.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(csv_preview::render(preview, &self.focus, on_event, cx)),
-        )
     }
 
     fn export_csv(
@@ -2640,41 +2577,123 @@ impl Workspace {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
+        // A copy still running in the background must not land over this newer one.
+        self.copy_request += 1;
         let range = self.selection(cx);
+        let scope = self.visible_mark.copy_scope();
+        let shape = CopyShape::of(range, scope, self.grid.read(cx).layout())
+            .leaving_out_rows(filtered_out(self.filter_view()));
         let Some(document) = self.documents.active() else {
             return;
         };
         let sheet = document.sheet;
-        let outcome = document.workbook_mut().map(|mut workbook| {
-            let end = workbook.used_end(sheet);
-            let clipped = range.clip_to(end).unwrap_or(Range::single(range.start));
-            if clipped.cell_count() > clipboard::MAX_COPY_CELLS {
-                return None;
+        // Several rectangles are several engine copies: they run off the UI thread.
+        if shape.block_count() > 1 {
+            self.copy_in_background(range, shape, cut, cx);
+            return;
+        }
+        let outcome = document
+            .workbook_mut()
+            .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
+        self.finish_copy(outcome, range, cx);
+    }
+
+    fn copy_in_background(
+        &mut self,
+        range: Range,
+        shape: CopyShape,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.active() else {
+            return;
+        };
+        let Some(shared) = document.begin_read() else {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return;
+        };
+        let sheet = document.sheet;
+        let Some(started) = self.copy_stamp() else {
+            return;
+        };
+        self.start_long_job(LongJob::Calculating, cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut workbook = shared.write().unwrap_or_else(PoisonError::into_inner);
+                    InternalClip::copy(&mut workbook, sheet, range, shape, cut)
+                })
+                .await;
+            let update = this.update(cx, |this, cx| {
+                this.end_long_job(LongJob::Calculating, cx);
+                if copy_still_current(started, this.copy_stamp()) {
+                    this.finish_copy(Some(outcome), range, cx);
+                }
+            });
+            if let Err(error) = update {
+                tracing::debug!(%error, "workspace closed during a copy");
             }
-            Some(workbook.copy(sheet, clipped))
-        });
+        })
+        .detach();
+    }
+
+    fn copy_stamp(&self) -> Option<CopyStamp> {
+        let document = self.documents.active()?;
+        Some(CopyStamp {
+            request: self.copy_request,
+            document: document.id,
+            generation: document.generation(),
+        })
+    }
+
+    fn finish_copy(
+        &mut self,
+        outcome: Option<Result<CopyOutcome, EngineError>>,
+        range: Range,
+        cx: &mut Context<Self>,
+    ) {
         match outcome {
             None => self.notify(Severity::Warning, t!("notice.still_calculating"), cx),
-            Some(None) => {
+            Some(Ok(CopyOutcome::NoCells)) => {
+                self.notify(Severity::Info, t!("notice.no_cells_found"), cx);
+            }
+            Some(Ok(CopyOutcome::TooLarge)) => {
                 self.notify(
                     Severity::Warning,
                     t!("notice.selection_too_large_to_copy"),
                     cx,
                 );
             }
-            Some(Some(Ok(copied))) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.text.clone()));
-                self.clipboard_source = Some(InternalClip {
-                    copied,
-                    cut,
-                    range,
-                    sheet,
-                });
+            Some(Ok(CopyOutcome::TooManyAreas)) => {
+                self.notify(Severity::Warning, t!("notice.copy_too_many_areas"), cx);
+            }
+            Some(Ok(CopyOutcome::CutNeedsOneArea)) => {
+                self.notify(Severity::Warning, t!("notice.cut_needs_one_area"), cx);
+            }
+            Some(Ok(CopyOutcome::Copied(clip))) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
+                self.clipboard_source = Some(Arc::new(clip));
                 self.grid
                     .update(cx, |grid, cx| grid.set_marquee(Some(range), cx));
             }
-            Some(Some(Err(error))) => self.notify(Severity::Error, error.to_string(), cx),
+            Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
         }
+    }
+
+    fn select_visible_cells(&mut self, cx: &mut Context<Self>) {
+        let selection = self.selection(cx);
+        let shape = CopyShape::of(
+            selection,
+            CopyScope::VisibleOnly,
+            self.grid.read(cx).layout(),
+        );
+        if shape.is_empty() {
+            self.notify(Severity::Info, t!("notice.no_cells_found"), cx);
+            return;
+        }
+        self.visible_mark.set();
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2685,36 +2704,70 @@ impl Workspace {
             return;
         };
         let origin = self.grid.read(cx).selection().active;
-        let internal = self
-            .clipboard_source
-            .take_if(|clip| clip.copied.text == text);
-        let (height, width) = match &internal {
-            Some(clip) => (clip.range.rows(), clip.range.cols()),
-            None => {
-                let rows = clipboard::parse_tsv(&text);
+        let internal = self.clipboard_source.take_if(|clip| clip.text == text);
+        if internal
+            .as_ref()
+            .is_some_and(|clip| clip.runs_past_the_edge_at(origin))
+        {
+            self.clipboard_source = internal;
+            self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
+            return;
+        }
+        let external = internal.is_none().then(|| clipboard::parse_tsv(&text));
+        let (height, width) = match (&internal, &external) {
+            (Some(clip), _) => (clip.shape.row_count(), clip.shape.col_count()),
+            (None, rows) => {
+                let rows = rows.as_deref().unwrap_or_default();
                 let height = u32::try_from(rows.len()).unwrap_or(u32::MAX);
                 let width =
                     u16::try_from(rows.iter().map(Vec::len).max().unwrap_or(0)).unwrap_or(u16::MAX);
-                self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));
                 (height, width)
             }
         };
+        let end = CellPos::new(
+            origin.row.offset(i64::from(height.saturating_sub(1))),
+            origin.col.offset(i64::from(width.saturating_sub(1))),
+        );
+        let selection = self.selection(cx);
+        let cut = internal.as_ref().is_some_and(|clip| clip.cut);
+        let action = if cut {
+            PasteAction::Cut
+        } else {
+            PasteAction::Copy
+        };
+        let route = paste_route(
+            self.filter_view(),
+            self.grid.read(cx).layout(),
+            selection,
+            (height, width),
+            Range::new(origin, end),
+            action,
+        );
+        match route {
+            PasteRoute::Refuse => {
+                self.clipboard_source = internal;
+                self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
+                return;
+            }
+            PasteRoute::FillSelection => {
+                self.fill_filtered_selection(internal, external, selection, window, cx);
+                return;
+            }
+            PasteRoute::Plain => {}
+        }
+        if let Some(rows) = external {
+            self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));
+        }
         let cut_source = internal
             .as_ref()
             .filter(|clip| clip.cut)
             .map(|clip| clip.range);
         if let Some(clip) = internal {
             let keep = (!clip.cut).then(|| clip.clone());
-            self.edit(window, cx, move |wb| {
-                wb.paste(sheet, origin, &clip.copied, clip.cut)
-            });
+            self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
             // Pasting a copy keeps copy mode, so the same cells can be pasted again.
             self.clipboard_source = keep;
         }
-        let end = CellPos::new(
-            origin.row.offset(i64::from(height.saturating_sub(1))),
-            origin.col.offset(i64::from(width.saturating_sub(1))),
-        );
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         if let Some(source) = cut_source {
             self.forget_review_range(sheet, source, cx);
@@ -2723,6 +2776,61 @@ impl Workspace {
             grid.set_marquee(None, cx);
             grid.select(origin, end, cx);
         });
+    }
+
+    // One value pasted over a selection that holds rows a filter hides fills the visible
+    // rows only, as Excel does. A copy made here is pasted cell by cell so its formats come
+    // along; a selection too large for that gets the values only.
+    fn fill_filtered_selection(
+        &mut self,
+        internal: Option<Arc<InternalClip>>,
+        external: Option<Vec<Vec<String>>>,
+        selection: Range,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        let origin = self.grid.read(cx).selection().active;
+        let visible = CopyShape::of(
+            selection,
+            CopyScope::VisibleOnly,
+            self.grid.read(cx).layout(),
+        );
+        let targets: Option<Vec<CellPos>> =
+            (visible.cell_count() <= MAX_FORMATTED_FILL).then(|| {
+                let cols: Vec<ColIdx> = visible.cols().collect();
+                visible
+                    .rows()
+                    .flat_map(|row| cols.iter().map(move |col| CellPos::new(row, *col)))
+                    .collect()
+            });
+        self.forget_review_range(sheet, selection, cx);
+        let keep = internal.clone();
+        self.edit(window, cx, move |wb| match (internal, external) {
+            (Some(clip), _) => match targets {
+                Some(targets) => wb.as_one_undo_step(|wb| {
+                    targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
+                }),
+                None => {
+                    let at = clip.shape.first_cell().unwrap_or(clip.range.start);
+                    let input = wb.input(clip.sheet, at);
+                    wb.fill_with(sheet, at, &input, selection)
+                }
+            },
+            (None, Some(rows)) => {
+                let value = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|row| row.into_iter().next())
+                    .unwrap_or_default();
+                wb.fill_with(sheet, origin, &value, selection)
+            }
+            (None, None) => Ok(()),
+        });
+        self.clipboard_source = keep;
+        self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
     }
 
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
@@ -2740,10 +2848,13 @@ impl Workspace {
         let source = self
             .clipboard_source
             .as_ref()
-            .filter(|clip| clip.copied.text == text)
-            .map(|clip| (clip.sheet, clip.range));
-        let (height, width) = match source {
-            Some((_, range)) => (i64::from(range.rows()), i64::from(range.cols())),
+            .filter(|clip| clip.text == text)
+            .cloned();
+        let (height, width) = match &source {
+            Some(clip) => (
+                i64::from(clip.shape.row_count()),
+                i64::from(clip.shape.col_count()),
+            ),
             None => {
                 let rows = clipboard::values_only(&text);
                 (
@@ -2752,20 +2863,55 @@ impl Workspace {
                 )
             }
         };
+        let end = CellPos::new(
+            origin.row.offset(height.saturating_sub(1)),
+            origin.col.offset(width.saturating_sub(1)),
+        );
+        let selection = self.selection(cx);
+        let payload = (
+            u32::try_from(height).unwrap_or(u32::MAX),
+            u16::try_from(width).unwrap_or(u16::MAX),
+        );
+        let route = paste_route(
+            self.filter_view(),
+            self.grid.read(cx).layout(),
+            selection,
+            payload,
+            Range::new(origin, end),
+            PasteAction::Copy,
+        );
+        if route == PasteRoute::Refuse {
+            self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
+            return;
+        }
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
+        if route == PasteRoute::FillSelection {
+            self.edit(window, cx, move |wb| {
+                let rows = match source {
+                    Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
+                    None => clipboard::values_only(&text),
+                };
+                let value = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|row| row.into_iter().next())
+                    .unwrap_or_default();
+                wb.fill_with(sheet, origin, &value, selection)
+            });
+            self.clipboard_source = keep;
+            self.forget_review_range(sheet, selection, cx);
+            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            return;
+        }
         self.edit(window, cx, move |wb| {
             let rows = match source {
-                Some((from, range)) => clipboard::cell_values(wb, from, range),
+                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
                 None => clipboard::values_only(&text),
             };
             wb.set_inputs(sheet, origin, &rows)
         });
         self.clipboard_source = keep;
-        let end = CellPos::new(
-            origin.row.offset(height.saturating_sub(1)),
-            origin.col.offset(width.saturating_sub(1)),
-        );
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         self.grid.update(cx, |grid, cx| {
             grid.set_marquee(None, cx);
@@ -2777,10 +2923,13 @@ impl Workspace {
         let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if sheet.0 as usize >= document.sheets.len() || sheet == document.sheet {
+        if sheet == document.sheet || !document.is_shown(sheet) {
             return;
         }
         document.sheet = sheet;
+        self.tab_color = None;
+        self.unhide = None;
+        self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_grid(window, cx);
     }
 
@@ -2848,7 +2997,9 @@ impl Workspace {
         )
     }
 
+    // With the bar hidden this is only Go To's Name Box, in a row of its own.
     fn render_formula_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar_shown = display::formula_bar_shown(cx);
         let theme = cx.theme();
         let grid = self.grid.read(cx);
         let selection = grid.selection();
@@ -2895,15 +3046,17 @@ impl Workspace {
                     .child(name)
                     .into_any_element(),
             })
-            .child(
-                div()
-                    .text_sm()
-                    .italic()
-                    .text_color(theme.muted_foreground)
-                    .px_1()
-                    .child("fx"),
-            )
-            .children(self.formula_bar.as_ref().map(|bar| {
+            .when(bar_shown, |row| {
+                row.child(
+                    div()
+                        .text_sm()
+                        .italic()
+                        .text_color(theme.muted_foreground)
+                        .px_1()
+                        .child("fx"),
+                )
+            })
+            .children(self.formula_bar.as_ref().filter(|_| bar_shown).map(|bar| {
                 div()
                     .id("formula-bar-edit")
                     .key_context("FormulaBar")
@@ -2912,7 +3065,7 @@ impl Workspace {
                     .flex_1()
                     .child(Input::new(&bar.input))
             }))
-            .when(self.formula_bar.is_none(), |row| {
+            .when(bar_shown && self.formula_bar.is_none(), |row| {
                 row.child(
                     div()
                         .id("formula-content")
@@ -2949,21 +3102,33 @@ impl Workspace {
         let theme = cx.theme();
         let entity = cx.entity().downgrade();
         let active = self.documents.active();
-        let sheets = active.map_or(&[][..], |document| document.sheets.as_slice());
-        let tabs = sheets.iter().map(|sheet| {
+        let strip: &[StripTab] = active.map_or(&[][..], |document| document.strip());
+        let (can_hide, can_unhide) = active.map_or((false, false), |document| {
+            (document.can_hide(), document.has_hidden_sheets())
+        });
+        let bar_edge = theme.muted_foreground;
+        let tabs = strip.iter().map(|shown| {
             let entity = entity.clone();
-            let id = sheet.id;
+            let id = shown.id;
             // Excel activates a tab on right click, so its menu acts on that sheet.
-            Tab::new().label(sheet.name.clone()).on_mouse_down(
-                MouseButton::Right,
-                move |_, window, cx| {
+            let tab = Tab::new()
+                .label(shown.label.clone())
+                .aria_label(shown.description.clone())
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     if let Err(error) =
                         entity.update(cx, |this, cx| this.switch_sheet(id, window, cx))
                     {
                         tracing::debug!(%error, "workspace dropped");
                     }
-                },
-            )
+                })
+                .when_some(shown.tooltip.clone(), |tab, tooltip| {
+                    tab.italic()
+                        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                });
+            match shown.color {
+                Some(color) => tab.child(color_bar(color, bar_edge)),
+                None => tab,
+            }
         });
         h_flex()
             .h(rem_px(32.0))
@@ -2977,10 +3142,23 @@ impl Workspace {
                     .child(
                         TabBar::new("sheets")
                             .children(tabs)
-                            .selected_index(active.map_or(0, |document| document.sheet.0 as usize))
+                            .selected_index(
+                                active
+                                    .and_then(|document| {
+                                        strip.iter().position(|tab| tab.id == document.sheet)
+                                    })
+                                    .unwrap_or(0),
+                            )
                             .on_click(move |index, window, cx| {
-                                let sheet = SheetId(u32::try_from(*index).unwrap_or(0));
+                                let index = *index;
                                 if let Err(error) = entity.update(cx, |this, cx| {
+                                    let Some(sheet) =
+                                        this.documents.active().and_then(|document| {
+                                            document.strip_ids().get(index).copied()
+                                        })
+                                    else {
+                                        return;
+                                    };
                                     // A second click on the active tab within the double-click time renames it.
                                     let now = Instant::now();
                                     let double = this.last_tab_click.is_some_and(|(at, tab)| {
@@ -3000,7 +3178,7 @@ impl Workspace {
                     )
                     .context_menu({
                         let grid_focus = self.grid.focus_handle(cx);
-                        move |menu, _, _| sheet_menu(menu, grid_focus.clone())
+                        move |menu, _, _| sheet_menu(menu, grid_focus.clone(), can_hide, can_unhide)
                     }),
             )
             .child(
@@ -3213,14 +3391,17 @@ impl Workspace {
 
     // Excel's Ctrl+1, Number tab: categories, a custom code and a sample of the active cell.
     fn open_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.size_dialog.is_some() {
+            return;
+        }
         let active = self.grid.read(cx).selection().active;
         let Some(document) = self.documents.active() else {
             return;
         };
         let (sheet, generation) = (document.sheet, document.generation());
-        let view = document
+        let (view, date_system) = document
             .workbook()
-            .map(|wb| wb.cell(sheet, active))
+            .map(|wb| (wb.cell(sheet, active), wb.date_system()))
             .unwrap_or_default();
         let code = view.style.num_fmt.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(code));
@@ -3234,6 +3415,7 @@ impl Workspace {
         self.format_dialog = Some(FormatDialog {
             code: input,
             sample: view.number.unwrap_or(1234.5678),
+            date_system,
             range: self.selection(cx),
             sheet,
             generation,
@@ -3252,7 +3434,7 @@ impl Workspace {
         let range = dialog.range;
         // A fixed in-range sample: a date code is valid even when the active cell holds
         // a number no date can show, as Excel accepts it and shows ####.
-        if let Err(error) = zenkai_engine::format_preview(1234.5678, &code) {
+        if let Err(error) = zenkai_engine::format_preview(1234.5678, &code, dialog.date_system) {
             self.notify(
                 Severity::Warning,
                 t!("notice.invalid_number_format", error = error),
@@ -3295,7 +3477,7 @@ impl Workspace {
     fn render_format_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let dialog = self.format_dialog.as_ref()?;
         let code = dialog.code.read(cx).value().to_string();
-        let preview = zenkai_engine::format_preview(dialog.sample, &code)
+        let preview = zenkai_engine::format_preview(dialog.sample, &code, dialog.date_system)
             .unwrap_or_else(|_| t!("format.invalid_preview").to_string());
         let input = dialog.code.clone();
         let on_category = move |code: &'static str, window: &mut Window, cx: &mut App| {
@@ -3334,7 +3516,7 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        if self.formula_bar.is_some() || document.read_only {
+        if self.formula_bar.is_some() || document.read_only || self.editing_blocked() {
             return;
         }
         let pos = self.grid.read(cx).selection().active;
@@ -3418,8 +3600,14 @@ impl Workspace {
     }
 
     // Alt+= proposes =SUM over the numbers right above (or to the left), in edit mode.
-    // With a range selected it writes the totals directly, in one undo step.
-    fn auto_sum(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // With a range selected it writes the totals directly, in one undo step. The other
+    // functions of the AutoSum menu follow the same path.
+    fn auto_sum(
+        &mut self,
+        aggregate: auto_sum::Aggregate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
             return;
         };
@@ -3430,40 +3618,37 @@ impl Workspace {
         let Some(contents) = document::contents_of(&workbook, sheet) else {
             return;
         };
+        let is_number = |pos: CellPos| matches!(contents(pos), Contents::Number(_));
         let selection = self.selection(cx);
         if selection.start != selection.end {
-            let totals = auto_sum::totals(selection, |pos| contents(pos).is_filled());
+            let found = auto_sum::totals(
+                selection,
+                workbook.used_end(sheet),
+                |pos| contents(pos).is_filled(),
+                is_number,
+            );
             drop(contents);
             drop(workbook);
-            self.edit(window, cx, move |wb| {
-                wb.as_one_undo_step(|wb| {
-                    for total in &totals {
-                        wb.set_input(sheet, total.target, &format!("=SUM({})", total.sum))?;
-                    }
-                    Ok(())
-                })
-            });
-            return;
-        }
-        let is_number = |pos: CellPos| matches!(contents(pos), Contents::Number(_));
-        let run = |direction: Direction| {
-            let mut first = None;
-            let mut pos = active;
-            for _ in 0..MAX_AUTOSUM_SCAN {
-                let next = zenkai_grid::step(pos, direction, 1);
-                if next == pos || !is_number(next) {
-                    break;
+            match found {
+                Ok(totals) if totals.is_empty() => {}
+                Ok(totals) => {
+                    self.edit(window, cx, move |wb| {
+                        auto_sum::write_totals(wb, sheet, aggregate, &totals)
+                    });
                 }
-                pos = next;
-                first = Some(pos);
+                Err(auto_sum::TooLarge) => {
+                    self.notify(Severity::Warning, t!("notice.autosum_too_large"), cx);
+                }
             }
-            first.map(|start| Range::new(start, zenkai_grid::step(active, direction, 1)))
-        };
-        let range = run(Direction::Up).or_else(|| run(Direction::Left));
-        let formula = range.map_or_else(|| "=SUM()".to_string(), |r| format!("=SUM({r})"));
-        self.grid.update(cx, |grid, cx| {
-            grid.begin_edit(active, formula, EditMode::Enter, cx)
-        });
+        } else {
+            let source = auto_sum::inferred_source(active, is_number, MAX_AUTOSUM_SCAN);
+            let proposal = aggregate.proposal(source);
+            self.grid.update(cx, |grid, cx| {
+                grid.begin_edit(active, proposal.text, proposal.caret, EditMode::Enter, cx)
+            });
+        }
+        let grid_focus = self.grid.focus_handle(cx);
+        window.focus(&grid_focus, cx);
         window.refresh();
     }
 
@@ -3492,25 +3677,6 @@ impl Workspace {
                     StyleChange::NumberFormat(NumberFormat::Time),
                 )
             })
-        });
-    }
-
-    // Double-click on a header edge: as wide as the longest displayed text in the column.
-    fn auto_fit(&mut self, col: ColIdx, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.active_sheet() else {
-            return;
-        };
-        self.edit(window, cx, move |wb| {
-            let longest = wb
-                .filled_cells(sheet)
-                .into_iter()
-                .filter(|pos| pos.col == col)
-                .take(MAX_AUTOFIT_CELLS)
-                .map(|pos| wb.cell(sheet, pos).text.chars().count())
-                .max()
-                .unwrap_or(0);
-            let width = (longest as f32 * AUTOFIT_CHAR_WIDTH + 12.0).clamp(24.0, 600.0);
-            wb.set_column_width(sheet, col, width)
         });
     }
 
@@ -3678,6 +3844,10 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.last_sheet"), cx);
             return;
         }
+        if self.deleting_last_visible_sheet() {
+            self.notify(Severity::Warning, t!("notice.last_visible_sheet"), cx);
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3723,13 +3893,7 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
-        let last = u32::try_from(document.sheets.len().saturating_sub(1)).unwrap_or(0);
-        let target = if left {
-            sheet.0.checked_sub(1)
-        } else {
-            (sheet.0 < last).then_some(sheet.0 + 1)
-        };
-        let Some(target) = target else {
+        let Some(target) = sheet_tabs::move_target(&document.sheets, sheet, left) else {
             return;
         };
         if self.edit(window, cx, move |wb| wb.move_sheet(sheet, target))
@@ -3747,11 +3911,15 @@ impl Workspace {
         busy_label: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let long_job = self.job_pill.shown(Instant::now()).map(|job| match job {
+        let shown_job = self.job_pill.shown(Instant::now());
+        let long_job = shown_job.map(|job| match job {
             LongJob::Saving => t!("busy.saving"),
             LongJob::Calculating => t!("busy.calculating"),
+            LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
+            LongJob::Filtering => t!("busy.filtering"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
+        let filtering = shown_job == Some(LongJob::Filtering) && self.filter_job.is_some();
         let busy = busy_label
             .filter(|busy| ![t!("busy.calculating"), t!("busy.saving")].contains(&busy.as_ref()))
             .or_else(|| long_job.map(SharedString::from))?;
@@ -3799,6 +3967,19 @@ impl Workspace {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel_open(window, cx);
                                     })),
+                            )
+                        })
+                        .when(filtering, |pill| {
+                            pill.child(
+                                Button::new("cancel-filter")
+                                    .small()
+                                    .label(t!("button.cancel"))
+                                    .tooltip(keymap::labeled(
+                                        cx,
+                                        t!("palette.cancel_filter"),
+                                        &CancelFilter,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_filter(cx))),
                             )
                         }),
                 ),
@@ -3852,6 +4033,8 @@ impl Workspace {
                     .child(Icon::new(icon).size_3().flex_none())
                     .child(div().min_w_0().truncate().child(summary)),
             );
+        } else if let Some(found) = self.filter_view().and_then(records_found) {
+            left = left.child(div().text_color(theme.foreground).child(found));
         } else {
             left = left.child(
                 div()
@@ -4058,14 +4241,32 @@ impl Workspace {
     fn render_workbook(
         &self,
         busy: Option<SharedString>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(toolbar::render(&self.active_style, &self.colors, cx))
-            .child(self.render_formula_bar(cx))
+            .child(toolbar::render(
+                &self.active_style,
+                &self.colors,
+                toolbar::format_painter_button(
+                    self.format_painter_button(cx),
+                    cx.listener(|this, count: &u8, window, cx| {
+                        this.format_painter_click(*count, window, cx)
+                    }),
+                    cx,
+                ),
+                self.filter_view().is_some(),
+                &self.autosum_focus,
+                window,
+                cx,
+            ))
+            .children(
+                (display::formula_bar_shown(cx) || self.go_to.is_some())
+                    .then(|| self.render_formula_bar(cx)),
+            )
             .children(self.render_agent_review(cx))
             .children(self.render_held_settings(cx))
             .children(self.render_find(cx))
@@ -4083,8 +4284,12 @@ impl Workspace {
                             .child(self.grid.clone())
                             .children(self.render_review_popover(cx))
                             .context_menu({
-                                let grid_focus = self.grid.focus_handle(cx);
-                                move |menu, _, _| cell_menu(menu, grid_focus.clone())
+                                let grid = self.grid.clone();
+                                let grid_focus = grid.focus_handle(cx);
+                                move |menu, _, cx| {
+                                    let target = grid.read(cx).menu_target();
+                                    selection_menu::build(menu, grid_focus.clone(), target)
+                                }
                             }),
                     )
                     .children(
@@ -4116,9 +4321,19 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         interface_scale::apply(window, cx);
+        if std::mem::take(&mut self.refocus_grid) {
+            let focus = self.grid.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        if std::mem::take(&mut self.retitle) {
+            window.set_window_title(&self.window_title());
+        }
         self.rest_hidden_pdfs(window, cx);
         let busy_label = self.busy_label();
         let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
+        let root = Self::with_tab_color_actions(root, cx);
+        let root = Self::with_unhide_actions(root, cx);
+        let root = Self::with_duplicates_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
@@ -4133,6 +4348,9 @@ impl Render for Workspace {
                 }
                 if self.open_loads.newest_cancellable() {
                     context.add("Opening");
+                }
+                if self.filter_job.is_some() {
+                    context.add("Filtering");
                 }
                 context
             })
@@ -4181,10 +4399,19 @@ impl Render for Workspace {
                 this.reopen_closed(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                this.edit(window, cx, |wb| wb.undo());
+                this.undo_or_redo(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                this.edit(window, cx, |wb| wb.redo());
+                this.undo_or_redo(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FormatPainter, window, cx| {
+                this.format_painter_click(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LockFormatPainter, window, cx| {
+                this.format_painter_lock(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PaintFormat, window, cx| {
+                this.paint_format_selection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if !this.forward_to_pdf(window, cx, |view, _, cx| view.copy_selection(cx)) {
@@ -4238,6 +4465,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, _, cx| {
                 this.select_current_region(cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
+                this.select_visible_cells(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAutoFilter, window, cx| {
+                this.toggle_auto_filter(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearAllFilters, window, cx| {
+                this.clear_all_filters(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenFilterList, window, cx| {
+                this.open_filter_list_at_active(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CancelFilter, _, cx| this.cancel_filter(cx)))
             .on_action(
                 cx.listener(|this, _: &FreezeTopRow, window, cx| this.freeze(1, 0, window, cx)),
             )
@@ -4291,6 +4531,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ToggleSummarySum, _, cx| {
                 toggle_summary_item(SummaryItem::Sum, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleGridlines, window, cx| {
+                this.toggle_gridlines(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleHeadings, window, cx| {
+                    this.toggle_headings(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleFormulaBar, window, cx| {
+                this.toggle_formula_bar(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleFormulas, _, cx| {
                 this.show_formulas = !this.show_formulas;
                 let message = if this.show_formulas {
@@ -4317,6 +4568,26 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CloseFormatDialog, window, cx| {
                 this.close_format_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RowHeight, window, cx| {
+                this.open_size_dialog(LineAxis::Row, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ColumnWidth, window, cx| {
+                this.open_size_dialog(LineAxis::Column, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoFitRowHeight, window, cx| {
+                this.auto_fit_selection(LineAxis::Row, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoFitColumnWidth, window, cx| {
+                this.auto_fit_selection(LineAxis::Column, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ApplyLineSize, window, cx| {
+                    this.apply_size_dialog(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CloseLineSizeDialog, window, cx| {
+                this.close_size_dialog(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ConfirmCloseDialog, window, cx| {
                 this.confirm_close_dialog(window, cx)
@@ -4448,16 +4719,21 @@ impl Render for Workspace {
                     this.forward_to_notes(cx, |view, cx| view.zoom_reset(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &NextSheet, window, cx| {
-                if let Some(sheet) = this.active_sheet() {
-                    this.switch_sheet(SheetId(sheet.0 + 1), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousSheet, window, cx| {
-                if let Some(sheet) = this.active_sheet() {
-                    this.switch_sheet(SheetId(sheet.0.saturating_sub(1)), window, cx);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &NextSheet, window, cx| this.step_sheet(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousSheet, window, cx| {
+                    this.step_sheet(false, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &TabColor, window, cx| this.open_tab_color(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &HideSheet, window, cx| this.hide_sheet(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &UnhideSheet, window, cx| this.open_unhide(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewSheet, window, cx| this.add_sheet(window, cx)))
             .on_action(cx.listener(|this, _: &InsertChart, _, cx| this.insert_chart(cx)))
             .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_replace(window, cx)))
@@ -4469,16 +4745,39 @@ impl Render for Workspace {
                 this.confirm_csv_import(window, cx)
             }))
             .on_action(cx.listener(|this, _: &CancelCsvImport, window, cx| {
-                this.csv_preview = None;
-                this.next_csv_request();
-                let focus = this.grid.focus_handle(cx);
-                window.focus(&focus, cx);
-                cx.notify();
+                this.cancel_csv_import(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SetColumnGeneral, _, cx| {
+                this.change_csv_preview(cx, |preview, cx| {
+                    preview.set_format(ColumnFormat::General, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &SetColumnText, _, cx| {
+                this.change_csv_preview(cx, |preview, cx| {
+                    preview.set_format(ColumnFormat::Text, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleKeepAllAsText, _, cx| {
+                this.change_csv_preview(cx, |preview, cx| preview.toggle_keep_all(cx))
             }))
             .on_action(cx.listener(|this, _: &GoTo, window, cx| this.open_go_to(window, cx)))
             .on_action(cx.listener(|this, _: &FillDown, window, cx| this.fill(true, window, cx)))
             .on_action(cx.listener(|this, _: &FillRight, window, cx| this.fill(false, window, cx)))
-            .on_action(cx.listener(|this, _: &AutoSum, window, cx| this.auto_sum(window, cx)))
+            .on_action(cx.listener(|this, _: &AutoSum, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Sum, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumAverage, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Average, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumCountNumbers, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::CountNumbers, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumMax, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Max, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumMin, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Min, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &InsertDate, window, cx| this.insert_now(false, window, cx)),
             )
@@ -4743,7 +5042,7 @@ impl Render for Workspace {
                     )
                     .children((!self.chat_fills_window()).then(|| {
                         if self.documents.active().is_some() {
-                            self.render_workbook(busy_label.clone(), cx)
+                            self.render_workbook(busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else if let Some(entry) = self.shown_pane() {
                             self.render_text(entry.pane.clone(), busy_label.clone(), cx)
@@ -4760,15 +5059,20 @@ impl Render for Workspace {
                     }))
                     .children(self.render_chat(window, cx)),
             )
-            .children(self.render_palette())
+            .children(self.render_palette(cx))
             .children(self.render_theme_picker(cx))
             .children(self.render_search(cx))
+            .children(self.filter_list.as_ref().map(|open| open.list().clone()))
             .children(self.render_busy(busy_label, cx))
             .children(self.render_toast(cx))
             .children(self.render_notice_card(window, cx))
             .children(self.render_messages(cx))
-            .children(self.render_csv_preview(cx))
+            .children(self.render_csv_preview())
             .children(self.render_format_dialog(cx))
+            .children(self.render_tab_color(window, cx))
+            .children(self.render_unhide(window, cx))
+            .children(self.render_size_dialog(window, cx))
+            .children(self.render_duplicates(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
@@ -4816,34 +5120,13 @@ fn file_label(path: &Path) -> String {
     )
 }
 
-// Excel's cell context menu, trimmed to what Zenkai supports. Actions go to the grid so
-// they act on the selection the right click just set.
-fn cell_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
-    menu.action_context(grid_focus)
-        .menu(t!("menu.cut"), Box::new(Cut))
-        .menu(t!("menu.copy"), Box::new(Copy))
-        .menu(t!("menu.paste"), Box::new(Paste))
-        .menu(t!("menu.paste_values"), Box::new(PasteValues))
-        .separator()
-        .menu(t!("menu.insert_rows"), Box::new(InsertRows))
-        .menu(t!("menu.insert_columns"), Box::new(InsertColumns))
-        .menu(t!("menu.delete_rows"), Box::new(DeleteRows))
-        .menu(t!("menu.delete_columns"), Box::new(DeleteColumns))
-        .separator()
-        .menu(t!("menu.clear_contents"), Box::new(DeleteForward))
-        .menu(t!("menu.clear_formats"), Box::new(ClearFormats))
-        .menu(t!("menu.clear_all"), Box::new(ClearAll))
-        .separator()
-        .menu(t!("menu.sort_ascending"), Box::new(SortAscending))
-        .menu(t!("menu.sort_descending"), Box::new(SortDescending))
-        .separator()
-        .menu(t!("menu.generate_data"), Box::new(GenerateData))
-        .separator()
-        .menu(t!("menu.insert_chart"), Box::new(InsertChart))
-}
-
 // Excel's sheet tab menu; it acts on the active sheet.
-fn sheet_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
+fn sheet_menu(
+    menu: PopupMenu,
+    grid_focus: FocusHandle,
+    can_hide: bool,
+    can_unhide: bool,
+) -> PopupMenu {
     menu.action_context(grid_focus)
         .menu(t!("menu.insert_sheet"), Box::new(NewSheet))
         .menu(t!("menu.rename"), Box::new(RenameSheet))
@@ -4852,6 +5135,25 @@ fn sheet_menu(menu: PopupMenu, grid_focus: FocusHandle) -> PopupMenu {
         .separator()
         .menu(t!("menu.move_left"), Box::new(MoveSheetLeft))
         .menu(t!("menu.move_right"), Box::new(MoveSheetRight))
+        .separator()
+        .menu(t!("menu.tab_color"), Box::new(TabColor))
+        .separator()
+        .menu_with_disabled(t!("menu.hide"), Box::new(HideSheet), !can_hide)
+        .menu_with_disabled(t!("menu.unhide"), Box::new(UnhideSheet), !can_unhide)
+}
+
+// A 4px bar along the bottom edge of the tab under a 1px line, so a color equal to the
+// tab's own background still shows. The label never sits on the color.
+fn color_bar(color: Rgb, edge: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(5.0))
+        .bg(Hsla::from(rgb(color.0)))
+        .border_t_1()
+        .border_color(edge)
 }
 
 fn rgb_of(color: Hsla) -> Rgb {
@@ -4886,8 +5188,6 @@ fn enter_text(
 // instead, and text keeps overflowing.
 // Each default-width column of `range` grows to its widest formatted number, once.
 fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-    let sizes = wb.sizes(sheet);
-    let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     // Small ranges are read cell by cell, and so is the used part of a large one when it
     // is small; otherwise only where the sheet has content.
     let cells: Vec<CellPos> = if range.cell_count() <= MAX_AUTOFIT_CELLS as u64 {
@@ -4899,33 +5199,37 @@ fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
                 .positions()
                 .filter(|pos| !wb.input(sheet, *pos).is_empty())
                 .collect(),
-            Some(_) => wb
-                .filled_cells(sheet)
-                .into_iter()
-                .filter(|pos| range.contains(*pos))
-                .take(MAX_AUTOFIT_CELLS)
-                .collect(),
+            Some(_) => wb.filled_cells_within(sheet, range, MAX_AUTOFIT_CELLS),
         }
     };
+    // Only the columns the cells are in are measured, once each.
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<std::collections::BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let columns: std::collections::HashMap<ColIdx, LineSize> = cols
+        .iter()
+        .copied()
+        .zip(wb.column_sizes(sheet, &cols))
+        .collect();
+    let mut needed: std::collections::BTreeMap<ColIdx, f32> = Default::default();
     for pos in cells {
-        let custom = sizes
-            .columns
-            .iter()
-            .any(|span| span.first <= pos.col && pos.col <= span.last);
         let view = wb.cell(sheet, pos);
-        if custom || view.number.is_none() || view.style.num_fmt == "general" {
+        if columns[&pos.col].own || view.number.is_none() || view.style.num_fmt == "general" {
             continue;
         }
         let width = view.text.chars().count() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
         let entry = needed.entry(pos.col).or_insert(0.0);
         *entry = entry.max(width);
     }
-    for (col, width) in needed {
-        if width > zenkai_types::DEFAULT_COL_WIDTH {
-            wb.set_column_width(sheet, col, width)?;
-        }
-    }
-    Ok(())
+    let widened: Vec<(ColIdx, ColIdx, f32)> = needed
+        .into_iter()
+        .filter(|(col, width)| *width > columns[col].pixels)
+        .map(|(col, width)| (col, col, width))
+        .collect();
+    wb.set_column_widths(sheet, &widened)
 }
 
 // Excel grows default-height rows to show every wrapped line; the line count is
@@ -4935,47 +5239,57 @@ fn grow_wrapped_rows(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
     if range.cell_count() > MAX_AUTOFIT_CELLS as u64 {
         return Ok(());
     }
-    let sizes = wb.sizes(sheet);
-    let custom_rows: std::collections::HashSet<zenkai_types::RowIdx> =
-        sizes.rows.iter().map(|(row, _)| *row).collect();
-    let width = |col: ColIdx| {
-        sizes
-            .columns
-            .iter()
-            .find(|span| span.first <= col && col <= span.last)
-            .map_or(zenkai_types::DEFAULT_COL_WIDTH, |span| span.width)
-    };
+    // Only the rows and columns the cells are in are measured, once each.
+    let cells: Vec<CellPos> = range
+        .positions()
+        .filter(|pos| !wb.input(sheet, *pos).is_empty())
+        .collect();
+    let rows: Vec<RowIdx> = cells
+        .iter()
+        .map(|pos| pos.row)
+        .collect::<std::collections::BTreeSet<RowIdx>>()
+        .into_iter()
+        .collect();
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<std::collections::BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let own_rows: std::collections::HashMap<RowIdx, bool> = rows
+        .iter()
+        .copied()
+        .zip(wb.row_sizes(sheet, &rows).into_iter().map(|size| size.own))
+        .collect();
+    let widths: std::collections::HashMap<ColIdx, f32> = cols
+        .iter()
+        .copied()
+        .zip(
+            wb.column_sizes(sheet, &cols)
+                .into_iter()
+                .map(|size| size.pixels),
+        )
+        .collect();
     // The tallest wrapped cell sets each row, once.
-    let mut lines_per_row: std::collections::BTreeMap<zenkai_types::RowIdx, f32> =
-        Default::default();
-    for pos in range.positions() {
-        if wb.input(sheet, pos).is_empty() || custom_rows.contains(&pos.row) {
+    let mut lines_per_row: std::collections::BTreeMap<RowIdx, f32> = Default::default();
+    for pos in cells {
+        if own_rows[&pos.row] {
             continue;
         }
         let view = wb.cell(sheet, pos);
         if view.kind != zenkai_types::ValueKind::Text {
             continue;
         }
-        let per_line = ((width(pos.col) - 12.0) / AUTOFIT_CHAR_WIDTH).max(1.0);
-        // Breaking at word boundaries wastes part of each line.
-        let lines: f32 = view
-            .text
-            .split('\n')
-            .map(|part| {
-                (part.chars().count() as f32 * 1.3 / per_line)
-                    .ceil()
-                    .max(1.0)
-            })
-            .sum();
+        let lines = wrapped_lines(&view.text, widths[&pos.col]);
         let entry = lines_per_row.entry(pos.row).or_insert(1.0);
-        *entry = entry.max(lines.min(20.0));
+        *entry = entry.max(lines);
     }
-    for (row, lines) in lines_per_row {
-        if lines > 1.0 {
-            wb.set_row_height(sheet, row, lines * 19.0 + 4.0)?;
-        }
-    }
-    Ok(())
+    let grown: Vec<(RowIdx, f32)> = lines_per_row
+        .into_iter()
+        .filter(|(_, lines)| *lines > 1.0)
+        .map(|(row, lines)| (row, height_of_lines(lines)))
+        .collect();
+    wb.set_row_heights(sheet, &grown)
 }
 
 #[cfg(test)]
@@ -5231,6 +5545,20 @@ mod tests {
         grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!(height > 2.0 * 19.0, "{height}");
+    }
+
+    #[test]
+    fn growing_rows_over_ninety_thousand_cells_with_fifty_thousand_sizes_of_their_own_is_linear() {
+        let mut wb = Workbook::new_empty().unwrap();
+        let own: Vec<(RowIdx, f32)> = (0..50_000)
+            .map(|row| (RowIdx::clamped(row * 2), 30.0))
+            .collect();
+        wb.set_row_heights(SHEET, &own).unwrap();
+        let rows: Vec<Vec<String>> = (0..90_000).map(|n| vec![format!("text {n}")]).collect();
+        wb.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("A1:A90000").unwrap()).unwrap();
+        assert!(row_height(&wb, RowIdx::clamped(1)).is_some_and(|height| height > 20.0));
+        assert_eq!(row_height(&wb, RowIdx::clamped(0)), Some(30.0));
     }
 
     #[test]

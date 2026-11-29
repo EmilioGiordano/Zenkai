@@ -169,8 +169,11 @@ impl Model<'_> {
         self.clear_lambdas();
         let circular_hits = self.circular_hits;
         let changed: HashSet<CellKey> = edited.iter().chain(&dirty).copied().collect();
-        self.criteria_ranges
-            .start_incremental(&changed, self.locale);
+        self.criteria_ranges.start_incremental(
+            &changed,
+            self.locale,
+            self.workbook.settings.date_system,
+        );
         self.lookup_indexes.start();
         for cell in &dirty {
             self.evaluate_cell(reference(*cell));
@@ -218,8 +221,10 @@ impl Model<'_> {
                 if let Some(node) = self.formula_node(key) {
                     index.add(key, node);
                 }
-                if let Some(size) = cell.dynamic_range() {
-                    spills.push(Spill { anchor: key, size });
+                if !cell.is_cached_value() {
+                    if let Some(size) = cell.dynamic_range() {
+                        spills.push(Spill { anchor: key, size });
+                    }
                 }
             }
         }
@@ -236,12 +241,15 @@ impl Model<'_> {
     }
 
     fn formula_node(&self, (sheet, row, column): CellKey) -> Option<&Node> {
-        let formula = self
+        let cell = self
             .workbook
             .worksheets
             .get(sheet as usize)?
-            .cell(row, column)?
-            .get_formula()?;
+            .cell(row, column)?;
+        if cell.is_cached_value() {
+            return None;
+        }
+        let formula = cell.get_formula()?;
         self.parsed_formulas
             .get(sheet as usize)?
             .get(usize::try_from(formula).ok()?)

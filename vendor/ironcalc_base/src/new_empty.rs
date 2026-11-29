@@ -23,8 +23,8 @@ use crate::{
     locale::{get_default_locale, get_locale},
     model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
     types::{
-        DefinedName, Metadata, SheetState, Workbook, WorkbookSettings, WorkbookView, Worksheet,
-        WorksheetView,
+        DateSystem, DefinedName, Metadata, SheetState, Workbook, WorkbookSettings, WorkbookView,
+        Worksheet, WorksheetView,
     },
     utils::ParsedReference,
 };
@@ -78,8 +78,11 @@ impl<'a> Model<'a> {
             frozen_columns: 0,
             frozen_rows: 0,
             show_grid_lines: true,
+            show_row_col_headers: true,
             views,
             conditional_formatting: vec![],
+            auto_filter: None,
+            default_sizes: Default::default(),
         }
     }
 
@@ -665,6 +668,7 @@ impl<'a> Model<'a> {
             settings: WorkbookSettings {
                 tz: timezone.to_string(),
                 locale: locale_id.to_string(),
+                date_system: DateSystem::Date1900,
             },
             metadata: Metadata {
                 application: APPLICATION.to_string(),
@@ -714,6 +718,7 @@ impl<'a> Model<'a> {
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: None,
             result_text: ResultText::Unbounded,
+            unknown_functions: Vec::new(),
         };
         model.parse_formulas();
         model.evaluate_conditional_formatting();

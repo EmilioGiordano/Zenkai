@@ -142,19 +142,19 @@ pub fn compare(model1: &Model, model2: &Model) -> CompareResult<Vec<Diff>> {
                 let (Some(v1), Some(v2)) = (cell1.formula_value(), cell2.formula_value()) else {
                     continue;
                 };
-                let mismatch = match (v1, v2) {
-                    (FormulaValue::Unevaluated, FormulaValue::Unevaluated) => false,
-                    (FormulaValue::Boolean(a), FormulaValue::Boolean(b)) => a != b,
-                    (FormulaValue::Number(a), FormulaValue::Number(b)) => {
-                        !numbers_are_close(*a, *b, eps)
+                let mismatch = match (comparable_value(v1), comparable_value(v2)) {
+                    (ComparableValue::Unevaluated, ComparableValue::Unevaluated) => false,
+                    (ComparableValue::Boolean(a), ComparableValue::Boolean(b)) => a != b,
+                    (ComparableValue::Number(a), ComparableValue::Number(b)) => {
+                        !numbers_are_close(a, b, eps)
                     }
-                    (FormulaValue::Text(a), FormulaValue::Text(b)) => a != b,
-                    (FormulaValue::Error(e1), FormulaValue::Error(e2)) => e1.ei != e2.ei,
+                    (ComparableValue::Text(a), ComparableValue::Text(b)) => a != b,
+                    (ComparableValue::Error(e1), ComparableValue::Error(e2)) => e1.ei != e2.ei,
                     // Some xlsx files store formula errors as t="str" with the error code as
                     // text instead of the correct t="e". Treat them as equivalent.
-                    (FormulaValue::Text(s), FormulaValue::Error(error))
-                    | (FormulaValue::Error(error), FormulaValue::Text(s)) => {
-                        s != &format!("{}", error.ei)
+                    (ComparableValue::Text(s), ComparableValue::Error(error))
+                    | (ComparableValue::Error(error), ComparableValue::Text(s)) => {
+                        s != format!("{}", error.ei)
                     }
                     _ => true,
                 };
@@ -238,6 +238,30 @@ fn cell_display(cell: &Cell) -> String {
     }
 }
 
+enum ComparableValue<'a> {
+    Unevaluated,
+    Boolean(bool),
+    Number(f64),
+    Text(&'a str),
+    Error(&'a ErrorValue),
+}
+
+fn comparable_value(value: &FormulaValue) -> ComparableValue<'_> {
+    match value {
+        FormulaValue::Unevaluated => ComparableValue::Unevaluated,
+        FormulaValue::Boolean(v) => ComparableValue::Boolean(*v),
+        FormulaValue::Number(v) => ComparableValue::Number(*v),
+        FormulaValue::Text(v) => ComparableValue::Text(v),
+        FormulaValue::Error(error) => ComparableValue::Error(error),
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Boolean(v) => ComparableValue::Boolean(*v),
+            CachedValue::Number(v) => ComparableValue::Number(*v),
+            CachedValue::Text(v) => ComparableValue::Text(v),
+            CachedValue::Error(error) => ComparableValue::Error(error),
+        },
+    }
+}
+
 fn formula_value_display(value: &FormulaValue) -> String {
     match value {
         FormulaValue::Unevaluated => "(unevaluated formula)".to_string(),
@@ -245,6 +269,12 @@ fn formula_value_display(value: &FormulaValue) -> String {
         FormulaValue::Number(v) => format!("{v} (number)"),
         FormulaValue::Text(v) => format!("\"{v}\" (string)"),
         FormulaValue::Error(error) => format!("{} (error)", error.ei),
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Boolean(v) => format!("{v} (cached bool)"),
+            CachedValue::Number(v) => format!("{v} (cached number)"),
+            CachedValue::Text(v) => format!("\"{v}\" (cached string)"),
+            CachedValue::Error(error) => format!("{} (cached error)", error.ei),
+        },
     }
 }
 

@@ -189,6 +189,18 @@ impl CellStore {
                 .map(move |(column, cell)| (*row, *column, cell))
         })
     }
+
+    /// Mutable reference to every cell as (row, column, cell), in no particular order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (i32, i32, &mut Cell)> + '_ {
+        self.rows.iter_mut().flat_map(|(row, cells)| {
+            let row = *row;
+            cells
+                .columns
+                .iter()
+                .zip(cells.cells.iter_mut())
+                .map(move |(column, cell)| (row, *column, cell))
+        })
+    }
 }
 
 #[cfg(test)]

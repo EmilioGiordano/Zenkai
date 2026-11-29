@@ -115,6 +115,178 @@ fn frozen_columns() {
 }
 
 #[test]
+fn hidden_grid_lines_and_headers_round_trip() {
+    let mut model = new_empty_model();
+    model.set_show_grid_lines(0, false).unwrap();
+    model.set_show_row_col_headers(0, false).unwrap();
+    model.evaluate();
+    let temp_file_name = "temp_file_test_hidden_grid_lines_and_headers.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    assert!(!model.workbook.worksheet(0).unwrap().show_grid_lines);
+    assert!(!model.workbook.worksheet(0).unwrap().show_row_col_headers);
+    fs::remove_file(temp_file_name).unwrap();
+}
+
+#[test]
+fn an_auto_filter_round_trips_with_the_rows_it_hides() {
+    use ironcalc_base::types::{
+        AutoFilter, FilterColumn, FilterCriteria, SortCondition, SortState,
+    };
+    let mut model = new_empty_model();
+    for row in 1..=5 {
+        model
+            .set_user_input(0, row, 1, format!("v<{row}>"))
+            .unwrap();
+    }
+    model.workbook.worksheets[0]
+        .set_row_hidden(3, true)
+        .unwrap();
+    model.workbook.worksheets[0]
+        .set_row_hidden(4, true)
+        .unwrap();
+    let filter = AutoFilter {
+        first_row: 1,
+        first_column: 1,
+        last_row: 5,
+        last_column: 3,
+        columns: vec![
+            FilterColumn {
+                column: 0,
+                criteria: FilterCriteria::Values {
+                    values: vec![
+                        "v<2>".to_string(),
+                        "v<5>".to_string(),
+                        "a\"b".to_string(),
+                        "tab\there".to_string(),
+                    ],
+                    blank: true,
+                },
+                hidden_button: false,
+                show_button: true,
+            },
+            FilterColumn {
+                column: 2,
+                criteria: FilterCriteria::Kept(
+                    r#"<top10 top="0" val="2" filterVal="1"/>"#.to_string(),
+                ),
+                hidden_button: true,
+                show_button: false,
+            },
+        ],
+        filtered_rows: vec![3, 4],
+        kept_rows: vec![3, 4],
+        sort_state: Some(SortState {
+            first_row: 2,
+            first_column: 1,
+            last_row: 5,
+            last_column: 3,
+            conditions: vec![SortCondition {
+                first_row: 2,
+                first_column: 1,
+                last_row: 5,
+                last_column: 1,
+                descending: true,
+                attributes: r#" sortBy="value""#.to_string(),
+            }],
+            attributes: r#" caseSensitive="1""#.to_string(),
+            extensions: r#"<extLst><ext uri="{B}"/></extLst>"#.to_string(),
+        }),
+        extensions: r#"<extLst><ext uri="{A}"><thing/></ext></extLst>"#.to_string(),
+    };
+    model.set_auto_filter(0, Some(filter.clone())).unwrap();
+    model.evaluate();
+    let temp_file_name = "temp_file_test_auto_filter.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    let sheet = model.workbook.worksheet(0).unwrap();
+    assert_eq!(sheet.auto_filter.as_ref(), Some(&filter));
+    assert!(sheet.is_row_hidden(3).unwrap());
+    assert!(!sheet.is_row_hidden(2).unwrap());
+    fs::remove_file(temp_file_name).unwrap();
+}
+
+#[test]
+fn a_filtered_sheet_gets_one_filter_database_name_that_follows_its_filter() {
+    use ironcalc_base::types::{AutoFilter, DefinedName};
+    let mut model = new_empty_model();
+    model.add_sheet("My Sheet").unwrap();
+    let sheet_ids: Vec<u32> = model
+        .workbook
+        .worksheets
+        .iter()
+        .map(|sheet| sheet.sheet_id)
+        .collect();
+    // A stale one, as a file may hold, and one of a sheet without a filter.
+    for (sheet_id, formula) in [
+        (sheet_ids[1], "'My Sheet'!$A$1:$A$2"),
+        (sheet_ids[0], "Sheet1!$C$1:$C$9"),
+    ] {
+        model.workbook.defined_names.push(DefinedName {
+            name: "_xlnm._FilterDatabase".to_string(),
+            formula: formula.to_string(),
+            sheet_id: Some(sheet_id),
+        });
+    }
+    let filter = AutoFilter {
+        first_row: 2,
+        first_column: 1,
+        last_row: 8,
+        last_column: 2,
+        columns: Vec::new(),
+        filtered_rows: Vec::new(),
+        kept_rows: Vec::new(),
+        sort_state: None,
+        extensions: String::new(),
+    };
+    model.set_auto_filter(1, Some(filter)).unwrap();
+    model.evaluate();
+    let temp_file_name = "temp_file_test_filter_database.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let file = fs::File::open(temp_file_name).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut book = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("xl/workbook.xml").unwrap(), &mut book)
+        .unwrap();
+    assert_eq!(book.matches("_xlnm._FilterDatabase").count(), 2, "{book}");
+    assert!(
+        book.contains(
+            r#"<definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">&apos;My Sheet&apos;!$A$2:$B$8</definedName>"#
+        ),
+        "{book}"
+    );
+    assert!(book.contains("Sheet1!$C$1:$C$9"), "{book}");
+
+    let model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    let names: Vec<(&str, Option<u32>)> = model
+        .workbook
+        .defined_names
+        .iter()
+        .map(|name| (name.name.as_str(), name.sheet_id))
+        .collect();
+    assert_eq!(names, [("_xlnm._FilterDatabase", Some(sheet_ids[0]))]);
+    fs::remove_file(temp_file_name).unwrap();
+}
+
+#[test]
+fn shown_grid_lines_and_headers_write_no_attribute() {
+    let model = new_empty_model();
+    let temp_file_name = "temp_file_test_shown_grid_lines_and_headers.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let file = fs::File::open(temp_file_name).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut sheet = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut sheet,
+    )
+    .unwrap();
+    assert!(!sheet.contains("showGridLines"));
+    assert!(!sheet.contains("showRowColHeaders"));
+    fs::remove_file(temp_file_name).unwrap();
+}
+
+#[test]
 fn frozen_rows_and_columns() {
     let mut model = new_empty_model();
     model.set_frozen_rows(0, 23).unwrap();
@@ -390,6 +562,7 @@ fn written_worksheet_matches_the_saved_part() {
         &model.parsed_formulas[0],
         "A1:B3",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     assert_eq!(String::from_utf8(written).unwrap(), part);
@@ -472,6 +645,7 @@ fn a_run_of_the_same_formula_is_written_as_a_shared_formula() {
         &model.parsed_formulas[0],
         "A1:C6",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let part = String::from_utf8(written).unwrap();
@@ -540,6 +714,7 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
             },
             _ => SharedFormula::No,
         },
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     assert_eq!(
@@ -575,6 +750,7 @@ fn columns_moved_past_the_last_column_are_written_inside_the_sheet() {
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -606,6 +782,7 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         &model.parsed_formulas[0],
         "A1",
         true,
+        crate::export::ValueMetadata::Dropped,
     )
     .unwrap();
     let written = String::from_utf8(written).unwrap();
@@ -613,4 +790,237 @@ fn column_ranges_starting_before_the_first_column_are_written_from_column_one() 
         written.contains(r#"<cols><col min="1" max="2" width="20" customWidth="1"/></cols>"#),
         "{written}"
     );
+}
+
+// The `@` is written as `_xlfn.SINGLE` in a dynamic array, whose import adds none: without it
+// the reopened formula adds the whole row XLOOKUP returns instead of its C1.
+#[test]
+fn an_intersection_in_a_dynamic_array_survives_save_and_load() {
+    let mut model = new_empty_model();
+    for (index, key) in ["a", "b", "c"].iter().enumerate() {
+        let row = index as i32 + 1;
+        model.set_user_input(0, row, 1, key.to_string()).unwrap();
+        for column in 2..=4 {
+            let value = row * 10 + column - 2;
+            model
+                .set_user_input(0, row, column, value.to_string())
+                .unwrap();
+        }
+    }
+    let formula = "=B1:B3+@XLOOKUP(\"a\",A1:A3,B1:D3)";
+    model.set_user_input(0, 5, 3, formula.to_string()).unwrap();
+    model.evaluate();
+    let temp_file_name = "temp_file_test_intersection_in_dynamic_array.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let mut model = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    model.evaluate();
+    assert_eq!(
+        model.get_cell_formula(0, 5, 3).unwrap(),
+        Some(formula.to_string())
+    );
+    for (row, value) in [(5, "21"), (6, "31"), (7, "41")] {
+        assert_eq!(model.get_formatted_cell_value(0, row, 3).unwrap(), value);
+    }
+    assert_eq!(model.get_formatted_cell_value(0, 5, 4).unwrap(), "");
+}
+
+// A one-cell formula as a file writes it and the import reads it. Typed in, a call whose result
+// shape the parser cannot know is stored as a one-cell dynamic array instead.
+fn as_single_formula(
+    sheet: &mut ironcalc_base::types::Worksheet,
+    row: i32,
+    column: i32,
+    v: ironcalc_base::types::FormulaValue,
+) {
+    let f = sheet
+        .sheet_data
+        .get(row, column)
+        .unwrap()
+        .get_formula()
+        .unwrap();
+    sheet.sheet_data.insert(
+        row,
+        column,
+        ironcalc_base::types::Cell::CellFormula { f, s: 0, v },
+    );
+}
+
+#[test]
+fn cached_unknown_function_values_export_with_their_formula_and_type() {
+    use ironcalc_base::{expressions::token::Error, types::FormulaValue, Model};
+
+    let mut seed = new_empty_model();
+    seed.set_user_input(0, 1, 1, "10".to_string()).unwrap();
+    seed.set_user_input(0, 1, 2, "=COPILOT(\"x\",A1)".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 3, "=BDP(\"IBM US Equity\",\"PX_LAST\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 4, "=CIQ(\"IBM\",\"IQ_REV\")".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 5, "=MYFLAG(A1)".to_string())
+        .unwrap();
+    seed.set_user_input(0, 1, 6, "=MYARRAY(A1)".to_string())
+        .unwrap();
+
+    let mut book = seed.workbook;
+    let sheet = &mut book.worksheets[0];
+    as_single_formula(sheet, 1, 2, FormulaValue::Text("Summary".to_string()));
+    as_single_formula(sheet, 1, 3, FormulaValue::Number(185.5));
+    as_single_formula(
+        sheet,
+        1,
+        4,
+        FormulaValue::error(Error::NA, "Sheet1!D1".to_string(), "#N/A".to_string()),
+    );
+    as_single_formula(sheet, 1, 5, FormulaValue::Boolean(true));
+    // F1 stays the one-cell dynamic array it was typed as, as a file with cm="1" holds it.
+    let array = sheet.sheet_data.get_mut(1, 6).unwrap();
+    *array.formula_value_mut().unwrap() = FormulaValue::Number(2.0);
+
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+
+    let mut written = Vec::new();
+    crate::export::write_worksheet_xml(
+        &mut written,
+        &model.workbook.worksheets[0],
+        &model.parsed_formulas[0],
+        "A1",
+        true,
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    let written = String::from_utf8(written).unwrap();
+    assert!(
+        written.contains(r#"<c r="B1" t="str"><f>COPILOT(&quot;x&quot;,A1)</f><v>Summary</v></c>"#),
+        "{written}"
+    );
+    assert!(
+        written.contains(
+            r#"<c r="C1"><f>BDP(&quot;IBM US Equity&quot;,&quot;PX_LAST&quot;)</f><v>185.5</v></c>"#
+        ),
+        "{written}"
+    );
+    assert!(
+        written.contains(
+            r#"<c r="D1" t="e"><f>CIQ(&quot;IBM&quot;,&quot;IQ_REV&quot;)</f><v>#N/A</v></c>"#
+        ),
+        "{written}"
+    );
+    assert!(
+        written.contains(r#"<c r="E1" t="b"><f>MYFLAG(A1)</f><v>1</v></c>"#),
+        "{written}"
+    );
+    assert!(
+        written
+            .contains(r#"<c r="F1" cm="1"><f t="array" ref="F1:F1">MYARRAY(A1)</f><v>2</v></c>"#),
+        "{written}"
+    );
+}
+
+#[test]
+fn cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them() {
+    use crate::export::ValueMetadata;
+    use ironcalc_base::{
+        expressions::token::Error,
+        types::{FormulaValue, StoredKind},
+        Model,
+    };
+
+    let mut seed = new_empty_model();
+    for column in 1..=5 {
+        seed.set_user_input(0, 1, column, format!("=BDP({column})"))
+            .unwrap();
+    }
+    let mut book = seed.workbook;
+    let read = |kind, ei, value, vm| {
+        FormulaValue::read_as_error(kind, ei, "Sheet1!A1".to_string(), Some(value), vm)
+    };
+    let values = [
+        read(StoredKind::Error, Error::ERROR, "#GETTING_DATA", None),
+        read(StoredKind::Error, Error::CALC, "#VALUE!", Some("1")),
+        read(StoredKind::Date, Error::NIMPL, "2024-01-31T00:00:00", None),
+        read(StoredKind::SharedString, Error::NIMPL, "3", None),
+        read(StoredKind::Error, Error::NA, "#N/A", None),
+    ];
+    let sheet = &mut book.worksheets[0];
+    for (column, value) in (1..).zip(values) {
+        as_single_formula(sheet, 1, column, value);
+    }
+    let mut model = Model::from_workbook(book, "en").unwrap();
+    model.evaluate_opened().unwrap();
+
+    let written = |value_metadata| {
+        let mut written = Vec::new();
+        crate::export::write_worksheet_xml(
+            &mut written,
+            &model.workbook.worksheets[0],
+            &model.parsed_formulas[0],
+            "A1:E1",
+            true,
+            value_metadata,
+        )
+        .unwrap();
+        String::from_utf8(written).unwrap()
+    };
+    let kept = written(ValueMetadata::Kept);
+    for cell in [
+        r#"<c r="A1" t="e"><f>BDP(1)</f><v>#GETTING_DATA</v></c>"#,
+        r#"<c r="B1" t="e" vm="1"><f>BDP(2)</f><v>#VALUE!</v></c>"#,
+        r#"<c r="C1" t="d"><f>BDP(3)</f><v>2024-01-31T00:00:00</v></c>"#,
+        r#"<c r="D1" t="s"><f>BDP(4)</f><v>3</v></c>"#,
+        r#"<c r="E1" t="e"><f>BDP(5)</f><v>#N/A</v></c>"#,
+    ] {
+        assert!(kept.contains(cell), "{cell} in {kept}");
+    }
+    // Without the file's metadata part the index would point nowhere.
+    let dropped = written(ValueMetadata::Dropped);
+    assert!(
+        dropped.contains(r#"<c r="B1" t="e"><f>BDP(2)</f><v>#VALUE!</v></c>"#),
+        "{dropped}"
+    );
+    assert!(!dropped.contains("vm="), "{dropped}");
+}
+
+#[test]
+fn the_1904_date_system_round_trips_and_the_1900_one_writes_nothing() {
+    use std::io::Read;
+
+    use ironcalc_base::{cell::CellValue, types::DateSystem};
+
+    for (date_system, serial) in [
+        (DateSystem::Date1900, 43_831.0),
+        (DateSystem::Date1904, 42_369.0),
+    ] {
+        let mut model = new_empty_model();
+        model.workbook.settings.date_system = date_system;
+        model
+            .set_user_input(0, 1, 1, "1/1/2020".to_string())
+            .unwrap();
+        model.evaluate();
+        let bytes = crate::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+        let mut part = String::new();
+        archive
+            .by_name("xl/workbook.xml")
+            .unwrap()
+            .read_to_string(&mut part)
+            .unwrap();
+        assert_eq!(
+            part.contains(r#"<workbookPr date1904="1"/><bookViews>"#),
+            date_system == DateSystem::Date1904,
+            "{part}"
+        );
+        let reopened = crate::import::load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+        assert_eq!(reopened.settings.date_system, date_system);
+        let model = Model::from_workbook(reopened, "en").unwrap();
+        assert_eq!(
+            model.get_cell_value_by_index(0, 1, 1).unwrap(),
+            CellValue::Number(serial)
+        );
+        assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "1/1/2020");
+    }
 }

@@ -174,6 +174,7 @@ impl Loaded {
         document.view = link.view;
         let last = u32::try_from(document.sheets.len().saturating_sub(1)).unwrap_or(0);
         document.sheet = SheetId(link.sheet.0.min(last));
+        document.keep_sheet_shown();
         document
     }
 }
@@ -190,9 +191,9 @@ fn rebuilt_csv_binding(
     let unrecorded = link.csv.is_none();
     let binding = match (read, link.csv.clone()) {
         (Some(read), linked) => {
-            let linked = linked.unwrap_or_else(|| CsvBinding::new(read.options));
+            let linked = linked.unwrap_or_else(|| CsvBinding::new(read.options.clone()));
             CsvBinding {
-                options: Some(read.options),
+                options: Some(read.options.clone()),
                 file_sheet: read.sheet.or(linked.file_sheet),
                 ..linked
             }
@@ -348,6 +349,12 @@ impl Documents {
 
     pub fn active_id(&self) -> Option<WorkbookId> {
         self.active.as_ref().map(|document| document.id)
+    }
+
+    // The workbook whose sheet the grid shows: none on the start view or while a text, PDF
+    // or notes tab is on screen.
+    pub fn sheet_on_screen(&self) -> Option<&Document> {
+        self.active().filter(|_| self.tab_shown.is_none())
     }
 
     // Whatever is on screen, a workbook or a text.

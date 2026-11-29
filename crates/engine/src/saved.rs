@@ -4,10 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ironcalc::base::types::Workbook;
+use ironcalc::export::ValueMetadata;
 use zenkai_xlsx_reader::{PackageLayout, PartNames, SharedStrings};
 
 use crate::error::EngineError;
-use crate::fingerprint::{ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, sheet_print};
+use crate::fingerprint::{
+    FilterArea, ROW_PRINT_BUDGET_BYTES, SheetPrint, book_print, filter_areas, sheet_print,
+};
 use crate::held::Held;
 use crate::save::ModelData;
 use crate::sheet_elements::Relationships;
@@ -57,6 +60,18 @@ pub(crate) enum Metadata {
     Unknown,
 }
 
+impl Metadata {
+    // Only the file the model was read from is `Unknown`, and every save that writes a metadata
+    // part of its own makes the file `Written`: a `vm` read with the model points into the
+    // part only while the file still holds it, even after an undo brings the cell back.
+    pub(crate) fn value_metadata(self) -> ValueMetadata {
+        match self {
+            Metadata::Unknown => ValueMetadata::Kept,
+            Metadata::Written => ValueMetadata::Dropped,
+        }
+    }
+}
+
 // What the file still holds of a sheet's elements that only a save into that same file
 // writes back (`sheet_elements`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +109,8 @@ pub(crate) struct Contents {
     pub(crate) strings: Strings,
     pub(crate) styles: StylesBase,
     pub(crate) book: u64,
+    // The filter ranges the workbook part names, by sheet position.
+    pub(crate) filters: Vec<Option<FilterArea>>,
     pub(crate) sheets: Vec<SheetPrint>,
     // The sheet the file opens on. A save that copies the workbook part keeps it.
     pub(crate) selected: usize,
@@ -211,7 +228,13 @@ pub(crate) fn sheet_prints(
         .zip(data.formulas)
         .map(|(sheet, formulas)| {
             let moves = carried.moves(sheet.sheet_id);
-            sheet_print(sheet, formulas, carried.written(sheet), moves, &mut budget)
+            sheet_print(
+                sheet,
+                formulas,
+                carried.written(sheet).as_deref(),
+                moves,
+                &mut budget,
+            )
         })
         .collect()
 }
@@ -278,6 +301,7 @@ pub(crate) fn opened(
                 strings,
                 styles,
                 book,
+                filters: filter_areas(data.book),
                 sheets,
                 selected: selected_sheet(data.book),
                 metadata: Metadata::Unknown,

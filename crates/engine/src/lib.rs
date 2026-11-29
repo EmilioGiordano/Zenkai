@@ -1,17 +1,24 @@
 #![forbid(unsafe_code)]
 
+mod auto_filter;
 mod carried_moves;
+mod column_units;
 #[cfg(test)]
 mod content_cells_property;
+mod date_system;
+mod duplicates;
 mod edit_profile;
 mod error;
 mod extended_rules;
 mod file;
+mod filtered_clear;
 mod fingerprint;
 mod held;
 mod hibernation;
 mod inputs_plan;
 mod model;
+#[cfg(test)]
+mod paint_format_tests;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
@@ -30,11 +37,14 @@ mod shown_cells;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
+mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
 mod workbook;
 mod xlsx_read;
 
+pub use date_system::DateSystem;
+pub use duplicates::{HeaderRow, RemovedRows};
 pub use edit_profile::{EditProfile, RecalcMode};
 pub use error::EngineError;
 pub use file::{
@@ -42,13 +52,16 @@ pub use file::{
     write_atomic,
 };
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
+pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
 pub use preflight::run_with_engine_stack;
 pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
-pub use workbook::{Copied, Engine, Workbook, format_preview};
+pub use workbook::{
+    Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,
+};
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
     sheet_names_of,

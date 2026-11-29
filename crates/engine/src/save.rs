@@ -8,25 +8,25 @@ use ironcalc::base::Model;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::types::Worksheet;
-use ironcalc::export::{get_package_parts, write_worksheet_xml};
+use ironcalc::export::{ValueMetadata, get_package_parts, write_worksheet_xml};
 use zenkai_xlsx_reader::Written;
 
 use crate::carried_moves::{Counts, Restored};
 use crate::error::EngineError;
 use crate::file::{Unsupported, create_temp, remove_temp};
-use crate::fingerprint::{SheetPrint, book_print};
+use crate::fingerprint::{SheetPrint, book_print, filter_areas};
 use crate::held::Held;
 use crate::preflight::run_with_engine_stack;
 use crate::save_parts::PartWriter;
 use crate::save_patch::{PatchPlan, Patched, patch_plan, write_patch};
-use crate::save_sheet::{SheetWriter, prepare};
+use crate::save_sheet::{SheetWriter, prepare, sheet_properties};
 use crate::saved::{
     Contents, KnownFile, Metadata, Remains, SavedFile, SavedSlot, Stamp, Strings, same_file,
     selected_sheet, sheet_prints,
 };
 use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
-use crate::sheet_settings::{Carried, SheetSettings};
+use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::style_growth::StylesBase;
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
@@ -162,9 +162,12 @@ pub(crate) fn sheet_job(
         .formulas
         .get(index)
         .ok_or_else(|| rejected("a sheet has no formulas"))?;
-    let settings = carried
-        .written(sheet)
-        .map(|settings| settings.left_in(remains));
+    let settings = tab_colored(
+        carried
+            .written(sheet)
+            .map(|settings| settings.left_in(remains)),
+        &sheet.color,
+    );
     let (sheet, formulas) = copied_sheet(sheet, formulas)?;
     Ok(SheetJob {
         part,
@@ -232,6 +235,7 @@ fn full_contents(
         strings: Strings::Aligned(data.book.shared_strings.len()),
         styles: StylesBase::written(&data.book.styles)?,
         book,
+        filters: filter_areas(data.book),
         sheets,
         selected: selected_sheet(data.book),
         metadata: Metadata::Written,
@@ -362,10 +366,12 @@ pub(crate) fn snapshot(
 pub(crate) fn write_sheet<W: Write + Seek>(
     parts: &mut PartWriter<W>,
     mut job: SheetJob,
+    value_metadata: ValueMetadata,
 ) -> Result<(), EngineError> {
     parts.start_generated(&job.part)?;
     let dimension = prepare(&mut job.sheet, job.settings.as_ref());
-    let mut sheet_writer = SheetWriter::new(&mut *parts, job.settings.as_ref());
+    let properties = sheet_properties(job.settings.as_ref(), &job.sheet);
+    let mut sheet_writer = SheetWriter::new(&mut *parts, job.settings.as_ref(), properties);
     let mut buffered = BufWriter::with_capacity(SHEET_BUFFER_BYTES, &mut sheet_writer);
     write_worksheet_xml(
         &mut buffered,
@@ -373,6 +379,7 @@ pub(crate) fn write_sheet<W: Write + Seek>(
         &job.formulas,
         &dimension,
         job.selected,
+        value_metadata,
     )
     .map_err(rejected)?;
     buffered.flush().map_err(rejected)?;
@@ -394,7 +401,8 @@ pub(crate) fn write_full<W: Write + Seek>(
     }
     for job in plan.sheets {
         let _span = tracing::debug_span!("save_part", kind = "whole", part = %job.part).entered();
-        write_sheet(&mut parts, job)?;
+        // A full save writes its own metadata part.
+        write_sheet(&mut parts, job, ValueMetadata::Dropped)?;
     }
     parts.finish()
 }

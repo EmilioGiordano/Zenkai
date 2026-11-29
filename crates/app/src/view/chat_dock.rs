@@ -55,11 +55,13 @@ impl Workspace {
             root, cx;
             Open, NewWorkbook, NextDocument, PreviousDocument, ReopenClosedDocument,
             NextSheet, PreviousSheet, NewSheet, DuplicateSheet, DeleteSheet, RenameSheet,
-            MoveSheetLeft, MoveSheetRight, Find, Replace, GoTo, GenerateData, InsertChart,
-            ToggleFormulas, ZoomIn, ZoomOut, ZoomReset, Undo, Redo, PasteValues,
+            MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
+            GenerateData, InsertChart, RemoveDuplicates,
+            ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
+            ZoomReset, Undo, Redo, PasteValues,
             SortAscending, SortDescending, FreezeTopRow, FreezeFirstColumn, FreezePanes,
             InsertRows, DeleteRows, InsertColumns, DeleteColumns, InsertSelection,
-            DeleteSelection, HideRows, UnhideRows,
+            DeleteSelection, HideRows, UnhideRows, AutoFitRowHeight, AutoFitColumnWidth,
             HideColumns, UnhideColumns, AlignLeft, AlignCenter, AlignRight, BordersAll,
             BordersOutside, BorderBottom, BordersNone, ToggleWrapText, IncreaseDecimal,
             DecreaseDecimal, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
@@ -290,7 +292,9 @@ impl Workspace {
         if self.documents.active_id() != Some(id) {
             return;
         }
-        self.switch_sheet(sheet, window, cx);
+        if !self.show_sheet(sheet, window, cx) {
+            return;
+        }
         self.grid
             .update(cx, |grid, cx| grid.show_range(reference.range, cx));
     }

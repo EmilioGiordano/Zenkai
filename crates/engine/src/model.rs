@@ -1,5 +1,5 @@
-use std::collections::{HashMap, VecDeque};
-use std::ops::{Deref, DerefMut};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ironcalc::base::cell_store::CellStore;
@@ -10,6 +10,7 @@ use zenkai_types::{
     CellPos, ColIdx, ContentSpan, LoggedChange, Range, RowIdx, SheetChange, SheetId,
 };
 
+use crate::error::EngineError;
 use crate::workbook::{col_i32, row_i32};
 
 // IronCalc computes a sheet's dimension by walking every cell, which on a large sheet
@@ -20,6 +21,7 @@ pub struct CachedModel {
     model: UserModel<'static>,
     extents: Mutex<HashMap<SheetId, Extent>>,
     line_styles: Mutex<HashMap<SheetId, bool>>,
+    hidden_rows: Mutex<HashMap<SheetId, Vec<i32>>>,
     format_edits: FormatEdits,
     log: ChangeLog,
 }
@@ -134,39 +136,72 @@ fn extent_of(sheet_data: &CellStore) -> Extent {
     Extent { last, spills }
 }
 
-// Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller.
-pub(crate) fn for_each_within(
+// Visits the cells of `sheet_data` inside `area`, walking whichever side is smaller, until
+// `visit` breaks. `ordered` walks the rows and the cells of each in order, which costs a
+// sort of what is in the way.
+pub(crate) fn walk_within(
     sheet_data: &CellStore,
     area: Range,
-    mut visit: impl FnMut(i32, i32, &Cell),
+    ordered: bool,
+    mut visit: impl FnMut(i32, i32, &Cell) -> ControlFlow<()>,
 ) {
     let rows = row_i32(area.start.row)..=row_i32(area.end.row);
     let cols = col_i32(area.start.col)..=col_i32(area.end.col);
-    let mut in_row = |row: i32| {
+    let mut in_row = |row: i32| -> ControlFlow<()> {
         if usize::from(area.cols()) < sheet_data.row_len(row) {
             for col in cols.clone() {
                 if let Some(cell) = sheet_data.get(row, col) {
-                    visit(row, col, cell);
+                    visit(row, col, cell)?;
                 }
+            }
+        } else if ordered {
+            let mut cells: Vec<(i32, &Cell)> = sheet_data
+                .row_cells(row)
+                .filter(|(col, _)| cols.contains(col))
+                .collect();
+            cells.sort_unstable_by_key(|(col, _)| *col);
+            for (col, cell) in cells {
+                visit(row, col, cell)?;
             }
         } else {
             for (col, cell) in sheet_data
                 .row_cells(row)
                 .filter(|(col, _)| cols.contains(col))
             {
-                visit(row, col, cell);
+                visit(row, col, cell)?;
             }
         }
+        ControlFlow::Continue(())
     };
     if usize::try_from(area.rows()).is_ok_and(|rows| rows < sheet_data.row_count()) {
         for row in rows {
-            in_row(row);
+            if in_row(row).is_break() {
+                return;
+            }
         }
     } else {
-        for row in sheet_data.rows().filter(|row| rows.contains(row)) {
-            in_row(row);
+        let mut present: Vec<i32> = sheet_data.rows().filter(|row| rows.contains(row)).collect();
+        if ordered {
+            present.sort_unstable();
+        }
+        for row in present {
+            if in_row(row).is_break() {
+                return;
+            }
         }
     }
+}
+
+// Visits the cells of `sheet_data` inside `area`, in no particular order.
+pub(crate) fn for_each_within(
+    sheet_data: &CellStore,
+    area: Range,
+    mut visit: impl FnMut(i32, i32, &Cell),
+) {
+    walk_within(sheet_data, area, false, |row, col, cell| {
+        visit(row, col, cell);
+        ControlFlow::Continue(())
+    });
 }
 
 // Cells holding contents (not just a style) inside `area`, in no particular order.
@@ -186,6 +221,7 @@ impl CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
             line_styles: Mutex::new(HashMap::new()),
+            hidden_rows: Mutex::new(HashMap::new()),
             format_edits: FormatEdits::default(),
             log: ChangeLog::default(),
         }
@@ -224,6 +260,53 @@ impl CachedModel {
             .map(|ws| ws.sheet_id)
     }
 
+    // Sorted, unique 1-based hidden row numbers read by IronCalc's first-entry rule.
+    pub(crate) fn with_hidden_rows<T>(
+        &self,
+        sheet: SheetId,
+        read: impl FnOnce(&[i32]) -> T,
+    ) -> Result<T, EngineError> {
+        let mut cache = self
+            .hidden_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(rows) = cache.get(&sheet) {
+            return Ok(read(rows));
+        }
+        let ws = self
+            .model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))?;
+        let mut seen = HashSet::with_capacity(ws.rows.len());
+        let mut hidden = Vec::new();
+        for row in &ws.rows {
+            if seen.insert(row.r) && row.hidden {
+                hidden.push(row.r);
+            }
+        }
+        hidden.sort_unstable();
+        let answer = read(&hidden);
+        cache.insert(sheet, hidden);
+        Ok(answer)
+    }
+
+    pub(crate) fn invalidate_hidden_rows(&mut self, sheet: SheetId) {
+        self.hidden_rows
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&sheet);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_hidden_rows(&self, sheet: SheetId) -> bool {
+        self.hidden_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&sheet)
+    }
+
     // Whether any row or column of the sheet has a style of its own, which copying cells
     // carries along; read once until a style changes.
     pub(crate) fn sheet_has_line_styles(&self, sheet: SheetId) -> bool {
@@ -244,6 +327,10 @@ impl CachedModel {
 
     pub(crate) fn count_number_format_edit(&mut self) {
         self.format_edits.numbers += 1;
+        self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub(crate) fn count_style_edit(&mut self) {
@@ -310,6 +397,21 @@ impl CachedModel {
         result
     }
 
+    // For edits that may add or remove cells only inside `area` of `sheet`: removing duplicate
+    // rows empties the rows freed at the bottom of the area, and painting a format removes
+    // the cells it leaves without a style.
+    pub(crate) fn write_removing_within<T>(
+        &mut self,
+        sheet: SheetId,
+        area: Range,
+        edit: impl FnOnce(&mut UserModel<'static>) -> T,
+    ) -> T {
+        let evaluations = self.full_evaluations();
+        let result = edit(&mut self.model);
+        self.keep_extents(&[(sheet, area)], CellChange::AddOrRemove, &[], evaluations);
+        result
+    }
+
     // For edits that add or remove no cell, other than the spill of a cleared dynamic array,
     // which a full evaluation follows: clearing values, row and column sizes, hidden lines,
     // frozen panes.
@@ -337,6 +439,14 @@ impl CachedModel {
         };
         let evaluations = self.full_evaluations();
         let result = run(&mut self.model, take);
+        self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.hidden_rows
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         match (reach, &result) {
             (
                 Some(StepCells {
@@ -477,6 +587,10 @@ impl DerefMut for CachedModel {
     fn deref_mut(&mut self) -> &mut UserModel<'static> {
         self.cache_mut().clear();
         self.line_styles
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.hidden_rows
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();

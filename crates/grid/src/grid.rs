@@ -1,9 +1,11 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::assets::{IconName, IconNamed};
+use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
@@ -12,10 +14,12 @@ use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
 use crate::fill_handle;
+use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
 use crate::layout::Layout;
-use crate::paint::{self, Frame};
+use crate::paint::{self, Colors, Frame, HighContrast};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
+use crate::suggestion_placement::{self as placement, Rect, Request};
 
 pub const HEADER_HEIGHT: f32 = 22.0;
 const MIN_ROW_HEADER_WIDTH: f32 = 48.0;
@@ -25,6 +29,62 @@ pub fn row_header_width(last_visible_row: RowIdx) -> f32 {
     let digits = (last_visible_row.get() + 1).to_string().len() as f32;
     MIN_ROW_HEADER_WIDTH.max(digits * 8.0 + 14.0)
 }
+
+// What the sheet's View settings hide; the default hides nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hidden {
+    pub gridlines: bool,
+    pub headings: bool,
+}
+
+// The room the column letters and row numbers take; hidden headings give all of it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Headers {
+    height: f32,
+    width: f32,
+}
+
+impl Headers {
+    fn of(hidden: Hidden, last_visible_row: RowIdx) -> Headers {
+        if hidden.headings {
+            Headers {
+                height: 0.0,
+                width: 0.0,
+            }
+        } else {
+            Headers {
+                height: HEADER_HEIGHT,
+                width: row_header_width(last_visible_row),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Corner,
+    RowHeader,
+    ColHeader,
+    Body,
+}
+
+fn region_at(x: f32, y: f32, headers: Headers) -> Region {
+    match (x < headers.width, y < headers.height) {
+        (true, true) => Region::Corner,
+        (true, false) => Region::RowHeader,
+        (false, true) => Region::ColHeader,
+        (false, false) => Region::Body,
+    }
+}
+
+// The size of the scrolling pane in unzoomed units, inside the frozen panes and the bars.
+fn pane_extent(bounds: (f32, f32), zoom: f32, headers: Headers, frozen: (f32, f32)) -> (f32, f32) {
+    let bar = THICKNESS / zoom;
+    let width = (bounds.0 / zoom - headers.width - frozen.0 - bar).max(0.0);
+    let height = (bounds.1 / zoom - headers.height - frozen.1 - bar).max(0.0);
+    (width, height)
+}
+
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 3.0;
 
@@ -143,6 +203,61 @@ pub enum GridEvent {
         range: Range,
     },
     AutoFitRequested(ColIdx),
+    FilterButton(ColIdx),
+    AutoFitRowRequested(RowIdx),
+    FormatPainterPaint(Range),
+    FormatPainterCancelled,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PainterMode {
+    #[default]
+    Off,
+    Armed,
+    Locked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaintDrag {
+    Cells,
+    Rows(RowIdx),
+    Cols(ColIdx),
+    All,
+}
+
+fn painter_badge_origin(
+    mode: PainterMode,
+    pointer: (f32, f32),
+    size: (f32, f32),
+    resize_edge: bool,
+) -> Option<(f32, f32)> {
+    if mode == PainterMode::Off || resize_edge {
+        return None;
+    }
+    let (x, y) = pointer;
+    let (w, h) = size;
+    let content_w = (w - THICKNESS).max(0.0);
+    let content_h = (h - THICKNESS).max(0.0);
+    if x < 0.0 || y < 0.0 || x >= content_w || y >= content_h {
+        return None;
+    }
+    let threshold = match mode {
+        PainterMode::Off => return None,
+        PainterMode::Armed => 31.0,
+        PainterMode::Locked => 37.0,
+    };
+    let left = if x > w - threshold { x - 31.0 } else { x + 9.0 }.max(0.0);
+    let top = if y > h - threshold { y - 31.0 } else { y + 9.0 }.max(0.0);
+    Some((left, top))
+}
+
+// What the last right click landed on, which tells the context menu to build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenuTarget {
+    #[default]
+    Cells,
+    RowHeader,
+    ColumnHeader,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +276,19 @@ struct EdgeDrag {
 const RESIZE_GRIP: f32 = 4.0;
 const MIN_COLUMN_WIDTH: f32 = 8.0;
 const MIN_ROW_HEIGHT: f32 = 4.0;
+
+#[derive(Default)]
+struct Suggestion {
+    highlighted: usize,
+    first: Cell<usize>,
+}
+
+impl Suggestion {
+    fn reset(&mut self) {
+        self.highlighted = 0;
+        self.first.set(0);
+    }
+}
 
 pub struct Grid {
     label: SharedString,
@@ -182,6 +310,7 @@ pub struct Grid {
     tab_start: Option<ColIdx>,
     frozen_rows: u32,
     frozen_cols: u16,
+    hidden: Hidden,
     merges: Rc<Vec<Range>>,
     last_paint: Rc<Cell<Duration>>,
     active_formula: SharedString,
@@ -189,9 +318,18 @@ pub struct Grid {
     resize_hover: Option<Edge>,
     fill_target: Option<Range>,
     fill_hover: bool,
-    suggestion: usize,
+    suggestion: Suggestion,
     used_end: CellPos,
     scroll_drag: Option<ScrollDrag>,
+    filter: Option<Arc<FilterBar>>,
+    filter_open: Option<ColIdx>,
+    filter_hover: Option<ColIdx>,
+    colors: Colors,
+    _theme_watch: [Subscription; 2],
+    menu_target: MenuTarget,
+    painter: PainterMode,
+    pointer: Option<Point<Pixels>>,
+    painting_drag: Option<PaintDrag>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -206,7 +344,9 @@ pub struct SheetView {
     pub layout: Layout,
     pub frozen_rows: u32,
     pub frozen_cols: u16,
+    pub hidden: Hidden,
     pub merges: Vec<Range>,
+    pub filter: Option<Arc<FilterBar>>,
 }
 
 impl EventEmitter<GridEvent> for Grid {}
@@ -242,6 +382,7 @@ impl Grid {
             tab_start: None,
             frozen_rows: 0,
             frozen_cols: 0,
+            hidden: Hidden::default(),
             merges: Rc::new(Vec::new()),
             last_paint: Rc::new(Cell::new(Duration::ZERO)),
             active_formula: SharedString::default(),
@@ -249,10 +390,32 @@ impl Grid {
             resize_hover: None,
             fill_target: None,
             fill_hover: false,
-            suggestion: 0,
+            suggestion: Suggestion::default(),
             used_end: CellPos::default(),
             scroll_drag: None,
+            filter: None,
+            filter_open: None,
+            filter_hover: None,
+            colors: Colors::from_theme(cx),
+            _theme_watch: [
+                cx.observe_global::<Theme>(Grid::refresh_colors),
+                cx.observe_global::<HighContrast>(Grid::refresh_colors),
+            ],
+            menu_target: MenuTarget::default(),
+            painter: PainterMode::Off,
+            pointer: None,
+            painting_drag: None,
         }
+    }
+
+    fn refresh_colors(&mut self, cx: &mut Context<Self>) {
+        self.colors = Colors::from_theme(cx);
+        cx.notify();
+    }
+
+    // Set by the right click before the context menu is built, so the menu can match it.
+    pub fn menu_target(&self) -> MenuTarget {
+        self.menu_target
     }
 
     pub fn set_active_formula(&mut self, formula: SharedString) {
@@ -267,6 +430,10 @@ impl Grid {
         self.selection
     }
 
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_ref()
     }
@@ -275,10 +442,22 @@ impl Grid {
         self.zoom
     }
 
-    fn row_header(&self) -> f32 {
+    pub fn hidden(&self) -> Hidden {
+        self.hidden
+    }
+
+    fn headers(&self) -> Headers {
         let origin = self.scroll_origin();
         let last = self.shown_rows.last().copied().unwrap_or(origin.row);
-        row_header_width(last.offset(1))
+        Headers::of(self.hidden, last.offset(1))
+    }
+
+    fn row_header(&self) -> f32 {
+        self.headers().width
+    }
+
+    fn header_height(&self) -> f32 {
+        self.headers().height
     }
 
     fn visible_rows(&self) -> u32 {
@@ -326,17 +505,29 @@ impl Grid {
     fn apply_view(&mut self, view: SheetView) {
         self.layout = Rc::new(view.layout);
         (self.frozen_rows, self.frozen_cols) = capped_frozen(view.frozen_rows, view.frozen_cols);
+        self.hidden = view.hidden;
         self.merges = Rc::new(view.merges);
         self.used_end = view.used_end;
+        if self
+            .filter_open
+            .is_some_and(|col| !view.filter.as_ref().is_some_and(|bar| bar.has_button(col)))
+        {
+            self.filter_open = None;
+        }
+        self.filter_hover = None;
+        self.filter = view.filter;
     }
 
     pub fn reset(&mut self, view: SheetView, cx: &mut Context<Self>) {
         self.apply_view(view);
+        self.filter_open = None;
         self.cells = Rc::new(HashMap::new());
         self.top = self.layout.row_from(RowIdx::default());
         self.left = self.layout.col_from(ColIdx::default());
         self.editor = None;
+        self.suggestion.reset();
         self.marquee = None;
+        self.painting_drag = None;
         self.selection = Selection {
             active: CellPos::default(),
             corner: CellPos::default(),
@@ -414,6 +605,19 @@ impl Grid {
         cx.notify();
     }
 
+    pub fn set_format_painter(&mut self, mode: PainterMode, cx: &mut Context<Self>) {
+        if self.painter != mode {
+            self.painter = mode;
+            if mode != PainterMode::Off {
+                self.fill_hover = false;
+                self.fill_target = None;
+            } else {
+                self.painting_drag = None;
+            }
+            cx.notify();
+        }
+    }
+
     // Cells an agent asked to change and the user has not decided on yet.
     pub fn set_pending(&mut self, range: Option<Range>, cx: &mut Context<Self>) {
         if self.pending != range {
@@ -459,7 +663,7 @@ impl Grid {
                     .sum::<f32>()
         };
         let left = (self.row_header() + x) * self.zoom;
-        let top = (HEADER_HEIGHT + y) * self.zoom;
+        let top = (self.header_height() + y) * self.zoom;
         let inside =
             left <= f32::from(self.bounds.size.width) && top <= f32::from(self.bounds.size.height);
         inside.then(|| point(px(left), px(top)))
@@ -495,10 +699,11 @@ impl Grid {
         &mut self,
         pos: CellPos,
         text: String,
+        caret: usize,
         mode: EditMode,
         cx: &mut Context<Self>,
     ) {
-        let caret = text.len();
+        self.suggestion.reset();
         self.editor = Some(Editor {
             pos,
             text,
@@ -512,6 +717,7 @@ impl Grid {
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editor.take().is_some() {
+            self.suggestion.reset();
             cx.emit(GridEvent::EditChanged);
             cx.notify();
         }
@@ -519,12 +725,14 @@ impl Grid {
 
     pub fn take_edit(&mut self, cx: &mut Context<Self>) -> Option<(CellPos, String)> {
         let editor = self.editor.take()?;
+        self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
         Some((editor.pos, editor.text))
     }
 
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.take() {
+            self.suggestion.reset();
             cx.emit(GridEvent::Commit {
                 pos: editor.pos,
                 text: editor.text,
@@ -561,9 +769,10 @@ impl Grid {
     fn navigate(&mut self, direction: Direction, extend: bool, cx: &mut Context<Self>) {
         let shown = self.suggestions().len();
         if shown > 0 && !extend && matches!(direction, Direction::Up | Direction::Down) {
-            self.suggestion = match direction {
-                Direction::Up => (self.suggestion + shown - 1) % shown,
-                _ => (self.suggestion + 1) % shown,
+            let highlighted = self.suggestion.highlighted.min(shown - 1);
+            self.suggestion.highlighted = match direction {
+                Direction::Up => (highlighted + shown - 1) % shown,
+                _ => (highlighted + 1) % shown,
             };
             cx.notify();
             return;
@@ -713,15 +922,15 @@ impl Grid {
     }
 
     fn viewport_extent(&self) -> (f32, f32) {
-        let (frozen_w, frozen_h) = self.frozen_size();
-        let bar = THICKNESS / self.zoom;
-        let width =
-            (f32::from(self.bounds.size.width) / self.zoom - self.row_header() - frozen_w - bar)
-                .max(0.0);
-        let height =
-            (f32::from(self.bounds.size.height) / self.zoom - HEADER_HEIGHT - frozen_h - bar)
-                .max(0.0);
-        (width, height)
+        pane_extent(
+            (
+                f32::from(self.bounds.size.width),
+                f32::from(self.bounds.size.height),
+            ),
+            self.zoom,
+            self.headers(),
+            self.frozen_size(),
+        )
     }
 
     fn recompute_viewport(&mut self, _cx: &mut Context<Self>) {
@@ -752,7 +961,7 @@ impl Grid {
         match axis {
             Axis::Vertical => Track::along(
                 f32::from(self.bounds.size.height),
-                HEADER_HEIGHT * self.zoom,
+                self.header_height() * self.zoom,
             ),
             Axis::Horizontal => Track::along(
                 f32::from(self.bounds.size.width),
@@ -853,9 +1062,10 @@ impl Grid {
     fn edge_at(&self, position: Point<Pixels>) -> Option<(Edge, f32)> {
         let x = f32::from(position.x - self.bounds.origin.x) / self.zoom;
         let y = f32::from(position.y - self.bounds.origin.y) / self.zoom;
-        if (0.0..HEADER_HEIGHT).contains(&y) {
+        let headers = self.headers();
+        if (0.0..headers.height).contains(&y) {
             let frozen = (0..self.frozen_cols).map(|c| ColIdx::clamped(i64::from(c)));
-            let mut edge = self.row_header();
+            let mut edge = headers.width;
             for col in frozen.chain(self.shown_cols.iter().copied()) {
                 edge += self.layout.col_width(col);
                 if (x - edge).abs() <= RESIZE_GRIP {
@@ -865,9 +1075,9 @@ impl Grid {
                     return None;
                 }
             }
-        } else if (0.0..self.row_header()).contains(&x) {
+        } else if (0.0..headers.width).contains(&x) {
             let frozen = (0..self.frozen_rows).map(|r| RowIdx::clamped(i64::from(r)));
-            let mut edge = HEADER_HEIGHT;
+            let mut edge = headers.height;
             for row in frozen.chain(self.shown_rows.iter().copied()) {
                 edge += self.layout.row_height(row);
                 if (y - edge).abs() <= RESIZE_GRIP {
@@ -897,7 +1107,7 @@ impl Grid {
 
     fn row_bottom(&self, target: RowIdx) -> Option<f32> {
         let frozen = (0..self.frozen_rows).map(|r| RowIdx::clamped(i64::from(r)));
-        let mut edge = HEADER_HEIGHT;
+        let mut edge = self.header_height();
         for row in frozen.chain(self.shown_rows.iter().copied()) {
             edge += self.layout.row_height(row);
             if row == target {
@@ -909,7 +1119,7 @@ impl Grid {
 
     // The fill handle: the small square at the bottom-right corner of the selection.
     fn on_fill_handle(&self, position: Point<Pixels>) -> bool {
-        if self.editor.is_some() {
+        if self.editor.is_some() || self.painter != PainterMode::Off {
             return false;
         }
         let end = self.selection.range().end;
@@ -979,8 +1189,9 @@ impl Grid {
         let y = f32::from(position.y - self.bounds.origin.y) / self.zoom;
         let (frozen_w, frozen_h) = self.frozen_size();
         let origin = self.scroll_origin();
-        let body_y = y - HEADER_HEIGHT;
-        let body_x = x - self.row_header();
+        let headers = self.headers();
+        let body_y = y - headers.height;
+        let body_x = x - headers.width;
         let row = if body_y < frozen_h {
             self.layout.row_at(RowIdx::default(), body_y)
         } else {
@@ -991,11 +1202,11 @@ impl Grid {
         } else {
             self.layout.col_at(origin.col, body_x - frozen_w)
         };
-        match (x < self.row_header(), y < HEADER_HEIGHT) {
-            (true, true) => Hit::Corner,
-            (true, false) => Hit::RowHeader(row),
-            (false, true) => Hit::ColHeader(col),
-            (false, false) => Hit::Cell(CellPos::new(row, col)),
+        match region_at(x, y, headers) {
+            Region::Corner => Hit::Corner,
+            Region::RowHeader => Hit::RowHeader(row),
+            Region::ColHeader => Hit::ColHeader(col),
+            Region::Body => Hit::Cell(CellPos::new(row, col)),
         }
     }
 
@@ -1013,6 +1224,9 @@ impl Grid {
             match edge {
                 Edge::Column(col) if event.click_count >= 2 => {
                     cx.emit(GridEvent::AutoFitRequested(col));
+                }
+                Edge::Row(row) if event.click_count >= 2 => {
+                    cx.emit(GridEvent::AutoFitRowRequested(row));
                 }
                 _ => {
                     self.edge_drag = Some(EdgeDrag {
@@ -1046,23 +1260,64 @@ impl Grid {
             self.commit_edit(cx);
         }
         let extend = event.modifiers.shift;
+        let painting = self.painter != PainterMode::Off;
         match self.hit(event.position) {
-            Hit::Corner => self.select_all(cx),
-            Hit::RowHeader(row) => self.select(
-                CellPos::new(row, ColIdx::default()),
-                CellPos::new(row, ColIdx::LAST),
-                cx,
-            ),
-            Hit::ColHeader(col) => self.select(
-                CellPos::new(RowIdx::default(), col),
-                CellPos::new(RowIdx::LAST, col),
-                cx,
-            ),
-            Hit::Cell(pos) if extend => self.select(self.selection.active, pos, cx),
+            Hit::Corner => {
+                self.select_all(cx);
+                if painting {
+                    self.painting_drag = Some(PaintDrag::All);
+                }
+            }
+            Hit::RowHeader(row) => {
+                if extend && painting {
+                    self.select(
+                        CellPos::new(self.selection.active.row, ColIdx::default()),
+                        CellPos::new(row, ColIdx::LAST),
+                        cx,
+                    );
+                } else {
+                    self.select(
+                        CellPos::new(row, ColIdx::default()),
+                        CellPos::new(row, ColIdx::LAST),
+                        cx,
+                    );
+                }
+                if painting {
+                    self.dragging = !extend;
+                    self.painting_drag = Some(PaintDrag::Rows(row));
+                }
+            }
+            Hit::ColHeader(col) => {
+                if extend && painting {
+                    self.select(
+                        CellPos::new(RowIdx::default(), self.selection.active.col),
+                        CellPos::new(RowIdx::LAST, col),
+                        cx,
+                    );
+                } else {
+                    self.select(
+                        CellPos::new(RowIdx::default(), col),
+                        CellPos::new(RowIdx::LAST, col),
+                        cx,
+                    );
+                }
+                if painting {
+                    self.dragging = !extend;
+                    self.painting_drag = Some(PaintDrag::Cols(col));
+                }
+            }
+            Hit::Cell(pos) if extend => {
+                self.select(self.selection.active, pos, cx);
+                if painting {
+                    self.painting_drag = Some(PaintDrag::Cells);
+                }
+            }
             Hit::Cell(pos) => {
                 self.select(pos, pos, cx);
                 self.dragging = true;
-                if event.click_count >= 2 {
+                if painting {
+                    self.painting_drag = Some(PaintDrag::Cells);
+                } else if event.click_count >= 2 {
                     cx.emit(GridEvent::EditRequested(pos));
                 }
             }
@@ -1084,7 +1339,9 @@ impl Grid {
         let range = self.selection.range();
         let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
         let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
-        match self.hit(event.position) {
+        let hit = self.hit(event.position);
+        self.menu_target = menu_target_of(&hit);
+        match hit {
             Hit::Cell(pos) if !range.contains(pos) => self.select(pos, pos, cx),
             Hit::RowHeader(row)
                 if !(whole_rows && (range.start.row..=range.end.row).contains(&row)) =>
@@ -1109,6 +1366,11 @@ impl Grid {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let pointer_moved = self.pointer != Some(event.position);
+        self.pointer = Some(event.position);
+        if self.painter != PainterMode::Off && pointer_moved {
+            cx.notify();
+        }
         if let Some(drag) = self.scroll_drag {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.drag_scrollbar(drag, event.position, cx);
@@ -1156,8 +1418,12 @@ impl Grid {
             self.resize_hover = hover;
             cx.notify();
         }
-        if !self.dragging || event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
+            self.painting_drag = None;
+            return;
+        }
+        if !self.dragging {
             return;
         }
         let hit = self.hit(event.position);
@@ -1171,12 +1437,48 @@ impl Grid {
             }
             return;
         }
-        if let Hit::Cell(pos) = self.hit(event.position)
-            && pos != self.selection.corner
-        {
-            self.selection.corner = pos;
-            cx.emit(GridEvent::SelectionChanged);
-            cx.notify();
+        match self.painting_drag {
+            Some(PaintDrag::Rows(anchor_row)) => {
+                let row = match self.hit(event.position) {
+                    Hit::RowHeader(row) => Some(row),
+                    Hit::Cell(pos) => Some(pos.row),
+                    _ => None,
+                };
+                if let Some(row) = row {
+                    let active = CellPos::new(anchor_row, ColIdx::default());
+                    let corner = CellPos::new(row, ColIdx::LAST);
+                    if self.selection.active != active || self.selection.corner != corner {
+                        self.selection = Selection { active, corner };
+                        cx.emit(GridEvent::SelectionChanged);
+                        cx.notify();
+                    }
+                }
+            }
+            Some(PaintDrag::Cols(anchor_col)) => {
+                let col = match self.hit(event.position) {
+                    Hit::ColHeader(col) => Some(col),
+                    Hit::Cell(pos) => Some(pos.col),
+                    _ => None,
+                };
+                if let Some(col) = col {
+                    let active = CellPos::new(RowIdx::default(), anchor_col);
+                    let corner = CellPos::new(RowIdx::LAST, col);
+                    if self.selection.active != active || self.selection.corner != corner {
+                        self.selection = Selection { active, corner };
+                        cx.emit(GridEvent::SelectionChanged);
+                        cx.notify();
+                    }
+                }
+            }
+            _ => {
+                if let Hit::Cell(pos) = self.hit(event.position)
+                    && pos != self.selection.corner
+                {
+                    self.selection.corner = pos;
+                    cx.emit(GridEvent::SelectionChanged);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -1219,7 +1521,7 @@ impl Grid {
                 editor.text.insert_str(editor.caret, typed);
                 editor.caret += typed.len();
                 editor.point = None;
-                self.suggestion = 0;
+                self.suggestion.reset();
             }
             None => {
                 let pos = self.selection.active;
@@ -1253,7 +1555,10 @@ impl Grid {
     // Tab with the list open inserts the highlighted function and its "(", as in Excel.
     fn accept_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
         let suggestions = self.suggestions();
-        let index = self.suggestion.min(suggestions.len().saturating_sub(1));
+        let index = self
+            .suggestion
+            .highlighted
+            .min(suggestions.len().saturating_sub(1));
         let Some(name) = suggestions.get(index).copied() else {
             return false;
         };
@@ -1267,13 +1572,21 @@ impl Grid {
         editor.text.replace_range(start..editor.caret, &inserted);
         editor.caret = start + inserted.len();
         editor.point = None;
-        self.suggestion = 0;
+        self.suggestion.reset();
         cx.emit(GridEvent::EditChanged);
         cx.notify();
         true
     }
 
-    fn render_suggestions(&self, cx: &App) -> Option<impl IntoElement> {
+    // A drag in progress keeps receiving moves while it crosses the popover.
+    fn pointer_busy(&self) -> bool {
+        self.dragging
+            || self.edge_drag.is_some()
+            || self.fill_target.is_some()
+            || self.scroll_drag.is_some()
+    }
+
+    fn render_suggestions(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
         let suggestions = self.suggestions();
         let editor = self.editor.as_ref()?;
         if suggestions.is_empty() {
@@ -1282,30 +1595,168 @@ impl Grid {
         let right = self.col_right(editor.pos.col)?;
         let bottom = self.row_bottom(editor.pos.row)?;
         let left = right - self.layout.col_width(editor.pos.col);
+        let top = bottom - self.layout.row_height(editor.pos.row);
         let theme = cx.theme();
-        let highlighted = self.suggestion.min(suggestions.len() - 1);
-        Some(
+        let pointer_busy = self.pointer_busy();
+        let highlighted = self.suggestion.highlighted.min(suggestions.len() - 1);
+        let name = suggestions[highlighted];
+        let signature =
+            autocomplete::arguments(name).map(|arguments| format!("{name}({arguments})"));
+        let (origin_x, origin_y) = (
+            f32::from(self.bounds.origin.x),
+            f32::from(self.bounds.origin.y),
+        );
+        let viewport = window.viewport_size();
+        let placed = placement::place(Request {
+            rem: f32::from(window.rem_size()),
+            cell: Rect {
+                left: origin_x + left * self.zoom,
+                top: origin_y + top * self.zoom,
+                right: origin_x + right * self.zoom,
+                bottom: origin_y + bottom * self.zoom,
+            },
+            view: Rect {
+                left: origin_x,
+                top: origin_y,
+                right: origin_x + f32::from(self.bounds.size.width),
+                bottom: origin_y + f32::from(self.bounds.size.height),
+            },
+            window_width: f32::from(viewport.width),
+            window_height: f32::from(viewport.height),
+            matches: suggestions.len(),
+            hint: signature.is_some(),
+            highlighted,
+            first: self.suggestion.first.get(),
+        });
+        self.suggestion.first.set(placed.first);
+        Some(deferred(
             div()
                 .absolute()
-                .left(px(left * self.zoom))
-                .top(px(bottom * self.zoom + 2.0))
-                .min_w(px(160.0))
-                .py_1()
+                .left(px(placed.x - origin_x))
+                .top(px(placed.y - origin_y))
+                .w(px(placed.width))
+                .h(px(placed.height))
+                .py(rems(placement::LIST_PADDING_REMS))
                 .bg(theme.popover)
                 .border_1()
                 .border_color(theme.border)
-                .rounded_md()
+                .rounded(rems(placement::RADIUS_REMS))
                 .shadow_md()
                 .text_sm()
+                .line_height(rems(placement::ROW_REMS))
                 .text_color(theme.popover_foreground)
-                .children(suggestions.into_iter().enumerate().map(|(index, name)| {
+                .cursor_default()
+                .when(!pointer_busy, |popover| {
+                    popover
+                        .occlude()
+                        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .children(
+                    suggestions
+                        .into_iter()
+                        .enumerate()
+                        .skip(placed.first)
+                        .take(placed.rows)
+                        .map(|(index, name)| {
+                            div()
+                                .h(rems(placement::ROW_REMS))
+                                .px(rems(placement::ROW_PADDING_REMS))
+                                .line_height(rems(placement::ROW_REMS))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .when(index == highlighted, |row| {
+                                    row.bg(theme.accent).text_color(theme.accent_foreground)
+                                })
+                                .child(name)
+                        }),
+                )
+                .children(signature.map(|signature| {
                     div()
-                        .px_2()
-                        .when(index == highlighted, |row| {
-                            row.bg(theme.accent).text_color(theme.accent_foreground)
-                        })
-                        .child(name)
+                        .mt(rems(placement::HINT_GAP_REMS))
+                        .h(rems(placement::HINT_REMS))
+                        .px(rems(placement::HINT_PADDING_REMS))
+                        .pt(rems(placement::LIST_PADDING_REMS))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .overflow_hidden()
+                        .text_xs()
+                        .line_height(rems(placement::HINT_LINE_REMS))
+                        .text_color(theme.popover_foreground)
+                        .child(
+                            div()
+                                .w_full()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(signature),
+                        )
                 })),
+        ))
+    }
+
+    fn render_painter_badge(&self, cx: &App) -> Option<impl IntoElement> {
+        let position = self.pointer?;
+        let local = (
+            f32::from(position.x - self.bounds.origin.x),
+            f32::from(position.y - self.bounds.origin.y),
+        );
+        let size = (
+            f32::from(self.bounds.size.width),
+            f32::from(self.bounds.size.height),
+        );
+        let resize_edge =
+            self.resize_hover.is_some() || self.edge_drag.is_some() || self.scroll_drag.is_some();
+        let (left, top) = painter_badge_origin(self.painter, local, size, resize_edge)?;
+        let theme = cx.theme();
+        let background = theme.background;
+        let foreground = theme.foreground;
+        let locked = self.painter == PainterMode::Locked;
+        Some(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded_full()
+                .bg(background)
+                .border_1()
+                .border_color(foreground)
+                .shadow_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path(IconNamed::path(IconName::Paintbrush))
+                        .size(px(13.0))
+                        .text_color(foreground),
+                )
+                .when(locked, |badge| {
+                    badge.child(
+                        div()
+                            .absolute()
+                            .right(px(-6.0))
+                            .bottom(px(-6.0))
+                            .w(px(13.0))
+                            .h(px(13.0))
+                            .rounded_full()
+                            .bg(background)
+                            .border_1()
+                            .border_color(foreground)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(IconNamed::path(IconName::Lock))
+                                    .size(px(8.0))
+                                    .text_color(foreground),
+                            ),
+                    )
+                }),
         )
     }
 
@@ -1341,6 +1792,14 @@ enum Hit {
     RowHeader(RowIdx),
     ColHeader(ColIdx),
     Cell(CellPos),
+}
+
+fn menu_target_of(hit: &Hit) -> MenuTarget {
+    match hit {
+        Hit::RowHeader(_) => MenuTarget::RowHeader,
+        Hit::ColHeader(_) => MenuTarget::ColumnHeader,
+        Hit::Corner | Hit::Cell(_) => MenuTarget::Cells,
+    }
 }
 
 pub fn step(pos: CellPos, direction: Direction, amount: i64) -> CellPos {
@@ -1424,8 +1883,14 @@ impl Render for Grid {
             fill_target: self.fill_target,
             zoom: self.zoom,
             focused: self.focus.is_focused(window),
-            colors: paint::Colors::from_theme(cx),
+            colors: self.colors,
             row_header: self.row_header(),
+            header_height: self.header_height(),
+            gridlines: !self.hidden.gridlines,
+            headings: !self.hidden.headings,
+            filter: self.filter.clone(),
+            filter_open: self.filter_open,
+            filter_hover: self.filter_hover,
             frozen_rows: self.frozen_rows,
             frozen_cols: self.frozen_cols,
             merges: self.merges.clone(),
@@ -1455,11 +1920,32 @@ impl Render for Grid {
         } else {
             active_label
         };
+        let mut key_context = KeyContext::default();
+        key_context.add("Grid");
+        if self.painter != PainterMode::Off {
+            key_context.add("FormatPainter");
+        }
+        let painter_cursor = self.painter != PainterMode::Off
+            && self.scroll_drag.is_none()
+            && self.edge_drag.is_none()
+            && self.resize_hover.is_none()
+            && self.pointer.is_none_or(|position| {
+                let local = (
+                    f32::from(position.x - self.bounds.origin.x),
+                    f32::from(position.y - self.bounds.origin.y),
+                );
+                let size = (
+                    f32::from(self.bounds.size.width),
+                    f32::from(self.bounds.size.height),
+                );
+                painter_badge_origin(self.painter, local, size, false).is_some()
+            });
         div()
             .id("grid")
+            .relative()
             .role(Role::Grid)
             .aria_label(self.label.clone())
-            .key_context("Grid")
+            .key_context(key_context)
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()
@@ -1529,6 +2015,7 @@ impl Render for Grid {
                     return;
                 };
                 g.tab_start = None;
+                g.suggestion.reset();
                 cx.emit(GridEvent::CommitToSelection {
                     pos: editor.pos,
                     text: editor.text,
@@ -1578,12 +2065,24 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &ConfirmRight, _, cx| g.confirm(Direction::Right, cx)))
             .on_action(cx.listener(|g, _: &ConfirmLeft, _, cx| g.confirm(Direction::Left, cx)))
             .on_action(cx.listener(|g, _: &Cancel, _, cx| {
-                if g.editor.is_none() && g.fill_target.is_none() && g.marquee.is_none() {
+                if g.editor.is_some() {
+                    g.fill_target = None;
+                    g.cancel_edit(cx);
+                    g.set_marquee(None, cx);
+                    return;
+                }
+                if g.painter != PainterMode::Off {
+                    g.painter = PainterMode::Off;
+                    g.painting_drag = None;
+                    g.set_marquee(None, cx);
+                    cx.emit(GridEvent::FormatPainterCancelled);
+                    return;
+                }
+                if g.fill_target.is_none() && g.marquee.is_none() {
                     cx.propagate();
                     return;
                 }
                 g.fill_target = None;
-                g.cancel_edit(cx);
                 g.set_marquee(None, cx);
             }))
             .on_action(
@@ -1592,6 +2091,7 @@ impl Render for Grid {
                         let end = next_boundary(&editor.text, editor.caret);
                         editor.text.replace_range(editor.caret..end, "");
                         editor.point = None;
+                        g.suggestion.reset();
                         cx.emit(GridEvent::EditChanged);
                         cx.notify();
                     }
@@ -1605,6 +2105,7 @@ impl Render for Grid {
                         editor.text.replace_range(start..editor.caret, "");
                         editor.caret = start;
                         editor.point = None;
+                        g.suggestion.reset();
                     }
                     None => {
                         let pos = g.selection.active;
@@ -1624,6 +2125,11 @@ impl Render for Grid {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(cx.listener(|g, hovered: &bool, _, cx| {
+                if !hovered && g.pointer.take().is_some() && g.painter != PainterMode::Off {
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|g, event: &MouseUpEvent, _, cx| {
@@ -1631,12 +2137,16 @@ impl Render for Grid {
                     g.end_scroll_drag(cx);
                     g.finish_edge_drag(cx);
                     g.finish_fill_drag(event.position, cx);
+                    if g.painting_drag.take().is_some() && g.painter != PainterMode::Off {
+                        cx.emit(GridEvent::FormatPainterPaint(g.selection.range()));
+                    }
                 }),
             )
             .on_scroll_wheel(cx.listener(Self::on_scroll))
-            .when(self.fill_hover || self.fill_target.is_some(), |grid| {
-                grid.cursor(CursorStyle::Crosshair)
-            })
+            .when(
+                painter_cursor || self.fill_hover || self.fill_target.is_some(),
+                |grid| grid.cursor(CursorStyle::Crosshair),
+            )
             .when_some(
                 self.edge_drag.map(|drag| drag.edge).or(self.resize_hover),
                 |grid, edge| {
@@ -1679,7 +2189,9 @@ impl Render for Grid {
                 )
                 .size_full(),
             )
-            .children(self.render_suggestions(cx))
+            .children(self.render_suggestions(window, cx))
+            .children(self.render_filter_buttons(cx))
+            .children(self.render_painter_badge(cx))
     }
 }
 
@@ -1740,6 +2252,113 @@ impl Grid {
     fn sheet_end(&mut self, extend: bool, cx: &mut Context<Self>) {
         cx.emit(GridEvent::EndRequested { extend });
         self.dragging = false;
+    }
+}
+
+impl Grid {
+    pub fn filter(&self) -> Option<&FilterBar> {
+        self.filter.as_deref()
+    }
+
+    pub fn set_filter_open(&mut self, col: Option<ColIdx>, cx: &mut Context<Self>) {
+        if self.filter_open != col {
+            self.filter_open = col;
+            cx.notify();
+        }
+    }
+
+    // The cell as drawn, in the grid's own pixels.
+    fn cell_rect(&self, pos: CellPos) -> Option<ButtonRect> {
+        let right = self.col_right(pos.col)?;
+        let bottom = self.row_bottom(pos.row)?;
+        let (width, height) = (
+            self.layout.col_width(pos.col),
+            self.layout.row_height(pos.row),
+        );
+        Some(ButtonRect {
+            x: (right - width) * self.zoom,
+            y: (bottom - height) * self.zoom,
+            width: width * self.zoom,
+            height: height * self.zoom,
+        })
+    }
+
+    // Where a column's filter list hangs from, in window coordinates: the button, or the
+    // header cell when the column is too narrow for one. `None` while it is scrolled out.
+    pub fn filter_anchor(&self, col: ColIdx) -> Option<Bounds<Pixels>> {
+        let bar = self.filter.as_deref()?;
+        let cell = self.cell_rect(CellPos::new(bar.header_row(), col))?;
+        let area = filter_button::button_box(cell, self.zoom).unwrap_or(cell);
+        Some(Bounds::new(
+            point(
+                self.bounds.origin.x + px(area.x),
+                self.bounds.origin.y + px(area.y),
+            ),
+            size(px(area.width), px(area.height)),
+        ))
+    }
+
+    // One transparent control over each button: it gives the pointer its hit area, the
+    // tooltip and the accessible name; the button itself is drawn with the cells.
+    fn render_filter_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(bar) = self.filter.as_deref() else {
+            return Vec::new();
+        };
+        let frozen = (0..self.frozen_cols).map(|col| ColIdx::clamped(i64::from(col)));
+        let mut buttons = Vec::new();
+        for col in frozen.chain(self.shown_cols.iter().copied()) {
+            if !bar.has_button(col) {
+                continue;
+            }
+            let Some(cell) = self.cell_rect(CellPos::new(bar.header_row(), col)) else {
+                continue;
+            };
+            let Some(button) = filter_button::button_box(cell, self.zoom) else {
+                continue;
+            };
+            let hit = filter_button::hit_area(cell, button);
+            let label = bar.label(col).cloned().unwrap_or_default();
+            let tip = label.clone();
+            buttons.push(
+                div()
+                    .id(("filter-button", u64::from(col.get())))
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .absolute()
+                    .left(px(hit.x))
+                    .top(px(hit.y))
+                    .w(px(hit.width))
+                    .h(px(hit.height))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .on_hover(cx.listener(move |grid, hovered: &bool, _, cx| {
+                        let next = if *hovered {
+                            Some(col)
+                        } else {
+                            grid.filter_hover.filter(|hover| *hover != col)
+                        };
+                        if grid.filter_hover != next {
+                            grid.filter_hover = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |grid, _: &MouseDownEvent, window, cx| {
+                            window.focus(&grid.focus, cx);
+                            if grid.editor.is_some() {
+                                grid.commit_edit(cx);
+                            }
+                            cx.emit(GridEvent::FilterButton(col));
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        buttons
     }
 }
 
@@ -1873,14 +2492,87 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 #[cfg(test)]
 mod tests {
     use super::{
-        Direction, GridCell, MAX_FROZEN_COLS, MAX_FROZEN_ROWS, Selection, cached_ranges,
-        capped_frozen, cycle_within, moved_selection, next_boundary, prev_boundary, reveal_axes,
-        shown_contains, typed_preview,
+        Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
+        PainterMode, Region, Selection, cached_ranges, capped_frozen, cycle_within, menu_target_of,
+        moved_selection, next_boundary, painter_badge_origin, pane_extent, prev_boundary,
+        region_at, reveal_axes, row_header_width, shown_contains, typed_preview,
     };
+    use super::{Hit, MenuTarget};
     use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
 
     fn pos(text: &str) -> CellPos {
         CellPos::parse_a1(text).unwrap()
+    }
+
+    const HEADINGS_HIDDEN: Hidden = Hidden {
+        gridlines: false,
+        headings: true,
+    };
+
+    #[test]
+    fn shown_headings_take_their_room() {
+        let last = RowIdx::clamped(999);
+        let headers = Headers::of(Hidden::default(), last);
+        assert_eq!(headers.height, HEADER_HEIGHT);
+        assert_eq!(headers.width, row_header_width(last));
+    }
+
+    #[test]
+    fn hidden_headings_give_back_whatever_room_they_had() {
+        for last in [RowIdx::clamped(9), RowIdx::clamped(999_999)] {
+            let headers = Headers::of(HEADINGS_HIDDEN, last);
+            assert_eq!((headers.height, headers.width), (0.0, 0.0));
+        }
+        let wide = Headers::of(Hidden::default(), RowIdx::clamped(999_999));
+        assert!(wide.width > 48.0);
+    }
+
+    #[test]
+    fn hidden_gridlines_keep_the_headings() {
+        let hidden = Hidden {
+            gridlines: true,
+            headings: false,
+        };
+        let headers = Headers::of(hidden, RowIdx::clamped(9));
+        assert_eq!(headers.height, HEADER_HEIGHT);
+    }
+
+    #[test]
+    fn a_press_in_the_top_left_corner_hits_a_cell_when_headings_are_hidden() {
+        let shown = Headers::of(Hidden::default(), RowIdx::clamped(9));
+        let hidden = Headers::of(HEADINGS_HIDDEN, RowIdx::clamped(9));
+        assert_eq!(region_at(1.0, 1.0, shown), Region::Corner);
+        assert_eq!(region_at(1.0, 30.0, shown), Region::RowHeader);
+        assert_eq!(region_at(60.0, 1.0, shown), Region::ColHeader);
+        assert_eq!(region_at(60.0, 30.0, shown), Region::Body);
+        for (x, y) in [(0.0, 0.0), (1.0, 1.0), (1.0, 30.0), (60.0, 1.0)] {
+            assert_eq!(region_at(x, y, hidden), Region::Body, "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn the_scrolling_pane_grows_by_the_room_the_headings_gave_back() {
+        let bounds = (800.0, 600.0);
+        let shown = Headers::of(Hidden::default(), RowIdx::clamped(9));
+        let hidden = Headers::of(HEADINGS_HIDDEN, RowIdx::clamped(9));
+        let (shown_w, shown_h) = pane_extent(bounds, 1.0, shown, (0.0, 0.0));
+        let (hidden_w, hidden_h) = pane_extent(bounds, 1.0, hidden, (0.0, 0.0));
+        assert!((hidden_w - shown_w - shown.width).abs() < 1e-3);
+        assert!((hidden_h - shown_h - shown.height).abs() < 1e-3);
+        let (frozen_w, frozen_h) = pane_extent(bounds, 2.0, hidden, (100.0, 40.0));
+        let (plain_w, plain_h) = pane_extent(bounds, 2.0, hidden, (0.0, 0.0));
+        assert!((plain_w - frozen_w - 100.0).abs() < 1e-3);
+        assert!((plain_h - frozen_h - 40.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_menu_follows_what_the_right_click_landed_on() {
+        let row = Hit::RowHeader(RowIdx::default());
+        let col = Hit::ColHeader(ColIdx::default());
+        assert_eq!(menu_target_of(&row), MenuTarget::RowHeader);
+        assert_eq!(menu_target_of(&col), MenuTarget::ColumnHeader);
+        assert_eq!(menu_target_of(&Hit::Corner), MenuTarget::Cells);
+        assert_eq!(menu_target_of(&Hit::Cell(pos("B2"))), MenuTarget::Cells);
     }
 
     #[test]
@@ -2083,5 +2775,56 @@ mod tests {
     #[test]
     fn a_typed_formula_keeps_the_last_value() {
         assert!(typed_preview(None, &"=A1+1".into()).is_none());
+    }
+
+    #[test]
+    fn painter_badge_places_and_flips_per_axis_for_armed_and_locked() {
+        let size = (400.0, 300.0);
+        assert_eq!(
+            painter_badge_origin(PainterMode::Off, (100.0, 100.0), size, false),
+            None
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (100.0, 100.0), size, true),
+            None
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (390.0, 100.0), size, false),
+            None
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (100.0, 290.0), size, false),
+            None
+        );
+
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (100.0, 100.0), size, false),
+            Some((109.0, 109.0))
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (369.0, 100.0), size, false),
+            Some((378.0, 109.0))
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (370.0, 100.0), size, false),
+            Some((339.0, 109.0))
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Armed, (100.0, 270.0), size, false),
+            Some((109.0, 239.0))
+        );
+
+        assert_eq!(
+            painter_badge_origin(PainterMode::Locked, (363.0, 100.0), size, false),
+            Some((372.0, 109.0))
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Locked, (364.0, 100.0), size, false),
+            Some((333.0, 109.0))
+        );
+        assert_eq!(
+            painter_badge_origin(PainterMode::Locked, (100.0, 264.0), size, false),
+            Some((109.0, 233.0))
+        );
     }
 }

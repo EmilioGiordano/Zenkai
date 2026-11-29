@@ -6,15 +6,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufWriter, Seek, Write};
 use std::sync::Arc;
 
-use ironcalc::export::get_shared_string_item_xml;
+use ironcalc::export::{get_filter_database_xml, get_shared_string_item_xml};
 use zenkai_xlsx_reader::{
-    BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, Written, is_cannot_splice,
-    relationships_part,
+    BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, WORKBOOK_PART, Written,
+    is_cannot_splice, relationships_part,
 };
 
 use crate::error::EngineError;
 use crate::file::Unsupported;
-use crate::fingerprint::{DynamicArrays, SheetPrint};
+use crate::fingerprint::{DynamicArrays, SheetPrint, filter_areas};
 use crate::held::Held;
 use crate::save::{ModelData, SheetJob, rejected, sheet_job, write_sheet};
 use crate::save_parts::PartWriter;
@@ -25,8 +25,8 @@ use crate::sheet_settings::Carried;
 use crate::table_headers::{headers_match, tables_on};
 
 enum SheetPatch {
-    Whole(SheetJob),
-    Rows(RowJob),
+    Whole(Box<SheetJob>),
+    Rows(Box<RowJob>),
 }
 
 impl SheetPatch {
@@ -47,6 +47,14 @@ pub(crate) struct PatchPlan {
     strings_in_file: usize,
     // The styles the edits created, which go at the end of the file's styles part.
     styles: Option<Box<StyleAppendix>>,
+    filter_names: Option<FilterNames>,
+}
+
+// The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
+// was added or was removed: those of the sheets at `replaced` give way to `xml`.
+struct FilterNames {
+    replaced: Vec<usize>,
+    xml: String,
 }
 
 // What the written file will hold, for the next save to copy from.
@@ -118,6 +126,15 @@ pub(crate) fn patch_plan(
             return Ok(None);
         }
     };
+    let filters = filter_areas(data.book);
+    let filter_names = (filters != saved.filters).then(|| FilterNames {
+        replaced: (0..filters.len())
+            .filter(|&index| {
+                filters[index].is_some() || saved.filters.get(index).is_some_and(Option::is_some)
+            })
+            .collect(),
+        xml: get_filter_database_xml(&data.book.worksheets),
+    });
     let (styles, appendix) = match changed.is_empty() {
         true => (saved.styles, None),
         false => saved.styles.grown(&data.book.styles)?,
@@ -161,14 +178,14 @@ pub(crate) fn patch_plan(
             if let Some(sheet) = data.book.worksheets.get(index) {
                 dropped.extend(carried.unwritable_restored(sheet, in_file));
             }
-            sheets.push(SheetPatch::Rows(row_job(
+            sheets.push(SheetPatch::Rows(Box::new(row_job(
                 data,
                 carried,
                 index,
                 part,
                 blocks,
                 &prints[index].bounds(),
-            )?));
+            )?)));
             continue;
         }
         let in_file = match intact {
@@ -190,13 +207,14 @@ pub(crate) fn patch_plan(
             .get_mut(index)
             .ok_or_else(|| rejected("a changed sheet is not in the saved file"))? =
             in_file.rewritten(relationships);
-        sheets.push(SheetPatch::Whole(job));
+        sheets.push(SheetPatch::Whole(Box::new(job)));
     }
     let contents = Contents {
         worksheets: saved.worksheets.clone(),
         strings: written_strings,
         styles,
         book,
+        filters,
         sheets: prints.to_vec(),
         selected: saved.selected,
         metadata: saved.metadata,
@@ -211,6 +229,7 @@ pub(crate) fn patch_plan(
             strings,
             strings_in_file,
             styles: appendix.map(Box::new),
+            filter_names,
         },
         contents,
         dropped,
@@ -280,6 +299,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
     refused: &mut Option<String>,
 ) -> Result<(W, Vec<(String, Written)>), EngineError> {
     let saved = plan.base.as_ref();
+    let value_metadata = saved.contents.metadata.value_metadata();
     let read_failed = base_unusable(saved);
     let read_failed = |error: zenkai_xlsx_reader::ReadError| read_failed(&error);
     let copy_failed = base_unusable(saved);
@@ -311,10 +331,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
     } else {
         base.calc_chain().map_err(read_failed)?
     };
-    let (dropped, mut rewritten) = match chain {
+    let (dropped, mut rewritten): (Vec<String>, HashMap<String, Vec<u8>>) = match chain {
         Some(chain) => (chain.dropped, chain.rewritten.into_iter().collect()),
         None => (Vec::new(), HashMap::new()),
     };
+    if let Some(names) = &plan.filter_names {
+        let workbook = base
+            .workbook_with_filter_names(&names.replaced, &names.xml)
+            .map_err(read_failed)?;
+        rewritten.insert(WORKBOOK_PART.to_string(), workbook);
+    }
     drop(checks);
     let mut sheets: HashMap<String, SheetPatch> = plan
         .sheets
@@ -330,13 +356,13 @@ pub(crate) fn write_patch<W: Write + Seek>(
                 SheetPatch::Whole(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "whole", part = %name).entered();
-                    write_sheet(&mut parts, job)?
+                    write_sheet(&mut parts, *job, value_metadata)?
                 }
                 SheetPatch::Rows(job) => {
                     let _span =
                         tracing::debug_span!("save_part", kind = "rows", part = %name).entered();
                     parts.start_generated(&name)?;
-                    if let Err(error) = write_rows(&mut base, &mut parts, &job) {
+                    if let Err(error) = write_rows(&mut base, &mut parts, &job, value_metadata) {
                         if is_cannot_splice(&error) {
                             *refused = Some(name);
                         }
@@ -387,7 +413,7 @@ mod tests {
 
     use super::patch_plan;
     use crate::error::EngineError;
-    use crate::fingerprint::book_print;
+    use crate::fingerprint::{book_print, filter_areas};
     use crate::held::Held;
     use crate::save::ModelData;
     use crate::saved::{Contents, Metadata, Remains, SavedFile, Stamp, Strings, sheet_prints};
@@ -414,6 +440,7 @@ mod tests {
                 strings: Strings::Aligned(data.book.shared_strings.len()),
                 styles: StylesBase::written(&data.book.styles).unwrap(),
                 book,
+                filters: filter_areas(data.book),
                 sheets,
                 selected: 0,
                 metadata: Metadata::Written,

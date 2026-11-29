@@ -27,7 +27,7 @@ use crate::{
         utils::{self, is_valid_column_number, is_valid_identifier, is_valid_row},
     },
     formatter::{
-        format::{format_number, parse_formatted_number},
+        format::{format_number, format_number_with_date_system, parse_formatted_number},
         lexer::{is_likely_date_number_format, is_likely_percent_number_format},
     },
     implicit_intersection::implicit_intersection,
@@ -170,6 +170,12 @@ fn formula_value_to_spill_value(v: &FormulaValue) -> SpillValue {
         FormulaValue::Number(n) => SpillValue::Number(*n),
         FormulaValue::Text(s) => SpillValue::Text(s.clone()),
         FormulaValue::Error(error) => SpillValue::Error(error.ei.clone()),
+        FormulaValue::Cached(cached) => match &**cached {
+            CachedValue::Boolean(b) => SpillValue::Boolean(*b),
+            CachedValue::Number(n) => SpillValue::Number(*n),
+            CachedValue::Text(s) => SpillValue::Text(s.clone()),
+            CachedValue::Error(error) => SpillValue::Error(error.ei.clone()),
+        },
     }
 }
 
@@ -252,6 +258,8 @@ pub struct Model<'a> {
     pub(crate) open_allowance: Option<OpenAllowance>,
     /// Result text the evaluation running may still add.
     pub(crate) result_text: ResultText,
+    /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
+    pub(crate) unknown_functions: Vec<String>,
 }
 
 // FIXME: Maybe this should be the same as CellReference
@@ -1289,6 +1297,41 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
+    /// Gives the sheet an AutoFilter, or removes it with `None`. The rows it lists as
+    /// filtered are not hidden or shown here.
+    pub fn set_auto_filter(
+        &mut self,
+        sheet: u32,
+        auto_filter: Option<AutoFilter>,
+    ) -> Result<(), String> {
+        if auto_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.is_valid())
+        {
+            return Err("Invalid AutoFilter".to_string());
+        }
+        self.workbook.worksheet_mut(sheet)?.auto_filter = auto_filter;
+        Ok(())
+    }
+
+    /// Sets the sizes of the rows and columns of the sheet that have no entry of their own
+    pub fn set_default_sizes(&mut self, sheet: u32, sizes: DefaultSizes) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        worksheet.default_sizes = sizes;
+        Ok(())
+    }
+
+    /// Makes the row numbers and column letters of the sheet visible (`true`) or hidden (`false`)
+    pub fn set_show_row_col_headers(
+        &mut self,
+        sheet: u32,
+        show_row_col_headers: bool,
+    ) -> Result<(), String> {
+        let worksheet = self.workbook.worksheet_mut(sheet)?;
+        worksheet.show_row_col_headers = show_row_col_headers;
+        Ok(())
+    }
+
     // Returns the 'single' value of a cell. Not arrays or ranges.
     pub(crate) fn get_cell_value(
         &self,
@@ -1340,17 +1383,29 @@ impl<'a> Model<'a> {
             FormulaValue::Boolean(v) => CalcResult::Boolean(*v),
             FormulaValue::Number(v) => CalcResult::Number(*v),
             FormulaValue::Text(v) => CalcResult::String(v.clone()),
-            FormulaValue::Error(error) => {
-                let ErrorValue { ei, o, m } = &**error;
-                if let Some(cell_reference) = self.parse_reference(o) {
-                    CalcResult::new_error(ei.clone(), cell_reference, m.clone())
-                } else {
-                    CalcResult::Error {
-                        error: ei.clone(),
-                        origin: cell_reference,
-                        message: ei.to_localized_error_string(self.language),
-                    }
-                }
+            FormulaValue::Error(error) => self.error_value_result(error, cell_reference),
+            FormulaValue::Cached(cached) => match &**cached {
+                CachedValue::Boolean(v) => CalcResult::Boolean(*v),
+                CachedValue::Number(v) => CalcResult::Number(*v),
+                CachedValue::Text(v) => CalcResult::String(v.clone()),
+                CachedValue::Error(error) => self.error_value_result(error, cell_reference),
+            },
+        }
+    }
+
+    fn error_value_result(
+        &self,
+        error: &ErrorValue,
+        cell_reference: CellReferenceIndex,
+    ) -> CalcResult {
+        let ErrorValue { ei, o, m, .. } = error;
+        if let Some(cell_reference) = self.parse_reference(o) {
+            CalcResult::new_error(ei.clone(), cell_reference, m.clone())
+        } else {
+            CalcResult::Error {
+                error: ei.clone(),
+                origin: cell_reference,
+                message: ei.to_localized_error_string(self.language),
             }
         }
     }
@@ -1467,6 +1522,9 @@ impl<'a> Model<'a> {
 
         match cell.get_formula() {
             Some(f) => {
+                if cell.is_cached_value() {
+                    return self.get_cell_value(cell, cell_reference);
+                }
                 // Past the open budget the model is refused and dropped: nothing more is
                 // evaluated, so nothing more is allocated.
                 if self.result_text.is_spent() {
@@ -1729,9 +1787,47 @@ impl<'a> Model<'a> {
         language_id: &str,
         budget_bytes: u64,
     ) -> Result<Model<'_>, String> {
+        Model::from_workbook_with_open(
+            workbook,
+            language_id,
+            budget_bytes,
+            crate::unknown_functions::UnknownFunctionOpen::Freeze,
+        )
+    }
+
+    pub(crate) fn from_workbook_restored(
+        workbook: Workbook,
+        language_id: &str,
+    ) -> Result<Model<'_>, String> {
+        let budget_bytes = crate::open_budget::production_budget_bytes();
+        Model::from_workbook_with_open(
+            workbook,
+            language_id,
+            budget_bytes,
+            crate::unknown_functions::UnknownFunctionOpen::Preserve,
+        )
+    }
+
+    fn from_workbook_with_open(
+        workbook: Workbook,
+        language_id: &str,
+        budget_bytes: u64,
+        open: crate::unknown_functions::UnknownFunctionOpen,
+    ) -> Result<Model<'_>, String> {
         // Parsing every formula past this point can hang the machine on a file
         // bigger than its budget; the estimate above refuses first.
         let open_allowance = OpenAllowance::checked(&workbook, budget_bytes)?;
+        // A workbook decoded from bytes has not been through the xlsx import's checks.
+        if let Some(sheet) = workbook
+            .worksheets
+            .iter()
+            .find(|sheet| sheet.auto_filter.as_ref().is_some_and(|f| !f.is_valid()))
+        {
+            return Err(format!(
+                "Error parsing workbook: the AutoFilter of sheet '{}' lies outside it",
+                sheet.name
+            ));
+        }
         let parsed_formulas = Vec::new();
         let worksheets = &workbook.worksheets;
 
@@ -1799,13 +1895,21 @@ impl<'a> Model<'a> {
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
+            unknown_functions: Vec::new(),
         };
 
         model.parse_formulas();
         model.parse_defined_names();
+        model.apply_unknown_function_cells(open);
         model.evaluate_conditional_formatting();
 
         Ok(model)
+    }
+
+    /// Unknown function names whose cached values were kept when the workbook was opened,
+    /// deduplicated, uppercase, and sorted.
+    pub fn unknown_functions(&self) -> &[String] {
+        &self.unknown_functions
     }
 
     /// Parses a reference like "Sheet1!B4" into {0, 2, 4}
@@ -1978,11 +2082,27 @@ impl<'a> Model<'a> {
         let cell = self.workbook.worksheet(sheet)?.cell(row, column);
         let result = match cell {
             Some(cell) => match cell.get_formula() {
-                None => cell.get_localized_text(
-                    &self.workbook.shared_strings,
-                    self.locale,
-                    self.language,
-                ),
+                None => {
+                    let text = cell.get_localized_text(
+                        &self.workbook.shared_strings,
+                        self.locale,
+                        self.language,
+                    );
+                    // The result is typed into the target, so "00123" or "=1+1" needs a leading
+                    // `'`, except under an `@` target, which keeps any leading `'` verbatim.
+                    let target_is_text = self
+                        .get_cell_style_index(sheet, target_row, target_column)
+                        .is_ok_and(|style| self.workbook.styles.style_is_text_format(style));
+                    let quoted = !target_is_text
+                        && matches!(cell, Cell::SharedString { .. })
+                        && (self.workbook.styles.style_is_quote_prefix(cell.get_style())
+                            || self.text_would_retype(&text));
+                    if quoted {
+                        format!("'{text}")
+                    } else {
+                        text
+                    }
+                }
                 Some(i) => {
                     let (formula, _static_result) =
                         &self.parsed_formulas[sheet as usize][i as usize];
@@ -2377,6 +2497,12 @@ impl<'a> Model<'a> {
             CellStructure::SpillArray { .. } => {
                 return Err("Cannot write in a cell that is part of an array formula".to_string());
             }
+            CellStructure::SpillDynamic { anchor, .. }
+                if self.is_cached_anchor(sheet, anchor.0, anchor.1)? =>
+            {
+                // A cached array cannot spill again, so it stays whole, like a CSE array.
+                return Err("Cannot write in a cell that is part of an array formula".to_string());
+            }
             CellStructure::SpillDynamic { anchor, range } => {
                 // It is part of a dynamic array formula, but it is not the anchor.
                 // We can write in it but we need to clear the spill and reset the anchor
@@ -2464,8 +2590,19 @@ impl<'a> Model<'a> {
             return Ok(());
         }
 
-        // If value starts with "'" then we force the style to be quote_prefix
         let style_index = self.get_cell_style_index(sheet, row, column)?;
+        if self.workbook.styles.style_is_text_format(style_index) {
+            let new_style_index = if self.workbook.styles.style_is_quote_prefix(style_index) {
+                self.workbook
+                    .styles
+                    .get_style_without_quote_prefix(style_index)?
+            } else {
+                style_index
+            };
+            self.set_cell_with_string(sheet, row, column, &value, new_style_index)?;
+            return Ok(());
+        }
+        // If value starts with "'" then we force the style to be quote_prefix
         if let Some(new_value) = value.strip_prefix('\'') {
             let new_style = self
                 .workbook
@@ -2492,17 +2629,14 @@ impl<'a> Model<'a> {
                     &mut UnitsStyles::new(),
                 )?;
             } else {
-                // The list of currencies is '$', '€' and the local currency
-                let mut currencies = vec!["$", "€"];
-                let currency = &self.locale.currency.symbol;
-                if !currencies.iter().any(|e| e == currency) {
-                    currencies.push(currency);
-                }
-
                 //  We try to parse as number
-                if let Ok((v, number_format)) =
-                    parse_formatted_number(&value, &currencies, self.locale)
-                {
+                let (currencies, currencies_len) = self.currencies();
+                if let Ok((v, number_format)) = parse_formatted_number(
+                    &value,
+                    &currencies[..currencies_len],
+                    self.locale,
+                    self.workbook.settings.date_system,
+                ) {
                     if let Some(num_fmt) = number_format {
                         // Should not apply the format in the following cases:
                         // - we assign a date to already date-formatted cell
@@ -2543,6 +2677,39 @@ impl<'a> Model<'a> {
             }
         }
         Ok(())
+    }
+
+    fn currencies(&self) -> ([&str; 3], usize) {
+        let currency = self.locale.currency.symbol.as_str();
+        if currency == "$" || currency == "€" {
+            (["$", "€", ""], 2)
+        } else {
+            (["$", "€", currency], 3)
+        }
+    }
+
+    // Whether `set_user_input` would store `value` as something other than that exact string.
+    fn text_would_retype(&self, value: &str) -> bool {
+        if value.is_empty() {
+            return false;
+        }
+        if value.starts_with('\'')
+            || self.formula_without_prefix(value).is_some()
+            || value.eq_ignore_ascii_case("true")
+            || value.eq_ignore_ascii_case("false")
+            || (value.starts_with('#')
+                && get_error_by_name(&value.to_uppercase(), self.language).is_some())
+        {
+            return true;
+        }
+        let (currencies, len) = self.currencies();
+        parse_formatted_number(
+            value,
+            &currencies[..len],
+            self.locale,
+            self.workbook.settings.date_system,
+        )
+        .is_ok()
     }
 
     // The number format a formula inherits from the cells it reads.
@@ -2704,13 +2871,103 @@ impl<'a> Model<'a> {
         formula: &str,
         style: i32,
     ) -> Result<i32, String> {
+        let (formula_index, is_dynamic) = self.store_formula(sheet, row, column, formula)?;
         let worksheet = self.workbook.worksheet_mut(sheet)?;
+        if is_dynamic {
+            worksheet.set_cell_with_dynamic_formula(row, column, formula_index, style, 1, 1)?;
+        } else {
+            worksheet.set_cell_with_formula(row, column, formula_index, style)?;
+        }
+        Ok(formula_index)
+    }
+
+    /// Parses `formula` as written in (`sheet`, `row`, `column`) and adds it to the sheet's
+    /// shared formulas unless it is there already. Returns its index and whether it may spill.
+    pub(crate) fn store_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+    ) -> Result<(i32, bool), String> {
+        let (parsed_formula, static_result, s) =
+            self.parse_stored_formula(sheet, row, column, formula)?;
+        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let found = self
+            .workbook
+            .worksheet(sheet)?
+            .shared_formulas
+            .iter()
+            .position(|x| x == &s);
+        let formula_index = match found {
+            Some(index) => index as i32,
+            None => self.push_shared_formula(sheet, s, parsed_formula, static_result)?,
+        };
+        Ok((formula_index, is_dynamic))
+    }
+
+    /// As [Model::store_formula], for a caller storing many formulas: the shared formula at
+    /// `hint` is checked first, then `known`, the sheet's shared formulas by text, which is
+    /// built on first use and kept by the caller, instead of scanning them all each time.
+    pub(crate) fn store_formula_known(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+        hint: i32,
+        known: &mut Option<HashMap<String, i32>>,
+    ) -> Result<(i32, bool), String> {
+        let (parsed_formula, static_result, s) =
+            self.parse_stored_formula(sheet, row, column, formula)?;
+        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let found = {
+            let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
+            if usize::try_from(hint)
+                .ok()
+                .and_then(|at| shared_formulas.get(at))
+                == Some(&s)
+            {
+                Some(hint)
+            } else {
+                let known = known.get_or_insert_with(|| {
+                    let mut known = HashMap::with_capacity(shared_formulas.len());
+                    for (index, text) in shared_formulas.iter().enumerate() {
+                        known.entry(text.clone()).or_insert(index as i32);
+                    }
+                    known
+                });
+                known.get(&s).copied()
+            }
+        };
+        let formula_index = match found {
+            Some(index) => index,
+            None => {
+                let index =
+                    self.push_shared_formula(sheet, s.clone(), parsed_formula, static_result)?;
+                if let Some(known) = known {
+                    known.insert(s, index);
+                }
+                index
+            }
+        };
+        Ok((formula_index, is_dynamic))
+    }
+
+    // `formula` parsed as written in (`sheet`, `row`, `column`), its static analysis and its
+    // shared formula text.
+    fn parse_stored_formula(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        formula: &str,
+    ) -> Result<(Node, StaticResult, String), String> {
         let cell_reference = CellReferenceRC {
-            sheet: worksheet.get_name(),
+            sheet: self.workbook.worksheet(sheet)?.get_name(),
             row,
             column,
         };
-        let shared_formulas = &mut worksheet.shared_formulas;
         let mut parsed_formula = self.parser.parse(formula, &cell_reference);
         // If the formula fails to parse try adding a parenthesis
         // SUM(A1:A3  => SUM(A1:A3)
@@ -2722,24 +2979,22 @@ impl<'a> Model<'a> {
             }
         }
         let static_result = run_static_analysis_on_node(&parsed_formula);
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
-
         let s = to_rc_format(&parsed_formula);
-        let mut formula_index: i32 = -1;
-        if let Some(index) = shared_formulas.iter().position(|x| x == &s) {
-            formula_index = index as i32;
-        }
-        if formula_index == -1 {
-            shared_formulas.push(s);
-            Arc::make_mut(&mut self.parsed_formulas[sheet as usize])
-                .push((parsed_formula, static_result));
-            formula_index = (shared_formulas.len() as i32) - 1;
-        }
-        if is_dynamic {
-            worksheet.set_cell_with_dynamic_formula(row, column, formula_index, style, 1, 1)?;
-        } else {
-            worksheet.set_cell_with_formula(row, column, formula_index, style)?;
-        }
+        Ok((parsed_formula, static_result, s))
+    }
+
+    fn push_shared_formula(
+        &mut self,
+        sheet: u32,
+        s: String,
+        parsed_formula: Node,
+        static_result: StaticResult,
+    ) -> Result<i32, String> {
+        let shared_formulas = &mut self.workbook.worksheet_mut(sheet)?.shared_formulas;
+        shared_formulas.push(s);
+        let formula_index = (shared_formulas.len() as i32) - 1;
+        Arc::make_mut(&mut self.parsed_formulas[sheet as usize])
+            .push((parsed_formula, static_result));
         Ok(formula_index)
     }
 
@@ -2789,7 +3044,8 @@ impl<'a> Model<'a> {
         Ok(formula_index)
     }
 
-    pub(crate) fn set_cell_with_string(
+    /// Stores `value` as a string cell with `style` without parsing or looking up the cell's style.
+    pub fn set_cell_with_string(
         &mut self,
         sheet: u32,
         row: i32,
@@ -2964,9 +3220,11 @@ impl<'a> Model<'a> {
         match self.workbook.worksheet(sheet_index)?.cell(row, column) {
             Some(cell) => {
                 let format = self.get_style_for_cell(sheet_index, row, column)?.num_fmt;
+                let date_system = self.workbook.settings.date_system;
                 let formatted_value =
                     cell.formatted_value(&self.workbook.shared_strings, self.language, |value| {
-                        format_number(value, &format, self.locale).text
+                        format_number_with_date_system(value, &format, self.locale, date_system)
+                            .text
                     });
                 Ok(formatted_value)
             }
@@ -3029,7 +3287,12 @@ impl<'a> Model<'a> {
                     if is_likely_date_number_format(&style.num_fmt) {
                         let value = cell.value(&self.workbook.shared_strings, self.language);
                         if let CellValue::Number(n) = value {
-                            let formatted = format_number(n, &style.num_fmt, self.locale);
+                            let formatted = format_number_with_date_system(
+                                n,
+                                &style.num_fmt,
+                                self.locale,
+                                self.workbook.settings.date_system,
+                            );
                             if formatted.error.is_none() {
                                 return Ok(formatted.text);
                             }
@@ -3072,7 +3335,7 @@ impl<'a> Model<'a> {
             .iter()
             .filter(|sheet| !sheet.shared_formulas.is_empty())
             .flat_map(|sheet| sheet.sheet_data.iter())
-            .filter(|(_, _, cell)| cell.get_formula().is_some())
+            .filter(|(_, _, cell)| cell.get_formula().is_some() && !cell.is_cached_value())
             .count();
         let mut cells = Vec::with_capacity(count);
         for (index, sheet) in self.workbook.worksheets.iter().enumerate() {
@@ -3083,7 +3346,7 @@ impl<'a> Model<'a> {
             }
             for row in sheet.sheet_data.rows_sorted() {
                 for (column, cell) in sheet.sheet_data.row_cells(row) {
-                    if cell.get_formula().is_some() {
+                    if cell.get_formula().is_some() && !cell.is_cached_value() {
                         cells.push(CellIndex {
                             index: index as u32,
                             row,
@@ -3107,7 +3370,7 @@ impl<'a> Model<'a> {
             }
             for row in worksheet.sheet_data.rows_sorted() {
                 for (col, cell) in worksheet.sheet_data.row_cells(row) {
-                    if cell.dynamic_range().is_some() {
+                    if cell.dynamic_range().is_some() && !cell.is_cached_value() {
                         spill_cells.push(CellReferenceIndex {
                             sheet: sheet_index as u32,
                             row,
@@ -3349,7 +3612,63 @@ impl<'a> Model<'a> {
         self.arrays_inside(range, range)
     }
 
+    pub(crate) fn is_cached_anchor(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<bool, String> {
+        Ok(self
+            .workbook
+            .worksheet(sheet)?
+            .cell(row, column)
+            .is_some_and(Cell::is_cached_value))
+    }
+
+    // Every array of more than one cell with a cached value anchored in `area`, as its range.
+    pub(crate) fn cached_arrays_in(&self, area: &Area) -> Result<Vec<Area>, String> {
+        let data = &self.workbook.worksheet(area.sheet)?.sheet_data;
+        let mut arrays = Vec::new();
+        for row in area.row..area.row + area.height {
+            if !data.has_row(row) {
+                continue;
+            }
+            for (column, cell) in data.row_cells(row) {
+                let Cell::ArrayFormula(array) = cell else {
+                    continue;
+                };
+                let (width, height) = array.r;
+                let anchored_inside = column >= area.column && column < area.column + area.width;
+                if anchored_inside && (width, height) != (1, 1) && array.v.is_cached() {
+                    arrays.push(Area {
+                        sheet: area.sheet,
+                        row,
+                        column,
+                        width,
+                        height,
+                    });
+                }
+            }
+        }
+        Ok(arrays)
+    }
+
+    // The cached arrays anchored in `area` whose range reaches past it: clearing or replacing
+    // the anchor clears all of it, and no evaluation brings it back.
+    pub(crate) fn cached_arrays_reaching_out(&self, area: &Area) -> Result<Vec<Area>, String> {
+        Ok(self
+            .cached_arrays_in(area)?
+            .into_iter()
+            .filter(|array| {
+                array.column + array.width > area.column + area.width
+                    || array.row + array.height > area.row + area.height
+            })
+            .collect())
+    }
+
     // Returns true if every array formula with a cell in `area` lies wholly inside `bounds`.
+    // A cached dynamic array counts as well when a cell other than its anchor is in `area`:
+    // clearing its anchor clears it whole, but part of it cannot be cleared.
     pub(crate) fn arrays_inside(&self, area: &Area, bounds: &Area) -> Result<bool, String> {
         let sheet = area.sheet;
         for row in area.row..area.row + area.height {
@@ -3363,7 +3682,13 @@ impl<'a> Model<'a> {
                             return Ok(false);
                         }
                     }
+                    CellStructure::SpillDynamic { anchor, .. }
+                        if !self.is_cached_anchor(sheet, anchor.0, anchor.1)? => {}
                     CellStructure::SpillArray {
+                        anchor: a,
+                        range: r,
+                    }
+                    | CellStructure::SpillDynamic {
                         anchor: a,
                         range: r,
                     } => {
@@ -3484,10 +3809,12 @@ impl<'a> Model<'a> {
             let ws = self.workbook.worksheet(sheet)?;
             let mut result = Vec::new();
             for (row, column, cell) in ws.sheet_data.iter() {
-                if let (Some((width, height)), Cell::ArrayFormula(array)) =
-                    (cell.dynamic_range(), cell)
-                {
-                    result.push((row, column, array.f, array.s, width, height));
+                if !cell.is_cached_value() {
+                    if let (Some((width, height)), Cell::ArrayFormula(array)) =
+                        (cell.dynamic_range(), cell)
+                    {
+                        result.push((row, column, array.f, array.s, width, height));
+                    }
                 }
             }
             result

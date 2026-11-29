@@ -21,7 +21,6 @@ pub enum Unsupported {
     Hyperlinks,
     DataValidation,
     ExternalLinks,
-    AutoFilter,
     SheetProtection,
     Outline,
     PageBreaks,
@@ -38,6 +37,7 @@ pub enum Unsupported {
     DataModel,
     WorkbookProtection,
     PrinterSettings,
+    DamagedFilter,
 }
 
 impl Unsupported {
@@ -52,7 +52,6 @@ impl Unsupported {
             Unsupported::Hyperlinks => "hyperlinks",
             Unsupported::DataValidation => "data validation",
             Unsupported::ExternalLinks => "links to other workbooks",
-            Unsupported::AutoFilter => "filters (AutoFilter)",
             Unsupported::SheetProtection => "sheet protection",
             Unsupported::Outline => "row and column grouping",
             Unsupported::PageBreaks => "manual page breaks",
@@ -69,6 +68,7 @@ impl Unsupported {
             Unsupported::DataModel => "data model (Power Pivot)",
             Unsupported::WorkbookProtection => "workbook protection",
             Unsupported::PrinterSettings => "printer settings",
+            Unsupported::DamagedFilter => "a damaged filter",
         }
     }
 }
@@ -136,7 +136,7 @@ pub fn open_xlsx_cancellable(
     let held = &read.unsupported;
     let workbook = tracing::info_span!("open_workbook_build").in_scope(|| {
         preflight::run_with_engine_stack(|| {
-            Workbook::from_file(read.book, settings, file, known, held)
+            Workbook::from_file(read.book, settings, file, known, held, cancel.as_ref())
         })
     })?;
     Ok(Opened {
@@ -1113,10 +1113,22 @@ line 2"
 
     #[test]
     fn format_preview_matches_excel_codes() {
+        use crate::date_system::DateSystem::{Date1900, Date1904};
         use crate::workbook::format_preview;
-        assert_eq!(format_preview(1234.5, "#,##0.00").unwrap(), "1,234.50");
-        assert_eq!(format_preview(0.256, "0.0%").unwrap(), "25.6%");
-        assert!(format_preview(1.0, &"0".repeat(256)).is_err());
+        assert_eq!(
+            format_preview(1234.5, "#,##0.00", Date1900).unwrap(),
+            "1,234.50"
+        );
+        assert_eq!(format_preview(0.256, "0.0%", Date1900).unwrap(), "25.6%");
+        assert!(format_preview(1.0, &"0".repeat(256), Date1900).is_err());
+        assert_eq!(
+            format_preview(42_369.0, "yyyy-mm-dd", Date1904).unwrap(),
+            "2020-01-01"
+        );
+        assert_eq!(
+            format_preview(43_831.0, "yyyy-mm-dd", Date1900).unwrap(),
+            "2020-01-01"
+        );
     }
 
     #[test]

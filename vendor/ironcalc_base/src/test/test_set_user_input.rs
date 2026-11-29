@@ -582,3 +582,146 @@ fn input_percentage_keeps_a_percentage_format_only() {
     assert_eq!(model._get_text("A3"), "5%");
     assert_eq!(model.get_style_for_cell(0, 3, 1).unwrap().num_fmt, "0%");
 }
+
+#[test]
+fn input_under_text_format_stays_text() {
+    let mut model = new_empty_model();
+    let mut text_style = model.get_style_for_cell(0, 1, 1).unwrap();
+    text_style.num_fmt = "@".to_string();
+    let general_style = model.get_style_for_cell(0, 1, 1).unwrap();
+
+    // Cell style @
+    model.set_cell_style(0, 1, 1, &text_style).unwrap();
+    model.set_cell_style(0, 2, 1, &text_style).unwrap();
+    model.set_cell_style(0, 3, 1, &text_style).unwrap();
+    model.set_user_input(0, 1, 1, "0008".to_string()).unwrap();
+    model
+        .set_user_input(0, 2, 1, "08/10/2026".to_string())
+        .unwrap();
+    model.set_user_input(0, 3, 1, "=1+1".to_string()).unwrap();
+
+    // Row style @
+    model.set_row_style(0, 5, &text_style).unwrap();
+    model.set_user_input(0, 5, 2, "0008".to_string()).unwrap();
+    model
+        .set_user_input(0, 5, 3, "08/10/2026".to_string())
+        .unwrap();
+    model.set_user_input(0, 5, 4, "=1+1".to_string()).unwrap();
+    model.set_user_input(0, 5, 5, "TRUE".to_string()).unwrap();
+    model.set_user_input(0, 5, 6, "#N/A".to_string()).unwrap();
+
+    // Column style @
+    model.set_column_style(0, 3, &text_style).unwrap();
+    model.set_user_input(0, 1, 3, "0008".to_string()).unwrap();
+    model
+        .set_user_input(0, 2, 3, "08/10/2026".to_string())
+        .unwrap();
+    model.set_user_input(0, 3, 3, "=1+1".to_string()).unwrap();
+
+    // Explicit cell style overrides column style @; row style overrides column style @
+    model.set_cell_style(0, 4, 3, &general_style).unwrap();
+    model.set_user_input(0, 4, 3, "0008".to_string()).unwrap();
+    let mut fixed_style = general_style.clone();
+    fixed_style.num_fmt = "0.00".to_string();
+    model.set_row_style(0, 6, &fixed_style).unwrap();
+    model.set_user_input(0, 6, 3, "0008".to_string()).unwrap();
+
+    model.evaluate();
+
+    for (row, col, expected) in [
+        (1, 1, "0008"),
+        (2, 1, "08/10/2026"),
+        (3, 1, "=1+1"),
+        (5, 2, "0008"),
+        (5, 3, "08/10/2026"),
+        (5, 4, "=1+1"),
+        (5, 5, "TRUE"),
+        (5, 6, "#N/A"),
+        (1, 3, "0008"),
+        (2, 3, "08/10/2026"),
+        (3, 3, "=1+1"),
+    ] {
+        assert_eq!(
+            model.get_cell_value_by_index(0, row, col),
+            Ok(CellValue::String(expected.to_string())),
+            "cell ({row}, {col})"
+        );
+        assert_eq!(
+            model.get_cell_formula(0, row, col),
+            Ok(None),
+            "cell ({row}, {col}) must not be a formula"
+        );
+    }
+
+    assert_eq!(
+        model.get_cell_value_by_index(0, 4, 3),
+        Ok(CellValue::Number(8.0))
+    );
+    assert_eq!(
+        model.get_cell_value_by_index(0, 6, 3),
+        Ok(CellValue::Number(8.0))
+    );
+}
+
+#[test]
+fn leading_apostrophe_under_text_format_stays_literal() {
+    let mut model = new_empty_model();
+    let mut text_style = model.get_style_for_cell(0, 1, 1).unwrap();
+    text_style.num_fmt = "@".to_string();
+
+    model.set_cell_style(0, 1, 1, &text_style).unwrap();
+    model.set_cell_style(0, 2, 1, &text_style).unwrap();
+    model.set_cell_style(0, 3, 1, &text_style).unwrap();
+    model.set_user_input(0, 1, 1, "'abc".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "''abc".to_string()).unwrap();
+    model.set_user_input(0, 3, 1, "'".to_string()).unwrap();
+
+    let mut quoted_text_style = text_style.clone();
+    quoted_text_style.quote_prefix = true;
+    model.set_cell_style(0, 4, 1, &quoted_text_style).unwrap();
+    model.set_user_input(0, 4, 1, "'abc".to_string()).unwrap();
+
+    model.set_row_style(0, 5, &text_style).unwrap();
+    model.set_user_input(0, 5, 2, "'abc".to_string()).unwrap();
+
+    model.set_column_style(0, 3, &text_style).unwrap();
+    model.set_user_input(0, 1, 3, "'abc".to_string()).unwrap();
+    model.set_user_input(0, 2, 3, "=1+1".to_string()).unwrap();
+    model.set_user_input(0, 3, 3, "0008".to_string()).unwrap();
+
+    for (from, to) in [(1, 6), (2, 7), (3, 8)] {
+        let extended = model.extend_to(0, from, 3, to, 3).unwrap();
+        model.set_user_input(0, to, 3, extended).unwrap();
+    }
+
+    model.set_user_input(0, 1, 4, "'abc".to_string()).unwrap();
+    model.evaluate();
+
+    for (row, col, expected) in [
+        (1, 1, "'abc"),
+        (2, 1, "''abc"),
+        (3, 1, "'"),
+        (4, 1, "'abc"),
+        (5, 2, "'abc"),
+        (1, 3, "'abc"),
+        (6, 3, "'abc"),
+        (7, 3, "=1+1"),
+        (8, 3, "0008"),
+    ] {
+        assert_eq!(
+            model.get_cell_value_by_index(0, row, col),
+            Ok(CellValue::String(expected.to_string())),
+            "cell ({row}, {col})"
+        );
+        assert!(
+            !model.get_style_for_cell(0, row, col).unwrap().quote_prefix,
+            "cell ({row}, {col}) must not set quote_prefix"
+        );
+    }
+
+    assert_eq!(
+        model.get_cell_value_by_index(0, 1, 4),
+        Ok(CellValue::String("abc".to_string()))
+    );
+    assert!(model.get_style_for_cell(0, 1, 4).unwrap().quote_prefix);
+}

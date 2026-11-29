@@ -5,6 +5,7 @@ use std::{collections::HashMap, fmt::Debug};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{
@@ -14,14 +15,15 @@ use crate::{
     },
     model::{FmtSettings, Model},
     types::{
-        Alignment, ArrayKind, BorderItem, Cell, CellType, Col, Color, HorizontalAlignment,
-        SheetProperties, SheetState, Style, Theme, VerticalAlignment, Workbook,
+        Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
+        HorizontalAlignment, SheetProperties, SheetState, Style, Theme, VerticalAlignment,
+        Workbook,
     },
 };
 
 use crate::user_model::history::{
-    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowData,
-    StepCells,
+    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowChange,
+    RowData, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -416,6 +418,18 @@ impl<'a> UserModel<'a> {
         }
         let undo_stack: Vec<DiffList> = read_section(reader, limit)?;
         let redo_stack: Vec<DiffList> = read_section(reader, limit)?;
+        // The filters a step would put back are checked as the sheets' own are.
+        if !undo_stack
+            .iter()
+            .chain(&redo_stack)
+            .flatten()
+            .all(Diff::filters_are_valid)
+        {
+            return Err(
+                "Error parsing workbook: a step of the history holds an AutoFilter outside its sheet"
+                    .to_string(),
+            );
+        }
         let mut extra = [0u8; 1];
         match reader.read(&mut extra) {
             Ok(0) => {}
@@ -434,7 +448,7 @@ impl<'a> UserModel<'a> {
             views,
             theme,
         };
-        let model = Model::from_workbook(workbook, language_id)?;
+        let model = Model::from_workbook_restored(workbook, language_id)?;
         Ok(UserModel {
             model,
             history: History {
@@ -451,6 +465,12 @@ impl<'a> UserModel<'a> {
     /// Returns the internal model
     pub fn get_model(&self) -> &Model<'_> {
         &self.model
+    }
+
+    /// Unknown function names whose cached values were kept when the workbook was opened,
+    /// deduplicated, uppercase, and sorted.
+    pub fn unknown_functions(&self) -> &[String] {
+        self.model.unknown_functions()
     }
 
     /// Extends `value`, as typed at `source`, to `target`: a formula is shifted, anything else
@@ -711,16 +731,23 @@ impl<'a> UserModel<'a> {
             }),
             old_value => old_value,
         };
+        let mut diff_list = self.cached_array_restores(&Area {
+            sheet,
+            row,
+            column,
+            width: 1,
+            height: 1,
+        })?;
         self.model
             .set_user_input(sheet, row, column, value.to_string())?;
 
-        let mut diff_list = vec![Diff::SetCellValue {
+        diff_list.push(Diff::SetCellValue {
             sheet,
             row,
             column,
             new_value: value.to_string(),
             old_value: Box::new(old_value),
-        }];
+        });
         let style = self.model.get_style_for_cell(sheet, row, column)?;
 
         let line_count = value.split('\n').count() as f64;
@@ -975,6 +1002,75 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
+    // only its style is kept; one of a cached array is never evaluated again and is kept whole.
+    fn kept_for_undo(&self, sheet: u32, cell: &Cell) -> Result<Cell, String> {
+        if let Cell::SpillCell(spill) = cell {
+            if !self.model.is_cached_anchor(sheet, spill.a.0, spill.a.1)? {
+                return Ok(Cell::EmptyCell { s: spill.s });
+            }
+        }
+        Ok(cell.clone())
+    }
+
+    // Undo steps that put back the whole of each cached array an edit of `area` clears past
+    // it, since no evaluation brings it back. They go before the edit's own steps, so that
+    // the edit is undone first.
+    pub(crate) fn cached_array_restores(&self, area: &Area) -> Result<Vec<Diff>, String> {
+        let worksheet = self.model.workbook.worksheet(area.sheet)?;
+        Ok(self
+            .model
+            .cached_arrays_reaching_out(area)?
+            .into_iter()
+            .map(|array| Diff::RangeClearContents {
+                sheet: array.sheet,
+                row: array.row,
+                column: array.column,
+                width: array.width,
+                height: array.height,
+                old_value: (array.row..array.row + array.height)
+                    .map(|row| {
+                        (array.column..array.column + array.width)
+                            .map(|column| worksheet.cell(row, column).cloned())
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// Writes each cell as it is, in place of what (`row`, `column`) of `sheet` holds, with
+    /// its formula given as written there, as one undo step. It is for a cell that keeps a
+    /// cached value, which no input would give back, moved by a caller such as a sort.
+    pub fn set_kept_cells(
+        &mut self,
+        sheet: u32,
+        cells: Vec<(i32, i32, String, Cell)>,
+    ) -> Result<(), String> {
+        let mut diff_list = Vec::with_capacity(cells.len());
+        for (row, column, formula, cell) in cells {
+            let old_value = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .cell(row, column)
+                .cloned();
+            let new_value =
+                self.model
+                    .place_cached_cell(sheet, row, column, Some(&formula), cell)?;
+            diff_list.push(Diff::SetCell {
+                sheet,
+                row,
+                column,
+                new_value: Box::new(new_value),
+                old_value: Box::new(old_value),
+            });
+        }
+        self.push_diff_list(diff_list);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
     /// Removes cells contents and style
     ///
     /// See also:
@@ -1002,8 +1098,9 @@ impl<'a> UserModel<'a> {
             old_value.push(data_row);
             old_style.push(style_row);
         }
+        let mut diff_list = self.cached_array_restores(range)?;
         self.model.range_clear_all(range)?;
-        let diff_list = vec![Diff::RangeClearAll {
+        diff_list.push(Diff::RangeClearAll {
             sheet,
             row: range.row,
             column: range.column,
@@ -1011,7 +1108,7 @@ impl<'a> UserModel<'a> {
             height: range.height,
             old_value,
             old_style,
-        }];
+        });
 
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
@@ -1039,15 +1136,16 @@ impl<'a> UserModel<'a> {
             }
             old_value.push(data_row);
         }
+        let mut diff_list = self.cached_array_restores(range)?;
         self.model.range_clear_contents(range)?;
-        let diff_list = vec![Diff::RangeClearContents {
+        diff_list.push(Diff::RangeClearContents {
             sheet,
             row: range.row,
             column: range.column,
             width: range.width,
             height: range.height,
             old_value,
-        }];
+        });
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1083,6 +1181,9 @@ impl<'a> UserModel<'a> {
         // Every old value is read before anything is cleared: clearing a dynamic formula
         // also clears its spill, which may lie in a later area.
         let mut diff_list = Vec::with_capacity(areas.len());
+        for area in areas {
+            diff_list.extend(self.cached_array_restores(area)?);
+        }
         for area in areas {
             let worksheet = self.model.workbook.worksheet(area.sheet)?;
             let old_value = (area.row..area.row + area.height)
@@ -1322,11 +1423,21 @@ impl<'a> UserModel<'a> {
     pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
         self.model.insert_rows(sheet, row, row_count)?;
 
-        let diff_list = vec![Diff::InsertRows {
+        let mut diff_list = vec![Diff::InsertRows {
             sheet,
             row,
             count: row_count,
         }];
+        let moved = LineMove::Insert {
+            at: row,
+            count: row_count,
+        };
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| filter.with_rows_moved(moved),
+            |row| moved.index(row),
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1352,11 +1463,22 @@ impl<'a> UserModel<'a> {
     ) -> Result<(), String> {
         self.model.insert_columns(sheet, column, column_count)?;
 
-        let diff_list = vec![Diff::InsertColumns {
+        let mut diff_list = vec![Diff::InsertColumns {
             sheet,
             column,
             count: column_count,
         }];
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| {
+                filter.with_columns_moved(LineMove::Insert {
+                    at: column,
+                    count: column_count,
+                })
+            },
+            Some,
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1381,20 +1503,13 @@ impl<'a> UserModel<'a> {
                     break;
                 }
             }
-            // SpillCells are transient; save their style as EmptyCell so undo can
-            // restore the style index, letting evaluate() recreate the SpillCell correctly.
             let data = worksheet
                 .sheet_data
                 .row_cells(r)
-                .map(|(k, v)| {
-                    let cell = if let Cell::SpillCell(spill) = v {
-                        Cell::EmptyCell { s: spill.s }
-                    } else {
-                        v.clone()
-                    };
-                    (k, cell)
+                .map(|(k, v)| -> Result<(i32, Cell), String> {
+                    Ok((k, self.kept_for_undo(sheet, v)?))
                 })
-                .collect();
+                .collect::<Result<_, String>>()?;
             old_data.push(RowData {
                 row: row_data,
                 data,
@@ -1403,12 +1518,22 @@ impl<'a> UserModel<'a> {
 
         self.model.delete_rows(sheet, row, row_count)?;
 
-        let diff_list = vec![Diff::DeleteRows {
+        let mut diff_list = vec![Diff::DeleteRows {
             sheet,
             row,
             count: row_count,
             old_data,
         }];
+        let moved = LineMove::Delete {
+            at: row,
+            count: row_count,
+        };
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| filter.with_rows_moved(moved),
+            |row| moved.index(row),
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1446,17 +1571,10 @@ impl<'a> UserModel<'a> {
                 }
             }
 
-            // SpillCells are transient; save their style as EmptyCell so undo can
-            // restore the style index, letting evaluate() recreate the SpillCell correctly.
             let mut data = HashMap::new();
             for row_idx in worksheet.sheet_data.rows() {
                 if let Some(cell) = worksheet.sheet_data.get(row_idx, c) {
-                    let saved = if let Cell::SpillCell(spill) = cell {
-                        Cell::EmptyCell { s: spill.s }
-                    } else {
-                        cell.clone()
-                    };
-                    data.insert(row_idx, saved);
+                    data.insert(row_idx, self.kept_for_undo(sheet, cell)?);
                 }
             }
 
@@ -1468,12 +1586,23 @@ impl<'a> UserModel<'a> {
 
         self.model.delete_columns(sheet, column, column_count)?;
 
-        let diff_list = vec![Diff::DeleteColumns {
+        let mut diff_list = vec![Diff::DeleteColumns {
             sheet,
             column,
             count: column_count,
             old_data,
         }];
+        self.move_auto_filter(
+            sheet,
+            &mut diff_list,
+            |filter| {
+                filter.with_columns_moved(LineMove::Delete {
+                    at: column,
+                    count: column_count,
+                })
+            },
+            Some,
+        )?;
         self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
@@ -1682,6 +1811,9 @@ impl<'a> UserModel<'a> {
                 old_value,
             });
             self.model.set_row_hidden(sheet, row, hidden)?;
+        }
+        if !hidden {
+            diff_list.extend(self.unfilter_rows(sheet, row_start, row_end)?);
         }
         // Select the next visible row if needed
         if hidden {
@@ -2218,9 +2350,346 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Gives each listed row `(row, height)` its height, in the unit of
+    /// [UserModel::set_rows_height], in one pass and one diff. The per-row setters scan the
+    /// entries for every row.
+    pub fn set_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        if heights
+            .iter()
+            .any(|(_, height)| !height.is_finite() || *height < 0.0)
+        {
+            return Err("Can not set a negative or infinite height".to_string());
+        }
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_row_heights(heights);
+        self.apply_row_changes(sheet, changes, None)
+    }
+
+    /// Hides or shows the rows `row_start` to `row_end` in one pass and one diff. Hiding
+    /// gives every row without an entry one; showing only changes the rows that have one.
+    pub fn set_rows_hidden_in_bulk(
+        &mut self,
+        sheet: u32,
+        row_start: i32,
+        row_end: i32,
+        hidden: bool,
+    ) -> Result<(), String> {
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_rows_hidden(row_start, row_end, hidden);
+        let unfiltered = if hidden {
+            None
+        } else {
+            self.unfilter_rows(sheet, row_start, row_end)?
+        };
+        self.apply_row_changes(sheet, changes, unfiltered)
+    }
+
+    // A row shown by hand is no longer one the filter hides: takes the rows `row_start` to
+    // `row_end` out of the sheet's filter, and gives the diff of that when there was any.
+    fn unfilter_rows(
+        &mut self,
+        sheet: u32,
+        row_start: i32,
+        row_end: i32,
+    ) -> Result<Option<Diff>, String> {
+        let Some(filter) = &mut self.model.workbook.worksheet_mut(sheet)?.auto_filter else {
+            return Ok(None);
+        };
+        let first = filter.filtered_rows.partition_point(|r| *r < row_start);
+        let end = filter.filtered_rows.partition_point(|r| *r <= row_end);
+        // A range given last row first holds no row, and finds `end` before `first`.
+        if first >= end {
+            return Ok(None);
+        }
+        // Taking rows out of a sorted list of data rows leaves the filter valid.
+        let shown: Vec<i32> = filter.filtered_rows.drain(first..end).collect();
+        Ok(Some(Diff::SetAutoFilter {
+            sheet,
+            frames: FilterFrames::Same,
+            flipped: FlippedRows {
+                filtered: shown,
+                kept: Vec::new(),
+            },
+        }))
+    }
+
+    // An edit that changes nothing still pushes its diff: like the per-line setters, every
+    // call that succeeds is one undo step, which callers counting undo steps depend on.
+    // `unfiltered` is the diff that took the rows shown out of the filter, in the same step.
+    fn apply_row_changes(
+        &mut self,
+        sheet: u32,
+        changes: Vec<RowChange>,
+        unfiltered: Option<Diff>,
+    ) -> Result<(), String> {
+        let visibility = changes.iter().any(RowChange::changes_visibility);
+        self.model
+            .workbook
+            .worksheet_mut(sheet)?
+            .apply_row_changes(&changes, false);
+        let mut diff_list = vec![Diff::SetRowEntries { sheet, changes }];
+        diff_list.extend(unfiltered);
+        self.push_diff_list(diff_list);
+        if visibility {
+            self.evaluate_if_not_paused();
+        }
+        Ok(())
+    }
+
+    /// Gives each run of columns `(first, last, width)` its width, in the unit of
+    /// [UserModel::set_columns_width], in one pass and one diff. A column keeps its style and
+    /// whether it is hidden.
+    pub fn set_column_widths(
+        &mut self,
+        sheet: u32,
+        runs: &[(i32, i32, f64)],
+    ) -> Result<(), String> {
+        if runs
+            .iter()
+            .any(|(_, _, width)| !width.is_finite() || *width < 0.0)
+        {
+            return Err("Can not set a negative or infinite width".to_string());
+        }
+        let planned = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_column_widths(runs);
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Hides or shows the columns `column_start` to `column_end` in one pass and one diff,
+    /// as [UserModel::set_columns_hidden] does for each, without moving the selection.
+    pub fn set_columns_hidden_in_bulk(
+        &mut self,
+        sheet: u32,
+        column_start: i32,
+        column_end: i32,
+        hidden: bool,
+    ) -> Result<(), String> {
+        let planned = self.model.workbook.worksheet(sheet)?.plan_columns_hidden(
+            column_start,
+            column_end,
+            hidden,
+        );
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Takes the style off the columns `column_start` to `column_end` in one pass and one
+    /// diff. Unlike [UserModel::range_clear_formatting] it leaves every cell as it is, and a
+    /// column keeps its width and whether it is hidden.
+    pub fn clear_column_styles(
+        &mut self,
+        sheet: u32,
+        column_start: i32,
+        column_end: i32,
+    ) -> Result<(), String> {
+        let planned = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_column_styles_cleared(column_start, column_end);
+        self.apply_column_entries(sheet, planned)
+    }
+
+    /// Takes the style off each listed row in one pass and one diff, leaving its cells, its
+    /// height and whether it is hidden.
+    pub fn clear_row_styles(&mut self, sheet: u32, rows: &[i32]) -> Result<(), String> {
+        let changes = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .plan_row_styles_cleared(rows);
+        self.apply_row_changes(sheet, changes, None)
+    }
+
+    fn apply_column_entries(
+        &mut self,
+        sheet: u32,
+        planned: Option<Vec<Col>>,
+    ) -> Result<(), String> {
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let new = planned.unwrap_or_else(|| worksheet.cols.clone());
+        let old = std::mem::replace(&mut worksheet.cols, new.clone());
+        self.push_diff_list(vec![Diff::SetColumnEntries { sheet, old, new }]);
+        Ok(())
+    }
+
+    /// Whether an edit group is open, so the edits that follow join one undo step already.
+    pub fn is_edit_group_open(&self) -> bool {
+        self.edit_group.is_some()
+    }
+
+    /// Sets the sizes the sheet's rows and columns without an entry of their own take
+    pub fn set_default_sizes(&mut self, sheet: u32, sizes: DefaultSizes) -> Result<(), String> {
+        let old_value = self.model.workbook.worksheet(sheet)?.default_sizes;
+        if old_value == sizes {
+            return Ok(());
+        }
+        self.model.set_default_sizes(sheet, sizes)?;
+        self.push_diff_list(vec![Diff::SetDefaultSizes {
+            sheet,
+            new_value: sizes,
+            old_value,
+        }]);
+        Ok(())
+    }
+
+    /// Returns the sizes the sheet's rows and columns without an entry of their own take
+    pub fn get_default_sizes(&self, sheet: u32) -> Result<DefaultSizes, String> {
+        Ok(self.model.workbook.worksheet(sheet)?.default_sizes)
+    }
+
     /// Returns true in the grid lines for
     pub fn get_show_grid_lines(&self, sheet: u32) -> Result<bool, String> {
         Ok(self.model.workbook.worksheet(sheet)?.show_grid_lines)
+    }
+
+    /// Set the row numbers and column letters in the worksheet to visible (`true`) or hidden (`false`)
+    pub fn set_show_row_col_headers(
+        &mut self,
+        sheet: u32,
+        show_row_col_headers: bool,
+    ) -> Result<(), String> {
+        let old_value = self.model.workbook.worksheet(sheet)?.show_row_col_headers;
+        self.model
+            .set_show_row_col_headers(sheet, show_row_col_headers)?;
+
+        self.push_diff_list(vec![Diff::SetShowRowColHeaders {
+            sheet,
+            new_value: show_row_col_headers,
+            old_value,
+        }]);
+        Ok(())
+    }
+
+    /// Returns true when the row numbers and column letters of the sheet are shown
+    pub fn get_show_row_col_headers(&self, sheet: u32) -> Result<bool, String> {
+        Ok(self.model.workbook.worksheet(sheet)?.show_row_col_headers)
+    }
+
+    /// Gives the sheet an AutoFilter, or removes it with `None`, as one diff. No row is
+    /// hidden or shown; see [UserModel::set_scattered_rows_hidden].
+    pub fn set_auto_filter(
+        &mut self,
+        sheet: u32,
+        auto_filter: Option<AutoFilter>,
+    ) -> Result<(), String> {
+        let diff = Diff::auto_filter_set(
+            sheet,
+            self.model.workbook.worksheet(sheet)?.auto_filter.as_ref(),
+            auto_filter.as_ref(),
+        );
+        self.model.set_auto_filter(sheet, auto_filter)?;
+        self.push_diff_list(vec![diff]);
+        // SUBTOTAL skips the rows a filter hides.
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
+    /// Returns the AutoFilter of the sheet, if it has one
+    pub fn get_auto_filter(&self, sheet: u32) -> Result<Option<&AutoFilter>, String> {
+        Ok(self.model.workbook.worksheet(sheet)?.auto_filter.as_ref())
+    }
+
+    /// Hides (`true`) or shows (`false`) each listed row as one diff, in time proportional
+    /// to the rows of the sheet and those listed; the last entry for a row counts. Rows
+    /// already in that state are left out.
+    pub fn set_scattered_rows_hidden(
+        &mut self,
+        sheet: u32,
+        rows: &[(i32, bool)],
+    ) -> Result<(), String> {
+        if let Some((row, _)) = rows.iter().find(|(row, _)| !is_valid_row(*row)) {
+            return Err(format!("Row number '{row}' is not valid."));
+        }
+        let wanted: HashMap<i32, bool> = rows.iter().copied().collect();
+        let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
+        let mut flipped = Vec::new();
+        let mut created = Vec::new();
+        for (row, hidden) in wanted {
+            match current.get(&row) {
+                Some(now) if *now != hidden => flipped.push(row),
+                None if hidden => {
+                    created.push(row);
+                    flipped.push(row);
+                }
+                _ => {}
+            }
+        }
+        if flipped.is_empty() {
+            return Ok(());
+        }
+        flipped.sort_unstable();
+        created.sort_unstable();
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        worksheet.add_default_rows(&created);
+        worksheet.flip_rows_hidden(&flipped);
+        self.push_diff_list(vec![Diff::FlipRowsHidden {
+            sheet,
+            rows: flipped,
+            created,
+        }]);
+        // SUBTOTAL skips hidden rows, as Excel's does.
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
+    // The filter follows inserted and deleted rows and columns as a diff of its own after
+    // the move's. Replaying a move never touches the filter, so undo and redo give back
+    // exactly the filter each side had. `row_index` is where a row ends up.
+    fn move_auto_filter(
+        &mut self,
+        sheet: u32,
+        diff_list: &mut DiffList,
+        moved: impl FnOnce(&AutoFilter) -> Option<AutoFilter>,
+        row_index: impl Fn(i32) -> Option<i32>,
+    ) -> Result<(), String> {
+        let Some(old_value) = &self.model.workbook.worksheet(sheet)?.auto_filter else {
+            return Ok(());
+        };
+        let new_value = moved(old_value);
+        if new_value.as_ref() == Some(old_value) {
+            return Ok(());
+        }
+        // A row the filter hid that it no longer lists, now its header or left without a
+        // filter or a criterion, would stay hidden with no filter command to show it.
+        let orphans: Vec<i32> = old_value
+            .filtered_rows
+            .iter()
+            .filter_map(|row| row_index(*row))
+            .filter(|row| !new_value.as_ref().is_some_and(|f| f.is_filtered(*row)))
+            .collect();
+        diff_list.push(Diff::auto_filter_set(
+            sheet,
+            Some(old_value),
+            new_value.as_ref(),
+        ));
+        self.model.set_auto_filter(sheet, new_value)?;
+        if orphans.is_empty() {
+            return Ok(());
+        }
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        let hidden = worksheet.hidden_by_row();
+        let rows: Vec<i32> = orphans
+            .into_iter()
+            .filter(|row| hidden.get(row) == Some(&true))
+            .collect();
+        if !rows.is_empty() {
+            worksheet.flip_rows_hidden(&rows);
+            diff_list.push(Diff::FlipRowsHidden {
+                sheet,
+                rows,
+                created: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     /// Returns the largest column in the row less than a column whose cell has a non empty value.
@@ -2345,13 +2814,9 @@ impl<'a> UserModel<'a> {
         for r in row..row + height {
             let mut row_vals = Vec::new();
             for c in column..column + width {
-                let cell = ws.cell(r, c).cloned();
-                // SpillCells are transient, restored by re-evaluation, so store them as empty cells with their style.
-                let cell = match cell {
-                    Some(cell @ Cell::SpillCell { .. }) => Some(Cell::EmptyCell {
-                        s: cell.get_style(),
-                    }),
-                    cell => cell,
+                let cell = match ws.cell(r, c) {
+                    Some(cell) => Some(self.kept_for_undo(sheet, cell)?),
+                    None => None,
                 };
                 row_vals.push(cell);
             }

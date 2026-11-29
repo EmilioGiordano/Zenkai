@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, HeaderRow, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SIDE: i64 = 5;
@@ -16,11 +16,14 @@ enum Op {
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
     FillWith(i64, i64, i64, i64, String),
+    Extend(i64, i64, i64, i64, bool, i64),
     Bold(i64, i64, i64, i64, bool),
+    TextFormat(i64, i64, i64, i64),
     Width(i64, f32),
     HideColumn(i64, bool),
     Height(i64, f32),
     HideRow(i64, bool),
+    RemoveDuplicates(i64, i64, i64, i64, i64, bool),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -52,6 +55,32 @@ fn cell_name(row: i64, col: i64) -> String {
 
 fn op() -> impl Strategy<Value = Op> {
     let at = 0..SIDE;
+    let style = prop_oneof![
+        (
+            at.clone(),
+            at.clone(),
+            at.clone(),
+            at.clone(),
+            any::<bool>()
+        )
+            .prop_map(|(a, b, c, d, on)| Op::Bold(a, b, c, d, on)),
+        (at.clone(), at.clone(), at.clone(), at.clone())
+            .prop_map(|(a, b, c, d)| Op::TextFormat(a, b, c, d)),
+    ];
+    let lines = prop_oneof![
+        (
+            0..SIDE,
+            prop::sample::select(vec![0.0f32, 30.0, 64.0, 75.0, 140.0])
+        )
+            .prop_map(|(c, pixels)| Op::Width(c, pixels)),
+        (0..SIDE, any::<bool>()).prop_map(|(c, hidden)| Op::HideColumn(c, hidden)),
+        (
+            0..SIDE,
+            prop::sample::select(vec![0.0f32, 20.0, 40.0, 100.0])
+        )
+            .prop_map(|(r, pixels)| Op::Height(r, pixels)),
+        (0..SIDE, any::<bool>()).prop_map(|(r, hidden)| Op::HideRow(r, hidden)),
+    ];
     prop_oneof![
         (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Set(r, c, v)),
         (
@@ -68,20 +97,20 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(a, b, c, d, down)| Op::Fill(a, b, c, d, down)),
         (at.clone(), at.clone(), at.clone(), at.clone(), value())
             .prop_map(|(a, b, c, d, v)| Op::FillWith(a, b, c, d, v)),
-        (at.clone(), at.clone(), at.clone(), at, any::<bool>())
-            .prop_map(|(a, b, c, d, on)| Op::Bold(a, b, c, d, on)),
         (
-            0..SIDE,
-            prop::sample::select(vec![0.0f32, 30.0, 64.0, 75.0, 140.0])
+            at.clone(),
+            at.clone(),
+            at.clone(),
+            at,
+            any::<bool>(),
+            1..3i64
         )
-            .prop_map(|(c, pixels)| Op::Width(c, pixels)),
-        (0..SIDE, any::<bool>()).prop_map(|(c, hidden)| Op::HideColumn(c, hidden)),
-        (
-            0..SIDE,
-            prop::sample::select(vec![0.0f32, 20.0, 40.0, 100.0])
-        )
-            .prop_map(|(r, pixels)| Op::Height(r, pixels)),
-        (0..SIDE, any::<bool>()).prop_map(|(r, hidden)| Op::HideRow(r, hidden)),
+            .prop_map(|(a, b, c, d, down, extra)| Op::Extend(a, b, c, d, down, extra)),
+        style,
+        lines,
+        ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>()).prop_map(
+            |((a, b, c, d), key, headers)| Op::RemoveDuplicates(a, b, c, d, key, headers)
+        ),
     ]
 }
 
@@ -106,13 +135,36 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             let target = range(*a, *b, *c, *d);
             book.fill_with(SHEET, target.start, text, target)
         }
+        Op::Extend(a, b, c, d, down, extra) => {
+            let source = range(*a, *b, *c, *d);
+            let end = if *down {
+                CellPos::new(source.end.row.offset(*extra), source.end.col)
+            } else {
+                CellPos::new(source.end.row, source.end.col.offset(*extra))
+            };
+            book.extend(SHEET, source, Range::new(source.start, end))
+        }
         Op::Bold(a, b, c, d, on) => {
             book.apply_style(SHEET, range(*a, *b, *c, *d), StyleChange::Bold(*on))
         }
+        Op::TextFormat(a, b, c, d) => book.set_number_format(SHEET, range(*a, *b, *c, *d), "@"),
         Op::Width(c, pixels) => book.set_column_width(SHEET, ColIdx::clamped(*c), *pixels),
         Op::HideColumn(c, hidden) => book.set_columns_hidden(SHEET, range(0, *c, 0, *c), *hidden),
         Op::Height(r, pixels) => book.set_row_height(SHEET, RowIdx::clamped(*r), *pixels),
         Op::HideRow(r, hidden) => book.set_rows_hidden(SHEET, range(*r, 0, *r, 0), *hidden),
+        Op::RemoveDuplicates(a, b, c, d, key, headers) => {
+            let target = range(*a, *b, *c, *d);
+            let key = target.start.col.offset(key % i64::from(target.cols()));
+            let headers = if *headers {
+                HeaderRow::Present
+            } else {
+                HeaderRow::Absent
+            };
+            // Finding no duplicate records no undo step, as in Excel; a refusal changes nothing.
+            return book
+                .remove_duplicate_rows(SHEET, target, headers, &[key])
+                .is_ok_and(|rows| rows.removed > 0);
+        }
     };
     result.is_ok()
 }
@@ -137,9 +189,21 @@ fn snapshot(book: &Workbook) -> Vec<String> {
 
 fn seeded() -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
+    let col_d = Range::new(pos(0, 3), CellPos::new(RowIdx::LAST, ColIdx::clamped(3)));
+    book.set_number_format(SHEET, col_d, "@").unwrap();
     let rows = vec![
-        vec!["1".to_string(), "x".to_string(), "=A1*2".to_string()],
-        vec!["3".to_string(), String::new(), "=SUM(A1:A2)".to_string()],
+        vec![
+            "1".to_string(),
+            "x".to_string(),
+            "=A1*2".to_string(),
+            "00123".to_string(),
+        ],
+        vec![
+            "3".to_string(),
+            String::new(),
+            "=SUM(A1:A2)".to_string(),
+            "=1+1".to_string(),
+        ],
     ];
     book.set_inputs(SHEET, pos(0, 0), &rows).unwrap();
     book
