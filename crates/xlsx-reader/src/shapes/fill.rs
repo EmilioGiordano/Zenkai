@@ -139,9 +139,34 @@ pub(super) fn write_fill_key(
             previous = kind;
             continue;
         }
-        // The lexer ends a reference at `\` or `?` and the parser drops what follows, so
-        // `Q1\x` reads as the cell Q1.
-        if !byte.is_ascii() || matches!(byte, b'[' | b']' | b'\\' | b'?') {
+        // Only the one-byte tokens that read no byte after them are copied. Every other
+        // byte starts a token the scan does not mirror: `#` reads an error name (`#N/A1`
+        // is the error and a number) or a spill, `{` an array, `[` a table or workbook,
+        // and `\` and `?` end a reference that the parser reads up to them (`Q1\x` is Q1).
+        if !matches!(
+            byte,
+            b' ' | b'\t'
+                | b'\n'
+                | b'\r'
+                | 0x0b
+                | 0x0c
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'('
+                | b')'
+                | b'='
+                | b';'
+                | b','
+                | b'^'
+                | b'%'
+                | b'&'
+                | b'<'
+                | b'>'
+                | b':'
+                | b'!'
+        ) {
             return false;
         }
         // A sheet name is a word or a quoted name, and a reference follows it.
@@ -309,6 +334,19 @@ mod tests {
     }
 
     #[test]
+    fn fill_keys_keep_the_tokens_the_lexer_reads_one_byte_at_a_time() {
+        for (first, second) in [
+            ("A2%+1E+5-1.5E5", "A3%+1E+5-1.5E5"),
+            ("A2 + B2\t*(C2)", "A3 + B3\t*(C3)"),
+            ("A2<=B2<>C2>=1;2,3^2&\"x\"", "A3<=B3<>C3>=1;2,3^2&\"x\""),
+        ] {
+            let top = key(first, 2);
+            assert!(top.is_some(), "{first}");
+            assert_eq!(top, key(second, 3), "{second}");
+        }
+    }
+
+    #[test]
     fn fill_keys_refuse_what_the_scan_cannot_read_like_the_lexer() {
         for refused in [
             "SUM(3:5)",
@@ -347,6 +385,19 @@ mod tests {
             "A1:OFFSET(B1,1,1)",
             "R1C1:A1",
             "A$:B",
+            "#N/A1",
+            "#N/B:C",
+            "#N/A:B",
+            "A1#",
+            "#REF!+A1",
+            "@A1",
+            "{1,2;3,4}",
+            "{A1}",
+            "A1~",
+            "A1|B1",
+            "A1`",
+            "A1\u{1}",
+            "A1\u{7f}",
         ] {
             assert_eq!(key(refused, 2), None, "{refused}");
         }
