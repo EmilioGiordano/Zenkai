@@ -3665,7 +3665,8 @@ mod tests {
         .unwrap();
         book.set_input(sheet, pos, "one\ntwo").unwrap();
         let height = book.model.get_model().get_row_height(0, 1).unwrap();
-        assert!(height <= 409.5, "{height}");
+        // The stored height is in points, capped at Excel's tallest row.
+        assert_eq!(height / ROW_HEIGHT_FACTOR, MAX_ROW_POINTS);
     }
 
     fn counts(book: &Workbook) -> (u64, u64, u64) {
