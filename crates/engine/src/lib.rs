@@ -20,6 +20,8 @@ mod model;
 #[cfg(test)]
 mod paint_format_tests;
 mod paste_special;
+#[cfg(test)]
+mod paste_special_tests;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
