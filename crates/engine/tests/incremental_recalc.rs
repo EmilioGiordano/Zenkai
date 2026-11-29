@@ -34,6 +34,11 @@ enum Op {
     HideRow(u32, i32, bool),
     DefineName(String),
     AddRule(u32, u8),
+    RemoveDuplicates {
+        area: (u32, i32, i32, i32, i32),
+        key: i32,
+        header_rows: i32,
+    },
     Undo,
     Redo,
 }
@@ -193,6 +198,12 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS, row, any::<bool>()).prop_map(|(s, r, hidden)| Op::HideRow(s, r, hidden)),
         1 => range().prop_map(Op::DefineName),
         2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        2 => (
+            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS, 1..=COLUMNS),
+            0..COLUMNS,
+            0..2i32
+        )
+            .prop_map(|(area, key, header_rows)| Op::RemoveDuplicates { area, key, header_rows }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -384,6 +395,24 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
             let (range, rule) = rule(*kind);
             model.add_conditional_formatting(*sheet, range, rule)
         }
+        Op::RemoveDuplicates {
+            area: (sheet, row, column, height, width),
+            key,
+            header_rows,
+        } => model
+            .remove_duplicate_rows(
+                &Area {
+                    sheet: *sheet,
+                    row: *row,
+                    column: *column,
+                    width: *width,
+                    height: *height,
+                },
+                (*header_rows).min(*height),
+                &[*column + key % width],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         Op::Undo => model.undo(),
         Op::Redo => model.redo(),
     };

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, HeaderRow, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SIDE: i64 = 5;
@@ -21,6 +21,7 @@ enum Op {
     HideColumn(i64, bool),
     Height(i64, f32),
     HideRow(i64, bool),
+    RemoveDuplicates(i64, i64, i64, i64, i64, bool),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -82,6 +83,9 @@ fn op() -> impl Strategy<Value = Op> {
         )
             .prop_map(|(r, pixels)| Op::Height(r, pixels)),
         (0..SIDE, any::<bool>()).prop_map(|(r, hidden)| Op::HideRow(r, hidden)),
+        ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>()).prop_map(
+            |((a, b, c, d), key, headers)| Op::RemoveDuplicates(a, b, c, d, key, headers)
+        ),
     ]
 }
 
@@ -113,6 +117,19 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
         Op::HideColumn(c, hidden) => book.set_columns_hidden(SHEET, range(0, *c, 0, *c), *hidden),
         Op::Height(r, pixels) => book.set_row_height(SHEET, RowIdx::clamped(*r), *pixels),
         Op::HideRow(r, hidden) => book.set_rows_hidden(SHEET, range(*r, 0, *r, 0), *hidden),
+        Op::RemoveDuplicates(a, b, c, d, key, headers) => {
+            let target = range(*a, *b, *c, *d);
+            let key = target.start.col.offset(key % i64::from(target.cols()));
+            let headers = if *headers {
+                HeaderRow::Present
+            } else {
+                HeaderRow::Absent
+            };
+            // Finding no duplicate records no undo step, as in Excel; a refusal changes nothing.
+            return book
+                .remove_duplicate_rows(SHEET, target, headers, &[key])
+                .is_ok_and(|rows| rows.removed > 0);
+        }
     };
     result.is_ok()
 }
