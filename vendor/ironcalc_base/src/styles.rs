@@ -1,6 +1,6 @@
 use crate::{
     model::Model,
-    number_format::{get_default_num_fmt_id, get_new_num_fmt_index, get_num_fmt},
+    number_format::{get_default_num_fmt_id, get_new_num_fmt_index, get_num_fmt, get_num_fmt_str},
     types::{
         Border, CellStyleXfs, CellStyles, CellXfs, Dxf, Fill, Font, NumFmt, Style, StyleIncludes,
         Styles,
@@ -475,8 +475,17 @@ impl Styles {
     }
 
     pub(crate) fn style_is_quote_prefix(&self, index: i32) -> bool {
-        let cell_xf = &self.cell_xfs[index as usize];
-        cell_xf.quote_prefix
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.cell_xfs.get(i))
+            .is_some_and(|xf| xf.quote_prefix)
+    }
+
+    pub(crate) fn style_is_text_format(&self, index: i32) -> bool {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.cell_xfs.get(i))
+            .is_some_and(|xf| get_num_fmt_str(xf.num_fmt_id, &self.num_fmts) == "@")
     }
 
     pub(crate) fn get_style(&self, index: i32) -> Result<Style, String> {

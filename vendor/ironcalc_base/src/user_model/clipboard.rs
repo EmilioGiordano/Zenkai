@@ -9,6 +9,7 @@ use csv::{ReaderBuilder, WriterBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cell::CellValue,
     cf_types::ConditionalFormatting,
     expressions::types::{Area, CellReferenceIndex},
     model::CellStructure,
@@ -23,11 +24,50 @@ pub type ClipboardData = HashMap<i32, HashMap<i32, ClipboardCell>>;
 
 pub type ClipboardTuple = (i32, i32, i32, i32);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PastedInput {
+    TextVerbatim,
+    Typed,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct ClipboardCell {
     text: String,
     is_spill: bool,
     style: Style,
+    #[serde(default)]
+    input: CellInput,
+}
+
+// What a copied cell holds, as far as pasting under `@` must tell it from typed input.
+#[derive(Serialize, Deserialize, Default)]
+enum CellInput {
+    // A payload from before this was recorded.
+    #[default]
+    Unspecified,
+    // A formula, number, boolean, error or empty cell.
+    Typed,
+    // The string of a string cell, without any quote prefix.
+    Literal(String),
+}
+
+impl ClipboardCell {
+    // The text to write as is when the cell has the `@` format.
+    fn verbatim_text(&self) -> Option<&str> {
+        if self.style.num_fmt != "@" {
+            return None;
+        }
+        match &self.input {
+            CellInput::Literal(text) => Some(text),
+            // A formula and a literal "=1+1" read the same here; keeping the text is the
+            // behaviour from before `input` existed.
+            CellInput::Unspecified if self.style.quote_prefix => {
+                Some(self.text.strip_prefix('\'').unwrap_or(&self.text))
+            }
+            CellInput::Unspecified => Some(&self.text),
+            CellInput::Typed => None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,12 +101,21 @@ impl<'a> UserModel<'a> {
                     self.model.get_cell_structure(sheet, row, column)?,
                     CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
                 );
+                let is_string_cell = matches!(
+                    self.model.workbook.worksheet(sheet)?.cell(row, column),
+                    Some(Cell::SharedString { .. })
+                );
+                let input = match self.model.get_cell_value_by_index(sheet, row, column)? {
+                    CellValue::String(text) if is_string_cell => CellInput::Literal(text),
+                    _ => CellInput::Typed,
+                };
                 data_row.insert(
                     column,
                     ClipboardCell {
                         text: content,
                         is_spill,
                         style,
+                        input,
                     },
                 );
                 text_row.push(text);
@@ -205,6 +254,7 @@ impl<'a> UserModel<'a> {
                         old_style,
                         None,
                         value.style.clone(),
+                        PastedInput::Typed,
                     ));
                     seen_cells.insert((target_row, target_column));
                     continue;
@@ -225,12 +275,20 @@ impl<'a> UserModel<'a> {
                     column: target_column,
                     row: target_row,
                 };
-                let new_value = if is_cut {
-                    self.model
-                        .move_cell_value_to_area(&value.text, source, target, area)?
+                let (new_value, input) = if let Some(text) = value.verbatim_text() {
+                    (text.to_string(), PastedInput::TextVerbatim)
+                } else if is_cut {
+                    (
+                        self.model
+                            .move_cell_value_to_area(&value.text, source, target, area)?,
+                        PastedInput::Typed,
+                    )
                 } else {
-                    self.model
-                        .extend_copied_value(&value.text, source, target)?
+                    (
+                        self.model
+                            .extend_copied_value(&value.text, source, target)?,
+                        PastedInput::Typed,
+                    )
                 };
 
                 let old_value = self
@@ -250,6 +308,7 @@ impl<'a> UserModel<'a> {
                     old_style.clone(),
                     Some(new_value.clone()),
                     value.style.clone(),
+                    input,
                 ));
                 seen_cells.insert((target_row, target_column));
             }
@@ -276,7 +335,37 @@ impl<'a> UserModel<'a> {
             });
         }
         // set the new values and styles
-        for (target_row, target_column, old_value, old_style, new_value, style) in changes {
+        for (target_row, target_column, old_value, old_style, new_value, style, input) in changes {
+            // Typing under `@` stores text, so the pasted style goes first only for literal
+            // text; a formula or number from an `@` cell is typed under General and gets its
+            // style after. The step replays in this order on redo.
+            let target_is_text = self
+                .model
+                .get_cell_style_index(sheet, target_row, target_column)
+                .is_ok_and(|s| self.model.workbook.styles.style_is_text_format(s));
+            let first_style = if new_value.is_none() {
+                None
+            } else if input == PastedInput::Typed && style.num_fmt == "@" {
+                Some(Style {
+                    num_fmt: "general".to_string(),
+                    ..style.clone()
+                })
+            } else if input == PastedInput::TextVerbatim || target_is_text {
+                Some(style.clone())
+            } else {
+                None
+            };
+            if let Some(first_style) = first_style {
+                self.model
+                    .set_cell_style(sheet, target_row, target_column, &first_style)?;
+                diff_list.push(Diff::SetCellStyle {
+                    sheet,
+                    row: target_row,
+                    column: target_column,
+                    old_value: Box::new(old_style.clone()),
+                    new_value: Box::new(first_style),
+                });
+            }
             if let Some(ref v) = new_value {
                 self.model
                     .set_user_input(sheet, target_row, target_column, v.clone())?;
@@ -288,16 +377,18 @@ impl<'a> UserModel<'a> {
                     old_value: Box::new(old_value),
                 });
             }
-            self.model
-                .set_cell_style(sheet, target_row, target_column, &style)?;
+            if input == PastedInput::Typed || style.quote_prefix {
+                self.model
+                    .set_cell_style(sheet, target_row, target_column, &style)?;
 
-            diff_list.push(Diff::SetCellStyle {
-                sheet,
-                row: target_row,
-                column: target_column,
-                old_value: Box::new(old_style),
-                new_value: Box::new(style),
-            });
+                diff_list.push(Diff::SetCellStyle {
+                    sheet,
+                    row: target_row,
+                    column: target_column,
+                    old_value: Box::new(old_style),
+                    new_value: Box::new(style),
+                });
+            }
         }
         if is_cut {
             // A cached array is cleared whole in one step, so that redoing it clears no part

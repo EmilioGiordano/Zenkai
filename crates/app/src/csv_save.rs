@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenkai_engine::{EngineError, FileCell, FileCells, FormatEdits, ShownCells, Workbook};
 use zenkai_formats::{
-    FinalNewline, date_serial, iso_date, neutralize, number_text, stored_number_text,
+    FinalNewline, TextColumns, date_serial, iso_date, neutralize, number_text, stored_number_text,
 };
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, LoggedChange, MAX_ROWS, RowIdx, SheetChange, SheetId};
@@ -56,6 +56,24 @@ fn field_at(rows: &mut [Vec<String>], pos: CellPos) -> Option<&mut String> {
     rows.get_mut(row)?.get_mut(usize::from(pos.col.get()))
 }
 
+fn take_own_field(
+    file: &mut [Vec<String>],
+    walk: &Walk,
+    own_fields: bool,
+    moved_lines: bool,
+    pos: CellPos,
+    is_formula: bool,
+) -> Option<String> {
+    if !own_fields {
+        return None;
+    }
+    let origin = walk.file_position(pos)?;
+    let field = field_at(file, origin).filter(|field| {
+        !field.is_empty() && !(is_formula && moved_lines && field.starts_with('='))
+    })?;
+    Some(std::mem::take(field))
+}
+
 // What the cell shows if the file's reader takes it as the same date, else yyyy-mm-dd. A date
 // with a time has no text the engine reads back, so it is written as its serial.
 fn date_text(shown: &str, serial: f64, options: &CsvOptions) -> String {
@@ -94,14 +112,14 @@ struct Classified {
     formulas: FormulaCells,
 }
 
-// A cell nobody wrote since the file was read takes the text of its own field, wherever the
-// rows and columns inserted or deleted since have put it; every other cell takes what it shows.
-// With a log that cannot be trusted every cell takes what it shows. Needs no lock: the sheet
-// was read already.
+// Cells nobody wrote since the file was read take the text of their own field, wherever the rows
+// and columns inserted or deleted since have put it; every other cell takes what it shows, with
+// formula results neutralized.
+// Needs no lock: the sheet was read already.
 fn classify(
     found: FileCells,
     walk: &Walk,
-    trusted: bool,
+    own_fields: bool,
     options: &CsvOptions,
     file: &mut [Vec<String>],
     cancel: &AtomicBool,
@@ -116,15 +134,6 @@ fn classify(
     // The references of a formula the file holds were rewritten by the rows and columns moved, so
     // its text is no longer the sheet's.
     let moved_lines = walk.moves_rows() || walk.moves_columns();
-    let mut own_field = |pos: CellPos| -> Option<String> {
-        if !trusted {
-            return None;
-        }
-        let origin = walk.file_position(pos)?;
-        let field = field_at(file, origin)
-            .filter(|field| !field.is_empty() && !(moved_lines && field.starts_with('=')))?;
-        Some(std::mem::take(field))
-    };
     let anchors: HashSet<CellPos> = spilled.iter().map(|(_, anchor)| *anchor).collect();
     let mut matched: HashSet<CellPos> = HashSet::new();
     let mut formulas = FormulaCells::None;
@@ -133,7 +142,9 @@ fn classify(
         if checked.is_multiple_of(CANCEL_CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
-        if let Some(text) = own_field(cell.pos) {
+        if let Some(text) =
+            take_own_field(file, walk, own_fields, moved_lines, cell.pos, cell.formula)
+        {
             if anchors.contains(&cell.pos) {
                 matched.insert(cell.pos);
             }
@@ -146,27 +157,27 @@ fn classify(
                 cell = cell.pos
             )));
         }
-        let formula = cell.input().starts_with('=');
-        if formula {
-            formulas = FormulaCells::Written;
-        }
         let spilled_value = !spilled.is_empty()
             && spilled
                 .binary_search_by_key(&(cell.pos.row, cell.pos.col), |(child, _)| {
                     (child.row, child.col)
                 })
                 .is_ok();
+        if cell.formula {
+            formulas = FormulaCells::Written;
+        }
         let FileCell {
             pos,
             text,
             number,
             date,
+            formula,
             ..
         } = cell;
         let text = match number {
             Some(number) => edited_number_text(&text, number, formula, date, options),
             // The result of a formula is not what the user typed, so a text one is made safe
-            // for another program; typed text stays as it is.
+            // for another program.
             None if formula || spilled_value => neutralize(&text).into_owned(),
             None => text,
         };
@@ -178,7 +189,14 @@ fn classify(
         if checked.is_multiple_of(CANCEL_CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
-        match own_field(*pos) {
+        match take_own_field(
+            file,
+            walk,
+            own_fields,
+            moved_lines,
+            *pos,
+            input.starts_with('='),
+        ) {
             Some(text) => {
                 if anchors.contains(pos) {
                     matched.insert(*pos);
@@ -218,8 +236,8 @@ pub fn save_csv_file(
     request: &CsvSaveRequest,
     cancel: &AtomicBool,
 ) -> Result<CsvSave, EngineError> {
-    let options = match request.binding.options {
-        Some(options) => options,
+    let mut options = match &request.binding.options {
+        Some(options) => options.clone(),
         None => csv_io::detect_csv_options(&request.path).map_err(EngineError::Rejected)?,
     };
     let baseline = match csv_io::read_baseline(&request.path, options.delimiter)? {
@@ -261,14 +279,21 @@ pub fn save_csv_file(
         .any(|logged| logged.change == SheetChange::Unknown);
     let walk = Walk::new(pending, sheet_key);
     let own_sheet = request.binding.file_sheet == Some(sheet_key);
-    let own_fields = !unknown && !changed && own_sheet;
+    let own_fields = !changed && own_sheet && !unknown;
+    let writes_every_field_as_text = options.text == TextColumns::Everything;
+    if !writes_every_field_as_text {
+        options.text = TextColumns::chosen(found.text_columns.iter().copied());
+    }
+    let stray_text_format = !writes_every_field_as_text && !found.stray_text_columns.is_empty();
     let classified = classify(found, &walk, own_fields, &options, &mut file, cancel)?;
     drop(file);
     let losses = Losses {
         sheets: request.sheets > 1,
         formulas: classified.formulas == FormulaCells::Written,
         number_formats: request.binding.introduced.number_formats || edits.numbers > known.numbers,
-        formatting: request.binding.introduced.formatting || edits.other > known.other,
+        formatting: request.binding.introduced.formatting
+            || edits.other > known.other
+            || stray_text_format,
         moved_cells: request.binding.introduced.moved_cells || edits.moved > known.moved || unknown,
     };
     if losses.beyond(request.binding.accepted).any() {
@@ -343,6 +368,9 @@ pub fn save_csv_file(
 }
 
 #[cfg(test)]
+mod text_columns_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use std::path::Path;
 
@@ -377,7 +405,7 @@ pub(crate) mod tests {
     fn request(path: &Path, csv: &CsvLoad, sheets: usize) -> CsvSaveRequest {
         CsvSaveRequest {
             path: path.to_path_buf(),
-            binding: CsvBinding::new(csv.options).with_sheet(csv.sheet),
+            binding: CsvBinding::new(csv.options.clone()).with_sheet(csv.sheet),
             sheets,
             sheet: SheetId(0),
             changed: ChangedFile::Ask,
@@ -638,10 +666,10 @@ pub(crate) mod tests {
         let csv = load.csv.take().unwrap();
         load.workbook.set_input(SheetId(0), at(1, 1), "9").unwrap();
         load.workbook.set_input(SheetId(0), at(2, 2), "-").unwrap();
-        load.workbook.set_input(SheetId(0), at(0, 0), "@a").unwrap();
+        load.workbook.set_input(SheetId(0), at(0, 2), "@c").unwrap();
         let (saved, bytes) = save(&path, load.workbook, &csv);
         assert!(matches!(saved, CsvSave::Written(..)));
-        assert_eq!(bytes, b"@a,b,c\n007,9,x\n00123,2,-\n");
+        assert_eq!(bytes, b"a,b,@c\n007,9,x\n00123,2,-\n");
     }
 
     #[test]
@@ -910,7 +938,7 @@ pub(crate) mod tests {
     #[test]
     fn a_log_that_could_not_keep_every_change_makes_the_save_write_cells_as_they_show() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut load) = opened_csv(dir.path(), "many.csv", b"a\n007\n");
+        let (path, mut load) = opened_csv(dir.path(), "many.csv", b"a\n1.50\n");
         let csv = load.csv.take().unwrap();
         for _ in 0..600 {
             load.workbook
@@ -920,7 +948,7 @@ pub(crate) mod tests {
                 .delete_rows(SheetId(0), RowIdx::clamped(9), 1)
                 .unwrap();
         }
-        let mut binding = CsvBinding::new(csv.options).with_sheet(csv.sheet);
+        let mut binding = CsvBinding::new(csv.options.clone()).with_sheet(csv.sheet);
         binding.note(load.workbook.format_edits(), load.workbook.changes_since(0));
         assert!(binding.log.has_lost());
         let shared = RwLock::new(load.workbook);
@@ -931,7 +959,7 @@ pub(crate) mod tests {
         asked.binding.accepted.moved_cells = true;
         let outcome = save_csv_file(&shared, &asked, &AtomicBool::new(false)).unwrap();
         assert!(matches!(outcome, CsvSave::Written(..)));
-        assert_eq!(std::fs::read(&path).unwrap(), b"a\n7\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\n1.5\n");
     }
 
     #[test]
@@ -1182,7 +1210,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pasted_range_is_written_as_shown_and_what_is_outside_it_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut load) = opened_csv(dir.path(), "paste.csv", b"n\n007\n008\n009\n");
+        let (path, mut load) = opened_csv(dir.path(), "paste.csv", b"n\n1.50\n2.50\n3.50\n");
         let csv = load.csv.take().unwrap();
         let copied = load
             .workbook
@@ -1193,18 +1221,18 @@ pub(crate) mod tests {
             .unwrap();
         let (saved, bytes) = save(&path, load.workbook, &csv);
         assert!(matches!(saved, CsvSave::Written(..)));
-        assert_eq!(bytes, b"n\n007\n008\n8\n");
+        assert_eq!(bytes, b"n\n1.50\n2.50\n2.5\n");
     }
 
     #[test]
     fn once_another_sheet_was_saved_over_the_file_the_first_has_none_of_its_fields() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, mut load) = opened_csv(dir.path(), "two.csv", b"a\n007\n");
+        let (path, mut load) = opened_csv(dir.path(), "two.csv", b"a\n1.50\n");
         let csv = load.csv.take().unwrap();
         let other = load.workbook.add_sheet().unwrap();
         load.workbook.set_input(other, at(0, 0), "bee").unwrap();
         let shared = RwLock::new(load.workbook);
-        let mut binding = CsvBinding::new(csv.options).with_sheet(csv.sheet);
+        let mut binding = CsvBinding::new(csv.options.clone()).with_sheet(csv.sheet);
         binding.accepted.sheets = true;
 
         let mut asked = request(&path, &csv, 2);
@@ -1228,7 +1256,7 @@ pub(crate) mod tests {
         asked.guard = Some(FileSeen::of(&path));
         let outcome = save_csv_file(&shared, &asked, &AtomicBool::new(false)).unwrap();
         assert!(matches!(outcome, CsvSave::Written(..)));
-        assert_eq!(std::fs::read(&path).unwrap(), b"alpha\n7\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"alpha\n1.5\n");
     }
 
     #[test]
@@ -1260,8 +1288,13 @@ pub(crate) mod tests {
         let guessed = zenkai_formats::guess(&read.parsed);
         let options = CsvOptions::from_read(&read.parsed, &guessed);
         let mut rows = read.parsed.rows;
-        zenkai_formats::apply(options.decimal_mark, options.date_order, &mut rows);
-        let workbook = csv_io::workbook_from_rows(rows).unwrap();
+        zenkai_formats::apply(
+            options.decimal_mark,
+            options.date_order,
+            &options.text,
+            &mut rows,
+        );
+        let workbook = csv_io::workbook_from_rows(rows, &options.text).unwrap();
         let mut document = crate::document::Document::new(
             zenkai_types::WorkbookId(0),
             crate::spaces::SpaceId(0),
@@ -1347,7 +1380,7 @@ pub(crate) mod tests {
         let csv = load.csv.take().unwrap();
         let shared = RwLock::new(load.workbook);
         let cancel = AtomicBool::new(false);
-        let mut binding = CsvBinding::new(csv.options).with_sheet(csv.sheet);
+        let mut binding = CsvBinding::new(csv.options.clone()).with_sheet(csv.sheet);
         let batch = |binding: &mut CsvBinding| {
             let workbook = shared.read().unwrap();
             let seen = binding.seen_edits.seq;
