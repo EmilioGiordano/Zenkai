@@ -4122,4 +4122,46 @@ mod tests {
         book.undo().unwrap();
         assert_eq!(book.last_sheet_change(), SheetChangeCause::Command);
     }
+
+    // A first flush equals the second, empty one only when nothing was queued.
+    fn assert_nothing_queued(book: &mut Workbook) {
+        let flushed = book.model.flush_send_queue();
+        assert_eq!(flushed, book.model.flush_send_queue());
+    }
+
+    #[test]
+    fn edits_undo_and_redo_are_held_once_in_the_history_and_never_queued() {
+        let sheet = SheetId(0);
+        let at = |row, col| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, at(0, 0), "7").unwrap();
+        book.as_one_undo_step(|book| {
+            book.set_input(sheet, at(1, 0), "=A1*2")?;
+            book.apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
+        })
+        .unwrap();
+        book.paint_format(
+            sheet,
+            Range::single(at(0, 0)),
+            sheet,
+            Range::new(at(0, 1), at(99, 100)),
+        )
+        .unwrap();
+        assert_nothing_queued(&mut book);
+
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert!(!book.cell(sheet, at(50, 50)).style.bold);
+        assert!(!book.cell(sheet, at(0, 0)).style.bold);
+        assert_eq!(book.input(sheet, at(1, 0)), "");
+        assert_eq!(book.input(sheet, at(0, 0)), "7");
+        assert_nothing_queued(&mut book);
+
+        book.redo().unwrap();
+        book.redo().unwrap();
+        assert_eq!(book.cell(sheet, at(1, 0)).text, "14");
+        assert!(book.cell(sheet, at(0, 0)).style.bold);
+        assert!(book.cell(sheet, at(50, 50)).style.bold);
+        assert_nothing_queued(&mut book);
+    }
 }
