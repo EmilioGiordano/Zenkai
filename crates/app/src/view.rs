@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
-use zenkai_engine::{Engine, EngineError, ShownCells, Unsupported, Workbook, save_xlsx};
+use zenkai_engine::{Engine, EngineError, FillMode, ShownCells, Unsupported, Workbook, save_xlsx};
 use zenkai_grid::{
     CycleReference, Direction, EditMode, FilterBar, Grid, GridEvent, Hidden, Layout, SheetView,
 };
@@ -1371,7 +1371,9 @@ impl Workspace {
                     return;
                 };
                 let (source, target) = (*source, *target);
-                self.edit(window, cx, move |wb| wb.extend(sheet, source, target));
+                self.edit(window, cx, move |wb| {
+                    wb.extend(sheet, source, target, FillMode::Auto)
+                });
             }
             GridEvent::AutoFitRequested(col) => {
                 let lines = Lines::single(LineAxis::Column, u32::from(col.get()));

@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_engine::{Engine, EngineError, FillMode, Workbook};
 use zenkai_types::{
     CellPos, ColIdx, ColumnCriteria, FilterList, MAX_FILTER_ITEMS, Range, RowIdx, SheetId,
     ShownValues, StyleChange,
@@ -562,7 +562,8 @@ fn column_texts(book: &Workbook, letter: char) -> Vec<String> {
 #[test]
 fn the_fill_handle_skips_the_rows_a_filter_hides() {
     let mut book = filtered_people();
-    book.extend(SHEET, range("A2:A2"), range("A2:A7")).unwrap();
+    book.extend(SHEET, range("A2:A2"), range("A2:A7"), FillMode::Auto)
+        .unwrap();
     assert_eq!(column_texts(&book, 'A'), ["x", "y", "x", "x", "Y", ""]);
     book.undo().unwrap();
     assert_eq!(book.input(SHEET, pos("A5")), "z");
