@@ -21,7 +21,7 @@ pub enum Input {
     Lock,
     Paint(Range),
     PaintSucceeded,
-    Esc { notice_showing: bool },
+    Esc,
     UndoRedo,
     StructuralEdit,
     OtherEdit,
@@ -38,8 +38,6 @@ pub enum Effect {
     Disarmed,
     Paint { source: Source, painted: Range },
     PastSheetEdge,
-    DismissNotice,
-    PropagateEsc,
 }
 
 impl FormatPainter {
@@ -108,22 +106,11 @@ impl FormatPainter {
                 Effect::Disarmed
             }
             (FormatPainter::Locked(_) | FormatPainter::Off, Input::PaintSucceeded) => Effect::None,
-            (FormatPainter::Armed(_) | FormatPainter::Locked(_), Input::Esc { .. }) => {
+            (FormatPainter::Armed(_) | FormatPainter::Locked(_), Input::Esc) => {
                 *self = FormatPainter::Off;
                 Effect::Disarmed
             }
-            (
-                FormatPainter::Off,
-                Input::Esc {
-                    notice_showing: true,
-                },
-            ) => Effect::DismissNotice,
-            (
-                FormatPainter::Off,
-                Input::Esc {
-                    notice_showing: false,
-                },
-            ) => Effect::PropagateEsc,
+            (FormatPainter::Off, Input::Esc) => Effect::None,
             (_, Input::UndoRedo) => Effect::None,
             (
                 FormatPainter::Armed(_) | FormatPainter::Locked(_),
@@ -338,64 +325,15 @@ mod tests {
     }
 
     #[test]
-    fn state_table_esc_with_and_without_notice() {
+    fn state_table_esc_disarms_and_does_nothing_when_off() {
         let s = source("A1");
-
-        let mut armed = FormatPainter::Armed(s);
-        assert_eq!(
-            armed.step(
-                Input::Esc {
-                    notice_showing: false
-                },
-                s
-            ),
-            Effect::Disarmed
-        );
-        assert_eq!(armed, FormatPainter::Off);
-
-        let mut armed = FormatPainter::Armed(s);
-        assert_eq!(
-            armed.step(
-                Input::Esc {
-                    notice_showing: true
-                },
-                s
-            ),
-            Effect::Disarmed
-        );
-        assert_eq!(armed, FormatPainter::Off);
-
-        let mut locked = FormatPainter::Locked(s);
-        assert_eq!(
-            locked.step(
-                Input::Esc {
-                    notice_showing: true
-                },
-                s
-            ),
-            Effect::Disarmed
-        );
-        assert_eq!(locked, FormatPainter::Off);
-
+        for start in [FormatPainter::Armed(s), FormatPainter::Locked(s)] {
+            let mut p = start;
+            assert_eq!(p.step(Input::Esc, s), Effect::Disarmed);
+            assert_eq!(p, FormatPainter::Off);
+        }
         let mut off = FormatPainter::Off;
-        assert_eq!(
-            off.step(
-                Input::Esc {
-                    notice_showing: true
-                },
-                s
-            ),
-            Effect::DismissNotice
-        );
-        assert_eq!(
-            off.step(
-                Input::Esc {
-                    notice_showing: false
-                },
-                s
-            ),
-            Effect::PropagateEsc
-        );
+        assert_eq!(off.step(Input::Esc, s), Effect::None);
         assert_eq!(off, FormatPainter::Off);
     }
 

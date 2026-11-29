@@ -126,11 +126,7 @@ impl Workspace {
     }
 
     pub(super) fn handle_format_painter_esc(&mut self, cx: &mut Context<Self>) -> bool {
-        let notice_showing = self.notices.card().is_some();
-        match self
-            .format_painter
-            .step(Input::Esc { notice_showing }, dummy_source())
-        {
+        match self.format_painter.step(Input::Esc, dummy_source()) {
             Effect::Disarmed => {
                 self.sync_format_painter_grid(cx);
                 true
@@ -205,7 +201,7 @@ impl Workspace {
             _ => None,
         };
         match self.format_painter.step(input, selection) {
-            Effect::None | Effect::DismissNotice | Effect::PropagateEsc => {}
+            Effect::None => {}
             Effect::Armed { clear_clipboard } => {
                 if clear_clipboard {
                     self.clipboard_source = None;
