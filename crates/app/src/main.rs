@@ -26,6 +26,7 @@ mod csv_options;
 mod csv_preview;
 mod csv_save;
 mod decimals;
+mod dedupe;
 mod dialog_focus;
 mod document;
 mod documents;
