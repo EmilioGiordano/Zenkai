@@ -3,6 +3,7 @@
 mod actions;
 mod autocomplete;
 mod cell_cache;
+mod center_runs;
 mod fill_handle;
 mod filter_button;
 mod formula_refs;
@@ -16,10 +17,11 @@ mod suggestion_placement;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
+pub use center_runs::{CenterRun, RunCell, center_runs};
 pub use filter_button::FilterBar;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
-    MenuTarget, PainterMode, Selection, SheetView, ViewState, step, typed_preview,
+    MenuTarget, PainterMode, RunsWindow, Selection, SheetView, ViewState, step, typed_preview,
 };
 pub use layout::Layout;
 pub use paint::{

@@ -13,6 +13,7 @@ use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
 use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
+use crate::center_runs::CenterRun;
 use crate::fill_handle;
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
@@ -295,6 +296,7 @@ pub struct Grid {
     focus: FocusHandle,
     layout: Rc<Layout>,
     cells: Rc<HashMap<CellPos, GridCell>>,
+    center_runs: Rc<Vec<CenterRun>>,
     top: RowIdx,
     left: ColIdx,
     shown_rows: Vec<RowIdx>,
@@ -349,6 +351,14 @@ pub struct SheetView {
     pub filter: Option<Arc<FilterBar>>,
 }
 
+#[derive(Clone, Debug)]
+pub struct RunsWindow {
+    pub rows: Vec<RowIdx>,
+    pub frozen_cols: u16,
+    pub scroll_left: ColIdx,
+    pub scroll_right: ColIdx,
+}
+
 impl EventEmitter<GridEvent> for Grid {}
 
 impl Focusable for Grid {
@@ -364,6 +374,7 @@ impl Grid {
             focus: cx.focus_handle(),
             layout: Rc::new(Layout::default()),
             cells: Rc::new(HashMap::new()),
+            center_runs: Rc::new(Vec::new()),
             top: RowIdx::default(),
             left: ColIdx::default(),
             shown_rows: (0..40).map(RowIdx::clamped).collect(),
@@ -522,6 +533,7 @@ impl Grid {
         self.apply_view(view);
         self.filter_open = None;
         self.cells = Rc::new(HashMap::new());
+        self.center_runs = Rc::new(Vec::new());
         self.top = self.layout.row_from(RowIdx::default());
         self.left = self.layout.col_from(ColIdx::default());
         self.editor = None;
@@ -572,6 +584,33 @@ impl Grid {
         let old = std::mem::take(&mut self.cells);
         self.cells = Rc::new(cell_cache::merge(old, fresh, covered));
         cx.notify();
+    }
+
+    pub fn set_center_runs(&mut self, runs: Vec<CenterRun>, cx: &mut Context<Self>) {
+        self.center_runs = Rc::new(runs);
+        cx.notify();
+    }
+
+    // The rows the grid paints and the column window they are painted in. Run building
+    // reads only through this window, never the engine per frame.
+    pub fn runs_window(&self) -> RunsWindow {
+        let mut rows: Vec<RowIdx> = (0..self.frozen_rows)
+            .map(|row| RowIdx::clamped(i64::from(row)))
+            .collect();
+        rows.extend(&self.shown_rows);
+        let (scroll_left, scroll_right) = self
+            .shown_cols
+            .first()
+            .zip(self.shown_cols.last())
+            .map_or((ColIdx::default(), ColIdx::default()), |(left, right)| {
+                (*left, *right)
+            });
+        RunsWindow {
+            rows,
+            frozen_cols: self.frozen_cols,
+            scroll_left,
+            scroll_right,
+        }
     }
 
     pub fn update_cells(
@@ -1872,6 +1911,7 @@ impl Render for Grid {
         let frame = Frame {
             layout: self.layout.clone(),
             cells: self.cells.clone(),
+            center_runs: self.center_runs.clone(),
             shown_rows: self.shown_rows.clone(),
             shown_cols: self.shown_cols.clone(),
             selection: self.selection.range(),
