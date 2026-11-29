@@ -10,7 +10,7 @@ use zenkai_types::{
 
 use super::{Severity, Workspace, widen_for_numbers};
 use crate::dialog_focus;
-use crate::font_draft::{self, FontDraft, FontStyle, size_text};
+use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
 use crate::font_names::{self, SystemFonts};
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::format_font::{ColorAt, ColorCard, FontPane, Move, stepped_row};
@@ -73,6 +73,11 @@ impl Workspace {
         if self.size_dialog.is_some() {
             return;
         }
+        // The dialog is modal: the key again only brings it to the front, edits kept.
+        if let Some(open) = self.format_dialog.as_ref().map(|dialog| dialog.tab) {
+            self.set_format_tab(tab.unwrap_or(open), false, window, cx);
+            return;
+        }
         let tab = tab.unwrap_or(self.format_tab);
         let active = self.grid.read(cx).selection().active;
         let range = self.selection(cx);
@@ -133,6 +138,10 @@ impl Workspace {
         if !current || self.size_dialog.is_some() {
             return;
         }
+        if self.format_dialog.is_some() {
+            self.set_format_tab(opening.tab, false, window, cx);
+            return;
+        }
         let draft = FontDraft::open(summary);
         let comma = decimal_comma();
         let name_text = draft.name_original.clone().unwrap_or_default();
@@ -143,6 +152,7 @@ impl Workspace {
         let preview_size = draft
             .size_original
             .unwrap_or(FontSize::from_whole_points(DEFAULT_PREVIEW_SIZE));
+        let size_row = draft.size_original.and_then(font_draft::standard_row);
         let code_original = opening.view.style.num_fmt.clone();
         let code = cx.new(|cx| InputState::new(window, cx).default_value(code_original.clone()));
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text.clone()));
@@ -180,6 +190,10 @@ impl Workspace {
             strike_focus: cx.focus_handle().tab_stop(true),
             color_focus: cx.focus_handle().tab_stop(true),
         };
+        if let Some(row) = size_row {
+            font.size_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         self.format_tab = opening.tab;
         self.format_dialog = Some(FormatDialog {
             tab: opening.tab,
@@ -622,9 +636,12 @@ impl Workspace {
         }
         let name = dialog.font.name.read(cx).value().to_string();
         let size = dialog.font.size.read(cx).value().to_string();
-        let Ok(font) = dialog.font.draft.changes(&name, &size) else {
-            self.refuse_font_size(window, cx);
-            return;
+        let font = match dialog.font.draft.changes(&name, &size) {
+            Ok(font) => font,
+            Err(refused) => {
+                self.refuse_font(refused, window, cx);
+                return;
+            }
         };
         // Applied where it was opened, never to another sheet or document.
         let unchanged = self.documents.active().is_some_and(|document| {
@@ -650,15 +667,23 @@ impl Workspace {
         self.close_format_dialog(window, cx);
     }
 
-    fn refuse_font_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refuse_font(&mut self, refused: InvalidFont, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.format_dialog.as_mut() {
             dialog.tab = FormatTab::Font;
-            dialog.font.size_refused = true;
+            dialog.font.size_refused = refused == InvalidFont::Size;
             dialog.font.color = None;
         }
         self.format_tab = FormatTab::Font;
-        self.focus_font_size(window, cx);
-        self.notify(Severity::Warning, t!("notice.invalid_font_size"), cx);
+        match refused {
+            InvalidFont::Size => {
+                self.focus_font_size(window, cx);
+                self.notify(Severity::Warning, t!("notice.invalid_font_size"), cx);
+            }
+            InvalidFont::Name => {
+                self.focus_font_name(window, cx);
+                self.notify(Severity::Warning, t!("notice.invalid_font_name"), cx);
+            }
+        }
     }
 
     pub(super) fn close_format_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,8 +5,12 @@ use zenkai_types::{FontName, FontSize, FontSummary, Rgb, StyleChange, Underline,
 pub(crate) const STANDARD_SIZES: [u16; 16] =
     [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InvalidSize;
+// What OK refuses: a size that is not a size, or a name Excel cannot hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InvalidFont {
+    Name,
+    Size,
+}
 
 // One font setting in the dialog: what the selection had (nothing when its cells differ) and
 // what the user chose. Only a setting with a choice is applied on OK.
@@ -227,23 +231,21 @@ impl FontDraft {
     }
 
     // The edits OK applies: only what the user touched. A blank or unchanged field is left
-    // alone, and a size that is not a size refuses the whole OK.
+    // alone, and a size or name that cannot be applied refuses the whole OK.
     pub(crate) fn changes(
         &self,
         name_text: &str,
         size_text: &str,
-    ) -> Result<Vec<StyleChange>, InvalidSize> {
+    ) -> Result<Vec<StyleChange>, InvalidFont> {
         let mut changes = Vec::new();
         let name = name_text.trim();
-        if !name.is_empty()
-            && self.name_original.as_deref() != Some(name)
-            && let Some(name) = FontName::new(name)
-        {
+        if !name.is_empty() && self.name_original.as_deref() != Some(name) {
+            let name = FontName::new(name).ok_or(InvalidFont::Name)?;
             changes.push(StyleChange::FontName(name));
         }
         let size = size_text.trim();
         if !(size.is_empty() && self.size_original.is_none()) {
-            let size = parse_size(size).ok_or(InvalidSize)?;
+            let size = parse_size(size).ok_or(InvalidFont::Size)?;
             if self.size_original != Some(size) {
                 changes.push(StyleChange::FontSize(size));
             }
@@ -316,7 +318,7 @@ mod tests {
     use zenkai_types::{FontSize, FontSummary, Rgb, StyleChange, Underline, Uniform};
 
     use super::{
-        Check, FontDraft, FontStyle, InvalidSize, parse_size, size_text, standard_row, stepped_size,
+        Check, FontDraft, FontStyle, InvalidFont, parse_size, size_text, standard_row, stepped_size,
     };
 
     fn same() -> FontSummary {
@@ -500,7 +502,11 @@ mod tests {
     fn a_size_that_is_not_a_size_refuses_the_ok() {
         let draft = FontDraft::open(Some(same()));
         for bad in ["0", "410", "10.3", "", "abc", "1e1", "-5", "1.2.3"] {
-            assert_eq!(draft.changes("Calibri", bad), Err(InvalidSize), "{bad:?}");
+            assert_eq!(
+                draft.changes("Calibri", bad),
+                Err(InvalidFont::Size),
+                "{bad:?}"
+            );
         }
     }
 
@@ -544,5 +550,15 @@ mod tests {
         assert_eq!(standard_row(size(8.0)), Some(0));
         assert_eq!(standard_row(size(11.0)), Some(3));
         assert_eq!(standard_row(size(11.5)), None);
+    }
+
+    #[test]
+    fn a_name_excel_cannot_hold_refuses_the_ok_instead_of_vanishing() {
+        let draft = FontDraft::open(Some(same()));
+        let too_long = "x".repeat(32);
+        for bad in ["Ari\u{7}al", "Tab\there", too_long.as_str()] {
+            assert_eq!(draft.changes(bad, "11"), Err(InvalidFont::Name), "{bad:?}");
+        }
+        assert!(draft.changes(&"x".repeat(31), "11").is_ok());
     }
 }
