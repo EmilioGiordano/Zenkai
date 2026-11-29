@@ -37,6 +37,7 @@ mod test_on_expand_selected_range;
 mod test_on_paste_styles;
 mod test_paste_csv;
 mod test_recursive;
+mod test_remove_duplicates;
 mod test_rename_sheet;
 mod test_row_col_headers;
 mod test_row_column;
