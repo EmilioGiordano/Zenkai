@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fill handle: keyboard path</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:22px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px;line-height:1.5}
+ol.legend,ul.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+/* Tokens are the code's real values: gpui-component Default Dark / Default Light, apply_high_contrast, secondary_active as derived in the UX review. bg=background, bar=title_bar/table_head, selected=secondary_active, text=foreground, line=border, accent=selection_accent. */
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--line:#262626;--grid:#1b1b1b;--field:#171717;--accent:#4caf7a;--fill:rgba(76,175,122,.14);--ring:#737373;--hover:#262626;--danger:#f87171;--warning:#facc15;--primary:#fafafa;--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5)}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--panel:#ffffff;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--line:#e5e5e5;--grid:#efefef;--field:#f5f5f5;--accent:#217346;--fill:rgba(33,115,70,.14);--ring:#a3a3a3;--hover:#f5f5f5;--danger:#dc2626;--warning:#a16207;--primary:#171717;--shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1)}
+.t-hc{--bg:#000000;--bar:#000000;--panel:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--line:#ffffff;--grid:#999999;--field:#000000;--accent:#ffff00;--fill:rgba(255,255,0,.3);--ring:#ffff00;--hover:#333333;--danger:#ff6b6b;--warning:#ffff00;--primary:#ffff00;--shadow:none}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
+.fb{height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+.fb .name{width:64px;height:22px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;padding:0 8px;font-size:12px}
+.fb .fx{color:var(--muted);font-style:italic;font-size:12px}
+.fb .ct{font-size:12px;font-family:var(--mono)}
+.gr{position:relative}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.hdr.on{background:var(--line);color:var(--accent)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--text)}
+.cell.r{justify-content:flex-end}
+.cell.gap{color:var(--muted);justify-content:center}
+.ov{position:absolute;pointer-events:none}
+.sb{position:absolute;left:0;right:0;bottom:0;height:24px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;justify-content:space-between;padding:0 8px;gap:12px;font-size:12px;color:var(--muted)}
+.sb .l{display:flex;align-items:center;gap:4px;min-width:0;white-space:nowrap;overflow:hidden}
+.sb .l span{overflow:hidden;text-overflow:ellipsis}
+.sb .busy{color:var(--primary)}
+.sb .info,.sb .hint{color:var(--text)}
+.sb .warn{color:var(--warning)}
+.badge{position:absolute;height:20px;padding:0 8px;border-radius:10px;background:var(--bg);border:1px solid var(--text);color:var(--text);font-size:11px;display:flex;align-items:center;white-space:nowrap}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:5}
+.row{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5}
+figcaption b{font-weight:600;color:#e4e4e6}
+table.t{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:6px 0}
+table.t td,table.t th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.t th{color:#e4e4e6;font-weight:600}
+.notice{width:420px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px;color:var(--muted)}
+.notice .tx{font-size:14px;line-height:20px}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.step{display:flex;gap:10px;align-items:flex-start;margin:6px 0;font-size:12.5px;line-height:1.5;color:#c4c5c9;max-width:1000px}
+.step .num{position:static;flex:none}
+</style></head><body><h1>Fill handle: keyboard path</h1><p class="sub">Everything that can be done with the handle, and what is reachable without a mouse.</p><div class="step"><span class="num">1</span><div>Move to the source with the arrow keys; extend with <span class="k">Shift</span>+arrows. Focus is the grid; the focus ring is the active cell's 2 px accent border, unchanged.</div></div><div class="step"><span class="num">2</span><div>Fill down to the neighbouring data: <span class="k">Ctrl</span>+<span class="k">Alt</span>+<span class="k">D</span> (action <code>FillDownToData</code>), or <span class="k">Ctrl</span>+<span class="k">Shift</span>+<span class="k">P</span>, type <code>Fill down to</code>, <span class="k">Enter</span>. Same result as the double-click, same rules (Rules.html).</div></div><div class="step"><span class="num">3</span><div>Focus stays in the grid with the selection extended to the last filled row, active cell unchanged. The result is an Info notice in the status bar; <span class="k">Ctrl</span>+<span class="k">Shift</span>+<span class="k">J</span> (<code>ShowMessages</code>) lists it. A Warning card never takes focus; its Copy and Close buttons are reached as today.</div></div><div class="step"><span class="num">4</span><div><span class="k">Ctrl</span>+<span class="k">Z</span> undoes the whole fill in one step, <span class="k">Ctrl</span>+<span class="k">Y</span> redoes it.</div></div><div class="step"><span class="num">5</span><div>Dragging stays mouse-only, as in Excel. <span class="k">Esc</span> cancels a drag in progress. Keyboard equivalents for a series or a copy: <span class="k">Ctrl</span>+<span class="k">D</span> and <span class="k">Ctrl</span>+<span class="k">R</span> (existing) copy into a selected range, and the Fill Series dialog (part 2) will give the keyboard way to continue a series.</div></div><h2>Shortcuts</h2><table class="t"><tr><th>Action</th><th>Shortcut</th><th>Where</th><th>Note</th></tr>
+<tr><td><code>FillDownToData</code> (new)</td><td>Ctrl+Alt+D</td><td>Grid, command palette</td><td>Excel has no key for the double-click; chosen free (no existing binding), same Ctrl+Alt family as other Zenkai commands.</td></tr>
+<tr><td><code>FillDown</code></td><td>Ctrl+D</td><td>Grid</td><td>Existing, unchanged.</td></tr>
+<tr><td><code>FillRight</code></td><td>Ctrl+R</td><td>Grid</td><td>Existing, unchanged.</td></tr>
+<tr><td>Cancel drag</td><td>Esc</td><td>Grid, during a drag</td><td>Existing.</td></tr>
+<tr><td>Copy/series toggle</td><td>Ctrl while dragging</td><td>Mouse drag</td><td>Modifier only, as in Excel. On macOS see the open question in README.</td></tr>
+</table>
+<h2>Focus order</h2><p class="sub">There is no dialog and no new focus stop. The grid keeps focus through the whole flow. The command palette (when used) returns focus to the grid on Enter or Esc, as it does for every command.</p><h2>Strings</h2><table class="t"><tr><th>Key</th><th>English</th><th>Spanish</th></tr><tr><td><code>palette.fill_down_to_data</code></td><td>Fill down to the neighbouring data</td><td>Rellenar hacia abajo hasta los datos contiguos</td></tr></table></body></html>
