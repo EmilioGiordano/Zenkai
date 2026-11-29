@@ -8,10 +8,10 @@ choices. Part 2 (Merge, Unmerge, the Merge & Center menu) is out of scope here.
 | File | State |
 | --- | --- |
 | `Main.html`, `Light.html`, `HighContrast.html` | The feature at work: toolbar button pressed, banner centred over B2:G2 |
-| `Runs.html` | The eleven rules of how a run forms (also the acceptance cases for the paint code) |
+| `Runs.html` | The twelve rules of how a run forms (also the acceptance cases for the paint code) |
 | `Selection.html` | Selecting inside the run, the whole run, editing the first cell |
 | `Scrolled.html` | The run starts off screen; frozen panes and zoom |
-| `Keyboard.html` | Palette path, Tab path, undo; keys table and focus |
+| `Keyboard.html` | Palette path, undo, keys table and focus (no toolbar route, see below) |
 | `States.html` | Button states in the three themes, tooltip, palette entry, Spanish, strings |
 | `Notices.html` | Refusals, the empty state, what is not said |
 
@@ -21,19 +21,26 @@ chrome is the one that exists today. They load the same web fonts the other mock
 ## Decisions taken where Excel had to be interpreted
 
 - **Where it lives.** One new toolbar button after Align right (Lucide `unfold-horizontal`)
-  and one palette entry in Format, because those are the horizontal alignment choices
-  Zenkai has. Excel's own home for it is Format Cells, Alignment, Horizontal, and in 365 the
-  Merge & Center menu; Zenkai's Ctrl+1 dialog has only the Number tab and the Merge &
-  Center menu belongs to part 2, so neither is touched. Part 2 may list the same action in
-  its menu.
+  and one palette entry in Format, because the toolbar buttons are the horizontal
+  alignment choices Zenkai has today. Part 2 may list the same action in the Merge &
+  Center menu.
+- **Keyboard path.** The command palette (Ctrl+Shift+P, Format group) and a chord the user
+  binds in the key map editor. The toolbar has no keyboard route today (Tab in the grid is
+  Confirm right and no chord moves focus to the toolbar), for any of its buttons, so the
+  toolbar button is the mouse path only and no Tab route is claimed.
 - **Value, not toggle.** Like Align left, Center and Right, pressing it sets the value
   (idempotent). The way back is another alignment. The button is pressed only when the
   active cell has exactly this value; Align center is not pressed then.
 - **A run** starts at a cell with the alignment that shows content and is not wrapped,
   and grows right over following visible cells that have the alignment and are empty
   (no value and no formula). See `Runs.html`. Left-hand empty cells never join.
-- **Wrapped text** does not span: it wraps inside its own cell.
-- **Text wider than the run** is clipped to the run, as centred text in one cell is today.
+- **A formula that shows nothing** (for example `=""`) is not an empty cell, so it ends a
+  run. Decision, as for overflowing text.
+- **Wrapped text** does not span: it wraps inside its own cell. Decision.
+- **Text wider than the run** stays centred on the run and spills equally to both sides
+  over empty neighbour cells, as centred text does in Excel. A neighbour with content
+  stops the spill on that side and the text is cut there (`Runs.html`, cases 7 and 8).
+  Plain Center keeps today's behaviour; only the new alignment gets the spill.
 - **Hidden columns** add no width. **Frozen panes:** a run does not cross the freeze line.
 - **Cells stay separate.** Selection, Name box, formula bar, copy, sort, fill and filter
   behave as for any cell. The editor is the normal one and replaces the run text while it
@@ -43,9 +50,11 @@ chrome is the one that exists today. They load the same web fonts the other mock
 - **No default chord.** Excel has none; Align left, Center and Right have none either. It
   is an action (`zenkai::AlignCenterAcrossSelection`) bindable in the key map editor and
   reachable from the toolbar and the palette.
-- **Pressed state.** Fill plus 1 px foreground border, the Format Painter treatment,
-  because the fill alone is under 3:1 against the toolbar. The three existing alignment
-  buttons take it too through the shared toolbar helper, so the four look alike.
+- **Pressed state.** The existing look of Align left, Center and Right (the
+  `secondary_active` fill); those buttons are not touched. Like Format Painter, the new
+  button is exposed as selected and toggled, so the pressed state reaches assistive
+  technology and is not colour alone. The low contrast of that fill is a known follow-up
+  for all alignment buttons, not part of this task.
 - **Strings.** English keeps Excel's capitalised name; Spanish is Excel's Spanish name,
   "Centrar en la selección". Three keys, listed in `States.html`.
 - **Gridlines** inside a run of unfilled cells are hidden under the text the way spilled
@@ -67,18 +76,14 @@ chrome is the one that exists today. They load the same web fonts the other mock
 
 - Merge, Unmerge, Merge Across, the Merge & Center menu: part 2.
 - An Alignment tab in Format Cells (Ctrl+1) with the full Horizontal list (Fill, Justify,
-  Distributed, indent).
-- Text that overflows past the run on both sides when the neighbours are empty.
+  Distributed, indent): Excel's own home for the choice, but the horizontal choices in the
+  app today are the toolbar buttons, so the tab is a separate task.
+- A keyboard route to the toolbar, and a better pressed-state contrast on the alignment
+  buttons.
 - Any status-bar hint that a text-less cell is part of a run (candidate for `docs/IDEAS.md`).
 
-## Open points to settle in review
+## Open points
 
-1. Is the toolbar button plus palette entry enough as "the horizontal alignment choices",
-   or does the maintainer want the Alignment tab in Format Cells in this same task?
-2. Excel behaviour taken from memory and worth checking once in Excel: a formula returning
-   an empty string ends a run; wrapped text does not span; text wider than the run spills
-   on both sides there (clipped here).
-3. The border on the pressed state changes the three existing alignment buttons. If the
-   maintainer prefers not to touch them, the new button follows the old fill-only look.
-4. No default chord. A chord is possible if the maintainer wants one, but Excel for Windows
-   has none to copy.
+1. No default chord. Excel for Windows has none to copy; the maintainer can still pick one.
+2. The Alignment tab in Format Cells and the toolbar keyboard route are follow-ups to file
+   as issues when this task is merged.

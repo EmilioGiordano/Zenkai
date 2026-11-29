@@ -55,6 +55,7 @@ code,.k{font-family:var(--mono);font-size:11.5px}
 table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 0;max-width:1060px}
 table.keys td,table.keys th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
 table.keys th{color:#e4e4e6;font-weight:600}
+.btn.sel{border-color:transparent}
 .notice{flex-direction:column;align-items:stretch;gap:8px;padding:12px;box-shadow:0 10px 15px -3px rgba(0,0,0,.5)}
 .notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
 .notice .sp{flex:1}
@@ -68,7 +69,7 @@ table.keys th{color:#e4e4e6;font-weight:600}
 .mcard .cap2 b{color:#e4e4e6}
 .pal .q{padding:6px 10px;margin-bottom:4px;border:1px solid var(--line);border-radius:6px;background:var(--field);display:flex;align-items:center;gap:6px}
 .pal .q i{display:inline-block;width:1px;height:14px;background:var(--text)}
-</style></head><body><h1>Button states, tooltip, palette, strings</h1><p class="sub">32 x 32 px button, 16 px icon, 6 px radius, 2 px gap, in the alignment group. Pressed = <code>secondary_active</code> fill plus a 1 px <code>foreground</code> border, as Format Painter armed: the fill alone is under 3:1 against the toolbar in every theme. The three existing alignment buttons get the same border through the shared toolbar helper, so the four look alike when pressed (see the README).</p><div class="cap" style="margin:10px 0 4px">Zenkai Dark</div><div class="t-dark"><div class="swrow" style="gap:0;background:var(--bar)"><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+</style></head><body><h1>Button states, tooltip, palette, strings</h1><p class="sub">32 x 32 px button, 16 px icon, 6 px radius, 2 px gap, in the alignment group. Pressed = <code>secondary_active</code> fill, exactly as Align left, Center and Right have it today; the new button takes the existing look and the existing buttons are not touched. It is exposed as selected and toggled (Format Painter pattern), so assistive technology reads the pressed state. The toolbar has no keyboard focus route today, so no focus ring is drawn here.</p><div class="cap" style="margin:10px 0 4px">Zenkai Dark</div><div class="t-dark"><div class="swrow" style="gap:0;background:var(--bar)"><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M21 5H3" />
   <path d="M15 12H3" />
   <path d="M17 19H3" />
@@ -116,31 +117,7 @@ table.keys th{color:#e4e4e6;font-weight:600}
   <path d="M21 5H3" />
   <path d="M21 12H9" />
   <path d="M21 19H7" />
-</svg></div><div class="btn focus"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Keyboard focus</div></div><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M15 12H3" />
-  <path d="M17 19H3" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M17 12H7" />
-  <path d="M19 19H5" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M21 12H9" />
-  <path d="M21 19H7" />
-</svg></div><div class="btn hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Hover</div></div><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M15 12H3" />
-  <path d="M17 19H3" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M17 12H7" />
-  <path d="M19 19H5" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M21 12H9" />
-  <path d="M21 19H7" />
-</svg></div><div class="btn sel focus"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">On and focused</div></div></div></div><div class="cap" style="margin:10px 0 4px">Zenkai Light</div><div class="t-light"><div class="swrow" style="gap:0;background:var(--bar)"><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+</svg></div><div class="btn hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Hover</div></div></div></div><div class="cap" style="margin:10px 0 4px">Zenkai Light</div><div class="t-light"><div class="swrow" style="gap:0;background:var(--bar)"><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M21 5H3" />
   <path d="M15 12H3" />
   <path d="M17 19H3" />
@@ -188,31 +165,7 @@ table.keys th{color:#e4e4e6;font-weight:600}
   <path d="M21 5H3" />
   <path d="M21 12H9" />
   <path d="M21 19H7" />
-</svg></div><div class="btn focus"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Keyboard focus</div></div><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M15 12H3" />
-  <path d="M17 19H3" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M17 12H7" />
-  <path d="M19 19H5" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M21 12H9" />
-  <path d="M21 19H7" />
-</svg></div><div class="btn hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Hover</div></div><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M15 12H3" />
-  <path d="M17 19H3" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M17 12H7" />
-  <path d="M19 19H5" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M21 12H9" />
-  <path d="M21 19H7" />
-</svg></div><div class="btn sel focus"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">On and focused</div></div></div></div><div class="cap" style="margin:10px 0 4px">High Contrast</div><div class="t-hc"><div class="swrow" style="gap:0;background:var(--bar)"><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+</svg></div><div class="btn hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Hover</div></div></div></div><div class="cap" style="margin:10px 0 4px">High Contrast</div><div class="t-hc"><div class="swrow" style="gap:0;background:var(--bar)"><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M21 5H3" />
   <path d="M15 12H3" />
   <path d="M17 19H3" />
@@ -260,31 +213,7 @@ table.keys th{color:#e4e4e6;font-weight:600}
   <path d="M21 5H3" />
   <path d="M21 12H9" />
   <path d="M21 19H7" />
-</svg></div><div class="btn focus"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Keyboard focus</div></div><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M15 12H3" />
-  <path d="M17 19H3" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M17 12H7" />
-  <path d="M19 19H5" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M21 12H9" />
-  <path d="M21 19H7" />
-</svg></div><div class="btn hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Hover</div></div><div class="sw" style="width:190px;gap:8px"><div style="display:flex;gap:2px"><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M15 12H3" />
-  <path d="M17 19H3" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M17 12H7" />
-  <path d="M19 19H5" />
-</svg></div><div class="btn "><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M21 5H3" />
-  <path d="M21 12H9" />
-  <path d="M21 19H7" />
-</svg></div><div class="btn sel focus"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">On and focused</div></div></div></div><h2>Tooltip, palette, Spanish</h2><div class="row"><div class="t-dark"><div class="tip" style="position:static;margin-bottom:6px">Center Across Selection</div><div class="cap">Tooltip with no chord bound (the default).</div></div><div class="t-dark"><div class="tip" style="position:static;margin-bottom:6px">Center Across Selection (Ctrl+Alt+E)</div><div class="cap">After the user binds a chord (example).</div></div><div class="t-dark"><div class="tip" style="position:static;margin-bottom:6px">Centrar en la selecci&oacute;n</div><div class="cap">Spanish tooltip. The button is icon only, so no width changes.</div></div><div class="t-dark"><div class="pal" style="width:420px"><div class="it"><span>Align left</span><span class="cap">Format</span></div><div class="it"><span>Center</span><span class="cap">Format</span></div><div class="it"><span>Align right</span><span class="cap">Format</span></div><div class="it" style="background:var(--selected)"><span>Center Across Selection</span><span class="cap">Format</span></div><div class="it"><span>Wrap text</span><span class="cap">Format</span></div></div><div class="cap" style="margin-top:6px">Palette, Format group, third entry highlighted (the match for <code>across</code>).</div></div></div><h2>Strings</h2><table class="keys"><tr><th>Key (en.properties, es.properties)</th><th>English</th><th>Spanish</th><th>Where</th></tr>
+</svg></div><div class="btn hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12h6" /><path d="M8 12H2" /><path d="M12 2v2" /><path d="M12 8v2" /><path d="M12 14v2" /><path d="M12 20v2" /><path d="m19 15 3-3-3-3" /><path d="m5 9-3 3 3 3" /></svg></div></div><div class="cap" style="text-align:center">Hover</div></div></div></div><h2>Tooltip, palette, Spanish</h2><div class="row"><div class="t-dark"><div class="tip" style="position:static;margin-bottom:6px">Center Across Selection</div><div class="cap">Tooltip with no chord bound (the default).</div></div><div class="t-dark"><div class="tip" style="position:static;margin-bottom:6px">Center Across Selection (Ctrl+Alt+E)</div><div class="cap">After the user binds a chord (example).</div></div><div class="t-dark"><div class="tip" style="position:static;margin-bottom:6px">Centrar en la selecci&oacute;n</div><div class="cap">Spanish tooltip. The button is icon only, so no width changes.</div></div><div class="t-dark"><div class="pal" style="width:420px"><div class="it"><span>Align left</span><span class="cap">Format</span></div><div class="it"><span>Center</span><span class="cap">Format</span></div><div class="it"><span>Align right</span><span class="cap">Format</span></div><div class="it" style="background:var(--selected)"><span>Center Across Selection</span><span class="cap">Format</span></div><div class="it"><span>Wrap text</span><span class="cap">Format</span></div></div><div class="cap" style="margin-top:6px">Palette, Format group, third entry highlighted (the match for <code>across</code>).</div></div></div><h2>Strings</h2><table class="keys"><tr><th>Key (en.properties, es.properties)</th><th>English</th><th>Spanish</th><th>Where</th></tr>
 <tr><td><code>toolbar.align_center_across_selection</code></td><td>Center Across Selection</td><td>Centrar en la selecci&oacute;n</td><td>Tooltip and accessible name of the toolbar button</td></tr>
 <tr><td><code>palette.align_center_across_selection</code></td><td>Center Across Selection</td><td>Centrar en la selecci&oacute;n</td><td>Command palette entry, Format group</td></tr>
 <tr><td><code>plan.align_center_across_selection</code></td><td>align center across selection</td><td>alineaci&oacute;n centrada en la selecci&oacute;n</td><td>Agent write plan line, next to <code>plan.align_center</code>; a new alignment value has to be named there</td></tr></table>
