@@ -2034,6 +2034,7 @@ impl Render for Grid {
                 if g.editor.is_some() {
                     g.fill_target = None;
                     g.cancel_edit(cx);
+                    g.set_marquee(None, cx);
                     return;
                 }
                 if g.painter != PainterMode::Off {
