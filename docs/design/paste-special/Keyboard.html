@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Paste Special, keyboard path (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1000px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:300px;font-size:13px;overflow:hidden}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.step{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;width:310px}
+.num{width:20px;height:20px;border-radius:10px;background:#e6b450;color:#111;font-weight:600;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}
+.dlg{position:absolute;left:330px;top:52px;width:320px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:12px 14px}
+.radio{display:flex;gap:8px;align-items:center;height:24px}.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted)}.dot.on{border-color:var(--fg);position:relative}.dot.on::after{content:"";position:absolute;left:3px;top:3px;width:6px;height:6px;border-radius:3px;background:var(--fg)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}.row{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}
+</style></head><body>
+<h1>Paste Special — keyboard only</h1>
+<p class="sub">Every step has a key; the mouse is never required. Chords act only when the grid has focus and no cell is being edited; inside the formula bar, name box or find bar they do nothing.</p>
+<div class="win t-dark"><div class="tb"><span>Grid focused · B2:C3 copied · E2 selected</span></div>
+<div class="dlg" role="dialog" aria-label="Paste Special"><b style="font-size:13px">Paste Special</b>
+<div class="radio" style="margin-top:8px"><span class="dot on"></span><span><u>A</u>ll</span></div>
+<div class="radio"><span class="dot"></span><span><u>F</u>ormulas</span></div>
+<div class="radio"><span class="dot focus"></span><span><u>V</u>alues</span></div>
+<div class="radio"><span class="dot"></span><span>For<u>m</u>ats</span></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)">Focus ring is on Values after <kbd>↓</kbd><kbd>↓</kbd>; <kbd>Space</kbd> selects it.</div></div>
+<div class="status"><span>Ready</span><span>Tab: All → Formulas → Values → Formats → Transpose → OK → Cancel</span></div></div>
+<div class="row">
+<div class="step"><span class="num">1</span><span><kbd>Ctrl</kbd>+<kbd>C</kbd> copies B2:C3. Marquee shows the source; the selection stays.</span></div>
+<div class="step"><span class="num">2</span><span>Arrows move to E2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens Paste Special with focus on <i>All</i>.</span></div>
+<div class="step"><span class="num">3</span><span><kbd>↑</kbd><kbd>↓</kbd> or <kbd>Alt</kbd>+<kbd>A</kbd>/<kbd>F</kbd>/<kbd>V</kbd>/<kbd>M</kbd>/<kbd>T</kbd> picks the option. <kbd>Tab</kbd> follows the order in the status bar.</span></div>
+<div class="step"><span class="num">4</span><span><kbd>Enter</kbd> = OK (one undo step). <kbd>Esc</kbd> = Cancel, keeps the E2 selection; focus returns to the grid.</span></div>
+</div>
+<h2>Strings in this state</h2>
+<table class="str"><tr><th>Key</th><th>English</th><th>Español</th></tr>
+<tr><td>paste_special.transpose</td><td>Transpose</td><td>Transponer</td></tr>
+<tr><td>button.ok</td><td>OK</td><td>Aceptar</td></tr>
+<tr><td>button.cancel</td><td>Cancel</td><td>Cancelar</td></tr>
+<tr><td>status.ready</td><td>Ready</td><td>Listo</td></tr></table>
+</body></html>

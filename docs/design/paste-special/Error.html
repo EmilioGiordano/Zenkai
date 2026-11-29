@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Paste Special, errors and empty states (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--header:#171717;--danger:#f87171;--warning:#facc15;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1000px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:280px;overflow:hidden;font-size:13px}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.notice{position:absolute;left:230px;top:60px;width:520px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px 14px;display:flex;gap:10px}
+.notice .ic{flex:none;width:18px;height:18px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px}
+.warn .ic{background:var(--warning);color:#111}.err .ic{background:var(--danger);color:#111}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
+.cards{display:flex;gap:12px;margin-top:12px}.card{width:318px;background:#0a0a0a;border:1px solid #3a3b3f;border-radius:8px;padding:10px 12px;color:#d6d6d8;font-size:12.5px;line-height:1.55}
+</style></head><body>
+<h1>Paste Special — error and empty states (dark)</h1>
+<p class="sub">Main path stays <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd>; when the dialog cannot open or OK cannot run, a notice explains and the status bar keeps the error until the next command. Focus goes to the notice's OK button, <kbd>Esc</kbd> dismisses it and returns focus to the grid.</p>
+<div class="win t-dark"><div class="tb"><span>Grid focused · E2 selected · no internal copy</span></div>
+<div class="notice warn"><span class="ic">!</span><span><b>Nothing to paste.</b> Copy cells first, then press <b>Ctrl+Alt+V</b>.<br><span style="color:var(--muted)">External text from another app pastes with plain Paste (Ctrl+V), not Paste Special.</span></span></div>
+<div class="status"><span>Nothing to paste. Copy cells first.</span><span>Sheet1 · E2</span></div></div>
+<div class="cards">
+<div class="card"><b>Cut source.</b> Paste Special after a Cut offers only <i>All</i>; Formulas / Values / Formats / Transpose are disabled, like Excel. Notice: <i>Cut can only be pasted as All. Copy to use the other options.</i></div>
+<div class="card"><b>Past the sheet edge / into hidden filtered rows.</b> OK is refused, nothing changes. Reuses existing notices: <i>The copied cells would extend past the edge of the sheet.</i> / <i>Can't paste several rows into a filtered range…</i></div>
+<div class="card"><b>Transpose overlap.</b> Transposed block would overlap the source or merged cells: refused with <i>The transposed cells would overlap the copied cells or break merged cells. Pick another target or clear Transpose.</i></div>
+</div>
+<h2>Strings in these states</h2>
+<table class="str"><tr><th>Key</th><th>English</th><th>Español</th></tr>
+<tr><td>notice.paste_special_empty</td><td>Nothing to paste. Copy cells first.</td><td>No hay nada que pegar. Copie celdas primero.</td></tr>
+<tr><td>notice.paste_special_cut_only_all</td><td>Cut can only be pasted as All. Copy to use the other options.</td><td>Lo cortado solo se puede pegar como Todo. Copie para usar las demás opciones.</td></tr>
+<tr><td>notice.paste_past_sheet_edge</td><td>The copied cells would extend past the edge of the sheet.</td><td>Las celdas copiadas se saldrían del borde de la hoja.</td></tr>
+<tr><td>filter.paste_refused</td><td>Can't paste several rows into a filtered range. Clear the filter or paste into one row.</td><td>No se pueden pegar varias filas en un rango filtrado. Quite el filtro o pegue en una fila.</td></tr>
+<tr><td>notice.paste_special_transpose_overlap</td><td>The transposed cells would overlap the copied cells or break merged cells. Pick another target or clear Transpose.</td><td>Las celdas transpuestas se superpondrían con las copiadas o romperían celdas combinadas. Elija otro destino o desactive Transponer.</td></tr></table>
+<h2>Keyboard path</h2>
+<ol class="legend"><li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> with no internal copy never opens the dialog; the empty notice is the result.</li><li>Disabled radios are skipped by <kbd>Tab</kbd>; their <kbd>Alt</kbd> letters do nothing while disabled.</li><li><kbd>Esc</kbd> closes the dialog or the notice; the selection does not move and focus returns to the grid.</li></ol>
+</body></html>
