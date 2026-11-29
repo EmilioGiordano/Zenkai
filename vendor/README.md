@@ -633,6 +633,22 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `cached_values_the_model_reads_as_errors_export_as_the_file_wrote_them` in `ironcalc`'s
   `src/export/test/test_export.rs`.
 - `implemented_function_names` lists the English name of every function the model evaluates, leaving out the FORECAST.ETS family that only returns `#N/IMPL!`, so a caller can offer them without keeping its own list (`src/functions/mod.rs`, `src/lib.rs`). Stands on its own. Tests: `implemented_function_names_resolve_and_are_listed_once` and `implemented_function_names_leave_out_exactly_the_stubs` in `src/functions/mod.rs`.
+- `UserModel::remove_duplicate_rows` removes the rows of an area, below its header rows, whose
+  cells in the chosen columns match an earlier row's, as Excel's Remove Duplicates does: cells
+  match on the text they show, lowercased, so the number 1 and the text "1" match and so do
+  blank cells; the first of each set is kept, the rows below move up within the area only,
+  formats moving with them and formulas rewritten for their new row, and the freed rows at
+  the bottom are emptied. One `Diff::RemoveDuplicateRows` undo step keeps the area's cells
+  from the first removed row on and the rows removed; redo compacts again from those rows.
+  Nothing is written when no row matches. It refuses, with a typed `RemoveDuplicatesError`
+  and changing nothing, no key column, a key column outside the area, merged cells in the
+  area and an array of more than one cell in the rows that would move; it returns the rows
+  removed, remaining and removed from hidden rows in `RemovedRows`
+  (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
+  `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`,
+  `src/user_model/mod.rs`, `src/lib.rs`). Needs the `CellStore`, incremental recalculation
+  and cached array move (`place_cached_cell`) patches. Tests:
+  `src/test/user_model/test_remove_duplicates.rs` and the module's own.
 
 Zenkai-only, not for upstream:
 
