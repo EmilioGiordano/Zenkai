@@ -216,7 +216,8 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
 pub struct UserModel<'a> {
     pub(crate) model: Model<'a>,
     history: History,
-    send_queue: Vec<QueueDiffs>,
+    // `None` after `disable_send_queue`: no change is queued.
+    send_queue: Option<Vec<QueueDiffs>>,
     pause_evaluation: bool,
     edit_group: Option<EditGroup>,
     pub(crate) pending_recalculation: PendingRecalculation,
@@ -260,7 +261,7 @@ impl<'a> UserModel<'a> {
         UserModel {
             model,
             history: History::default(),
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -281,7 +282,7 @@ impl<'a> UserModel<'a> {
         Ok(UserModel {
             model,
             history: History::default(),
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -297,7 +298,7 @@ impl<'a> UserModel<'a> {
         Ok(UserModel {
             model,
             history: History::default(),
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -455,7 +456,7 @@ impl<'a> UserModel<'a> {
                 undo_stack,
                 redo_stack,
             },
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -510,10 +511,7 @@ impl<'a> UserModel<'a> {
     pub fn undo(&mut self) -> Result<(), String> {
         if let Some(diff_list) = self.history.undo() {
             self.apply_undo_diff_list(&diff_list)?;
-            self.send_queue.push(QueueDiffs {
-                r#type: DiffType::Undo,
-                list: diff_list.clone(),
-            });
+            self.queue_diff_list(DiffType::Undo, &diff_list);
         };
         Ok(())
     }
@@ -525,10 +523,7 @@ impl<'a> UserModel<'a> {
     pub fn redo(&mut self) -> Result<(), String> {
         if let Some(diff_list) = self.history.redo() {
             self.apply_diff_list(&diff_list)?;
-            self.send_queue.push(QueueDiffs {
-                r#type: DiffType::Redo,
-                list: diff_list.clone(),
-            });
+            self.queue_diff_list(DiffType::Redo, &diff_list);
         };
         Ok(())
     }
@@ -610,10 +605,7 @@ impl<'a> UserModel<'a> {
         };
         self.pause_evaluation = group.was_paused;
         if !group.diffs.is_empty() {
-            self.send_queue.push(QueueDiffs {
-                r#type: DiffType::Redo,
-                list: group.diffs.clone(),
-            });
+            self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
         self.evaluate_if_not_paused();
@@ -674,10 +666,23 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::apply_external_diffs]
     pub fn flush_send_queue(&mut self) -> Vec<u8> {
+        let queue = self
+            .send_queue
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
         // This can never fail :O:
-        let q = bitcode::encode(&self.send_queue);
-        self.send_queue = vec![];
-        q
+        bitcode::encode(&queue)
+    }
+
+    /// Stops queueing changes for [flush_send_queue](UserModel::flush_send_queue) and drops
+    /// those not flushed yet. For a model no other model is kept in sync with: each change
+    /// is then held once, in the undo history, instead of also in the queue.
+    ///
+    /// See also:
+    /// * [UserModel::flush_send_queue]
+    pub fn disable_send_queue(&mut self) {
+        self.send_queue = None;
     }
 
     /// This are external diffs that need to be applied to the model
@@ -2975,11 +2980,17 @@ impl<'a> UserModel<'a> {
             group.diffs.extend(diff_list);
             return;
         }
-        self.send_queue.push(QueueDiffs {
-            r#type: DiffType::Redo,
-            list: diff_list.clone(),
-        });
+        self.queue_diff_list(DiffType::Redo, &diff_list);
         self.history.push(diff_list);
+    }
+
+    fn queue_diff_list(&mut self, r#type: DiffType, list: &DiffList) {
+        if let Some(queue) = &mut self.send_queue {
+            queue.push(QueueDiffs {
+                r#type,
+                list: list.clone(),
+            });
+        }
     }
 
     pub(super) fn evaluate_if_not_paused(&mut self) {
