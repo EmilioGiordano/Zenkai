@@ -353,22 +353,6 @@ fn plan_whole_sheet(
         }
         return Ok(plan);
     }
-    if let Some(pattern) = uniform_columns(src_ws, source) {
-        let sw = pattern.len();
-        let desired_cols: Vec<Option<i32>> = (0..LAST_COLUMN as usize)
-            .map(|idx| {
-                let s = pattern[idx % sw];
-                (s != 0).then_some(s)
-            })
-            .collect();
-        plan.new_cols = tgt_ws.plan_column_styles(1, LAST_COLUMN, &desired_cols);
-        plan.rows(tgt_ws, tgt_row_styles.keys().map(|&r| (r, None)))?;
-        for (r, c, _) in cells_in_sheet(tgt_ws) {
-            let desired = pattern[((c - 1) as usize) % sw];
-            plan.cell(tgt_ws, r, c, desired, desired)?;
-        }
-        return Ok(plan);
-    }
     if source.row == 1 && source.height == LAST_ROW {
         let sw = source.width;
         let src_col_styles = src_ws.column_styles(source.column, source.column + sw - 1)?;
@@ -410,6 +394,22 @@ fn plan_whole_sheet(
             if filled_rows.binary_search(&r).is_err() {
                 plan.cell(tgt_ws, r, c, desired_at(r, c), inherited_at(r, c))?;
             }
+        }
+        return Ok(plan);
+    }
+    if let Some(pattern) = uniform_columns(src_ws, source) {
+        let sw = pattern.len();
+        let desired_cols: Vec<Option<i32>> = (0..LAST_COLUMN as usize)
+            .map(|idx| {
+                let s = pattern[idx % sw];
+                (s != 0).then_some(s)
+            })
+            .collect();
+        plan.new_cols = tgt_ws.plan_column_styles(1, LAST_COLUMN, &desired_cols);
+        plan.rows(tgt_ws, tgt_row_styles.keys().map(|&r| (r, None)))?;
+        for (r, c, _) in cells_in_sheet(tgt_ws) {
+            let desired = pattern[((c - 1) as usize) % sw];
+            plan.cell(tgt_ws, r, c, desired, desired)?;
         }
         return Ok(plan);
     }
