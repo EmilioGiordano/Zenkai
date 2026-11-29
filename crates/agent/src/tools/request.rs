@@ -355,8 +355,7 @@ mod tests {
         let middle: FormatChange =
             serde_json::from_str(r#"{ "vertical_align": "middle" }"#).unwrap();
         assert_eq!(middle.style_change(), StyleChange::VAlign(VAlign::Center));
-        let shrink: FormatChange =
-            serde_json::from_str(r#"{ "shrink_to_fit": true }"#).unwrap();
+        let shrink: FormatChange = serde_json::from_str(r#"{ "shrink_to_fit": true }"#).unwrap();
         assert_eq!(shrink.style_change(), StyleChange::ShrinkToFit(true));
         for bad in [
             r#"{ "fill": "red" }"#,

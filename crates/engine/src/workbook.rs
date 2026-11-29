@@ -2310,7 +2310,10 @@ impl Engine for Workbook {
     ) -> Result<(), EngineError> {
         let flag = |on: bool| if on { "true" } else { "false" }.to_string();
         let hex = |color: Option<Rgb>| color.map_or_else(String::new, |c| format!("#{:06X}", c.0));
-        if matches!(change, StyleChange::Wrap(true) | StyleChange::ShrinkToFit(true)) {
+        if matches!(
+            change,
+            StyleChange::Wrap(true) | StyleChange::ShrinkToFit(true)
+        ) {
             let target = self.formattable(sheet, range)?;
             let applied = self.as_one_undo_step(|book| {
                 let (first, second) = match change {

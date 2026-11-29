@@ -1085,21 +1085,28 @@ line 2"
             zenkai_types::VAlign::Justify,
             zenkai_types::VAlign::Distributed,
         ] {
-            book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::VAlign(valign)).unwrap();
-            assert_eq!(book.cell(SheetId(0), CellPos::default()).style.valign, valign);
+            book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::VAlign(valign))
+                .unwrap();
+            assert_eq!(
+                book.cell(SheetId(0), CellPos::default()).style.valign,
+                valign
+            );
         }
-        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(true)).unwrap();
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(true))
+            .unwrap();
         let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "b").unwrap();
         let style = reopened.cell(SheetId(0), CellPos::default()).style;
         assert_eq!(style.valign, zenkai_types::VAlign::Distributed);
         assert!(style.shrink);
         assert!(!style.wrap);
 
-        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::Wrap(true)).unwrap();
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::Wrap(true))
+            .unwrap();
         let style = book.cell(SheetId(0), CellPos::default()).style;
         assert!(style.wrap);
         assert!(!style.shrink);
-        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(true)).unwrap();
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(true))
+            .unwrap();
         let style = book.cell(SheetId(0), CellPos::default()).style;
         assert!(style.shrink);
         assert!(!style.wrap);
@@ -1111,12 +1118,18 @@ line 2"
         let style = book.cell(SheetId(0), CellPos::default()).style;
         assert!(style.shrink);
         assert!(!style.wrap);
-        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::Wrap(true)).unwrap();
+        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::Wrap(true))
+            .unwrap();
         book.undo().unwrap();
         let style = book.cell(SheetId(0), CellPos::default()).style;
         assert!(style.shrink);
         assert!(!style.wrap);
-        book.apply_style(SheetId(0), a1, zenkai_types::StyleChange::ShrinkToFit(false)).unwrap();
+        book.apply_style(
+            SheetId(0),
+            a1,
+            zenkai_types::StyleChange::ShrinkToFit(false),
+        )
+        .unwrap();
         let style = book.cell(SheetId(0), CellPos::default()).style;
         assert!(!style.shrink);
         assert!(!style.wrap);
@@ -1126,7 +1139,8 @@ line 2"
     fn f4_repeats_shrink_and_wrap_in_one_undo_step() {
         let mut book = Workbook::new_empty().unwrap();
         let b2 = Range::single(CellPos::parse_a1("B2").unwrap());
-        book.apply_style(SheetId(0), b2, zenkai_types::StyleChange::Wrap(true)).unwrap();
+        book.apply_style(SheetId(0), b2, zenkai_types::StyleChange::Wrap(true))
+            .unwrap();
         let recorded = zenkai_types::StyleChange::ShrinkToFit(true);
         book.apply_style(SheetId(0), b2, recorded).unwrap();
         let at = CellPos::parse_a1("B2").unwrap();
