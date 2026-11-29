@@ -22,6 +22,16 @@ pub(super) struct Origin {
 }
 
 impl Origin {
+    pub(super) fn of(document: &Document, before: Selection) -> Origin {
+        Origin {
+            document: document.id,
+            sheet: document.sheet,
+            generation: document.generation(),
+            edits: document.edit_count(),
+            before,
+        }
+    }
+
     pub(super) fn is_current(&self, document: &Document) -> bool {
         document.id == self.document
             && document.sheet == self.sheet
@@ -93,12 +103,9 @@ impl Workspace {
         let Some(document) = self.documents.sheet_on_screen() else {
             return;
         };
-        let (id, sheet, generation, edits) = (
-            document.id,
-            document.sheet,
-            document.generation(),
-            document.edit_count(),
-        );
+        let selection = self.grid.read(cx).selection();
+        let origin = Origin::of(document, selection);
+        let sheet = origin.sheet;
         let (read_only, shared) = (document.read_only, document.begin_read());
         let sheet_name = document
             .sheets
@@ -114,17 +121,9 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let selection = self.grid.read(cx).selection();
         self.duplicates_requests += 1;
         let request = self.duplicates_requests;
         self.duplicates = Duplicates::Inspecting { request };
-        let origin = Origin {
-            document: id,
-            sheet,
-            generation,
-            edits,
-            before: selection,
-        };
         let label = t!("busy.reading", name = sheet_name);
         self.show_inspecting_after_delay(request, label.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {

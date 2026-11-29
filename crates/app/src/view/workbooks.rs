@@ -383,6 +383,7 @@ impl Workspace {
         self.unhide = None;
         self.size_dialog = None;
         self.duplicates = Duplicates::Idle;
+        self.reset_goal_seek(cx);
         self.chart = None;
         self.rename = None;
         self.go_to = None;
