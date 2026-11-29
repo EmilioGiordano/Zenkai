@@ -36,7 +36,38 @@ pub struct ClipboardCell {
     is_spill: bool,
     style: Style,
     #[serde(default)]
-    literal: Option<String>,
+    input: CellInput,
+}
+
+// What a copied cell holds, as far as pasting under `@` must tell it from typed input.
+#[derive(Serialize, Deserialize, Default)]
+enum CellInput {
+    // A payload from before this was recorded.
+    #[default]
+    Unspecified,
+    // A formula, number, boolean, error or empty cell.
+    Typed,
+    // The string of a string cell, without any quote prefix.
+    Literal(String),
+}
+
+impl ClipboardCell {
+    // The text to write as is when the cell has the `@` format.
+    fn verbatim_text(&self) -> Option<&str> {
+        if self.style.num_fmt != "@" {
+            return None;
+        }
+        match &self.input {
+            CellInput::Literal(text) => Some(text),
+            // A formula and a literal "=1+1" read the same here; keeping the text is the
+            // behaviour from before `input` existed.
+            CellInput::Unspecified if self.style.quote_prefix => {
+                Some(self.text.strip_prefix('\'').unwrap_or(&self.text))
+            }
+            CellInput::Unspecified => Some(&self.text),
+            CellInput::Typed => None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,15 +101,13 @@ impl<'a> UserModel<'a> {
                     self.model.get_cell_structure(sheet, row, column)?,
                     CellStructure::SpillArray { .. } | CellStructure::SpillDynamic { .. }
                 );
-                let is_literal = self
-                    .model
-                    .workbook
-                    .worksheet(sheet)?
-                    .cell(row, column)
-                    .is_some_and(|cell| cell.get_formula().is_none());
-                let literal = match self.model.get_cell_value_by_index(sheet, row, column)? {
-                    CellValue::String(text) if is_literal => Some(text),
-                    _ => None,
+                let is_string_cell = matches!(
+                    self.model.workbook.worksheet(sheet)?.cell(row, column),
+                    Some(Cell::SharedString { .. })
+                );
+                let input = match self.model.get_cell_value_by_index(sheet, row, column)? {
+                    CellValue::String(text) if is_string_cell => CellInput::Literal(text),
+                    _ => CellInput::Typed,
                 };
                 data_row.insert(
                     column,
@@ -86,7 +115,7 @@ impl<'a> UserModel<'a> {
                         text: content,
                         is_spill,
                         style,
-                        literal,
+                        input,
                     },
                 );
                 text_row.push(text);
@@ -186,10 +215,8 @@ impl<'a> UserModel<'a> {
                     column: target_column,
                     row: target_row,
                 };
-                let (new_value, input) = if let (Some(literal), "@") =
-                    (&value.literal, value.style.num_fmt.as_str())
-                {
-                    (literal.clone(), PastedInput::TextVerbatim)
+                let (new_value, input) = if let Some(text) = value.verbatim_text() {
+                    (text.to_string(), PastedInput::TextVerbatim)
                 } else if is_cut {
                     (
                         self.model

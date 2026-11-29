@@ -564,8 +564,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   keeps it text verbatim and clears any prior `quote_prefix`. `Model::extend_to` omits the
   leading `'` when the target has effective `@`, and `UserModel::paste_from_clipboard` applies
   the pasted style before `set_user_input` when either side uses `@`, for literal text only
-  (`ClipboardCell::literal`, the string of a cell without a formula). A formula, number,
-  boolean or error is typed under General first and gets its style after, so a copy or cut
+  (`ClipboardCell::input`, `Literal` for a string cell; a payload without it keeps the text
+  of an `@` cell as it always did). A formula, number, boolean or error is typed under
+  General first and gets its style after, so a copy or cut
   of an `@` cell keeps it, as Excel does; the three diffs replay in that order on redo
   (`src/model.rs`, `set_user_input`, `extend_to`; `src/user_model/clipboard.rs`,
   `paste_from_clipboard`; `src/styles.rs`, `style_is_text_format`). Stands on its own. Tests:
