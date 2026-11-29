@@ -56,6 +56,7 @@ fn normalize_unknown_name(name: &str) -> String {
         .strip_prefix("_XLFN._XLWS.")
         .or_else(|| upper.strip_prefix("_XLFN."))
         .or_else(|| upper.strip_prefix("_XLL."))
+        .or_else(|| upper.strip_prefix("_XLUDF."))
         .unwrap_or(&upper)
         .to_string()
 }

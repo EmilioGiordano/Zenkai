@@ -573,6 +573,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/stringify.rs`, `src/user_model/common.rs`). Needs the `CellStore`,
   incremental recalculation, criteria ranges and `from_reader_with_history` patches. Tests
   in `src/unknown_functions.rs`.
+- A function the model does not know whose name one it knows shares, such as `TRUE()` typed
+  in Spanish, is written `_xludf.TRUE()`, as Excel writes it, and `_xludf.` before a known
+  name reads back as that unknown function; before, keeping the spelling above made its
+  stored formula text that of the known function, so it took the known function's shared
+  formula (`is_known_function` and `unknown_function_name` in
+  `src/expressions/parser/mod.rs`, `src/expressions/parser/stringify.rs`,
+  `src/expressions/parser/move_formula.rs`, `src/unknown_functions.rs`). Needs the unknown
+  function cached values patch. Tests: `simple_language` and
+  `an_unknown_function_marked_as_one_reads_back_as_unknown` in
+  `src/expressions/parser/tests/test_languages.rs`, `spanish` in
+  `src/test/test_language.rs`.
 - The FORECAST.ETS stubs, which only return `#N/IMPL!`, count as unknown functions, so their
   cached values are kept, and an `_xll.` add-in prefix is dropped from a reported name
   (`Function::is_stub` in `src/functions/mod.rs`, `src/unknown_functions.rs`). Needs the
