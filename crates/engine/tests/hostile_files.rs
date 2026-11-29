@@ -959,6 +959,29 @@ fn dynamic_formula(cell: &str, formula: &str) -> String {
     format!(r#"<c r="{cell}" cm="1"><f t="array" ref="{cell}">{formula}</f></c>"#)
 }
 
+// A row index outside 1..=1048576 is refused on every reader route: the fast reader
+// leaves such a file to IronCalc, which refuses it too instead of opening its cells
+// and row entry under that number.
+#[test]
+fn a_row_index_outside_the_sheet_is_refused_on_every_reader() {
+    for row in ["0", "-3", "1048577", "2000000"] {
+        let sheet_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="{row}"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
+        );
+        let bytes = workbook_with_sheet(&sheet_xml);
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("row-range.xlsx");
+            std::fs::write(&path, &bytes).unwrap();
+            let error = open_xlsx_with(&path, reader).err().unwrap().to_string();
+            assert!(
+                error.contains("outside the sheet"),
+                "{reader:?} r={row}: {error}"
+            );
+        }
+    }
+}
+
 // LEFT, RIGHT and MID copied and walked a 32,767 character text for each of a million
 // elements, tens of gigabytes of copies; now a short cut is cheap and a long walk is #VALUE!.
 #[test]

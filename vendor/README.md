@@ -153,6 +153,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
+  returns an error for one that holds cells, instead of opening its cells and row entry
+  under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
+  `ironcalc_base`. Cell references outside the sheet were already an error through
+  `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
+  `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
 - The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
   which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
   `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
