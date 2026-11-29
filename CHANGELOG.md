@@ -141,9 +141,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and an empty row there is dropped. This covers the fallback reader; the fast reader already
   did both ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)).
 - A row height a file makes up (`ht` of infinity, NaN, a negative number or past 409.5
-  points) opens bounded to Excel's 0 to 409.5 points instead of storing what Excel repairs,
-  typing a multi-line cell in a huge font grows its row to 409.5 at most, and a font size
-  past 409 points is refused on every path
+  points) opens bounded to Excel's tallest row instead of storing what Excel repairs (one
+  that is not finite or is negative opens at the default height, the rest at 0 to 409.5
+  points), typing a multi-line cell in a huge font grows its row to 409.5 points at most,
+  and a font size past 409 points is refused on every path
   ([#407](https://github.com/EmilioGiordano/Zenkai/issues/407)).
 
 ## [0.1.2]

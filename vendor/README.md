@@ -170,10 +170,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   end of it, so a size such as `1e308` no longer overflows the automatic row height to
   infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
   `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
-- The xlsx import reads a row height (`ht`) that is not finite as the default height, a
-  negative one as 0, and one past Excel's tallest row as 409.5 points, so a file that makes
-  one up no longer stores a height Excel repairs (`src/import/worksheets.rs`). Test:
-  `test_row_heights_outside_excels_range_are_bounded` in `tests/test.rs`.
+- The xlsx import reads a row height (`ht`) that is not finite or is negative as the
+  default height, and one past Excel's tallest row as 409.5 points, so a file that makes
+  one up no longer stores a height Excel repairs (`src/import/worksheets.rs`, sharing the
+  `ironcalc_base` `MAX_ROW_HEIGHT`). Tests:
+  `test_row_heights_outside_excels_range_are_bounded` and
+  `a_zero_height_hidden_row_stays_hidden` in `tests/test.rs`.
 - The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
   returns an error for one that holds cells, instead of opening its cells and row entry
   under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
@@ -853,9 +855,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   409, which overflowed the automatic row height (`src/constants.rs`,
   `src/user_model/common.rs`). Needs the fractional font size patch. Test:
   `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
-- Typing a multi-line cell in a huge font grows its row to Excel's tallest row, 409.5, and
-  no further, instead of a height Excel repairs (`src/user_model/common.rs`,
-  `set_user_input`; `MAX_ROW_HEIGHT` in `src/constants.rs`). Test:
+- Typing a multi-line cell in a huge font grows its row to Excel's tallest row, 409.5
+  points, and no further, instead of a height Excel repairs (`src/user_model/common.rs`,
+  `set_user_input`, capped at `MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR` in the units
+  `get_row_height` reports; `MAX_ROW_HEIGHT` in `src/constants.rs`). Test:
   `an_automatic_height_never_passes_excels_tallest_row` in `crates/engine/src/workbook.rs`.
 - `Worksheet::set_row_height` refuses a height that is not finite, as it refuses a negative
   one, so no infinite or NaN height is stored and saved (`src/worksheet.rs`). Stands on its
