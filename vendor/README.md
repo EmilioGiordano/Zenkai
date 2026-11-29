@@ -170,6 +170,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   end of it, so a size such as `1e308` no longer overflows the automatic row height to
   infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
   `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
+- The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
+  returns an error for one that holds cells, instead of opening its cells and row entry
+  under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
+  `ironcalc_base`. Cell references outside the sheet were already an error through
+  `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
+  `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
 - The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
   which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
   `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
