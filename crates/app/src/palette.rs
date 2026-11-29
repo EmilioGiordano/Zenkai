@@ -218,6 +218,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.sort_ascending"), SortAscending),
                 item(t!("palette.sort_descending"), SortDescending),
                 item(t!("palette.autosum"), AutoSum),
+                item(t!("palette.autosum_average"), AutoSumAverage),
+                item(t!("palette.autosum_count"), AutoSumCountNumbers),
+                item(t!("palette.autosum_max"), AutoSumMax),
+                item(t!("palette.autosum_min"), AutoSumMin),
                 item(t!("palette.insert_date"), InsertDate),
                 item(t!("palette.insert_time"), InsertTime),
                 item(t!("palette.go_to"), GoTo),
@@ -479,8 +483,9 @@ mod tests {
 
     use super::{Applies, FilterCommands, Toggle, Toggles, table};
     use crate::actions::{
-        CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet, HideSheet, OpenFilterList,
-        RenameSheet, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
+        AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
+        ClearAllFilters, DeleteSheet, DuplicateSheet, HideSheet, OpenFilterList, RenameSheet,
+        TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
         ToggleHeadings, UnhideSheet,
     };
 
@@ -665,6 +670,55 @@ mod tests {
             CancelFilter.name(),
         ] {
             assert!(names.contains(&action), "{action}");
+        }
+    }
+
+    #[test]
+    fn the_edit_group_lists_the_five_autosum_commands_in_a_row() {
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let first = names
+            .iter()
+            .position(|name| *name == AutoSum.name())
+            .unwrap();
+        assert_eq!(
+            names[first..first + 5],
+            [
+                AutoSum.name(),
+                AutoSumAverage.name(),
+                AutoSumCountNumbers.name(),
+                AutoSumMax.name(),
+                AutoSumMin.name()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_autosum_commands_are_found_by_their_function_names() {
+        let label_of = |name: &str| {
+            table()
+                .into_iter()
+                .flat_map(|group| group.entries)
+                .find(|entry| entry.action.name() == name)
+                .map(|entry| entry.label.to_lowercase())
+                .unwrap()
+        };
+        for (name, word) in [
+            (AutoSum.name(), "autosum"),
+            (AutoSumAverage.name(), "average"),
+            (AutoSumCountNumbers.name(), "count"),
+            (AutoSumMax.name(), "max"),
+            (AutoSumMin.name(), "min"),
+        ] {
+            assert!(label_of(name).contains(word), "{name}");
         }
     }
 

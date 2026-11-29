@@ -1,17 +1,18 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable, h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme, FocusableExt, Sizable, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign};
 
 use crate::actions::*;
+use crate::focus_ring::inset_focus_ring;
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
@@ -150,10 +151,97 @@ pub struct ColorPickers {
     pub fill: Entity<ColorPickerState>,
 }
 
+// Each half of the AutoSum button sits in a wrapper that owns a handle, so the toolbar can
+// tell when the button inside holds the keyboard focus and draw the app's ring around it.
+pub struct AutoSumFocus {
+    sum: FocusHandle,
+    menu: FocusHandle,
+}
+
+impl AutoSumFocus {
+    pub fn new(cx: &App) -> AutoSumFocus {
+        AutoSumFocus {
+            sum: cx.focus_handle(),
+            menu: cx.focus_handle(),
+        }
+    }
+}
+
+fn ring_layers(theme: &Theme, focused: bool) -> Option<Vec<BoxShadow>> {
+    focused.then(|| inset_focus_ring(theme))
+}
+
+fn aggregate_rows() -> [(&'static str, Box<dyn Action>); 5] {
+    [
+        (t!("autosum.sum"), Box::new(AutoSum)),
+        (t!("autosum.average"), Box::new(AutoSumAverage)),
+        (t!("autosum.count"), Box::new(AutoSumCountNumbers)),
+        (t!("autosum.max"), Box::new(AutoSumMax)),
+        (t!("autosum.min"), Box::new(AutoSumMin)),
+    ]
+}
+
+// Rows carry a click handler and no action, so the menu draws no shortcut hint on them.
+pub(crate) fn menu_items() -> Vec<PopupMenuItem> {
+    aggregate_rows()
+        .into_iter()
+        .map(|(label, action)| {
+            PopupMenuItem::new(label)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        })
+        .collect()
+}
+
+fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let sum_ring = ring_layers(theme, focus.sum.contains_focused(window, cx));
+    let menu_ring = ring_layers(theme, focus.menu.contains_focused(window, cx));
+    h_flex()
+        .gap_0p5()
+        .child(
+            div().id("autosum-focus").track_focus(&focus.sum).child(
+                tool(
+                    cx,
+                    "autosum",
+                    IconName::Sigma,
+                    t!("toolbar.autosum"),
+                    AutoSum,
+                )
+                .focus_ring(false)
+                .when_some(sum_ring, |button, layers| button.shadow(layers)),
+            ),
+        )
+        .child(
+            div()
+                .id("autosum-menu-focus")
+                .track_focus(&focus.menu)
+                .child(
+                    Button::new("autosum-menu")
+                        .ghost()
+                        .compact()
+                        .xsmall()
+                        .icon(IconName::ChevronDown)
+                        .w(rem_px(24.0))
+                        .h(rem_px(32.0))
+                        .focus_ring(false)
+                        .when_some(menu_ring, |button, layers| button.shadow(layers))
+                        .accessibility_label(t!("toolbar.autosum_menu"))
+                        .tooltip(t!("toolbar.autosum_menu"))
+                        .dropdown_menu(|menu, _, _| {
+                            menu_items()
+                                .into_iter()
+                                .fold(menu, |menu, item| menu.item(item))
+                        }),
+                ),
+        )
+}
+
 pub fn render(
     style: &CellStyle,
     colors: &ColorPickers,
     filtered: bool,
+    autosum_focus: &AutoSumFocus,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -336,6 +424,7 @@ pub fn render(
             )
             .selected(filtered),
         )
+        .child(autosum(autosum_focus, window, cx))
         .child(tool(
             cx,
             "chart",
@@ -367,4 +456,60 @@ pub fn render(
             t!("toolbar.theme"),
             ToggleTheme,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Theme;
+    use gpui_kit::component::menu::PopupMenuItem;
+    use gpui_kit::{Action, px};
+
+    use super::{aggregate_rows, menu_items, ring_layers};
+    use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
+
+    #[test]
+    fn the_menu_rows_run_the_five_functions_in_excels_order() {
+        let rows = aggregate_rows();
+        let labels: Vec<&str> = rows.iter().map(|(label, _)| *label).collect();
+        assert_eq!(labels, ["Sum", "Average", "Count Numbers", "Max", "Min"]);
+        let actions: Vec<&str> = rows.iter().map(|(_, action)| action.name()).collect();
+        assert_eq!(
+            actions,
+            [
+                AutoSum.name(),
+                AutoSumAverage.name(),
+                AutoSumCountNumbers.name(),
+                AutoSumMax.name(),
+                AutoSumMin.name()
+            ]
+        );
+    }
+
+    #[test]
+    fn no_menu_row_carries_an_action_so_none_draws_a_shortcut_hint() {
+        let items = menu_items();
+        assert_eq!(items.len(), 5);
+        for item in &items {
+            assert!(matches!(
+                item,
+                PopupMenuItem::Item {
+                    action: None,
+                    handler: Some(_),
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn the_ring_is_drawn_inside_the_button_only_while_it_holds_the_focus() {
+        let theme = Theme::default();
+        assert!(ring_layers(&theme, false).is_none());
+        let layers = ring_layers(&theme, true).unwrap();
+        let spreads: Vec<_> = layers.iter().map(|layer| layer.spread_radius).collect();
+        assert_eq!(spreads, [px(3.0), px(1.0)]);
+        assert!(layers.iter().all(|layer| layer.inset));
+        assert_eq!(layers[0].color, theme.ring);
+        assert_eq!(layers[1].color, theme.foreground);
+    }
 }

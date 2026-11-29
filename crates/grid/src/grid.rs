@@ -634,10 +634,10 @@ impl Grid {
         &mut self,
         pos: CellPos,
         text: String,
+        caret: usize,
         mode: EditMode,
         cx: &mut Context<Self>,
     ) {
-        let caret = text.len();
         self.suggestion.reset();
         self.editor = Some(Editor {
             pos,
