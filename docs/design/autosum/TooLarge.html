@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoSum selection too large (dark)</title>
+<style>
+/* Theme tokens: background, title_bar, border, popover, foreground, muted_foreground, accent, accent_foreground, table_head; --warn is warning; --sel is the grid's existing selection fill. */
+:root{--bg:#0A0A0A;--bar:#171717;--bd:#262626;--pop:#0A0A0A;--fg:#FAFAFA;--mut:#A3A3A3;--acc:#262626;--accfg:#FAFAFA;--head:#171717;--gr:#4CAF7A;--sel:rgba(76,175,122,.14);--ln:rgba(38,38,38,.6);--page:#050505;--note:#8d8d8d;--warn:#FACC15;--hov:rgba(38,38,38,.5)}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--page);color:var(--fg);font:13px/1.4 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+h1{font-size:15px;margin:0 0 4px}p.n{margin:4px 0 12px;color:var(--note);font-size:12px;max-width:940px}
+.win{position:relative;width:900px;height:300px;background:var(--bg);border:1px solid var(--bd);overflow:hidden}
+.sel{position:absolute;left:0;top:0;right:0;bottom:26px;background:var(--sel)}
+.hd{height:22px;background:var(--head);border-bottom:1px solid var(--ln);display:flex;color:var(--gr);font-size:12px}
+.hd div{width:64px;text-align:center;line-height:22px;border-right:1px solid var(--ln)}.hd .c{width:48px}
+.rows{position:absolute;left:0;top:22px;width:48px;bottom:26px;background:var(--head);border-right:1px solid var(--ln);color:var(--gr);font-size:12px}
+.rows div{height:20px;line-height:20px;text-align:center;border-bottom:1px solid var(--ln)}
+.sb{position:absolute;left:0;right:0;bottom:0;height:26px;background:var(--bar);border-top:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px}
+.card{position:absolute;right:12px;bottom:38px;width:420px;padding:12px;display:flex;flex-direction:column;gap:8px;border:1px solid var(--bd);border-radius:8px;background:var(--pop);box-shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5)}
+.card .h{display:flex;align-items:center;gap:8px}.card .h b{flex:1;font-weight:600}
+.gb{height:24px;border-radius:6px;padding:0 6px;display:flex;align-items:center;gap:4px;font-size:13px;color:var(--accfg)}
+.gb.i{width:24px;justify-content:center;padding:0}
+.card svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.card p{margin:0;font-size:14px}
+</style>
+</head>
+<body>
+<h1>Selection too large for AutoSum (Zenkai Dark)</h1>
+<p class="n">Issue #363. Select All (Ctrl+A) on an empty sheet, then any AutoSum function: the bottom row and the right column are both empty, so the block rule would write about 1,065,000 formulas. Nothing is written and no undo step is added; the standard warning card appears above the status bar (existing card: 420 max width, padding 12, radius 8, popover surface, warning icon, Copy and Close buttons). It closes by itself like every warning, and the card's own text wraps to three lines at this width. The card shows notice.autosum_too_large verbatim: it names both limits, 20,000 totals and 5,000,000 cells read, and the remedy, "Select a smaller range, or enter one formula and fill it down." Candidates and cells to read are counted before anything is read or totals without numbers are dropped, so nothing that works today starts failing (16,384 columns). Finding that the selection is too large must not block the UI thread: see the spec, section 6.4.</p>
+
+<div class="win">
+ <div class="sel"></div>
+ <div class="hd"><div class="c"></div><div>A</div><div>B</div><div>C</div><div>D</div><div>E</div><div>F</div><div>G</div><div>H</div><div>I</div><div>J</div><div>K</div><div>L</div><div>M</div><div>N</div></div>
+ <div class="rows"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div><div>8</div><div>9</div><div>10</div><div>11</div><div>12</div><div>13</div></div>
+ <div class="sb"><span>Ready</span><span></span></div>
+ <div class="card" role="alert" data-token="popover / border / warning" aria-label="Warning: Nothing was changed. AutoSum totals at most 20,000 rows plus columns at once, over at most 5,000,000 cells. Select a smaller range, or enter one formula and fill it down.">
+  <div class="h">
+   <svg style="color:var(--warn)" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>
+   <b>Warning</b>
+   <div class="gb"><svg viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>Copy</div>
+   <div class="gb i"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></div>
+  </div>
+  <p>Nothing was changed. AutoSum totals at most 20,000 rows plus columns at once, over at most 5,000,000 cells. Select a smaller range, or enter one formula and fill it down.</p>
+ </div>
+</div>
+<p class="n">Strings: en "Nothing was changed. AutoSum totals at most 20,000 rows plus columns at once, over at most 5,000,000 cells. Select a smaller range, or enter one formula and fill it down."; es "No se ha cambiado nada. Autosuma calcula como máximo 20.000 filas más columnas a la vez, sobre un máximo de 5.000.000 de celdas. Selecciona un rango más pequeño o escribe una fórmula y rellénala hacia abajo." Severity Warning (same as "Select whole rows or columns to insert or delete."). Focus does not move to the card; the grid keeps it.</p>
+
+<h1 style="margin-top:28px">Nothing to write</h1>
+<p class="n">A multi-cell selection whose totals would fall off the sheet (for example numbers in the last row with no empty row below, or in the last column) writes nothing, adds no undo step and shows no card, exactly as today. The same goes for any case whose total count is zero.</p>
+</body>
+</html>

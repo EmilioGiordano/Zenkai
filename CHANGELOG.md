@@ -43,6 +43,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#337](https://github.com/EmilioGiordano/Zenkai/issues/337)).
 - A file whose sheets are all hidden opens showing its first hidden sheet, with a notice,
   and saves without changing any sheet state.
+- AutoSum is a split button in the toolbar: the button runs Sum (Alt+=) and its arrow lists
+  Sum, Average, Count Numbers, Max and Min, which are also in the command palette. Over a
+  selection that has an empty last row and an empty last column, the totals fill both and
+  the corner too; a column of text gets no total, and a selection that would need more than
+  20,000 totals changes nothing and says so
+  ([#363](https://github.com/EmilioGiordano/Zenkai/issues/363)).
 - The CSV preview lets each column be set to Text (applying Excel's `@` Text format to the
   column so values typed into it, including new and inserted rows, stay text and the choice
   travels with column edits and undo), and sets by itself the columns with values that start

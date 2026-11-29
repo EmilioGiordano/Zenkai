@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoSum keyboard, focus and palette (dark)</title>
+<style>
+:root{--bg:#0A0A0A;--bar:#171717;--bd:#262626;--pop:#0A0A0A;--fg:#FAFAFA;--mut:#A3A3A3;--acc:#262626;--accfg:#FAFAFA;--ring:#737373;--hov:rgba(38,38,38,.5);--page:#050505;--note:#8d8d8d;--field:#171717;--gr:#4CAF7A}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--page);color:var(--fg);font:13px/1.4 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+h1{font-size:15px;margin:0 0 4px}h2{font-size:12px;margin:28px 0 8px;color:var(--mut);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+p.n{margin:4px 0 8px;color:var(--note);font-size:12px;max-width:940px}
+.tb{height:36px;padding:0 8px;display:flex;align-items:center;gap:2px;background:var(--bar);border:1px solid var(--bd);width:360px;position:relative}
+.b{width:32px;height:32px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--accfg);flex:none;position:relative}
+.b svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.b.ar{width:24px}.b.ar svg{width:12px;height:12px}
+.b.open{background:var(--acc)}.b.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);z-index:2}
+.s{width:1px;height:18px;margin:0 4px;background:var(--bd);flex:none}
+.n1{position:absolute;top:-16px;left:50%;transform:translateX(-50%);min-width:16px;height:16px;border-radius:8px;background:#e5a04a;color:#000;font:700 11px/16px "Segoe UI",sans-serif;text-align:center;padding:0 4px}
+.row{display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start}
+.win{position:relative;width:260px;height:230px;background:var(--bg);border:1px solid var(--bd);overflow:hidden}
+.win .tb{width:100%;border:0;border-bottom:1px solid var(--bd)}
+.menu{position:absolute;left:87px;top:38px;width:128px;padding:4px;display:flex;flex-direction:column;gap:2px;background:var(--pop);color:var(--fg);border-radius:6px;box-shadow:0 0 0 1px var(--bd),0 8px 24px rgba(0,0,0,.45)}
+.mi{height:26px;padding:0 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;white-space:nowrap}
+.mi.on{background:var(--acc);color:var(--accfg)}.kbd{font-size:12px;color:var(--mut)}
+.cap{margin-top:8px;font-size:12px;color:var(--mut);width:260px}.cap b{color:var(--fg)}
+.pal{width:560px;background:var(--pop);border:1px solid var(--bd);border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.5);overflow:hidden}
+.pal .in{height:40px;padding:0 12px;display:flex;align-items:center;border-bottom:1px solid var(--bd);font-size:14px}
+.pal .in i{display:inline-block;width:1px;height:16px;background:var(--fg);margin-left:1px}
+.pal .gl{padding:8px 12px 4px;font-size:12px;color:var(--mut)}
+.pal .it{height:30px;margin:0 4px;padding:0 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;font-size:14px}
+.pal .it.on{background:var(--acc);color:var(--accfg)}
+table.t{border-collapse:collapse;font-size:12px}table.t td,table.t th{border:1px solid var(--bd);padding:4px 10px;text-align:left}
+.k{display:inline-block;border:1px solid var(--bd);border-radius:4px;padding:0 6px;font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+ <symbol id="sigma" viewBox="0 0 24 24"><path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/></symbol>
+ <symbol id="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="chart" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></symbol>
+ <symbol id="cal" viewBox="0 0 24 24"><path d="M8 2v4M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
+</svg>
+
+<h1>AutoSum keyboard, focus and palette (Zenkai Dark)</h1>
+<p class="n">Issue #363. Everything the pointer can do has a keyboard path: Alt+= for Sum, the palette for the four other functions, and Tab, Enter, arrows and Esc on the split button. Accessible names are "AutoSum" and "AutoSum menu" (announced with ", button"); the shortcut is in the Sum tooltip and the palette, never in the menu. Orange badges are annotations, not UI.</p>
+
+<h2>1 Tab order across the toolbar (focus ring drawn on the Sum half)</h2>
+<div style="height:16px"></div>
+<div class="tb" style="margin-top:8px">
+ <div class="b"><svg><use href="#cal"/></svg></div>
+ <div class="s"></div>
+ <div class="b focus" role="button" aria-label="AutoSum"><span class="n1">1</span><svg><use href="#sigma"/></svg></div>
+ <div class="b ar" role="button" aria-label="AutoSum menu"><span class="n1">2</span><svg><use href="#chev"/></svg></div>
+ <div class="b"><span class="n1">3</span><svg><use href="#chart"/></svg></div>
+</div>
+<p class="n">Focus ring = the app's focus_ring() helper: a 2 px gap in the background token, a 2 px solid ring token band and a 1 px foreground token outline, all outside the button; the buttons' own 50% alpha ring is turned off. It is drawn only for keyboard focus. Tab goes Date, then 1 Sum half, 2 arrow half, 3 Chart. Shift+Tab goes back. Both halves are tab stops (a button each, as Borders and every toolbar button is). Enter or Space on 1 runs Sum. Enter, Space or a click on 2 opens the menu. How focus first enters the toolbar is app-wide and not changed here.</p>
+
+<h2>2 Menu opened from the keyboard (focus is inside the menu, arrow half in the selected style)</h2>
+<div class="row">
+ <div><div class="win"><div class="tb"><div class="b"><svg><use href="#cal"/></svg></div><div class="s"></div><div class="b" role="button" aria-label="AutoSum"><svg><use href="#sigma"/></svg></div><div class="b ar open" role="button" aria-label="AutoSum menu"><svg><use href="#chev"/></svg></div><div class="b"><svg><use href="#chart"/></svg></div></div>
+  <div class="menu"><div class="mi"><span>Sum</span></div><div class="mi"><span>Average</span></div><div class="mi"><span>Count Numbers</span></div><div class="mi"><span>Max</span></div><div class="mi"><span>Min</span></div></div></div>
+  <div class="cap"><b>Just opened</b> (Enter, Space or click on the arrow). No row is highlighted until an arrow key is pressed: this is how the menu component behaves for every Zenkai menu.</div></div>
+ <div><div class="win"><div class="tb"><div class="b"><svg><use href="#cal"/></svg></div><div class="s"></div><div class="b" role="button" aria-label="AutoSum"><svg><use href="#sigma"/></svg></div><div class="b ar open" role="button" aria-label="AutoSum menu"><svg><use href="#chev"/></svg></div><div class="b"><svg><use href="#chart"/></svg></div></div>
+  <div class="menu"><div class="mi on"><span>Sum</span></div><div class="mi"><span>Average</span></div><div class="mi"><span>Count Numbers</span></div><div class="mi"><span>Max</span></div><div class="mi"><span>Min</span></div></div></div>
+  <div class="cap"><b>Down</b>: the first press highlights Sum. Down moves one row; after Min it wraps to Sum. Up moves the other way and wraps to Min.</div></div>
+ <div><div class="win"><div class="tb"><div class="b"><svg><use href="#cal"/></svg></div><div class="s"></div><div class="b" role="button" aria-label="AutoSum"><svg><use href="#sigma"/></svg></div><div class="b ar open" role="button" aria-label="AutoSum menu"><svg><use href="#chev"/></svg></div><div class="b"><svg><use href="#chart"/></svg></div></div>
+  <div class="menu"><div class="mi"><span>Sum</span></div><div class="mi"><span>Average</span></div><div class="mi on"><span>Count Numbers</span></div><div class="mi"><span>Max</span></div><div class="mi"><span>Min</span></div></div></div>
+  <div class="cap"><b>Enter</b> runs the highlighted function, closes the menu and puts the focus on the grid. <b>Esc</b> closes the menu and returns the focus to where it was before the menu opened (the arrow half after a keyboard open). Clicking outside closes it.</div></div>
+</div>
+<p class="n">No menu row shows a key hint or an action: rows are click handlers, so Alt+= is not drawn here. Not available: Excel's underlined access letters (S, A, C, M, I) and Alt+H, U. The menu component has no access keys and Zenkai has no ribbon key tips. The palette is the direct keyboard path to each function.</p>
+
+<h2>3 Command palette (Ctrl+Shift+P), query "autosum": the five functions, group Edit</h2>
+<div class="pal">
+ <div class="in">autosum<i></i></div>
+ <div class="gl">Edit</div>
+ <div class="it on"><span>AutoSum</span><span class="kbd">Alt+=</span></div>
+ <div class="it"><span>AutoSum: Average</span><span></span></div>
+ <div class="it"><span>AutoSum: Count Numbers</span><span></span></div>
+ <div class="it"><span>AutoSum: Max</span><span></span></div>
+ <div class="it" style="margin-bottom:4px"><span>AutoSum: Min</span><span></span></div>
+</div>
+<p class="n">Placeholder when empty: "Type a command" (existing). The existing entry "AutoSum" keeps its place and runs Sum; the four new entries follow it in the Edit group. The Alt+= text on that row is the palette's existing binding column, not a menu shortcut hint. Confirming closes the palette, then runs the function with the focus on the grid. Typing "average", "count", "max" or "min" finds the matching entry.</p>
+
+<h2>4 Actions, shortcuts and labels</h2>
+<table class="t">
+<tr><th>Action</th><th>Windows</th><th>macOS</th><th>Palette (Edit group)</th><th>Menu row</th></tr>
+<tr><td>AutoSum (Sum)</td><td><span class="k">Alt</span>+<span class="k">=</span> (existing; shown in the palette and the Sum tooltip, not in the menu)</td><td>unchanged (see decisions)</td><td>AutoSum</td><td>Sum</td></tr>
+<tr><td>AutoSumAverage</td><td>none</td><td>none</td><td>AutoSum: Average</td><td>Average</td></tr>
+<tr><td>AutoSumCountNumbers</td><td>none</td><td>none</td><td>AutoSum: Count Numbers</td><td>Count Numbers</td></tr>
+<tr><td>AutoSumMax</td><td>none</td><td>none</td><td>AutoSum: Max</td><td>Max</td></tr>
+<tr><td>AutoSumMin</td><td>none</td><td>none</td><td>AutoSum: Min</td><td>Min</td></tr>
+</table>
+</body>
+</html>

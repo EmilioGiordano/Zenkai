@@ -236,6 +236,7 @@ pub struct Workspace {
     size_dialog: Option<SizeDialog>,
     generate: Option<generate::GenerateSession>,
     colors: toolbar::ColorPickers,
+    autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
     name_box_focus: FocusHandle,
     session_lock: Option<recovery::SessionLock>,
@@ -469,6 +470,7 @@ impl Workspace {
             size_dialog: None,
             generate: None,
             colors,
+            autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
             name_box_focus: cx.focus_handle().tab_stop(true),
             session_lock: None,
@@ -1255,7 +1257,8 @@ impl Workspace {
                 };
                 let pos = *pos;
                 self.grid.update(cx, |grid, cx| {
-                    grid.begin_edit(pos, text, EditMode::Edit, cx)
+                    let caret = text.len();
+                    grid.begin_edit(pos, text, caret, EditMode::Edit, cx)
                 });
             }
             GridEvent::Commit { pos, text } => {
@@ -3377,8 +3380,14 @@ impl Workspace {
     }
 
     // Alt+= proposes =SUM over the numbers right above (or to the left), in edit mode.
-    // With a range selected it writes the totals directly, in one undo step.
-    fn auto_sum(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // With a range selected it writes the totals directly, in one undo step. The other
+    // functions of the AutoSum menu follow the same path.
+    fn auto_sum(
+        &mut self,
+        aggregate: auto_sum::Aggregate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
             return;
         };
@@ -3389,40 +3398,37 @@ impl Workspace {
         let Some(contents) = document::contents_of(&workbook, sheet) else {
             return;
         };
+        let is_number = |pos: CellPos| matches!(contents(pos), Contents::Number(_));
         let selection = self.selection(cx);
         if selection.start != selection.end {
-            let totals = auto_sum::totals(selection, |pos| contents(pos).is_filled());
+            let found = auto_sum::totals(
+                selection,
+                workbook.used_end(sheet),
+                |pos| contents(pos).is_filled(),
+                is_number,
+            );
             drop(contents);
             drop(workbook);
-            self.edit(window, cx, move |wb| {
-                wb.as_one_undo_step(|wb| {
-                    for total in &totals {
-                        wb.set_input(sheet, total.target, &format!("=SUM({})", total.sum))?;
-                    }
-                    Ok(())
-                })
-            });
-            return;
-        }
-        let is_number = |pos: CellPos| matches!(contents(pos), Contents::Number(_));
-        let run = |direction: Direction| {
-            let mut first = None;
-            let mut pos = active;
-            for _ in 0..MAX_AUTOSUM_SCAN {
-                let next = zenkai_grid::step(pos, direction, 1);
-                if next == pos || !is_number(next) {
-                    break;
+            match found {
+                Ok(totals) if totals.is_empty() => {}
+                Ok(totals) => {
+                    self.edit(window, cx, move |wb| {
+                        auto_sum::write_totals(wb, sheet, aggregate, &totals)
+                    });
                 }
-                pos = next;
-                first = Some(pos);
+                Err(auto_sum::TooLarge) => {
+                    self.notify(Severity::Warning, t!("notice.autosum_too_large"), cx);
+                }
             }
-            first.map(|start| Range::new(start, zenkai_grid::step(active, direction, 1)))
-        };
-        let range = run(Direction::Up).or_else(|| run(Direction::Left));
-        let formula = range.map_or_else(|| "=SUM()".to_string(), |r| format!("=SUM({r})"));
-        self.grid.update(cx, |grid, cx| {
-            grid.begin_edit(active, formula, EditMode::Enter, cx)
-        });
+        } else {
+            let source = auto_sum::inferred_source(active, is_number, MAX_AUTOSUM_SCAN);
+            let proposal = aggregate.proposal(source);
+            self.grid.update(cx, |grid, cx| {
+                grid.begin_edit(active, proposal.text, proposal.caret, EditMode::Enter, cx)
+            });
+        }
+        let grid_focus = self.grid.focus_handle(cx);
+        window.focus(&grid_focus, cx);
         window.refresh();
     }
 
@@ -3996,13 +4002,20 @@ impl Workspace {
     fn render_workbook(
         &self,
         busy: Option<SharedString>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(toolbar::render(&self.active_style, &self.colors, cx))
+            .child(toolbar::render(
+                &self.active_style,
+                &self.colors,
+                &self.autosum_focus,
+                window,
+                cx,
+            ))
             .children(
                 (display::formula_bar_shown(cx) || self.go_to.is_some())
                     .then(|| self.render_formula_bar(cx)),
@@ -4477,7 +4490,21 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoTo, window, cx| this.open_go_to(window, cx)))
             .on_action(cx.listener(|this, _: &FillDown, window, cx| this.fill(true, window, cx)))
             .on_action(cx.listener(|this, _: &FillRight, window, cx| this.fill(false, window, cx)))
-            .on_action(cx.listener(|this, _: &AutoSum, window, cx| this.auto_sum(window, cx)))
+            .on_action(cx.listener(|this, _: &AutoSum, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Sum, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumAverage, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Average, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumCountNumbers, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::CountNumbers, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumMax, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Max, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AutoSumMin, window, cx| {
+                this.auto_sum(auto_sum::Aggregate::Min, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &InsertDate, window, cx| this.insert_now(false, window, cx)),
             )
@@ -4742,7 +4769,7 @@ impl Render for Workspace {
                     )
                     .children((!self.chat_fills_window()).then(|| {
                         if self.documents.active().is_some() {
-                            self.render_workbook(busy_label.clone(), cx)
+                            self.render_workbook(busy_label.clone(), window, cx)
                                 .into_any_element()
                         } else if let Some(entry) = self.shown_pane() {
                             self.render_text(entry.pane.clone(), busy_label.clone(), cx)

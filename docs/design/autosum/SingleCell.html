@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoSum variants on one cell (dark)</title>
+<style>
+/* Theme tokens: background, border, foreground, muted_foreground, table_head, input; --ref is the grid's existing reference-box colour. */
+:root{--bg:#0A0A0A;--bar:#171717;--bd:#262626;--fg:#FAFAFA;--mut:#A3A3A3;--head:#171717;--gr:#4CAF7A;--ln:rgba(38,38,38,.6);--page:#050505;--note:#8d8d8d;--field:#171717;--ref:#1F6FD1}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--page);color:var(--fg);font:13px/1.4 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+h1{font-size:15px;margin:0 0 4px}h2{font-size:12px;margin:24px 0 8px;color:var(--mut);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+p.n{margin:4px 0 8px;color:var(--note);font-size:12px;max-width:940px}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.win{width:420px;background:var(--bg);border:1px solid var(--bd);overflow:hidden}
+.fb{height:34px;display:flex;align-items:center;gap:10px;padding:0 12px}
+.nb{width:56px;height:26px;border-radius:6px;background:var(--field);padding:0 8px;display:flex;align-items:center;font:12px ui-monospace,Consolas,monospace}
+.fx{font-style:italic;color:var(--mut)}.fi{flex:1;height:26px;border-radius:6px;background:var(--field);padding:0 10px;display:flex;align-items:center;font:12px ui-monospace,Consolas,monospace}
+.wrap{position:relative}
+table.g{border-collapse:collapse;table-layout:fixed;width:368px}
+table.g th{height:22px;background:var(--head);color:var(--mut);font-weight:400;font-size:12px;border:1px solid var(--ln)}
+table.g td{height:20px;padding:0 4px;border:1px solid var(--ln);font-size:13px;text-align:right;white-space:nowrap;overflow:hidden}
+table.g td.t{text-align:left}
+table.g th.rh{width:48px}table.g th.ch,table.g td{width:64px}
+th.on{color:var(--gr)}
+.editor{position:absolute;height:20px;min-width:64px;padding:0 4px;line-height:20px;background:var(--bg);box-shadow:inset 0 0 0 2px var(--gr);white-space:nowrap;font-size:13px;z-index:2}
+.caret{display:inline-block;width:2px;height:15px;background:var(--fg);vertical-align:-3px}
+.ref{position:absolute;border:2px solid var(--ref);background:rgba(31,111,209,.08);pointer-events:none}
+.cap{margin-top:8px;font-size:12px;color:var(--mut);width:420px}.cap b{color:var(--fg)}
+.red{font:11px ui-monospace,Consolas,monospace;color:#e5a04a}
+</style>
+</head>
+<body>
+<h1>AutoSum functions on one cell: range inference, edit mode (Zenkai Dark)</h1>
+<p class="n">Issue #363. Choosing Average, Count Numbers, Max or Min with one cell selected does exactly what Sum does today: it finds the run of numbers directly above (else directly to the left), enters edit mode in the active cell with the formula written and the range drawn as a reference box. Nothing is committed until Enter; Esc cancels and leaves the cell as it was. Crops are 368 wide at 100%.</p>
+
+<div class="row">
+ <div>
+  <div class="win">
+   <div class="fb"><div class="nb">B6</div><span class="fx">fx</span><div class="fi">=AVERAGE(B2:B5)</div></div>
+   <div class="wrap">
+    <table class="g">
+     <tr><th class="rh"></th><th class="ch">A</th><th class="ch on">B</th><th class="ch">C</th><th class="ch">D</th><th class="ch">E</th></tr>
+     <tr><th class="rh">1</th><td class="t">Region</td><td>Q1</td><td>Q2</td><td>Q3</td><td>Total</td></tr>
+     <tr><th class="rh">2</th><td class="t">North</td><td>120</td><td>110</td><td>130</td><td></td></tr>
+     <tr><th class="rh">3</th><td class="t">South</td><td>95</td><td>105</td><td>100</td><td></td></tr>
+     <tr><th class="rh">4</th><td class="t">East</td><td>80</td><td>90</td><td>85</td><td></td></tr>
+     <tr><th class="rh">5</th><td class="t">West</td><td>140</td><td>130</td><td>150</td><td></td></tr>
+     <tr><th class="rh on">6</th><td class="t"></td><td></td><td></td><td></td><td></td></tr>
+     <tr><th class="rh">7</th><td></td><td></td><td></td><td></td><td></td></tr>
+    </table>
+    <div class="ref" style="left:112px;top:42px;width:64px;height:80px"></div><div class="editor" style="left:112px;top:122px">=AVERAGE(B2:B5)<span class="caret"></span></div>
+   </div>
+  </div>
+  <div class="cap"><b>Average, numbers above.</b> B2:B5 are numbers, B1 is text, so the run is B2:B5 and the formula ends at the cell directly above the active cell. Caret at the end of the formula, Enter mode (arrow keys commit and move, as in Excel).</div>
+ </div>
+
+ <div>
+  <div class="win">
+   <div class="fb"><div class="nb">E2</div><span class="fx">fx</span><div class="fi">=MAX(B2:D2)</div></div>
+   <div class="wrap">
+    <table class="g">
+     <tr><th class="rh"></th><th class="ch">A</th><th class="ch">B</th><th class="ch">C</th><th class="ch">D</th><th class="ch on">E</th></tr>
+     <tr><th class="rh">1</th><td class="t">Region</td><td>Q1</td><td>Q2</td><td>Q3</td><td>Total</td></tr>
+     <tr><th class="rh on">2</th><td class="t">North</td><td>120</td><td>110</td><td>130</td><td></td></tr>
+     <tr><th class="rh">3</th><td class="t">South</td><td>95</td><td>105</td><td>100</td><td></td></tr>
+     <tr><th class="rh">4</th><td class="t">East</td><td>80</td><td>90</td><td>85</td><td></td></tr>
+    </table>
+    <div class="ref" style="left:112px;top:42px;width:192px;height:20px"></div><div class="editor" style="left:304px;top:42px">=MAX(B2:D2)<span class="caret"></span></div>
+   </div>
+  </div>
+  <div class="cap"><b>Max, numbers to the left.</b> Above E2 is the text "Total", so the upward run is empty and the search goes left: D2, C2, B2 are numbers, A2 is text. Formula =MAX(B2:D2).</div>
+ </div>
+
+ <div>
+  <div class="win">
+   <div class="fb"><div class="nb">B8</div><span class="fx">fx</span><div class="fi">=COUNT()</div></div>
+   <div class="wrap">
+    <table class="g">
+     <tr><th class="rh"></th><th class="ch">A</th><th class="ch on">B</th><th class="ch">C</th><th class="ch">D</th><th class="ch">E</th></tr>
+     <tr><th class="rh">6</th><td class="t"></td><td></td><td></td><td></td><td></td></tr>
+     <tr><th class="rh">7</th><td class="t"></td><td></td><td></td><td></td><td></td></tr>
+     <tr><th class="rh on">8</th><td class="t"></td><td></td><td></td><td></td><td></td></tr>
+     <tr><th class="rh">9</th><td></td><td></td><td></td><td></td><td></td></tr>
+    </table>
+   <div class="editor" style="left:112px;top:62px">=COUNT(<span class="caret"></span>)</div>
+   </div>
+  </div>
+  <div class="cap"><b>Count Numbers, nothing to infer.</b> No number above or to the left: the cell enters edit mode with =COUNT() and no reference box. The caret is between the parentheses, one offset before the closing parenthesis (required: begin_edit takes a caret offset), as Excel does, so the user can click or type the range. Same for Sum, Average, Max (=MAX()) and Min (=MIN()). No error, no notice.</div>
+ </div>
+</div>
+
+<h2>Rules shown</h2>
+<p class="n">Inference is today's: scan up to 10,000 cells upward while the cell is a number, else up to 10,000 to the left; text, empty and error cells stop the run. All five functions use the one inference, so the same selection gives the same range for every variant. Choosing a function from the menu or the palette with one cell selected does not write anything by itself and adds no undo step; the commit at Enter is the usual single cell edit.</p>
+</body>
+</html>
