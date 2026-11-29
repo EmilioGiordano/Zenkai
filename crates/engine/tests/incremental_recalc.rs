@@ -179,7 +179,7 @@ fn op() -> impl Strategy<Value = Op> {
     let row = 1..=ROWS;
     let column = 1..=COLUMNS;
     prop_oneof![
-        8 => (0..SHEETS, row.clone(), column.clone(), input())
+        10 => (0..SHEETS, row.clone(), column.clone(), input())
             .prop_map(|(s, r, c, v)| Op::Set(s, r, c, v)),
         // Beside the grid, so the totals do not read their own cell.
         3 => (0..SHEETS, row.clone(), criteria_total())
