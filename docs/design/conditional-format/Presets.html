@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Conditional formatting, presets (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--btn-line:transparent;--ring:#737373;--danger:#f87171;--warning:#facc15;--field-line:#a3a3a3;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+.t-light{--bg:#ffffff;--fg:#0a0a0a;--border:#e5e5e5;--muted:#737373;--accent:#f5f5f5;--primary:#171717;--on-primary:#fafafa;--secondary:#e5e5e5;--on-secondary:#171717;--btn-line:transparent;--ring:#525252;--danger:#b91c1c;--warning:#a16207;--field-line:#737373;--header:#fafafa;--grid:#e5e5e5;--sheet-accent:#217346;--sheet-fill:rgba(33,115,70,.12);--shadow:0 10px 15px -3px rgba(0,0,0,.1)}
+.t-hc{--bg:#000000;--fg:#ffffff;--border:#ffffff;--muted:#ffffff;--accent:#333333;--primary:#ffff00;--on-primary:#000000;--secondary:#000000;--on-secondary:#ffffff;--btn-line:#ffffff;--ring:#ffff00;--danger:#ff9a9a;--warning:#ffff00;--field-line:#ffffff;--header:#000000;--grid:#8a8a8a;--sheet-accent:#ffff00;--sheet-fill:rgba(255,255,0,.18);--shadow:none}
+*{box-sizing:border-box}
+body{margin:0;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+body.pg-dark{background:#050505;color:#a3a3a3}body.pg-light{background:#d4d4d8;color:#3a3c42}body.pg-hc{background:#000;color:#fff}
+h1{font-size:15px;margin:0 0 4px}h2{font-size:13px;margin:20px 0 6px}
+.pg-dark h1,.pg-dark h2{color:#e8e8e8}.pg-light h1,.pg-light h2{color:#171717}.pg-hc h1,.pg-hc h2{color:#fff}
+p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}p.cap{font-size:12px;margin:14px 0 6px;max-width:1000px}
+.pg-dark p.cap b{color:#e8e8e8}.pg-light p.cap b{color:#171717}.pg-hc p.cap b{color:#fff}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:440px;font-size:13px;margin-bottom:12px}
+.pg-light .win{border-color:#c9ccd1}.pg-hc .win{border-color:#fff}
+.tb{height:36px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+.status .msg{display:flex;align-items:center;gap:6px;color:var(--fg)}
+table.sh{position:absolute;left:0;top:36px;border-collapse:collapse;table-layout:fixed;font-size:12px}
+table.sh.mini{position:static}
+.sh th{background:var(--header);color:var(--muted);font-weight:400;height:20px;border:1px solid var(--grid);padding:0}
+.sh td{height:22px;border:1px solid var(--grid);padding:0 6px;color:var(--fg);overflow:hidden;white-space:nowrap}
+.sh td.n{text-align:right}.sh td.sel{background:var(--sheet-fill)}.sh td.act{box-shadow:inset 0 0 0 2px var(--sheet-accent)}
+.sh td.ref{box-shadow:inset 0 0 0 2px #4f8bff;border-style:dashed}
+.sh td.dim{color:var(--muted)}
+.sh tr.hid td,.sh tr.hid th{height:4px;padding:0;background:var(--accent);font-size:0;border-top:2px solid var(--fg)}
+.p1{background:#FFC7CE!important;color:#9C0006!important}.p2{background:#FFEB9C!important;color:#9C5700!important}.p3{background:#C6EFCE!important;color:#006100!important}
+.p4{background:#FFC7CE!important;color:#000!important}.p5{color:#9C0006!important}.p6{outline:2px solid #9C0006;outline-offset:-2px}
+.t-dark .p5{color:#d65a5a!important}.t-dark .p6{outline-color:#d65a5a}.t-hc .p5{color:#ff8080!important}.t-hc .p6{outline-color:#ff8080}
+.dlg{position:absolute;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.pg-hc .dlg{border:2px solid #fff}
+.dlg h3{margin:0 0 2px;font-size:13px}.dlg .ap{margin:0 0 10px;font-size:12px;color:var(--muted)}
+.lbl{margin:8px 0 4px}.lbl.first{margin-top:0}
+.fld{display:flex;align-items:center;height:28px;padding:0 8px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);font-family:'IBM Plex Mono',monospace;font-size:12.5px}
+.fld.bad{border-color:var(--danger);border-width:2px}
+.fld .ph{color:var(--muted);font-family:'IBM Plex Sans',system-ui,sans-serif}
+.combo{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:1px solid var(--field-line);border-radius:6px;background:var(--bg)}
+.combo .sw{flex:1;padding:2px 8px;border-radius:3px;white-space:nowrap}.combo .cv{color:var(--muted);font-size:11px}
+.row2{display:flex;gap:8px;align-items:center}.row2 .fld{flex:1}.row2 span.t{color:var(--muted)}
+.msg-line{display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:12px;line-height:1.4;min-height:17px}
+.msg-line.err{color:var(--danger)}.msg-line.hint{color:var(--muted)}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--btn-line);background:var(--secondary);color:var(--on-secondary)}
+.pg-hc .btn{border:1px solid #fff}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}
+.pg-hc .btn.dis,.pg-hc .btn.pri.dis{opacity:1;border:1px dashed #fff;background:#000;color:#d0d0d0}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.tag{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:var(--sheet-accent);color:#06130c;font-size:11px;font-weight:700;text-align:center;line-height:18px;padding:0 5px;margin-right:6px}
+.pg-light .tag{color:#fff}.pg-hc .tag{color:#000}
+.list{position:absolute;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px}
+.pg-hc .list{border:2px solid #fff}
+.li{display:flex;align-items:center;gap:10px;height:30px;padding:0 8px;border-radius:4px}.li.hot{background:var(--accent)}.pg-hc .li.hot{outline:2px solid #ffff00;outline-offset:-2px}
+.li .sw{min-width:44px;text-align:center;padding:1px 6px;border-radius:3px;font-weight:500}.li .ck{width:14px;color:var(--fg)}
+.pal{position:absolute;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
+.pal .q{display:flex;align-items:center;gap:10px;height:44px;padding:0 14px;color:var(--muted);border-bottom:1px solid var(--border)}.pal .q b{color:var(--fg);font-weight:400;flex:1}
+.opt{display:flex;align-items:center;gap:10px;height:32px;padding:0 12px}.opt .g{font-size:12px;color:var(--muted)}.opt .sp{flex:1}.opt.hot{background:var(--accent)}
+.menu{position:absolute;width:250px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px}
+.mi{display:flex;align-items:center;height:26px;padding:0 8px;border-radius:4px}.mi.hot{background:var(--accent)}.sep{height:1px;margin:4px -4px;background:var(--border)}
+.notice{position:absolute;right:12px;bottom:38px;width:430px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.pg-hc .notice{border:2px solid #fff}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}.notice .sp{flex:1}.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px;color:var(--muted)}.notice .tx{font-size:14px;line-height:20px}
+.bar{height:8px;border-radius:4px;background:var(--border);overflow:hidden;margin:0 0 8px}.bar i{display:block;height:8px;background:var(--sheet-accent);border-radius:4px}
+.pg-hc .bar{border:1px solid #fff;background:#000}
+.cards{display:flex;gap:14px;flex-wrap:wrap}
+.card{width:480px}.card .win{width:480px;height:auto;margin-bottom:6px}
+.pg-dark table.str,.pg-dark table.keys{background:#0a0a0a}.pg-light table.str,.pg-light table.keys{background:#fff}.pg-hc table.str,.pg-hc table.keys{background:#000}
+table.str,table.keys{border-collapse:collapse;margin-top:8px;max-width:1000px}
+.str th,.str td,.keys th,.keys td{border:1px solid #666;padding:5px 10px;font-size:12px;text-align:left;vertical-align:top}
+.pg-dark .str td,.pg-dark .keys td{color:#d6d6d8}.pg-dark .str th,.pg-dark .keys th{color:#a3a3a3}
+.pg-light .str td,.pg-light .keys td{color:#262626}.pg-light .str th,.pg-light .keys th{color:#525252}
+.pg-hc .str td,.pg-hc .keys td,.pg-hc .str th,.pg-hc .keys th{color:#fff;border-color:#fff}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #777;border-radius:4px;background:rgba(127,127,127,.18);color:inherit}
+.pg-dark kbd{color:#eee}.pg-light kbd{color:#171717}
+</style></head><body class="pg-dark">
+<h1>The preset list (dark)</h1>
+<p class="sub">The six Excel presets, each drawn with its own look and always with its name: the fill, text colour and border are never the only way to tell them apart. <kbd>Down</kbd>/<kbd>Up</kbd> move the highlighted row (item 3, Green, here) without changing the value; <kbd>Enter</kbd> or <kbd>Space</kbd> picks it and closes the list; <kbd>Esc</kbd> closes only the list; typing a letter jumps to the next name that starts with it; <kbd>Home</kbd>/<kbd>End</kbd> go to the first and last. The check mark is on the current value (item 1).</p>
+<div class="win t-dark" style="height:480px;"><div class="tb"><span>Greater Than, the preset list open, focus on item 3</span></div><table class="sh" style="left:0px;top:36px"><colgroup><col style="width:40px"><col style="width:110px"><col style="width:110px"><col style="width:110px"><col style="width:110px"></colgroup><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th></tr><tr><th>1</th><td class="">Units</td><td class="">Region</td><td class="">Rep</td><td class="">Limit</td></tr><tr><th>2</th><td class="n sel act">12</td><td class="">North</td><td class="">Ana</td><td class=""></td></tr><tr><th>3</th><td class="n sel p1">48</td><td class="">South</td><td class="">Luis</td><td class=""></td></tr><tr><th>4</th><td class="n sel">7</td><td class="">East</td><td class="">Eva</td><td class=""></td></tr><tr><th>5</th><td class="n sel p1">63</td><td class="">West</td><td class="">Pía</td><td class=""></td></tr><tr><th>6</th><td class="n sel">31</td><td class="">North</td><td class="">Marc</td><td class=""></td></tr><tr><th>7</th><td class="n sel p1">55</td><td class="">South</td><td class="">Zoe</td><td class=""></td></tr><tr><th>8</th><td class="n sel">20</td><td class="">East</td><td class="">Iván</td><td class=""></td></tr><tr><th>9</th><td class="n sel p1">41</td><td class="">West</td><td class="">Noa</td><td class=""></td></tr></table><div class="dlg" role="dialog" aria-label="Greater Than" style="left:430px;top:60px;width:440px"><h3>Greater Than</h3><p class="ap">Applies to A2:A9</p><div class="lbl first">Format cells that are GREATER THAN:</div><div class="fld" role="textbox" aria-label="Value, greater than" style="">40</div><div class="msg-line"></div><div class="lbl">with</div><div class="combo focus" aria-label="Format with" role="combobox"><span class="sw p1">Light Red Fill with Dark Red Text</span><span class="cv">▾</span></div><div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div></div><div class="list" role="listbox" aria-label="Format with" style="left:446px;top:246px;width:408px"><div class="li" role="option" aria-selected="true"><span class="ck">✓</span><span class="sw p1">Aa</span><span>Light Red Fill with Dark Red Text</span></div><div class="li" role="option" aria-selected="false"><span class="ck"></span><span class="sw p2">Aa</span><span>Yellow Fill with Dark Yellow Text</span></div><div class="li hot" role="option" aria-selected="false"><span class="ck"></span><span class="sw p3">Aa</span><span>Green Fill with Dark Green Text</span></div><div class="li" role="option" aria-selected="false"><span class="ck"></span><span class="sw p4">Aa</span><span>Light Red Fill</span></div><div class="li" role="option" aria-selected="false"><span class="ck"></span><span class="sw p5">Aa</span><span>Red Text</span></div><div class="li" role="option" aria-selected="false"><span class="ck"></span><span class="sw p6">Aa</span><span>Red Border</span></div></div><div class="status"><span class="msg">Ready</span><span>Sheet1 &nbsp; A2:A9</span></div></div><p class="cap"><b>Custom Format… is not in this list.</b> Excel ends the list with <i>Custom Format…</i>; Zenkai's Format Cells has Number and Font tabs only, with no Fill or Border tab to open, so the entry is left out of part 1 rather than drawn dead (README, To confirm).</p><h2>Strings in this state</h2><table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr><tr><td>cf.preset.light_red_fill_dark_red_text</td><td>Light Red Fill with Dark Red Text</td><td>Relleno rojo claro con texto rojo oscuro</td></tr><tr><td>cf.preset.yellow_fill_dark_yellow_text</td><td>Yellow Fill with Dark Yellow Text</td><td>Relleno amarillo con texto amarillo oscuro</td></tr><tr><td>cf.preset.green_fill_dark_green_text</td><td>Green Fill with Dark Green Text</td><td>Relleno verde con texto verde oscuro</td></tr><tr><td>cf.preset.light_red_fill</td><td>Light Red Fill</td><td>Relleno rojo claro</td></tr><tr><td>cf.preset.red_text</td><td>Red Text</td><td>Texto rojo</td></tr><tr><td>cf.preset.red_border</td><td>Red Border</td><td>Borde rojo</td></tr><tr><td>cf.format_with</td><td>Format with (accessible name)</td><td>Con el formato (nombre accesible)</td></tr></table>
+</body></html>
