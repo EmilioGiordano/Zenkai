@@ -47,7 +47,7 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="mi"><span>Remove duplicates…</span></div><div class="mi hot"><span>Text to columns…</span></div><div class="sep"></div>
 <div class="mi"><span>Generate data…</span></div></div>
 </div>
-<p class="sub" style="margin-top:14px">The most common start: clicking the <b>A</b> header selects the whole column (over a million rows). Zenkai clips it to the used range, so the wizard opens at once as <b>Text to columns: A1:A52310</b> and Busy shows the clipped range. No separate notice: the clipped range is in the title. Drawn below: the header-selected column and the wizard title it opens.</p>
+<p class="sub" style="margin-top:14px">The most common start: clicking the <b>A</b> header selects the whole column (over a million rows). Zenkai clips it to the used range, so the wizard opens at once with the clipped range in its title — <b>Text to columns: A1:A52310</b> — instead of the Convert Text to Columns Wizard title used for partial selections. No separate notice: the clipped range is in the title. Busy shows the same clipped range. Drawn below: the header-selected column and the wizard dialog it opens. Counts use thousands separators (52,310 rows).</p>
 <div class="win t-dark" style="height:220px">
 <div class="tb"><span>Text to columns: A1:A52310 — wizard opened at once (clipped from A:A)</span></div>
 <div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
@@ -55,7 +55,8 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div>
 <div class="cell sel" style="left:40px;top:56px;width:120px;height:22px">a;b;c</div><div class="cell" style="left:160px;top:56px;width:120px;height:22px"></div>
 <div class="cell sel" style="left:40px;top:78px;width:120px;height:22px">d;e;f</div><div class="cell" style="left:160px;top:78px;width:120px;height:22px"></div>
-<div class="cell sel" style="left:40px;top:100px;width:120px;height:22px">⋮ 52310 rows</div><div class="cell" style="left:160px;top:100px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:100px;width:120px;height:22px">⋮ 52,310 rows</div><div class="cell" style="left:160px;top:100px;width:120px;height:22px"></div>
+<div style="position:absolute;left:400px;top:48px;width:520px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 15px -3px rgba(0,0,0,.5);padding:14px 16px 12px" role="dialog" aria-label="Text to columns: A1:A52310"><h3 style="margin:0 0 2px;font-size:13px">Text to columns: A1:A52310</h3><p style="margin:0 0 8px;font-size:12px;color:var(--muted)">Step 1 of 3 — whole column clipped to the used range (A:A → A1:A52310).</p><div style="font-size:13px;display:flex;gap:8px;align-items:center"><span>Delimited, Tab by default</span></div><div style="font-size:12px;color:var(--muted);margin-top:6px">Preview of the first 100 rows — shows exactly what Finish would write.</div></div>
 </div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>

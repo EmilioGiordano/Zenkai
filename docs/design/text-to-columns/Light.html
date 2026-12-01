@@ -22,7 +22,7 @@ h1{font-size:15px;color:#171717;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#fff}.str th,.str td{border:1px solid #ccc;padding:5px 10px;font-size:12px;color:#333;text-align:left}.str th{color:#666}
 </style></head><body>
 <h1>Text to Columns — Step 1 of 3, light theme</h1>
-<p class="sub">Same board as Step1.html with the light tokens (<i>remove-duplicates / paste-special Light.html</i>). The focus ring is darkened to #525252 (about 7.5:1 on white; #a3a3a3 would be about 2.4:1); dimmed Back keeps its label as its accessible description (no aria-disabled in GPUI). Delimited with Tab is the default as in Step1.html; <kbd>Enter</kbd> is the default button <b>Next &gt;</b> (ring drawn); the preview reads the first 100 rows and shows exactly what Finish would write.</p>
+<p class="sub">Same boards as Step1.html and Step3.html with the light tokens (<i>remove-duplicates / paste-special Light.html</i>). The focus ring is darkened to #525252 (about 7.5:1 on white; #a3a3a3 would be about 2.4:1); dimmed Back keeps its label as its accessible description (no aria-disabled in GPUI). Delimited with Tab is the default as in Step1.html; <kbd>Enter</kbd> is the default button (<b>Next &gt;</b> steps 1–2, <b>Finish</b> step 3, ring drawn); the preview reads the first 100 rows and shows exactly what Finish would write. Errors use light-theme red (#b91c1c, about 5.9:1 on white): the destination inline error, the overwrite dialog and the Advanced equal-separators error are all drawn below in light. There are no Alt mnemonics and no tooltips naming them. <kbd>Finish</kbd> and <kbd>OK</kbd> stay enabled on invalid input and refuse in place, as in the dark boards.</p>
 <div class="win t-light"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 1 of 3</h3>
 <p class="step">Choose the file type that best describes your data:</p>
@@ -35,15 +35,44 @@ j;k;l
 m;n;o</div></div>
 <div class="foot"><span class="btn dis">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
-<h2 style="font-size:13px;color:#171717;margin:16px 0 8px">Step 3 in the light theme</h2>
-<p class="sub">Same step-3 state as Step3.html with the light tokens: focused third column (Text, focus ring #525252) and the default button <b>Finish</b> with its ring, so light covers step 3 too.</p>
-<div class="win t-light" style="height:340px"><div class="tb"><span>Convert Text to Columns Wizard — A1:A3 selected, column 3 Text (focused), Finish is default</span></div>
-<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard" style="left:200px;top:40px"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
-<p class="step">Column data format — result columns: General, General, Text.</p>
+<h2 style="font-size:13px;color:#171717;margin:16px 0 8px">Step 3 in the light theme (column 3 Text — general note absent)</h2>
+<p class="sub">Full step-3 state from Step3.html with the light tokens: result columns General, General, Text; the extra-columns warning shows and the general note is absent (column 3 is Text); format radios, the disabled date order (not a stop), Destination, the Advanced… button, and the default button <b>Finish</b> with its ring.</p>
+<div class="win t-light" style="height:640px"><div class="tb"><span>Convert Text to Columns Wizard — A1:A3 selected, column 3 Text (focused), Finish is default</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard" style="left:190px;top:40px;width:600px"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
+<p class="step">This screen lets you select each column and set the Data Format.</p>
 <div class="prev"><div class="t">Data preview (first 100 rows, scrolls sideways):</div><div class="mono">a | b | 007</div></div>
 <div class="radio focus" style="padding:2px 8px;margin:4px -8px"><span class="dot on"></span><span><b>Text</b><span class="d">Column 3, Text (focused — ←/→ picks the column)</span></span></div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn pri def" title="Finish (Alt+F)">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="radio"><span class="dot"></span><span><b>General</b></span></div>
+<div class="radio"><span class="dot"></span><span><b>Date:</b> MDY (disabled unless Date is chosen — not a stop)</span></div>
+<div class="radio"><span class="dot"></span><span><b>Do not import column (skip)</b></span></div>
+<div class="prev" style="border-color:#b91c1c"><div class="t" style="color:#b91c1c">2 more columns appear below row 100 and will use General.</div></div>
+<div class="radio" style="margin-top:8px"><span><b>Destination:</b> $A$1</span><span class="btn" style="min-width:0">Advanced…</span></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn" style="opacity:.45" aria-hidden="true">Next &gt;</span><span class="btn pri def">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A3</span></div></div>
+<h2 style="font-size:13px;color:#171717;margin:16px 0 8px">Destination error in the light theme</h2>
+<p class="sub">The "hello" board from Destination.html with the light tokens: inline error in light red, <b>Finish</b> stays enabled and refuses in place with role=alert, focus on the field.</p>
+<div class="win t-light" style="height:300px"><div class="tb"><span>Step 3 — destination "hello", not a reference (Finish stays enabled)</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard" style="left:250px;top:44px;width:480px"><h3>Destination</h3>
+<div style="height:26px;border:1px solid #b91c1c;border-radius:4px;color:#b91c1c;font-family:'IBM Plex Mono',monospace;font-size:12px;padding:0 8px;display:flex;align-items:center" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-l1">hello</div>
+<div style="font-size:12px;color:#b91c1c;margin-top:8px" role="alert" id="dest-err-l1">That reference is not valid. Type a cell on this sheet, for example $C$1.</div>
+<div class="foot"><span class="btn pri def">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<h2 style="font-size:13px;color:#171717;margin:16px 0 8px">Overwrite warning in the light theme</h2>
+<p class="sub">The B2:B4 warning from Overwrite.html with the light tokens: the wizard stays open behind it with every choice kept; only Continue (OK) runs the split; Cancel or Esc returns to the wizard.</p>
+<div class="win t-light" style="height:300px"><div class="tb"><span>Finish pressed — B2:B4 hold data</span></div>
+<div class="dlg" role="alertdialog" aria-label="Replace data" style="left:300px;top:52px;width:380px"><h3>Text to Columns</h3><p class="step">There's already data here. 3 cells with data (B2:B4) will be replaced, and 1 formula in the source will become a value. Do you want to replace them?</p>
+<div class="foot"><span class="btn focus">Cancel</span><span class="btn pri">OK</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<h2 style="font-size:13px;color:#171717;margin:16px 0 8px">Advanced equal-separators error in the light theme</h2>
+<p class="sub">The "." in both boxes board from Advanced.html with the light tokens: inline error in light red, <b>OK</b> stays enabled and refuses in place with role=alert, focus on the Decimal separator.</p>
+<div class="win t-light" style="height:340px"><div class="tb"><span>Step 3 — Advanced… open ("." typed in both boxes — OK stays enabled, focus on Decimal)</span></div>
+<div class="dlg" role="dialog" aria-modal="true" aria-label="Advanced Text Import Settings" style="left:290px;top:40px;width:400px"><h3>Advanced Text Import Settings</h3>
+<div style="font-size:12px;color:var(--muted);margin-bottom:2px">Separators</div>
+<div class="radio"><span><b>Decimal separator:</b></span><span style="width:60px;height:26px;border:1px solid var(--muted);border-radius:4px;text-align:center">.</span></div>
+<div class="radio"><span><b>Thousands separator:</b></span><span style="width:60px;height:26px;border:1px solid var(--muted);border-radius:4px;text-align:center">.</span></div>
+<div style="font-size:12px;color:#b91c1c;margin:4px 0" role="alert">The decimal and thousands separators must differ and neither may be empty (both boxes drawn "." here).</div>
+<div class="foot"><span class="btn pri">OK</span><span class="btn">Cancel</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#171717">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
 <tr><td>ttc.title</td><td>Convert Text to Columns Wizard</td><td>Asistente para convertir texto en columnas</td></tr>

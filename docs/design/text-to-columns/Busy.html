@@ -12,28 +12,25 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .bar{height:8px;border-radius:4px;background:var(--border);overflow:hidden;margin:0 0 8px}.bar i{display:block;height:8px;width:62%;background:var(--sheet-accent);border-radius:4px}
 .dlg .pct{font-size:12px;color:var(--muted);margin-bottom:10px}
 .foot{display:flex;justify-content:flex-end;gap:8px}
-.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
-.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .pill{position:absolute;left:0;right:0;top:12px;display:flex;justify-content:center;pointer-events:none}
 .pill .in{pointer-events:auto;display:flex;align-items:center;gap:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:8px 8px 8px 12px;font-size:12px;color:var(--fg)}
 .spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--border);border-top-color:var(--sheet-accent);flex:none}
-.pill .btn{min-width:64px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — busy, large column (dark)</h1>
-<p class="sub">20,000 rows in column A. Pressing <kbd>Finish</kbd> closes the wizard and first runs the full-selection scan on a background thread (UI thread never blocks); while it runs the status bar pill below shows with <kbd>Cancel</kbd> (focus starts on Cancel). Then the split itself runs on the same background job and the pill reads Splitting columns… instead, still with <kbd>Cancel</kbd>. The grid is locked meanwhile and drops keystrokes. <kbd>Cancel</kbd> (or <kbd>Esc</kbd>) rolls the split back: the sheet is left untouched, with no undo step. The preview in Steps 1–3 reads only the first 100 rows. When the split ends the pill clears, the status bar shows the result text (see Result.html), and the whole conversion is one undo step. No modal dialog and no progress card: busy work is the status bar pill, like busy.removing_duplicates.</p>
+<p class="sub">20,000 rows in column A. Pressing <kbd>Finish</kbd> runs the full-selection scan on a background thread (UI thread never blocks). If the scan finds an overwrite, array or merged conflict, a warning or refusal card appears with the wizard still open behind it and every choice kept; <kbd>Cancel</kbd> or <kbd>Esc</kbd> on the card returns focus to the wizard. Only Continue closes the wizard and runs the split. While either phase runs, the status bar pill below shows (spinner and label only — no button, never focused) and the grid is locked and drops keystrokes. Cancel any time from the palette (Cancel background job) or with <kbd>Esc</kbd> in the grid: the split rolls back, the sheet is left untouched, with no undo step. The preview in Steps 1–3 reads only the first 100 rows. When the split ends the pill clears, the status bar shows the result text (see Result.html), and the whole conversion is one undo step. No modal dialog and no progress card: busy work is the status bar pill, like busy.removing_duplicates.</p>
 <div class="win t-dark" style="height:220px;margin-bottom:12px"><div class="tb"><span>Finish pressed — checking the whole selection…</span></div>
-<div class="pill"><div class="in" role="status" aria-label="Checking selection"><span class="spin" aria-hidden="true"></span><span>Checking selection…</span><span class="btn focus">Cancel</span></div></div>
+<div class="pill"><div class="in" role="status" aria-label="Checking selection"><span class="spin" aria-hidden="true"></span><span>Checking selection…</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A20000</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Splitting A1:A20000… (grid locked)</span></div>
-<div class="pill"><div class="in" role="status" aria-label="Splitting columns"><span class="spin" aria-hidden="true"></span><span>Splitting columns…</span><span class="btn focus">Cancel</span></div></div>
+<div class="pill"><div class="in" role="status" aria-label="Splitting columns"><span class="spin" aria-hidden="true"></span><span>Splitting columns…</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A20000</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
 <tr><td>busy.checking_selection</td><td>Checking selection…</td><td>Comprobando la selección…</td></tr>
 <tr><td>busy.splitting_columns</td><td>Splitting columns…</td><td>Dividiendo columnas…</td></tr>
 <tr><td>ttc.busy.cancel_rollback</td><td>Cancel rolls the split back; the sheet is left untouched.</td><td>Cancelar revierte la división; la hoja queda intacta.</td></tr>
-<tr><td>button.cancel</td><td>Cancel</td><td>Cancelar</td></tr></table>
+<tr><td>palette.cancel_job</td><td>Cancel background job</td><td>Cancelar tarea en segundo plano</td></tr></table>
 </body></html>

@@ -15,57 +15,65 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .errslot.ok{color:var(--muted)}
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
-.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — Destination validation (dark)</h1>
-<p class="sub">Destination is a typed reference: type it or click the grid while the field is focused (arrows keep editing the field, they never move the grid while the dialog is open). There is no range-picker button: neither paste-special nor goal-seek has one. Errors are inline, in the same slot under the field (the field carries <span style="color:#e8e8e8">aria-invalid</span> with the alert as its description), and the wizard stays open; <kbd>Finish</kbd> is disabled until the reference is valid. <kbd>Enter</kbd> is the default button <b>Finish</b> (ring drawn below, including on the valid boards where Finish is enabled). A destination is refused only when the cells the split writes intersect the source cells, except the default at the first source cell: beside the source (for example $B$1 for A1:A5) is valid and leaves the source untouched. Refusals before the wizard opens are notice cards instead (see Refusals.html). In v1 the destination must be on the same sheet. Skipped columns leave their destination cells untouched.</p>
+<p class="sub">Destination is a typed reference: type it or click the grid while the field is focused (arrows keep editing the field, they never move the grid while the dialog is open). There is no range-picker button: neither paste-special nor goal-seek has one. Errors are inline, in the same slot under the field (the field carries <span style="color:#e8e8e8">aria-invalid</span> with the alert as its description), and the wizard stays open; <kbd>Finish</kbd> stays enabled on every board below. Pressing it with an invalid reference refuses in place with <span style="color:#e8e8e8">role="alert"</span>, announced once, and moves focus to the field. A field is validated when it loses focus or on Finish, never on every keystroke. <kbd>Enter</kbd> is the default button <b>Finish</b> (ring drawn below). A destination is refused only when the cells the split writes intersect the source cells, except the default at the first source cell: beside the source (for example $B$1 for A1:A5) is valid and leaves the source untouched. Refusals before the wizard opens are notice cards instead (see Refusals.html). In v1 the destination must be on the same sheet. Skipped columns leave their destination cells untouched.</p>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination $A$1, the default</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box" role="textbox" aria-label="Destination" aria-invalid="false">$A$1</span></div>
 <div class="errslot ok"><span>Default: the first cell of the selection. The first piece replaces the source here; this overlap is allowed because it is the default, and it is the only overlap that is.</span></div>
-<div class="foot"><span class="btn pri def" title="Finish (Alt+F)">Finish</span></div></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination "hello", not a reference</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box bad focus" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-1">hello</span></div>
 <div class="errslot" role="alert" id="dest-err-1"><span>That reference is not valid. Type a cell on this sheet, for example $C$1.</span></div>
-<div class="foot"><span class="btn pri dis def">Finish</span></div></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination $XFD$1 with 3 columns</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box bad" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-2">$XFD$1</span></div>
 <div class="errslot" role="alert" id="dest-err-2"><span>The split needs 3 columns but only 1 fits to the right of $XFD$1. Pick a destination further left.</span></div>
-<div class="foot"><span class="btn pri dis def">Finish</span></div></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination $B$1 beside the source (valid, Finish enabled)</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box" role="textbox" aria-label="Destination" aria-invalid="false">$B$1</span></div>
 <div class="errslot ok"><span>Valid: writes $B$1:$D$5 and leaves the source A1:A5 untouched. 3 cells with data (B2:B4) will be replaced — confirmed in the overwrite warning on Finish.</span></div>
-<div class="foot"><span class="btn pri def" title="Finish (Alt+F)">Finish</span></div></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination $A$2 writes into the source (refused)</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box bad focus" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-3">$A$2</span></div>
-<div class="errslot" role="alert" id="dest-err-3"><span>$A$2 would write into the source (A2:A6 meets A1:A5). Only the default ($A$1) may touch the source; pick a destination clear of it or beside it, for example $B$1.</span></div>
-<div class="foot"><span class="btn pri dis def">Finish</span></div></div>
+<div class="errslot" role="alert" id="dest-err-3"><span>$A$2 would write into the source (A2:C6 meets A1:A5). Only the default ($A$1) may touch the source; pick a destination clear of it or beside it, for example $B$1.</span></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination Sheet2!$A$1, refused in v1</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box bad" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-4">Sheet2!$A$1</span></div>
 <div class="errslot" role="alert" id="dest-err-4"><span>In this version the destination must be on the same sheet (Sheet1). Cross-sheet destinations are refused.</span></div>
-<div class="foot"><span class="btn pri dis def">Finish</span></div></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<div class="win t-dark"><div class="tb"><span>Step 3 — destination $A$1048576, rows past the sheet limit (refused, Finish stays enabled)</span></div>
+<div class="dlg"><h3>Destination</h3>
+<div class="dest"><span class="box bad" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-5">$A$1048576</span></div>
+<div class="errslot" role="alert" id="dest-err-5"><span>The split needs 5 rows but only 1 fits below $A$1048576. Pick a destination further up.</span></div>
+<div class="foot"><span class="btn pri def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
 <tr><td>ttc.destination</td><td>Destination:</td><td>Destino:</td></tr>
+<tr><td>ttc.dest.default</td><td>Default: the first cell of the selection. The first piece replaces the source here; this overlap is allowed because it is the default, and it is the only overlap that is.</td><td>Predeterminado: la primera celda de la selección. El primer fragmento reemplaza aquí el origen; este solapamiento está permitido porque es el valor predeterminado, y es el único que lo está.</td></tr>
 <tr><td>ttc.dest.invalid</td><td>That reference is not valid. Type a cell on this sheet, for example $C$1.</td><td>Esa referencia no es válida. Escribe una celda de esta hoja, por ejemplo $C$1.</td></tr>
 <tr><td>ttc.dest.past_end</td><td>The split needs {n} columns but only {m} fit to the right of {ref}. Pick a destination further left.</td><td>La división necesita {n} columnas, pero solo caben {m} a la derecha de {ref}. Elige un destino más a la izquierda.</td></tr>
 <tr><td>ttc.dest.valid_replace.one</td><td>Valid: writes {dest} and leaves the source {src} untouched. 1 cell with data ({range}) will be replaced — confirmed in the overwrite warning on Finish.</td><td>Válido: escribe {dest} y deja intacto el origen {src}. Se reemplazará 1 celda con datos ({range}); se confirma en el aviso de reemplazo al finalizar.</td></tr>
 <tr><td>ttc.dest.valid_replace.other</td><td>Valid: writes {dest} and leaves the source {src} untouched. {count} cells with data ({range}) will be replaced — confirmed in the overwrite warning on Finish.</td><td>Válido: escribe {dest} y deja intacto el origen {src}. Se reemplazarán {count} celdas con datos ({range}); se confirma en el aviso de reemplazo al finalizar.</td></tr>
 <tr><td>ttc.dest.overlap</td><td>{ref} would write into the source ({written} meets {src}). Only the default ({def}) may touch the source; pick a destination clear of it or beside it.</td><td>{ref} escribiría en el origen ({written} coincide con {src}). Solo el valor predeterminado ({def}) puede tocar el origen; elige un destino fuera de él o a su lado.</td></tr>
-<tr><td>ttc.dest.other_sheet</td><td>In this version the destination must be on the same sheet ({sheet}). Cross-sheet destinations are refused.</td><td>En esta versión el destino debe estar en la misma hoja ({sheet}). Los destinos de otra hoja se rechazan.</td></tr></table>
+<tr><td>ttc.dest.other_sheet</td><td>In this version the destination must be on the same sheet ({sheet}). Cross-sheet destinations are refused.</td><td>En esta versión el destino debe estar en la misma hoja ({sheet}). Los destinos de otra hoja se rechazan.</td></tr>
+<tr><td>ttc.dest.past_rows</td><td>The split needs {n} rows but only {m} fit below {ref}. Pick a destination further up.</td><td>La división necesita {n} filas, pero solo caben {m} debajo de {ref}. Elige un destino más arriba.</td></tr></table>
 </body></html>

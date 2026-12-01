@@ -12,22 +12,34 @@ data type heading, dark),
 text qualifier, split lines, dark),
 `Step2-fixedwidth.html` (ruler, break lines with min/max, selected-line keyboard
 pick, caption above the box, dark),
-`Step3.html` (per-column format, General count note, extra-columns warning, both
-keyed, Destination, Advanced button, dark),
-`Destination.html` (valid $B$1 beside the source with its overwrite count, refused
-$A$2, dark), `Advanced.html` (Advanced as its own modal dialog with the
-Separators / Separadores group, dark),
-`Overwrite.html` (warning with plural count templates, array-formula and merged
-refusals as Warning cards, dark),
-`Refusals.html` (Warning cards, status-bar Info, whole-row and hidden-in-column
-boards, dark), `Busy.html` (status bar pill with Cancel, no modal, dark),
+`Step3.html` (per-column format; two states: column 3 Text with the General
+note absent, column 3 General with the note present; extra-columns warning,
+Destination, Advanced button, dark),
+`Destination.html` (valid $B$1 beside the source with its overwrite count,
+refused $A$2 with the corrected A2:C6 range, past-row-limit board, Default key,
+Finish enabled everywhere, dark),
+`Advanced.html` (Advanced as its own modal dialog with the
+Separators / Separadores group; OK stays enabled and refuses in place, dark),
+`Overwrite.html` (warning with plural count templates plus the head, ask and
+wide-rows strings drawn; array-formula and merged refusals as Warning cards
+with the wizard drawn open behind them, dark),
+`Refusals.html` (Warning cards in sentence case, status-bar Info, whole-row and
+hidden-in-column boards, dark), `Busy.html` (status bar pill with spinner and
+label only — no button, never focused; palette Cancel plus Esc — no modal,
+dark),
 `Result.html` (before and after, result and no-data refusal as status bar text,
-dark), `Keyboard.html` (Tab order with Step 1 stops, two-stop Other,
-clear-unchecks, visible Alt tooltips, ←/→ for step-3 columns, Enter in a list),
-`Light.html` (Steps 1 and 3, light theme),
-`HighContrast.html` (Steps 2 and 3, default and focus rings, high contrast
-tokens), `Spanish.html` (Steps 2 and 3 in Spanish, disabled date order,
-Separadores, dark).
+row and column counts both plural, 1-column headline drawn, dark),
+`Keyboard.html` (no Alt mnemonics anywhere; Tab order with Step 1 stops,
+two-stop Other with the bare Other: checkbox, clear-unchecks, 6-stop fixed
+width with the selected line, 7-stop Step 3 without the date order, ←/→ for
+step-3 columns, Enter in a list),
+`Light.html` (Steps 1 and full Step 3, destination error, overwrite warning
+and Advanced error in light red, light theme),
+`HighContrast.html` (Steps 2 and full Step 3 with default and focus rings,
+destination error, overwrite warning and Advanced error in high contrast),
+`Spanish.html` (Steps 2 and 3 in Spanish with checkboxes and the split
+preview, extra-columns warning in Spanish, disabled date order, Separadores,
+no Alt underlines, dark).
 
 ## Decisions (maintainer's, stated as facts)
 
@@ -82,7 +94,10 @@ Separadores, dark).
 - `Advanced…` opens its own modal dialog with OK and Cancel (Advanced.html),
   like Excel. Tab order is Decimal, Thousands, Trailing minus, OK, Cancel; closing
   either way returns focus to the Advanced button. Separators default from the
-  workbook locale; equal or empty separators keep an inline error and disable OK.
+  workbook locale; OK stays enabled and focusable on equal or empty
+  separators — pressing it refuses in place with role=alert, announced once,
+  and moves focus to the Decimal separator. A field is validated when it loses
+  focus or on OK, never on every keystroke.
   Spanish trailing-minus reads Signo menos final, as in Excel's Spanish UI.
 - The overwrite warning counts overwritten cells with data AND formulas in the
   source that would become values, in one warning with Cancel focused — replacing
@@ -102,12 +117,15 @@ Separadores, dark).
 - The preview in Steps 1 to 3 reads only the first 100 rows and every preview
   says so. The overwrite count, the step 3 column count and the formula count all
   come from a scan of the whole selection, run before Finish writes anything.
-- Busy: pressing Finish closes the wizard and runs the full-selection scan,
-  then the split, on a background thread (UI thread never blocks). Both phases
-  show the status bar pill, like busy.removing_duplicates (spinner, label,
-  Cancel; no modal dialog, no progress card); Cancel (or Esc) rolls the split
-  back with the sheet untouched and no undo step; the grid is locked meanwhile
-  (Busy.html).
+- Busy: pressing Finish runs the full-selection scan on a background thread
+  (UI thread never blocks). If the scan finds an overwrite, array or merged
+  conflict, a warning or refusal card appears with the wizard still open behind
+  it and every choice kept; Cancel or Esc on the card returns focus to the
+  wizard. Only Continue closes the wizard and runs the split. Both phases show
+  the status bar pill, like busy.removing_duplicates (spinner, label; no
+  button, never focused; no modal dialog, no progress card); Cancel from the
+  palette or Esc in the grid rolls the split back with the sheet untouched and
+  no undo step; the grid is locked meanwhile (Busy.html, Overwrite.html).
   After Finish the status bar carries the result counts with Ctrl+Z to undo
   (no trailing period, like remove-duplicates; plural one/other templates);
   the result block is selected and focus lands on its first cell. A column
@@ -118,12 +136,13 @@ Separadores, dark).
   read "Remove duplicates…"). Dialog and wizard titles keep Excel's wording.
   Every new string is a real key with EN and ES values, plural one/other
   templates where a count appears, and no design notes inside values.
-- No Alt mnemonics are drawn on the English dialog, like the other Zenkai
-  dialogs; `Alt+N` (Next), `Alt+B` (Back) and `Alt+F` (Finish) still work as in
-  Excel and are drawn as button tooltips plus Keyboard.html. Spanish draws them
-  underlined: `Alt+S` Siguiente, `Alt+A` Atrás, `Alt+F` Finalizar
-  (Spanish.html). The default button (`Next` steps 1–2, `Finish` step 3) draws
-  the ring; `Enter` on it activates it. Dimmed buttons are never tab stops.
+- No Alt mnemonics anywhere in this wizard: Zenkai dialogs use none, and
+  alt-n and alt-a are already bound in the keymap, so no letter is underlined
+  and no tooltip names one. Keyboard access is Tab, arrows, Space, Enter and
+  Esc only. The default button (`Next` steps 1–2, `Finish` step 3) draws
+  the ring; `Enter` on it activates it. `Finish` and `OK` are never dimmed: on
+  invalid input they refuse in place with role=alert, announced once, and move
+  focus to the cause. Dimmed buttons are never tab stops.
   After Next or Back, focus lands on the first control of the new step. Step
   changes, previews and step 3 columns have screen reader names (Keyboard.html).
 - Fixed-width keyboard: arrows move a caret, `Insert` or `Space` adds a break at
@@ -252,3 +271,42 @@ Separadores, dark).
   order disabled until Date, Separadores group, step 2 in Spanish, no design
   notes in values: Overwrite.html, Step3.html, Result.html, Spanish.html,
   Advanced.html.
+
+## Round 5 (this pass: every finding of the round 4 strict review, drawn on boards)
+
+- Busy pill has no button and never takes focus; Cancel is the palette command
+  plus Esc in the grid, rollback leaves no undo step: Busy.html.
+- Finish and OK are never dimmed: Destination and Advanced keep them enabled,
+  refuse in place with role=alert announced once, and move focus to the field;
+  validation on focus loss or Finish/OK, never per keystroke: Destination.html,
+  Advanced.html, Keyboard.html.
+- No Alt+letter mnemonics anywhere in the wizard (alt-n and alt-a are bound):
+  no underlines, no tooltips; removed from every board and the decisions above:
+  Keyboard.html, Step2-delimited.html, Step2-fixedwidth.html, Step3.html,
+  Destination.html, Light.html, HighContrast.html, Spanish.html.
+- The wizard stays open behind every Finish warning and refusal card with all
+  choices kept; Cancel or Esc on the card returns focus to the wizard; only
+  Continue closes it, then the pill shows if the work runs long: Overwrite.html,
+  Busy.html.
+- Overwrite cards draw the wizard behind them; the head, ask and wide-rows
+  strings are keyed (EN/ES) and the wide-rows line is drawn: Overwrite.html.
+- Other is the bare `Other:` checkbox with an aria-labelled field; the
+  duplicating `ttc.delim.other_field` key is gone: Step2-delimited.html,
+  Keyboard.html.
+- Step 3 draws both states: column 3 Text with the General note absent, column
+  3 General with it present (counts cover General columns only): Step3.html.
+- Keyboard stops match the boards: 6-stop fixed width (preview, then the
+  selected line), 7-stop Step 3 (disabled date order dropped): Keyboard.html,
+  Step2-fixedwidth.html.
+- Entry draws the whole-column wizard dialog with the clipped range title and
+  52,310 with its thousands separator: Entry.html.
+- Spanish Step 2 uses checkboxes with the split preview; the extra-columns
+  warning is drawn in Spanish: Spanish.html.
+- Light and High Contrast cover full Step 3 plus the destination error, the
+  overwrite warning and the Advanced error in their own colours: Light.html,
+  HighContrast.html.
+- Result counts rows and columns with one/other templates (EN/ES) and draws
+  the 1-column headline: Result.html.
+- Destination overlap uses the A2:C6 range, past-row-limit destinations are
+  drawn, and the Default text is keyed: Destination.html.
+- Cards and keys use sentence case `Text to columns`: Refusals.html.
