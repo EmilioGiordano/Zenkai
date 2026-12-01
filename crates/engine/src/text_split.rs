@@ -175,17 +175,21 @@ fn split_delimited(
     Ok(pieces)
 }
 
-// A record shorter than a break line gives empty pieces past its end.
+// A record shorter than a break line gives empty pieces past its end. The line is cut at
+// the byte offsets of the break characters, so nothing but the pieces is allocated.
 fn split_fixed(line: &str, breaks: &Breaks) -> Vec<String> {
-    let chars: Vec<char> = line.chars().collect();
+    let mut offsets = line.char_indices().map(|(at, _)| at);
     let mut pieces = Vec::with_capacity(breaks.positions().len() + 1);
     let mut start = 0;
+    let mut chars_passed: u32 = 0;
     for at in breaks.positions() {
-        let end = usize::try_from(*at).unwrap_or(usize::MAX).min(chars.len());
-        pieces.push(chars[start.min(end)..end].iter().collect());
+        let skipped = usize::try_from(at - chars_passed).unwrap_or(usize::MAX);
+        let end = offsets.nth(skipped).unwrap_or(line.len());
+        chars_passed = at.saturating_add(1);
+        pieces.push(line[start..end].to_string());
         start = end;
     }
-    pieces.push(chars[start..].iter().collect());
+    pieces.push(line[start..].to_string());
     pieces
 }
 
@@ -296,6 +300,8 @@ mod tests {
         assert_eq!(pieces("ñañaña", &split), ["ñañ", "aña", ""]);
         assert_eq!(pieces("ab", &split), ["ab", "", ""]);
         assert_eq!(split.spaces(), Spaces::Trimmed);
+        let far = Split::FixedWidth(Breaks::new([2, u32::MAX]));
+        assert_eq!(pieces("abc", &far), ["ab", "c", ""]);
     }
 
     #[test]
