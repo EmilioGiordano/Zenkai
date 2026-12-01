@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, Step 2 fixed width (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:560px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:200px;top:48px;width:580px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 2px;font-size:13px}.dlg .step{margin:0 0 8px;font-size:12px;color:var(--muted)}
+.rule{position:relative;height:22px;border-bottom:1px solid var(--border);margin:0 0 4px;font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--muted)}
+.rule span{position:absolute;top:2px}
+.fw{position:relative;border:1px solid var(--border);border-radius:6px;padding:8px 10px 8px 22px;margin-top:4px;font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.8;color:var(--fg);white-space:pre}
+.fw .bl{position:absolute;top:6px;bottom:6px;width:2px;background:var(--sheet-accent);cursor:ew-resize}
+.fw .bl.pick{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring)}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
+</style></head><body>
+<h1>Text to Columns — Step 2 of 3, fixed width (dark)</h1>
+<p class="sub">Excel proposed two break lines for the fixed-width records below; the second one is selected (ring). Mouse: click creates a line, double click deletes it, drag moves it. Keyboard, as Excel: <kbd>←</kbd><kbd>→</kbd> moves the selected line, <kbd>Enter</kbd> adds a line at the caret column, <kbd>Delete</kbd> removes the selected line.</p>
+<div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A4 selected</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set field widths (column breaks).</p>
+<div class="rule"><span style="left:22px">0</span><span style="left:110px">5</span><span style="left:198px">10</span><span style="left:286px">15</span><span style="left:374px">20</span></div>
+<div class="fw">Alice    042   2024-03-02<span class="bl" style="left:118px" title="break line"></span><span class="bl pick" style="left:206px" title="break line, selected"></span>
+Bob      117   2024-03-05
+Cecilia  203   2024-03-09
+Dan      315   2024-03-11</div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A4</span></div></div>
+<ol class="legend"><li>Click on empty preview space creates a break line; double click on a line deletes it; drag moves it. Lines never overlap: a dragged line stops at its neighbours.</li><li>Keyboard: <kbd>Tab</kbd> reaches the preview, <kbd>←</kbd><kbd>→</kbd> moves the selected line one column, <kbd>Enter</kbd> adds a line at the caret column, <kbd>Delete</kbd> removes the selected line, <kbd>Esc</kbd> cancels the wizard.</li></ol>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.step2.set_widths</td><td>This screen lets you set field widths (column breaks).</td><td>Esta pantalla le permite establecer el ancho de campo (saltos de columna).</td></tr></table>
+</body></html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, overwrite warning (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:340px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}
+.cell.at{outline:2px solid var(--sheet-accent);background:var(--sheet-fill)}
+.dlg{position:absolute;left:330px;top:80px;width:380px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 8px;font-size:13px}.dlg p{margin:0 0 12px;font-size:13px;line-height:1.5}
+.foot{display:flex;justify-content:flex-end;gap:8px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+</style></head><body>
+<h1>Text to Columns — overwrite warning (dark)</h1>
+<p class="sub">Splitting A1:A5 on <span style="color:#e8e8e8">;</span> into three columns would write over B2:B4, which hold data. The warning names the count (Zenkai decision, priority 1): <b>3 cells with data will be replaced</b>. <kbd>OK</kbd> replaces them; <kbd>Cancel</kbd> (or <kbd>Esc</kbd>) changes nothing and returns to the wizard. Either way the whole conversion stays one undo step (<kbd>Ctrl</kbd>+<kbd>Z</kbd> restores the sheet exactly).</p>
+<div class="win t-dark"><div class="tb"><span>Finish pressed — B2:B4 hold data</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:120px;height:20px">A</div><div class="hdr" style="left:160px;top:36px;width:120px;height:20px">B</div><div class="hdr" style="left:280px;top:36px;width:120px;height:20px">C</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div><div class="hdr" style="left:0;top:122px;width:40px;height:22px">4</div><div class="hdr" style="left:0;top:144px;width:40px;height:22px">5</div>
+<div class="cell" style="left:40px;top:56px;width:120px;height:22px">a;b;c</div><div class="cell" style="left:160px;top:56px;width:120px;height:22px"></div>
+<div class="cell" style="left:40px;top:78px;width:120px;height:22px">d;e;f</div><div class="cell at" style="left:160px;top:78px;width:120px;height:22px">keep me</div>
+<div class="cell" style="left:40px;top:100px;width:120px;height:22px">g;h;i</div><div class="cell at" style="left:160px;top:100px;width:120px;height:22px">keep me</div>
+<div class="cell" style="left:40px;top:122px;width:120px;height:22px">j;k;l</div><div class="cell at" style="left:160px;top:122px;width:120px;height:22px">keep me</div>
+<div class="dlg" role="alertdialog" aria-label="Replace data"><h3>Text to Columns</h3>
+<p>There's already data here. 3 cells with data will be replaced. Do you want to replace them?</p>
+<div class="foot"><span class="btn">Cancel</span><span class="btn pri focus">OK</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.replace.title</td><td>Text to Columns</td><td>Texto en columnas</td></tr>
+<tr><td>ttc.replace.body</td><td>There's already data here. {n} cells with data will be replaced. Do you want to replace them?</td><td>Ya hay datos aquí. Se reemplazarán {n} celdas con datos. ¿Desea reemplazarlas?</td></tr>
+<tr><td>button.ok / cancel</td><td>OK / Cancel</td><td>Aceptar / Cancelar</td></tr></table>
+</body></html>

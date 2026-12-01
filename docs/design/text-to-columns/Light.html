@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, Step 1 (Zenkai Light)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-light{--bg:#ffffff;--fg:#0a0a0a;--border:#e5e5e5;--muted:#737373;--primary:#171717;--on-primary:#fafafa;--secondary:#e5e5e5;--on-secondary:#171717;--ring:#a3a3a3;--header:#fafafa;--sheet-accent:#217346;--shadow:0 10px 15px -3px rgba(0,0,0,.1)}
+*{box-sizing:border-box}body{margin:0;background:#d4d4d8;color:#3a3c42;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#171717;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #c9ccd1;border-radius:10px;width:980px;height:520px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:200px;top:52px;width:580px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 2px;font-size:13px}.dlg .step{margin:0 0 10px;font-size:12px;color:var(--muted)}
+.radio{display:flex;gap:8px;align-items:flex-start;min-height:26px;padding:3px 0}.radio b{display:block;font-weight:600}.radio span.d{display:block;color:var(--muted);font-size:12px}
+.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none;margin-top:2px;display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--fg)}.dot.on::after{content:"";width:6px;height:6px;border-radius:3px;background:var(--fg)}
+.prev{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px}.prev .t{font-size:12px;color:var(--muted);margin-bottom:6px}
+.prev .mono{font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.7;white-space:pre;color:var(--fg)}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#fff}.str th,.str td{border:1px solid #ccc;padding:5px 10px;font-size:12px;color:#333;text-align:left}.str th{color:#666}
+</style></head><body>
+<h1>Text to Columns — Step 1 of 3, light theme</h1>
+<p class="sub">Same board as Step1.html with the light tokens (<i>remove-duplicates / paste-special Light.html</i>). Focus ring stays visible on white; dimmed Back keeps its label as its accessible description (no aria-disabled in GPUI).</p>
+<div class="win t-light"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 1 of 3</h3>
+<p class="step">Choose the file type that best describes your data:</p>
+<div class="radio focus" style="padding:2px 8px;margin:0 -8px"><span class="dot on"></span><span><b>Delimited</b><span class="d">Characters such as commas or tabs separate each field.</span></span></div>
+<div class="radio"><span class="dot"></span><span><b>Fixed width</b><span class="d">Fields are aligned in columns with spaces between each field.</span></span></div>
+<div class="prev"><div class="t">Preview of selected data:</div><div class="mono">a;b;c
+d;e;f
+g;h;i
+j;k;l
+m;n;o</div></div>
+<div class="foot"><span class="btn dis">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<h2 style="font-size:13px;color:#171717">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.title</td><td>Convert Text to Columns Wizard</td><td>Asistente para convertir texto en columnas</td></tr>
+<tr><td>status.ready</td><td>Ready</td><td>Listo</td></tr></table>
+</body></html>

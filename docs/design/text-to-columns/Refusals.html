@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, refusals (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--danger:#f87171;--header:#171717;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.row{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px}
+.notice{width:460px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:8px}
+.notice .hd .ic{width:18px;height:18px;border-radius:9px;background:var(--danger);color:#000;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.notice p{margin:0 0 12px;font-size:13px;line-height:1.5}
+.foot{display:flex;justify-content:flex-end}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+</style></head><body>
+<h1>Text to Columns — refusals (dark)</h1>
+<p class="sub">The wizard never opens in these states; a notice card explains and the selection is untouched. Exact Excel wording is unconfirmed (see README, To confirm).</p>
+<div class="row t-dark">
+<div class="notice" role="alertdialog" aria-label="Cannot convert"><div class="hd"><span class="ic">!</span><span>Text to Columns</span></div>
+<p>Zenkai can convert only one column at a time. Select cells in a single column and try again.</p>
+<div class="foot"><span class="btn pri">OK</span></div></div>
+<div class="notice" role="alertdialog" aria-label="Nothing to convert"><div class="hd"><span class="ic">!</span><span>Text to Columns</span></div>
+<p>There is no data to parse. Select cells with values and try again.</p>
+<div class="foot"><span class="btn pri">OK</span></div></div>
+</div>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.refuse.multi_column</td><td>Zenkai can convert only one column at a time. Select cells in a single column and try again.</td><td>Zenkai solo puede convertir una columna a la vez. Seleccione celdas de una sola columna e inténtelo de nuevo.</td></tr>
+<tr><td>ttc.refuse.empty</td><td>There is no data to parse. Select cells with values and try again.</td><td>No hay datos para analizar. Seleccione celdas con valores e inténtelo de nuevo.</td></tr></table>
+</body></html>

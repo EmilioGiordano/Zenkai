@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, where it lives (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:340px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}
+.cell.sel{background:var(--sheet-fill);border:2px solid var(--sheet-accent);z-index:1}
+.pal{position:absolute;left:250px;top:40px;width:480px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
+.pal .q{display:flex;align-items:center;gap:10px;height:44px;padding:0 14px;color:var(--muted);border-bottom:1px solid var(--border)}
+.pal .q b{color:var(--fg);font-weight:400;flex:1}
+.opt{display:flex;align-items:center;gap:10px;height:32px;padding:0 12px;font-size:13px}
+.opt .g{font-size:12px;color:var(--muted)}.opt .sp{flex:1}.opt.hot{background:var(--accent)}
+.menu{position:absolute;left:300px;top:30px;width:260px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px;display:flex;flex-direction:column}
+.mi{display:flex;align-items:center;height:28px;padding:0 8px;border-radius:4px;font-size:13px}.mi.hot{background:var(--accent)}
+.sep{height:1px;margin:4px -4px;background:var(--border)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+</style></head><body>
+<h1>Text to Columns — where it lives (dark)</h1>
+<p class="sub">Column A selected (five rows of <span style="color:#e8e8e8">a;b;c</span> values). The command sits in the command palette <b>Data</b> group directly after Remove duplicates…, and in the cell context menu directly after Remove duplicates…. Zenkai has no ribbon, so there is no Data tab. Excel's key-tip sequence <kbd>Alt</kbd>, <kbd>A</kbd>, <kbd>E</kbd> has no equivalent: the keymap holds single chords only (a chord with whitespace is rejected as a sequence in <i>crates/app/src/keymap/chord.rs</i>), so palette and menu are the only entries and the palette shows no shortcut.</p>
+<div class="win t-dark">
+<div class="tb"><span>Grid focused, A1:A5 selected</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:120px;height:20px">A</div><div class="hdr" style="left:160px;top:36px;width:120px;height:20px">B</div><div class="hdr" style="left:280px;top:36px;width:120px;height:20px">C</div><div class="hdr" style="left:400px;top:36px;width:120px;height:20px">D</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div><div class="hdr" style="left:0;top:122px;width:40px;height:22px">4</div><div class="hdr" style="left:0;top:144px;width:40px;height:22px">5</div>
+<div class="cell sel" style="left:40px;top:56px;width:120px;height:22px">a;b;c</div><div class="cell" style="left:160px;top:56px;width:120px;height:22px"></div><div class="cell" style="left:280px;top:56px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:78px;width:120px;height:22px">d;e;f</div><div class="cell" style="left:160px;top:78px;width:120px;height:22px"></div><div class="cell" style="left:280px;top:78px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:100px;width:120px;height:22px">g;h;i</div><div class="cell" style="left:160px;top:100px;width:120px;height:22px"></div><div class="cell" style="left:280px;top:100px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:122px;width:120px;height:22px">j;k;l</div><div class="cell" style="left:160px;top:122px;width:120px;height:22px"></div><div class="cell" style="left:280px;top:122px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:144px;width:120px;height:22px">m;n;o</div><div class="cell" style="left:160px;top:144px;width:120px;height:22px"></div><div class="cell" style="left:280px;top:144px;width:120px;height:22px"></div>
+<div class="pal" role="dialog" aria-label="Command palette"><div class="q"><span>⌕</span><b>text to columns</b><span style="font-size:12px">Ctrl+Shift+P</span></div>
+<div class="opt"><span>Remove duplicates…</span><span class="g">Data</span><span class="sp"></span></div>
+<div class="opt hot"><span>Text to Columns…</span><span class="g">Data</span><span class="sp"></span></div>
+<div class="opt"><span>Goal Seek…</span><span class="g">Data</span><span class="sp"></span></div></div>
+</div>
+<p class="sub" style="margin-top:14px">Cell context menu (right click on the A1:A5 selection). The entry reads <b>Text to Columns…</b> with the ellipsis, like the other entries that open a dialog (Remove duplicates…, Paste special…).</p>
+<div class="win t-dark" style="height:280px">
+<div class="tb"><span>Right click on A1:A5</span></div>
+<div class="cell sel" style="left:40px;top:56px;width:120px;height:110px">A1:A5</div>
+<div class="menu"><div class="mi"><span>Sort A to Z</span></div><div class="mi"><span>Sort Z to A</span></div><div class="sep"></div>
+<div class="mi"><span>Remove duplicates…</span></div><div class="mi hot"><span>Text to Columns…</span></div><div class="sep"></div>
+<div class="mi"><span>Generate data…</span></div></div>
+</div>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>palette.text_to_columns</td><td>Text to Columns…</td><td>Texto en columnas...</td></tr>
+<tr><td>menu.text_to_columns</td><td>Text to Columns…</td><td>Texto en columnas...</td></tr>
+<tr><td>palette.group.data</td><td>Data</td><td>Datos</td></tr></table>
+</body></html>

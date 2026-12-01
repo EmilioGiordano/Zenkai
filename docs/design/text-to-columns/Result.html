@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, results (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}p.sub{color:#a3a3a3;max-width:1040px;line-height:1.55}
+.grid{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:8px;width:460px;height:170px;overflow:hidden;font-size:12px}
+.cell{position:absolute;display:flex;align-items:center;padding:0 6px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);white-space:nowrap;overflow:hidden;font-family:'IBM Plex Mono',monospace}.num{justify-content:flex-end}
+.h{position:absolute;background:var(--header);color:var(--muted);display:flex;align-items:center;justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);font-family:'IBM Plex Sans',sans-serif}
+.new{outline:2px solid var(--sheet-accent);background:var(--sheet-fill)}
+.row{display:flex;gap:12px;flex-wrap:wrap}.cap{background:var(--bg);border:1px solid #3a3b3f;border-radius:8px;padding:8px 10px;width:460px;color:var(--fg);font-size:12px;margin-bottom:6px}
+.cap .arrow{color:var(--muted)}
+.statusbar{width:936px;background:#0a0a0a;border:1px solid #3a3b3f;border-radius:8px;color:#a3a3a3;font-size:12px;padding:7px 12px;margin-top:12px;display:flex;justify-content:space-between}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1040px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+</style></head><body>
+<h1>Text to Columns — before and after (dark)</h1>
+<p class="sub">Each Finish is one engine write and one undo step; <kbd>Ctrl</kbd>+<kbd>Z</kbd> restores the sheet exactly. Static values only, never formulas. No notice and no status text on success; the status bar stays Ready.</p>
+<div class="row">
+<div><div class="cap"><b>Delimited</b> <span class="arrow">A1:A3 = a;b;c … → B/C fill right.</span> Destination $A$1: the first piece replaces the source.</div>
+<div class="grid t-dark"><div class="h" style="left:0;top:0;width:34px;height:18px"></div><div class="h" style="left:34px;top:0;width:142px;height:18px">A</div><div class="h" style="left:176px;top:0;width:142px;height:18px">B</div><div class="h" style="left:318px;top:0;width:142px;height:18px">C</div><div class="h" style="left:0;top:18px;width:34px;height:22px">1</div><div class="h" style="left:0;top:40px;width:34px;height:22px">2</div><div class="cell new" style="left:34px;top:18px;width:142px;height:22px">a</div><div class="cell new" style="left:176px;top:18px;width:142px;height:22px">b</div><div class="cell new" style="left:318px;top:18px;width:142px;height:22px">c</div><div class="cell new" style="left:34px;top:40px;width:142px;height:22px">d</div><div class="cell new" style="left:176px;top:40px;width:142px;height:22px">e</div><div class="cell new" style="left:318px;top:40px;width:142px;height:22px">f</div></div></div>
+<div><div class="cap"><b>Fixed width</b> <span class="arrow">name / id / date records split at the break lines.</span></div>
+<div class="grid t-dark"><div class="h" style="left:0;top:0;width:34px;height:18px"></div><div class="h" style="left:34px;top:0;width:142px;height:18px">A</div><div class="h" style="left:176px;top:0;width:142px;height:18px">B</div><div class="h" style="left:318px;top:0;width:142px;height:18px">C</div><div class="h" style="left:0;top:18px;width:34px;height:22px">1</div><div class="h" style="left:0;top:40px;width:34px;height:22px">2</div><div class="cell new" style="left:34px;top:18px;width:142px;height:22px">Alice</div><div class="cell new num" style="left:176px;top:18px;width:142px;height:22px">42</div><div class="cell new num" style="left:318px;top:18px;width:142px;height:22px">2024-03-02</div><div class="cell new" style="left:34px;top:40px;width:142px;height:22px">Bob</div><div class="cell new num" style="left:176px;top:40px;width:142px;height:22px">117</div><div class="cell new num" style="left:318px;top:40px;width:142px;height:22px">2024-03-05</div></div></div>
+<div><div class="cap"><b>Numbers stored as text</b> <span class="arrow">select the column, press Finish at once (Delimited, sniffed delimiter, General) → real numbers.</span></div>
+<div class="grid t-dark"><div class="h" style="left:0;top:0;width:34px;height:18px"></div><div class="h" style="left:34px;top:0;width:426px;height:18px">A</div><div class="h" style="left:0;top:18px;width:34px;height:22px">1</div><div class="h" style="left:0;top:40px;width:34px;height:22px">2</div><div class="cell new num" style="left:34px;top:18px;width:426px;height:22px">42</div><div class="cell new num" style="left:34px;top:40px;width:426px;height:22px">117</div></div></div>
+<div><div class="cap"><b>IDs with leading zeros</b> <span class="arrow">same column, third result column set to Text in Step 3 → 007 kept as written.</span> General would strip it to 7 and turn date-like text into dates — only Text keeps a value as written.</div>
+<div class="grid t-dark"><div class="h" style="left:0;top:0;width:34px;height:18px"></div><div class="h" style="left:34px;top:0;width:142px;height:18px">A</div><div class="h" style="left:176px;top:0;width:142px;height:18px">B</div><div class="h" style="left:318px;top:0;width:142px;height:18px">C</div><div class="h" style="left:0;top:18px;width:34px;height:22px">1</div><div class="h" style="left:0;top:40px;width:34px;height:22px">2</div><div class="cell new" style="left:34px;top:18px;width:142px;height:22px">a</div><div class="cell new" style="left:176px;top:18px;width:142px;height:22px">b</div><div class="cell new" style="left:318px;top:18px;width:142px;height:22px">007</div><div class="cell new" style="left:34px;top:40px;width:142px;height:22px">d</div><div class="cell new" style="left:176px;top:40px;width:142px;height:22px">e</div><div class="cell new" style="left:318px;top:40px;width:142px;height:22px">042</div></div></div>
+</div>
+<div class="statusbar"><span>Ready</span><span>Sheet1, A1</span></div>
+<h2 style="font-size:13px;color:#eee">Strings in this state</h2>
+<table class="str"><tr><th>Key</th><th>English</th><th>Español</th></tr>
+<tr><td>status.ready</td><td>Ready</td><td>Listo</td></tr></table>
+</body></html>

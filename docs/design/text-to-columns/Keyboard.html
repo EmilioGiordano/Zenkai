@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, keyboard path (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1000px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:340px;font-size:13px;overflow:hidden}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:300px;top:44px;width:380px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:12px 14px}
+.radio{display:flex;gap:8px;align-items:center;height:24px}.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted)}.dot.on{border-color:var(--fg);position:relative}.dot.on::after{content:"";position:absolute;left:3px;top:3px;width:6px;height:6px;border-radius:3px;background:var(--fg)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.step{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;width:315px}
+.num{width:20px;height:20px;border-radius:10px;background:#e6b450;color:#111;font-weight:600;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str,table.keys{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td,.keys th,.keys td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th,.keys th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}.row{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}
+.tag{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:var(--sheet-accent);color:#06130c;font-size:11px;font-weight:700;text-align:center;line-height:18px;padding:0 5px;margin-right:6px}
+</style></head><body>
+<h1>Text to Columns — keyboard only</h1>
+<p class="sub">Every control is reachable from the keyboard; the mouse is never required. No access-key letters are drawn on the dialog (same rule as the other Zenkai dialogs); <kbd>Tab</kbd> covers the stops and <kbd>↑</kbd><kbd>↓</kbd> move inside radio groups and checkbox lists. <kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>B</kbd> / <kbd>F</kbd> match Excel and are listed here and in the dialog tooltip, not drawn on the buttons.</p>
+<div class="win t-dark"><div class="tb"><span>Wizard open, Step 1, focus on Delimited</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><b style="font-size:13px">Convert Text to Columns Wizard - Step 1 of 3</b>
+<div class="focus" style="margin-top:8px;padding:6px"><div class="radio"><span class="dot on"></span><span><span class="tag">1</span>Delimited</span></div>
+<div class="radio"><span class="dot"></span><span><span class="tag">2</span>Fixed width</span></div></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)">Stops 1–2: the two radios (one stop — <kbd>↑</kbd><kbd>↓</kbd> moves and selects together, no <kbd>Space</kbd> needed).</div>
+<div style="display:flex;gap:8px;margin-top:6px;font-size:12px"><span><span class="tag">3</span>Preview</span><span style="margin-left:auto"><span class="tag">4</span>Back <span class="tag">5</span>Next <span class="tag">6</span>Finish <span class="tag">7</span>Cancel</span></div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 type group, 2 preview scroll, 3 Back, 4 Next, 5 Finish, 6 Cancel</span></div></div>
+<div class="row">
+<div class="step"><span class="num">1</span><span>Select one column, open the palette, type <i>text to columns</i>, <kbd>Enter</kbd> — or right click, arrows to Text to Columns…, <kbd>Enter</kbd>.</span></div>
+<div class="step"><span class="num">2</span><span><kbd>↑</kbd><kbd>↓</kbd> chooses Delimited/Fixed width; <kbd>Tab</kbd> walks every stop; <kbd>Alt</kbd>+<kbd>N</kbd> = Next, <kbd>Alt</kbd>+<kbd>B</kbd> = Back, <kbd>Alt</kbd>+<kbd>F</kbd> = Finish, as in Excel.</span></div>
+<div class="step"><span class="num">3</span><span><kbd>Enter</kbd> on a focused button activates that button. <kbd>Esc</kbd> = Cancel at any step, changes nothing; focus returns to the grid on close.</span></div>
+</div>
+<h2>Key table</h2>
+<table class="keys"><tr><th>Key</th><th>Where</th><th>Does</th></tr>
+<tr><td><kbd>Enter</kbd></td><td>Any step</td><td>Activates the focused button; on a radio group selects and keeps focus</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Any step, warning, progress</td><td>Cancel: changes nothing, closes the dialog</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>B</kbd> / <kbd>F</kbd></td><td>Steps 1–3</td><td>Next / Back / Finish, as in Excel</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Radio groups, checkbox lists, fixed-width ruler</td><td>Move and select together; on the ruler <kbd>←</kbd><kbd>→</kbd> moves the selected break line</td></tr>
+<tr><td><kbd>Delete</kbd></td><td>Fixed-width preview</td><td>Removes the selected break line</td></tr>
+<tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Everywhere</td><td>Next / previous Tab stop (stops are numbered on the board)</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Grid, after Finish</td><td>Undoes the whole conversion in one step</td></tr></table>
+</body></html>
