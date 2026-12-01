@@ -33,6 +33,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the row and column offsets swapped. After a Cut only All is offered. A paste past the sheet
   edge or a transposed one over its own source or merged cells is refused with a notice
   ([#383](https://github.com/EmilioGiordano/Zenkai/issues/383)).
+- Paste Special also has Operation (None, Add, Subtract, Multiply, Divide) and Skip blanks.
+  The operation uses the computed value of each copied cell and rewrites a destination
+  formula as Excel does (`=(C2*49)+10`) instead of freezing it; text destinations are left
+  alone and counted, blank ones count as 0. A copied cell fills any selection, and a block
+  fills a selection that holds it whole times. A paste that would turn cells into errors or
+  zeros asks first, Continue checks the sheet again, large pastes show the busy pill and
+  Esc or Cancel paste special stops them
+  ([#419](https://github.com/EmilioGiordano/Zenkai/issues/419)).
 - A workbook whose protection locks nothing, such as the empty one openpyxl writes in every
   file, saves in place with Ctrl+S instead of warning that workbook protection would be lost;
   a protection that locks the structure, the windows or the revisions, or holds a password,
