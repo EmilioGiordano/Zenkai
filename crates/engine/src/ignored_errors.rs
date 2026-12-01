@@ -181,9 +181,9 @@ impl IgnoredNumbers {
         let shift_cell = |pos: CellPos| -> Option<CellPos> {
             let (row, col) = (pos.row.get(), u32::from(pos.col.get()));
             match axis {
-                LineAxis::Row => shift(row).and_then(zenkai_types::RowIdx::new).map(|row| {
-                    CellPos::new(row, pos.col)
-                }),
+                LineAxis::Row => shift(row)
+                    .and_then(zenkai_types::RowIdx::new)
+                    .map(|row| CellPos::new(row, pos.col)),
                 LineAxis::Column => shift(col)
                     .and_then(|col| zenkai_types::ColIdx::new(u16::try_from(col).ok()?))
                     .map(|col| CellPos::new(pos.row, col)),
@@ -303,14 +303,8 @@ pub fn sqref_of(cells: &[CellPos]) -> String {
     parts.join(" ")
 }
 
-fn column_range(
-    column: zenkai_types::ColIdx,
-    start: u32,
-    end: u32,
-) -> String {
-    let Some(first) = zenkai_types::RowIdx::new(start)
-        .map(|row| CellPos::new(row, column))
-    else {
+fn column_range(column: zenkai_types::ColIdx, start: u32, end: u32) -> String {
+    let Some(first) = zenkai_types::RowIdx::new(start).map(|row| CellPos::new(row, column)) else {
         return String::new();
     };
     if start == end {

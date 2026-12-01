@@ -22,8 +22,8 @@ use crate::edit_profile::{EditProfile, RecalcMode};
 use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
-use crate::ignored_errors::{IgnoredNumbers, parse_sqref, sqref_of};
 use crate::fonts::underline_of;
+use crate::ignored_errors::{IgnoredNumbers, parse_sqref, sqref_of};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
@@ -3444,9 +3444,9 @@ impl Engine for Workbook {
             .into_iter()
             .filter(|pos| {
                 !self.ignored.is_ignored(id, *pos)
-                    && self
-                        .cell_text(sheet, *pos)
-                        .is_some_and(|text| parse_number_text(&text, self.number_separators).is_some())
+                    && self.cell_text(sheet, *pos).is_some_and(|text| {
+                        parse_number_text(&text, self.number_separators).is_some()
+                    })
             })
             .collect())
     }

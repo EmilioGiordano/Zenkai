@@ -1,5 +1,5 @@
-use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme;
@@ -122,7 +122,10 @@ pub(super) fn conversion_report(outcome: &NumberTextOutcome) -> (Severity, Strin
         kept.push(t!("error_checking.kept_long", count = outcome.kept_long));
     }
     if outcome.ambiguous > 0 {
-        kept.push(t!("error_checking.kept_ambiguous", count = outcome.ambiguous));
+        kept.push(t!(
+            "error_checking.kept_ambiguous",
+            count = outcome.ambiguous
+        ));
     }
     if !kept.is_empty() {
         text.push(' ');
@@ -469,7 +472,11 @@ impl Workspace {
         let Some(conversion) = self.conversion.as_ref() else {
             return;
         };
-        let (document, sheet, slot) = (conversion.document, conversion.sheet, conversion.slot.clone());
+        let (document, sheet, slot) = (
+            conversion.document,
+            conversion.sheet,
+            conversion.slot.clone(),
+        );
         self.busy = Some(t!("busy.converting_numbers").into());
         cx.notify();
         let queued = self.edit_document(document, window, cx, move |wb| {
@@ -695,9 +702,7 @@ impl Workspace {
                 .cursor_pointer()
                 .child("!")
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_error_tag_menu(window, cx)
-                })),
+                .on_click(cx.listener(|this, _, window, cx| this.open_error_tag_menu(window, cx))),
         )
     }
 
@@ -761,11 +766,7 @@ impl Workspace {
                 .child(
                     Button::new("error-ignore")
                         .label(t!("menu.ignore_error"))
-                        .tooltip(keymap::labeled(
-                            cx,
-                            t!("menu.ignore_error"),
-                            &IgnoreError,
-                        ))
+                        .tooltip(keymap::labeled(cx, t!("menu.ignore_error"), &IgnoreError))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(IgnoreError), cx)
                         }),
@@ -773,10 +774,7 @@ impl Workspace {
         )
     }
 
-    pub(super) fn with_error_actions<E: InteractiveElement>(
-        root: E,
-        cx: &mut Context<Self>,
-    ) -> E {
+    pub(super) fn with_error_actions<E: InteractiveElement>(root: E, cx: &mut Context<Self>) -> E {
         root.on_action(cx.listener(|this, _: &OpenErrorOptions, window, cx| {
             this.open_error_options(&OpenErrorOptions, window, cx)
         }))
@@ -801,7 +799,13 @@ mod tests {
     use crate::view::notices::Severity;
     use zenkai_engine::NumberTextOutcome;
 
-    fn outcome(converted: u64, zeros: u64, long: u64, ambiguous: u64, merged: u64) -> NumberTextOutcome {
+    fn outcome(
+        converted: u64,
+        zeros: u64,
+        long: u64,
+        ambiguous: u64,
+        merged: u64,
+    ) -> NumberTextOutcome {
         NumberTextOutcome {
             converted,
             kept_zeros: zeros,
@@ -873,17 +877,8 @@ mod tests {
     #[test]
     fn a_waiting_slot_settles_only_while_edits_are_queued() {
         use super::ConversionOutcome;
-        assert_eq!(
-            settle(ConversionOutcome::Waiting, true),
-            Settled::Pending
-        );
-        assert_eq!(
-            settle(ConversionOutcome::Waiting, false),
-            Settled::Silent
-        );
-        assert_eq!(
-            settle(ConversionOutcome::Failed, true),
-            Settled::Silent
-        );
+        assert_eq!(settle(ConversionOutcome::Waiting, true), Settled::Pending);
+        assert_eq!(settle(ConversionOutcome::Waiting, false), Settled::Silent);
+        assert_eq!(settle(ConversionOutcome::Failed, true), Settled::Silent);
     }
 }

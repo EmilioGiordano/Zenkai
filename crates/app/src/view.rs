@@ -4311,10 +4311,10 @@ impl Workspace {
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
-                                let error_context =
-                                    self.documents.sheet_on_screen().map(|document| {
-                                        (document.shared_workbook(), document.sheet)
-                                    });
+                                let error_context = self
+                                    .documents
+                                    .sheet_on_screen()
+                                    .map(|document| (document.shared_workbook(), document.sheet));
                                 move |menu, _, cx| {
                                     let grid = grid.read(cx);
                                     let target = grid.menu_target();

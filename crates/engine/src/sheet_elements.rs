@@ -394,8 +394,10 @@ impl Elements {
         for other in &others {
             body.push_str(other);
         }
-        self.standalone.retain(|element| element.name != "ignoredErrors");
-        let Some(xml) = (!body.is_empty()).then(|| format!("<ignoredErrors>{body}</ignoredErrors>"))
+        self.standalone
+            .retain(|element| element.name != "ignoredErrors");
+        let Some(xml) =
+            (!body.is_empty()).then(|| format!("<ignoredErrors>{body}</ignoredErrors>"))
         else {
             return;
         };

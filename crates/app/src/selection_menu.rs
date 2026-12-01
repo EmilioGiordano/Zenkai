@@ -31,10 +31,7 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
     ];
     if show_errors {
         entries.extend([
-            item(
-                t!("menu.convert_to_number"),
-                actions::ConvertToNumber,
-            ),
+            item(t!("menu.convert_to_number"), actions::ConvertToNumber),
             item(t!("menu.ignore_error"), actions::IgnoreError),
             Entry::Separator,
         ]);

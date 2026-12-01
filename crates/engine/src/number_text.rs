@@ -164,7 +164,10 @@ fn parse_amount(body: &str, separators: Separators) -> Option<Amount> {
         return None;
     }
     let chars: Vec<char> = rest.chars().collect();
-    if chars.first().is_some_and(|first| *first == separators.group) {
+    if chars
+        .first()
+        .is_some_and(|first| *first == separators.group)
+    {
         return None;
     }
     let mut digits = String::new();
@@ -235,7 +238,11 @@ fn parse_amount(body: &str, separators: Separators) -> Option<Amount> {
         return None;
     }
     let stripped = digits.trim_start_matches('0');
-    let significant_digits = if stripped.is_empty() { 1 } else { stripped.len() };
+    let significant_digits = if stripped.is_empty() {
+        1
+    } else {
+        stripped.len()
+    };
     let leading_zero = integer.len() > 1 && integer.starts_with('0');
     Some(Amount {
         value,

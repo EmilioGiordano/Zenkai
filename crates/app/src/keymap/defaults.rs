@@ -1268,24 +1268,25 @@ mod tests {
             chords("Grid", <OpenErrorOptions as Action>::name_for_type()),
             ["alt-shift-f10"]
         );
-        assert!(
-            !defaults()
-                .iter()
-                .any(|binding| binding.action.name()
-                    == <ConvertToNumber as Action>::name_for_type()
-                    && binding.context == Some("Workspace"))
-        );
-        assert!(
-            !defaults()
-                .iter()
-                .any(|binding| binding.action.name()
-                    == <IgnoreError as Action>::name_for_type()
-                    && binding.context == Some("Workspace"))
-        );
+        assert!(!defaults().iter().any(|binding| binding.action.name()
+            == <ConvertToNumber as Action>::name_for_type()
+            && binding.context == Some("Workspace")));
+        assert!(!defaults().iter().any(|binding| binding.action.name()
+            == <IgnoreError as Action>::name_for_type()
+            && binding.context == Some("Workspace")));
         for (action, keys) in [
-            (<ConvertToNumber as Action>::name_for_type(), vec!["c".to_string()]),
-            (<IgnoreError as Action>::name_for_type(), vec!["i".to_string(), "o".to_string()]),
-            (<CloseErrorOptions as Action>::name_for_type(), vec!["escape".to_string()]),
+            (
+                <ConvertToNumber as Action>::name_for_type(),
+                vec!["c".to_string()],
+            ),
+            (
+                <IgnoreError as Action>::name_for_type(),
+                vec!["i".to_string(), "o".to_string()],
+            ),
+            (
+                <CloseErrorOptions as Action>::name_for_type(),
+                vec!["escape".to_string()],
+            ),
         ] {
             assert_eq!(chords("ErrorMenu", action), keys, "{action}");
         }

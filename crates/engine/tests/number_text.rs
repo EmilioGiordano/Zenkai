@@ -52,7 +52,8 @@ fn a_csv_column_of_text_numbers_is_flagged_and_sums_after_convert() {
     let outcome = book.convert_number_text(SHEET, range("B2:B6")).unwrap();
     assert_eq!(outcome.converted, 5);
     assert_eq!(outcome.skipped(), 0);
-    book.set_number_format(SHEET, range("B7"), "General").unwrap();
+    book.set_number_format(SHEET, range("B7"), "General")
+        .unwrap();
     book.set_input(SHEET, pos(6, 1), "=SUM(B2:B6)").unwrap();
     assert_eq!(book.cell(SHEET, pos(6, 1)).number, Some(120.0));
     assert_eq!(
@@ -80,13 +81,13 @@ fn the_criteria_table_flags_and_converts() {
         flags(
             &book,
             &[
-                "A1", "B1", "C1", "D1", "E1", "F1", "G1", "H1", "A2", "B2", "C2",
-                "D2", "E2", "F2", "G2", "H2",
+                "A1", "B1", "C1", "D1", "E1", "F1", "G1", "H1", "A2", "B2", "C2", "D2", "E2", "F2",
+                "G2", "H2",
             ],
-            ),
+        ),
         [
-            true, true, true, true, true, true, true, true, true, true, true,
-            true, false, false, false, false,
+            true, true, true, true, true, true, true, true, true, true, true, true, false, false,
+            false, false,
         ]
     );
     let outcome = book.convert_number_text(SHEET, range("A1:H2")).unwrap();
