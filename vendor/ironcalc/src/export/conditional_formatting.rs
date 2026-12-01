@@ -157,6 +157,12 @@ fn time_period_formula_str(anchor: &str, period: &PeriodType) -> String {
     }
 }
 
+// A `<formula>` holds no leading `=`; a rule added through the API may carry one.
+fn formula_body(formula: &str) -> &str {
+    let formula = formula.trim();
+    formula.strip_prefix('=').unwrap_or(formula)
+}
+
 fn text_formula_str(anchor: &str, op: &TextOperator, value: &str) -> String {
     // A quote inside a formula string is doubled, or the formula does not parse and Excel
     // repairs the file.
@@ -254,10 +260,10 @@ fn build_cf_rule_xml(
         } => {
             let op = value_operator_to_str(operator);
             let sif = stop_if_true_attr(*stop_if_true);
-            let f1 = format!("<formula>{}</formula>", escape_xml(formula));
+            let f1 = format!("<formula>{}</formula>", escape_xml(formula_body(formula)));
             let f2 = formula2
                 .as_deref()
-                .map(|f| format!("<formula>{}</formula>", escape_xml(f)))
+                .map(|f| format!("<formula>{}</formula>", escape_xml(formula_body(f))))
                 .unwrap_or_default();
             format!(
                 r#"<conditionalFormatting sqref="{range}"><cfRule type="cellIs" dxfId="{dxf_id}" priority="{excel_priority}"{sif} operator="{op}">{f1}{f2}</cfRule></conditionalFormatting>"#
@@ -559,8 +565,30 @@ pub(crate) fn get_conditional_formatting_xml(cfs: &[ConditionalFormatting]) -> (
 
 #[cfg(test)]
 mod tests {
-    use super::text_formula_str;
-    use ironcalc_base::cf_types::TextOperator;
+    #![allow(clippy::unwrap_used)]
+
+    use super::{build_cf_rule_xml, text_formula_str};
+    use ironcalc_base::cf_types::{CfRule, ConditionalFormatting, TextOperator, ValueOperator};
+
+    #[test]
+    fn a_cell_is_formula_is_written_without_its_equals_sign() {
+        let cf = ConditionalFormatting {
+            range: "A1:A3".to_string(),
+            cf_rule: CfRule::CellIs {
+                operator: ValueOperator::Between,
+                formula: "=$B$1".to_string(),
+                formula2: Some(" =2".to_string()),
+                dxf_id: 0,
+                stop_if_true: false,
+            },
+            priority: 1,
+        };
+        let xml = build_cf_rule_xml(&cf, 1, &mut Vec::new(), &mut 0).unwrap();
+        assert!(
+            xml.contains("<formula>$B$1</formula><formula>2</formula>"),
+            "{xml}"
+        );
+    }
 
     #[test]
     fn quotes_in_the_text_are_doubled_in_every_text_formula() {

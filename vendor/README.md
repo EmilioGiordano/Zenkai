@@ -187,6 +187,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `say "hi"` writes a formula Excel parses instead of one it repairs
   (`src/export/conditional_formatting.rs`). Stands on its own. Test:
   `quotes_in_the_text_are_doubled_in_every_text_formula` there.
+- The export writes the formulas of a cellIs rule without the leading `=` a rule added
+  through the API may hold, as it already did for a formula rule, since a `<formula>` with
+  one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
+  Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
 
 Zenkai-only, not for upstream:
 
