@@ -14,7 +14,7 @@ use crate::actions::{
     TogglePasteSpecialTranspose,
 };
 use crate::dialog_focus;
-use crate::filter::visible::{PasteAction, PasteRoute, paste_route};
+use crate::filter::visible::special_paste_refused;
 use crate::internal_clip::InternalClip;
 use crate::internal_clip::special::{Content, Merges, Refusal};
 use crate::paste_special::State;
@@ -150,20 +150,7 @@ impl Workspace {
                 return;
             }
         };
-        let action = if clip.cut {
-            PasteAction::Cut
-        } else {
-            PasteAction::Copy
-        };
-        let route = paste_route(
-            self.filter_view(),
-            self.grid.read(cx).layout(),
-            selection.range(),
-            clip.pasted_size(choice.orientation),
-            target,
-            action,
-        );
-        if route == PasteRoute::Refuse {
+        if special_paste_refused(self.filter_view(), self.grid.read(cx).layout(), target) {
             self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
             return;
         }
