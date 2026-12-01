@@ -7,7 +7,7 @@ follow Excel's Spanish UI and the informal register of `es.properties`.
 
 Files:
 
-- `Toolbar.html`: the Conditional Formatting button on the toolbar, its states, the menu with Highlight Cells Rules and Clear Rules, the keyboard path through it, measurements (dark).
+- `Toolbar.html`: the Conditional Formatting button on the toolbar, its states, the menu with Highlight Cells Rules and Clear Rules, why the toolbar has no keyboard route, the More button (») at 1280 px with the sidebar open, with and without the interface-size pill, its menu, measurements (dark).
 - `Entry.html`: palette Format group and the unchanged cell menu (dark).
 - `Open.html`: how every dialog opens, with the absolute reference to the active cell selected (dark).
 - `Main.html`: Greater Than with live preview (dark). `Rules.html`: Between, Less Than, Equal To, Text That Contains, Duplicate Values, the duplicate or unique list open (dark). `Presets.html`: the six presets, list open (dark).
@@ -15,10 +15,10 @@ Files:
 - `Validation.html`: OK enabled and refusing in place, eleven states (dark).
 - `Preview.html`: the dialog when no live preview is possible (dark).
 - `Result.html`: what each rule highlights, overlap, undo, save and reopen (dark). `States.html`: merged, filtered, whole column (Greater Than and Less Than), whole row, several areas, empty (dark).
-- `ClearRules.html`: Clear Rules from Selected Cells, before and after, nothing to clear, the question when a rule of an unsupported kind is touched, read-only (dark).
-- `Refusals.html`: Warning cards, Info in the status bar, silent success (dark). `Busy.html`: the busy pill, a dropped keystroke, Cancel, finished (dark).
-- `Keyboard.html`: Tab order for the three dialog shapes, closed and open combos, refusal focus, screen reader names, key table (dark).
-- `Light.html`, `HighContrast.html`: every state that changes with the theme. `Spanish.html`: every rule, the toolbar menu, the notices and the status lines in Spanish (dark).
+- `ClearRules.html`: Clear Rules from Selected Cells, before and after, nothing to clear, the test for rules Zenkai cannot create, the alert dialog with counts and kinds (mixed, single, custom format), read-only (dark).
+- `Refusals.html`: Warning cards, Info in the status bar, silent success (dark). `Busy.html`: the busy pill, a dropped keystroke, Cancel, finished with its polite announcement, a second trigger while the pill shows (dark).
+- `Keyboard.html`: Tab order for the three dialog shapes and the Clear rules alert dialog, closed and open combos, refusal focus, screen reader names, key table (dark).
+- `Light.html`, `HighContrast.html`: every state that changes with the theme, including the opening state, the click reference with inert tabs, the toolbar button and More states, the More menu and the alert dialog. `Spanish.html`: every rule, the toolbar menu, the More menu, the notices and the status lines in Spanish (dark).
 
 ## Scope
 
@@ -28,6 +28,19 @@ with a preset format, added to the selection, plus Clear Rules from Selected Cel
 can be removed once undo is gone. Not drawn, by the issue: A Date Occurring, More Rules,
 Top/Bottom, data bars, colour scales, icon sets, Clear Rules from Entire Sheet and the Rules
 Manager.
+
+## Round 3 map (second UX review, FAIL, every finding)
+
+| Finding | Severity | Answered on |
+| --- | --- | --- |
+| Toolbar width left open: the new button clips Theme at 1280 px with the sidebar, the pill widens it | High | `Toolbar.html` section 5 (More button at 1280 px with the sidebar open, with and without the interface-size pill, the open menu with each count of moved controls, the button states, the arithmetic), `Light.html` and `HighContrast.html` (both widths and the open menu), `Spanish.html` (pill and menu, `Más`) |
+| Tab from the grid claimed to reach the toolbar button (Toolbar.html) | High | `Toolbar.html` sections 2 and 4 (no focus state, no Tab stop, the palette is the door, a board of Tab in the grid) |
+| Same claim in the keyboard boards and key table | High | `Keyboard.html` (entry step rewritten, Tab row now says it confirms and moves right, menu keys only for a mouse-opened menu, More button and alert dialog names), `Entry.html` |
+| Clear Rules unsupported-kind test undefined for imported rules | Medium | `ClearRules.html` (the test, a table of every kind, three alert dialogs: mixed, single, custom format; counts and kinds named), `Keyboard.html` (alertdialog Tab order, Cancel focused), `Light.html`, `HighContrast.html`, `Spanish.html` |
+| `Open.html` shows non-default presets | Medium | `Open.html` (all six dialogs on Light Red Fill with Dark Red Text; stated that the last preset is not remembered), `Rules.html` (note that its presets were picked) |
+| Light and HighContrast miss states | Medium | `Light.html` and `HighContrast.html`: opening state with selected text, Reference click border and inert tabs, toolbar button and More states; HighContrast also Preview unavailable, long Applies to, Clear Info line, Cancelled |
+| Finish is silent for a screen reader; toolbar menu and palette commands while the pill shows | Low | `Busy.html` (announcement drawn as an annotation, toolbar menu open under the pill, Info line for the ignored trigger), `Light.html`, `HighContrast.html`, `Spanish.html` |
+| Spanish mixes moods | Low | `Spanish.html`, `Main.html`, `Rules.html` (que sean, que estén, que contengan); listed under To confirm |
 
 ## Round 2 map (first UX review, FAIL, every finding)
 
@@ -65,9 +78,24 @@ Manager.
 - Nothing is lost by adding a rule, so no confirmation precedes it; Cancel and `Esc` change
   nothing. Success is silent, like Paste Special and Format Font.
 - Clear Rules from Selected Cells is immediate, like Clear formats and Clear all, when every
-  rule it touches is of a kind part 1 creates; it asks first, with the count and Cancel
-  focused, when any is of a kind Zenkai cannot create or edit yet (data bars, icon sets).
-  Rules that reach beyond the selection are trimmed, not deleted.
+  rule it touches is one of the six Highlight Cells Rules with exactly one of the six presets.
+  It asks first when any is not: a formula rule, Top 10, a custom format (including a Greater
+  Than imported from Excel with its own format), a data bar, an icon set or a colour scale. The
+  card is an alert dialog with Cancel focused; it gives the number of rules removed and names
+  each unsupported kind with its count. Rules that reach beyond the selection are trimmed, not
+  deleted.
+- The toolbar has no keyboard route (Tab in the grid is Confirm and move right; see
+  `docs/design/center-across/README.md`). The Conditional Formatting button and the More
+  button are mouse only; the keyboard door is the six palette commands plus Clear rules. A menu
+  opened with the mouse answers Up, Down, Left, Right, Enter and Esc, and Esc on its last level
+  returns focus to the grid.
+- Toolbar width: a More button (») at the right end holds the controls that do not fit, taken
+  from the right end in toolbar order with the same labels and icons. The interface-size pill is
+  state and never moves.
+- Every dialog opens on the first preset, Light Red Fill with Dark Red Text; the last one used
+  is not remembered.
+- Finish after a background check is announced as a polite status message with no visible
+  card. While the pill shows, a second trigger runs nothing and says so in the status bar.
 - Background work uses the stock busy pill after 300 ms, with no button and no focus; editing
   is blocked and keystrokes are dropped; Cancel is `Esc` in the grid and the palette command,
   and rolls the rule back with no undo step.
@@ -102,13 +130,14 @@ Manager.
   rows, whole column and row (not clipped), several areas, empty cells. Only a read-only
   workbook refuses.
 - Accessible names start with the visible label without its colon (`Format cells that are
-  GREATER THAN`), so voice control can target them; the preset list is `with preset`.
+  GREATER THAN`), so voice control can target them; the preset list is `with preset`. The
+  Spanish labels use the subjunctive throughout.
 - Dark theme legibility: Red Text and Red Border are lifted at paint time (`#d65a5a`,
   `#ff8080` in high contrast); the file keeps Excel's colour. Presets with a fill draw black
   text on it.
 - Spanish: Excel's names (`Es mayor que`, `Es menor que`, `Entre`, `Es igual a`, `Texto que
   contiene`, `Valores duplicados`, `Formato condicional`, `Resaltar reglas de celdas`, `Borrar
-  reglas`), `Dar formato a las celdas que…`, `con`, `Aceptar`, `Cancelar`, the informal
+  reglas`), `Dar formato a las celdas que sean MAYORES QUE`, `que estén ENTRE`, `que contengan`, `con`, `Aceptar`, `Cancelar`, the informal
   `Escribe`, `Abre`, `Haz clic`, Ctrl+Shift, the decimal comma. Existing keys are reused
   verbatim (`notice.read_only_refused`).
 
@@ -121,7 +150,7 @@ Manager.
   screen reader users.
 - `Custom Format…` is not in the preset list, and `More Rules…` is not offered: Zenkai's
   Format Cells has Number and Font tabs only.
-- Clear Rules asks first for unsupported kinds; Excel never asks.
+- Clear Rules asks first when the selection touches rules Zenkai cannot create (alert dialog with counts and kinds); Excel never asks.
 
 ## To confirm (in a real Excel before implementation)
 
@@ -136,6 +165,14 @@ Manager.
 - Whether Clear Rules from Selected Cells in Excel trims a rule's range (drawn) rather than
   deleting the whole rule.
 - The 100,000 used-cell threshold for background work.
+- The Spanish wording in the subjunctive (`que sean MAYORES QUE`, `que sean MENORES QUE`, `que
+  estén ENTRE`, `que sean IGUALES A`, `que contengan el texto`) against a Spanish Excel.
+- Rules of other Excel types (begins with, ends with, a date occurring, blanks, errors) are
+  named on the Clear rules card as formula rules, and above and below average as Top 10.
+- That the stock popup menu answers the keyboard once opened with the mouse and returns focus
+  to the grid on Esc.
+- The width of the interface-size pill (about 112 px) and the toolbar total of 1044 px, measured
+  in the staging exe, since the arithmetic of the More button rests on them.
 - Whether the dark-theme lift of Red Text and Red Border belongs in this task or in a grid
   task of its own.
 
@@ -147,8 +184,10 @@ Manager.
   fallback.
 - Clear Rules needs the engine to list the rules on a range, say which are of a kind part 1
   creates, trim a rule's range and remove a rule, all as one undo step.
-- The toolbar is already at its limit at 1280 px with the sidebar open (1010 px of 1016); the
-  new button adds 34 px, so the last button (theme) clips by 28 px. The toolbar has no overflow
-  handling; this is for the maintainer to settle before or with the implementation.
+- The toolbar has no overflow handling yet. The More button is new work: measure the controls,
+  move those that do not fit from the right end, and rebuild its menu from the same actions on
+  every resize. The interface-size pill is never moved.
+- A polite live-region announcement needs a hook in the app; if gpui-component has none, report
+  it before implementation.
 - The button icon is a stand-in: the implementer picks the closest icon of the pinned set or
   adds one SVG asset.
