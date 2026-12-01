@@ -182,6 +182,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
   `shrink_to_fit_and_every_vertical_alignment_round_trip` in
   `src/export/test/test_export.rs`.
+- The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
+  1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
+  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
+  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
+  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
+  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  `test_array_formula_of_exactly_one_million_cells_is_accepted`,
+  `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
+  `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -40,6 +40,8 @@ pub const RAM_SHARE_PERCENT: u64 = 60;
 pub const FALLBACK_BUDGET_MB: u64 = 4096;
 pub const BUDGET_VARIABLE: &str = "ZENKAI_MEMORY_BUDGET_MB";
 pub const BUDGET_REFUSAL_PREFIX: &str = "this file needs about ";
+// Start of the importer's two array-formula cap refusals, so the engine maps them as refusals.
+pub const ARRAY_CAP_REFUSAL_PREFIX: &str = "too many array formula cells";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenCost {
