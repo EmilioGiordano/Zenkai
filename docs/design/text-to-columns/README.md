@@ -12,16 +12,17 @@ data type heading, dark),
 text qualifier, split lines, dark),
 `Step2-fixedwidth.html` (ruler, break lines with min/max, selected-line keyboard
 pick, caption above the box, dark),
-`Step3.html` (per-column format; five states: Text, General with its note,
-Date enabled, Date with the six orders open, skip; extra-columns warning,
-Destination, Advanced button, dark),
+`Step3.html` (per-column format; six states: Text with the extra-columns warning on
+A1:A250, General with its note, Date enabled, Date with the six orders open, skip,
+and every column skipped refused in place; no counts before Finish, dark),
 `Destination.html` (the real step 3 with the field in each state: default, invalid,
 other sheet, valid $B$1 with no count, and past XFD, overlap and past the last
 row after the Finish scan; focus ring on every refusal; Finish enabled, dark),
 `Advanced.html` (Advanced as its own modal dialog with the
 Separators / Separadores group; OK stays enabled and refuses in place, dark),
-`Overwrite.html` (alertdialog over the inert wizard with Cancel focused, plural
-count templates, head, ask and wide-rows strings; array-formula and merged
+`Overwrite.html` (Finish-scan alertdialog over the inert wizard with Cancel focused:
+overwrite and formula, formulas alone, General losses alone from Step 1, all
+together, unparsed dates alone; plural count templates; array-formula and merged
 refusals as Warning cards, never focused, over the live wizard, dark),
 `Refusals.html` (Warning cards in sentence case, status-bar Info, whole-row and
 hidden-in-column boards, dark), `Busy.html` (top-centre busy pill with spinner and
@@ -38,9 +39,9 @@ alertdialog over the inert wizard, Warning card, busy pill, status text and
 Advanced error, light theme),
 `HighContrast.html` (the same boards in high contrast, with default and focus
 rings),
-`Spanish.html` (Step 3 in its five states, Step 2 with the tick and the default
-ring, overwrite alertdialog, a refusal card and the result in Spanish, no Alt
-underlines, dark).
+`Spanish.html` (Step 3 in its six states opening on DMA, Step 2 with the tick and the
+default ring, the Finish-scan alertdialog in four variants, two refusal cards, the
+result and the cancelled status line in Spanish, no Alt underlines, dark).
 
 ## Decisions (maintainer's, stated as facts)
 
@@ -77,9 +78,10 @@ underlines, dark).
   does nothing. `Tab` moves between checkbox groups, arrows move focus only,
   `Space` toggles. `Other` is two stops — its checkbox, then its field: typing
   checks it, clearing unchecks it, and `Space` in the field types a space.
-- `General` strips leading zeros and turns date-like text into dates; only `Text`
-  keeps a value as written (Result.html shows `007` kept under Text). Step 3
-  names how many preview values General would change.
+- `General` strips leading zeros, rounds digits past 15 and turns date-like text into
+  dates; only `Text` keeps a value as written (Result.html shows `007` kept under
+  Text). Step 3 names example preview values General would change and gives no
+  count; the count comes from the Finish scan (see the next decision).
 - The wizard writes static values, never formulas, into the existing cells to the
   right; no column is inserted. Destination defaults to the first cell of the
   selection on the same sheet. It is a typed reference: type it or click the grid
@@ -104,11 +106,26 @@ underlines, dark).
   and moves focus to the Decimal separator. A field is validated when it loses
   focus or on OK, never on every keystroke.
   Spanish trailing-minus reads Signo menos final, as in Excel's Spanish UI.
-- The overwrite warning counts overwritten cells with data AND formulas in the
-  source that would become values, in one warning with Cancel focused — replacing
-  a formula is data loss under AGENTS.md priority 1, and this outranks Excel
-  parity here. Skipped columns never count; rows past the first 100 are named when
-  they hold more fields.
+- The Finish-scan warning counts overwritten cells with data, formulas in the
+  source that would become values, values General would change (leading zeros
+  dropped, digits past 15 rounded) and Date values that do not parse (they stay
+  text), in one alertdialog with Cancel focused, whichever step Finish was pressed
+  from and whenever one count is not zero: losses alone, formulas alone or all
+  together (Overwrite.html). Dropping data is data loss under AGENTS.md
+  priority 1, and this outranks Excel parity here. Text and skipped columns
+  never count; rows past the first 100 are named when they hold more fields. The
+  head reads "There's already data here." only when cells are overwritten,
+  otherwise "The split will change some values."; the ask is "Do you want to
+  continue?". When every column is set to skip, Finish refuses in place with
+  role=alert on the column list and focus on it (Step3.html).
+- A selection of several areas (Ctrl+click) is refused with a Warning card before
+  the wizard opens (ttc.refuse.multi_area, Refusals.html).
+- Escape or Cancel (palette command) during the scan or the split ends with the Info
+  status line "Text to columns cancelled. Nothing was written." (ttc.cancelled,
+  the shape of notice.save_cancelled), never a card (Busy.html).
+- Cards and keys say "Text to columns" in sentence case, like the menu and palette
+  rows; dedupe.merged and dedupe.array keep Remove Duplicates, Excel's own name for
+  that command.
 - Refusals never open the wizard (except a whole-column selection, which opens
   it at once). Warnings and Errors are the non-modal bottom-right notice cards
   remove-duplicates uses (`role="alert"`, Warning header with Copy and close,
@@ -120,8 +137,10 @@ underlines, dark).
   status bar text (Refusals.html, Result.html). Whole-column has no notice:
   the wizard title shows the clipped range (Text to columns: A1:A52310).
 - The preview in Steps 1 to 3 reads only the first 100 rows and every preview
-  says so. The overwrite count, the step 3 column count and the formula count all
-  come from a scan of the whole selection, run before Finish writes anything.
+  says so. Before Finish there are no counts anywhere. Every count (cells overwritten,
+  formulas that become values, values General would change, Date values that do not
+  parse) comes from a scan of the whole selection, run when Finish is pressed,
+  before anything is written.
 - Busy: pressing Finish runs the full-selection scan on a background thread
   (UI thread never blocks). If the scan finds an overwrite, array or merged
   conflict, an overwrite opens a real alertdialog (Cancel focused) over the inert
@@ -138,8 +157,8 @@ underlines, dark).
   After Finish the status bar carries the result counts with Ctrl+Z to undo
   (no trailing period, like remove-duplicates; plural one/other templates);
   the result block is selected and focus lands on its first cell. A column
-  that appears only past row 100 takes General, and step 3 warns by name
-  (keyed one/other templates).
+  that appears only past row 100 takes General; when the selection runs past the
+  preview, step 3 says so without a number (ttc.format.extra_columns).
 - Menu and palette labels use sentence case like their neighbours:
   "Text to columns…" (palette.remove_duplicates and menu.remove_duplicates
   read "Remove duplicates…"). Dialog and wizard titles keep Excel's wording.
@@ -159,9 +178,13 @@ underlines, dark).
   always means the default button, never adds a break. The ruler uses the same
   mono cell as the preview text; break lines are a 2 px visual with a 14 px hit
   area, exposed as separators with their column and name.
-- Step 3 keeps a dimmed Next so Back and Finish keep their places. The date order
-  is a list of all six orders: disabled and not a Tab stop unless Date is chosen,
-  then enabled and a Tab stop (Step3.html, Keyboard.html: 7 or 8 stops). The
+- Step 3 keeps a dimmed Next so Back and Finish keep their places. A dimmed Back or
+  Next carries aria-disabled and is never a Tab stop. The date order is a list of
+  Excel's six orders in Excel's order (MDY, DMY, YMD, MYD, DYM, YDM; MDA, DMA, AMD,
+  MAD, DAM, ADM in Spanish) that opens on the order of the workbook locale (MDY in
+  English, DMA in Spanish): disabled and not a Tab stop unless Date is chosen, then
+  enabled and a Tab stop (Step3.html, Keyboard.html: 7 or 8 stops). A Date value
+  that does not fit the order is marked (text) in the preview and stays text. The
   preview header of each column names its format, and skip reads Skip column with
   the values struck through. Preview columns
   scroll sideways with listbox roles.
@@ -178,6 +201,13 @@ underlines, dark).
   data format).
 - The exact Advanced dialog strings for the decimal separator, the thousands
   separator and the trailing-minus option.
+- That Excel's date order list reads MDY, DMY, YMD, MYD, DYM, YDM (from memory) and
+  opens on the order of the system locale.
+- That Excel leaves a Date-column value that does not fit the order as text.
+- Whether Excel warns about dropped leading zeros or rounded digits (it does not,
+  from memory; Zenkai warns because it is data loss).
+- The wording of the multi-area refusal (Excel says it cannot run on a multiple
+  selection).
 
 ## Round 2 (this pass: every finding of the strict review, High to Low)
 
@@ -363,3 +393,38 @@ underlines, dark).
   group, the Advanced fields, the alertdialog, the pill and the date order list;
   the whole-column start draws the real Step 1 dialog with its buttons:
   Overwrite.html, Keyboard.html, Entry.html.
+
+## Round 7 (this pass: every finding of the round 6 strict review, drawn on boards)
+
+- No count before Finish: the extra-columns warning gives no number and shows only
+  when the selection runs past the preview (A1:A250 board); the General note names
+  examples, no count; one key each, no one/other templates: Step3.html,
+  Light.html, HighContrast.html, Spanish.html.
+- Finish scan counts General losses (leading zeros, digits past 15) and unparsed Date
+  values with the overwrites and formulas, in one alertdialog with Cancel focused,
+  from Step 1, 2 or 3: losses-only (drawn from Step 1), combined, formulas-only and
+  dates-only, in EN and ES, with losses-only and combined also in Light and High
+  Contrast: Overwrite.html, Spanish.html, Light.html, HighContrast.html. The overwrite
+  boards use $A$1, so B2:B4 plus A3 is 3 plus 1; ask is "Do you want to continue?"
+  (ES "¿Quieres continuar?"), which also fixes the Spanish gender.
+- Every column set to skip: Finish refuses in place with role=alert on the column
+  list, aria-invalid and focus on it, in all four themes and languages: Step3.html,
+  Light.html, HighContrast.html, Spanish.html.
+- Date values that do not parse are marked (text) in the preview, stay text and are
+  counted in the Finish alertdialog: Step3.html, Overwrite.html, Spanish.html.
+- Several areas selected: Warning card before the wizard opens, EN and ES:
+  Refusals.html, Spanish.html.
+- Cancel during the scan or the split: Info status line "Nothing was written", the
+  pill spinner static under reduced motion, EN, ES, Light and High Contrast:
+  Busy.html, Spanish.html, Light.html, HighContrast.html.
+- Date order: Excel's order (MDY first) and the default from the workbook locale,
+  DMA for Spanish; Excel's list is under To confirm: Step3.html, Spanish.html,
+  Keyboard.html.
+- Low findings: ttc.dest.default shortened and past_end says "from $XFD$1"
+  (Destination.html); Step 2 delimited draws Tab checked, Other: checked and the
+  qualifier list open, and its preview shows all six rows of A1:A6 (Step2-delimited.html,
+  Light.html, HighContrast.html, Spanish.html); Result.html shows three rows for A1:A3;
+  the qualifier is a combobox with a listbox popup like the date order, fixed width
+  with every line deleted has 5 stops, and a dimmed Back or Next is aria-disabled and
+  not a stop, everywhere (Keyboard.html); the sentence case of Text to columns is
+  recorded under Decisions.
