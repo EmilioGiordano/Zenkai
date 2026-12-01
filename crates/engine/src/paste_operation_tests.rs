@@ -222,9 +222,9 @@ fn text_destinations_stay_and_are_counted_blanks_count_as_zero_and_errors_stay()
 }
 
 #[test]
-fn a_destination_formula_that_errors_stays_an_error() {
-    let mut book = book_with(&[("B2", "10"), ("D2", "=NA()"), ("D3", "49")]);
-    let pasted = apply(&mut book, "B2", "D2:D3", Operation::Add, Blanks::Paste);
+fn an_error_constant_stays_and_a_formula_that_errors_is_rewritten_like_any_formula() {
+    let mut book = book_with(&[("B2", "10"), ("D2", "=NA()"), ("D3", "#N/A"), ("D4", "49")]);
+    let pasted = apply(&mut book, "B2", "D2:D4", Operation::Add, Blanks::Paste);
     assert_eq!(
         pasted,
         MathPasted::Written {
@@ -232,7 +232,30 @@ fn a_destination_formula_that_errors_stays_an_error() {
             cells: 2
         }
     );
-    assert_eq!(shown(&book, &["D2", "D3"]), ["#N/A", "59"]);
+    assert_eq!(
+        inputs(&book, &["D2", "D3", "D4"]),
+        ["=(NA())+10", "#N/A", "59"]
+    );
+    assert_eq!(shown(&book, &["D2", "D3", "D4"]), ["#N/A", "#N/A", "59"]);
+}
+
+#[test]
+fn a_blank_destination_that_becomes_an_error_is_a_loss() {
+    let book = book_with(&[("B2", "n/a"), ("D3", "49")]);
+    assert_eq!(
+        losses_of(&book, "B2", "D2:D3", Operation::Add, Blanks::Paste),
+        [loss("#VALUE!", &["D2", "D3"])]
+    );
+    let book = book_with(&[("B2", "=NA()"), ("D3", "49")]);
+    assert_eq!(
+        losses_of(&book, "B2", "D2:D3", Operation::Multiply, Blanks::Paste),
+        [loss("#N/A", &["D2", "D3"])]
+    );
+    let book = book_with(&[("B2", "2"), ("D2", "5")]);
+    assert_eq!(
+        losses_of(&book, "B2:B4", "D2:D4", Operation::Divide, Blanks::Paste),
+        [loss("#DIV/0!", &["D3", "D4"])]
+    );
 }
 
 #[test]

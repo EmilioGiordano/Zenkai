@@ -98,10 +98,10 @@ fn number_text(number: f64) -> String {
     }
 }
 
-fn error_write(code: &str, counted: bool) -> Settled {
+fn error_write(code: &str) -> Settled {
     Settled::Write {
         input: format!("={code}"),
-        lost: counted.then(|| code.to_string()),
+        lost: Some(code.to_string()),
     }
 }
 
@@ -131,12 +131,11 @@ fn settle(operation: Operation, held: &Held, operand: &Operand) -> Settled {
         Held::Number(value) => (*value, None),
         Held::Formula(text) => (0.0, Some(text.as_str())),
     };
-    let counted = !matches!(held, Held::Blank);
     let number = match operand {
         Operand::Blank => 0.0,
         Operand::Number(number) => *number,
-        Operand::Text(_) => return error_write("#VALUE!", counted),
-        Operand::Error(code) => return error_write(code, counted),
+        Operand::Text(_) => return error_write("#VALUE!"),
+        Operand::Error(code) => return error_write(code),
     };
     let divides_by_zero = operation == Operation::Divide && number == 0.0;
     let zeroed = operation == Operation::Multiply && matches!(operand, Operand::Blank);
@@ -157,15 +156,15 @@ fn settle(operation: Operation, held: &Held, operand: &Operand) -> Settled {
         };
     }
     if divides_by_zero {
-        return error_write("#DIV/0!", counted);
+        return error_write("#DIV/0!");
     }
     let value = operation.apply(before, number);
     if !value.is_finite() {
-        return error_write("#NUM!", counted);
+        return error_write("#NUM!");
     }
     Settled::Write {
         input: number_text(value),
-        lost: (zeroed && counted && before != 0.0).then(|| "0".to_string()),
+        lost: (zeroed && before != 0.0).then(|| "0".to_string()),
     }
 }
 
