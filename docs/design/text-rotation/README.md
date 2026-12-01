@@ -20,10 +20,10 @@ is no script in them. Same tokens, themes and level of detail as
 - `Keyboard.html`: full Tab order in the menu and the dialog, palette path,
   F4, undo, accelerators (none, as in every Zenkai dialog), the default button
   ring, focus after every step, and the screen reader names and roles.
-- `Notices.html`: refusals and results as non-modal cards (remove-duplicates
-  rule). Read-only, still-calculating, invalid degrees, background progress
-  with Cancel and rollback, empty and silent success, and every new string in
-  English and Spanish.
+- `Notices.html`: refusals as Warning cards, results as status bar text
+  (remove-duplicates rule). Read-only, still-calculating, in-place invalid
+  degrees with OK enabled, the buttonless pill with the palette Cancel row,
+  Light warning, and every new string in English and Spanish.
 - `Spanish.html`: the menu, the dialog and a notice in Spanish, to check
   string lengths and the informal register of `es.properties`.
 - `Roundtrip.html`: xlsx `textRotation` to screen to file, the kept cases, and
@@ -64,16 +64,27 @@ is no script in them. Same tokens, themes and level of detail as
 8. **One undo step per apply; F4 repeats it.** Presets, dialog OK (including
    any Wrap/Shrink side effect), and Cancel-rolled-back background runs
    follow part 1. Success is silent (`Ready`); Cancel reports
-   `notice.rotation_cancelled`.
-9. **Large ranges run in the background** with the existing progress pill and
-   Cancel, which rolls everything back with no undo step. Threshold: more
-   than 200,000 cells in the selection (To confirm).
+   `notice.rotation_cancelled` as status bar text, never a card.
+9. **Large ranges run in the background** with the existing pill (spinner
+   and text only: no button, no focus, no counts; editing blocked). Cancel
+   is the palette command plus `Esc` in the grid, and rolls everything back
+   with no undo step. Threshold: more than 200,000 cells in the selection
+   (To confirm).
 10. **Pressed look is the existing fill-only look**, same as part 1; no new
     notice strings beyond degrees, cancel and progress (all else reused).
 11. **Dropdown values use Excel's dialog words in each language**: Bottom,
     Center, Top in English; Inferior, Centrar, Superior in Spanish. New
     catalog keys `format.align.h_*` / `format.align.v_*` cover them where
     the existing strings differ (e.g. `Alinear en la parte inferior`).
+12. **The dial follows Excel**: it pivots on the left, 0 points right,
+    +90 straight up, −90 straight down, with tick marks. The needle and
+    the sample text turn together. Invalid degrees refuse in place once:
+    OK stays enabled, validation runs on blur or OK, a single inline
+    `role=alert` announces it, focus returns to Degrees.
+13. **The tab strip is the first Tab stop** (focus opens there); the single
+    dialog order is tab strip, Horizontal, Vertical, Wrap, Shrink, dial,
+    Degrees, Vertical text, Cancel, OK. Presets are radio menu items; the
+    check stays on the cell's value until `Enter`.
 
 ## For the implementer
 
@@ -94,9 +105,9 @@ is no script in them. Same tokens, themes and level of detail as
   (incl. new `h_general|left|center|right|across`,
   `v_top|center|bottom`), `notice.invalid_degrees`,
   `notice.rotation_cancelled`, `busy.rotating`, `busy.rotating_column`,
-  `plan.rotation_degrees|stacked|none`. The dial and needle use theme
-  tokens (`--needle`: Dark `#e6b450`, Light `#8a6d1b`, HC `#ffff00`).
-  No `#[allow]`; `cargo fmt` + clippy clean.
+  `plan.rotation_degrees|stacked|none`, `palette.cancel_rotation`. The dial
+  and needle use theme tokens (`--needle`: Dark `#e6b450`, Light `#8a6d1b`,
+  HC `#ffff00`). No `#[allow]`; `cargo fmt` + clippy clean.
 - Engine: read/write `textRotation` per `Roundtrip.html` (0/absent = off,
   1..90 as-is, 91..180 = 90 − value, 255 = stacked; 181..254 kept, drawn
   flat); new alignment path in `apply_style` next to `alignment.vertical`.
@@ -125,6 +136,10 @@ is no script in them. Same tokens, themes and level of detail as
    sets it from measurement?
 3. Degrees rounding and the ±15 PgUp/PgDn step: keep, or fractional degrees?
 4. AutoFit row height with rotated text: stays as today (board) or grows?
+5. Excel's Orientation group uses a stacked Text box, not a Vertical text
+   checkbox: keep the checkbox (board) or match Excel?
+6. Replacing an out-of-range `textRotation` of 181 to 254 on change is
+   silent: keep it silent (board) or warn first with counts?
 
 ## Round 2 map (strict review of round 1, every finding drawn)
 
@@ -138,6 +153,24 @@ is no script in them. Same tokens, themes and level of detail as
 | 6 | Invalid degrees inline slot vs Warning card | `Notices.html` Warning card over the dialog, focus back on Degrees |
 | 7 | Pill lacks focused Cancel, Esc, counts, whole-column run | `Notices.html` focused Cancel, cell counts, Esc path, whole-column pill |
 | 8 | Spanish three dots vs ellipsis | `Spanish.html` + `Notices.html` use … everywhere |
+
+## Round 3 map (strict review of round 2, every finding drawn)
+
+| # | Finding | Answered on |
+|---|---------|-------------|
+| 1 | Pill Cancel button, focus ring, percent and counts | Pill redrawn with spinner + text only, no button/focus/counts; palette `Cancel background rotation` row drawn (`Notices.html`, new key `palette.cancel_rotation`) |
+| 2 | Rotation cancelled as Info card | Status bar text only, in English and Spanish (`Notices.html`, `Spanish.html` pill) |
+| 3 | Dial contradicts itself, no 0/±90 marks, Keyboard step 6 disagrees | Excel dial: left pivot, 0 right, +90 up, −90 down, ticks; needle and Text turn together at 45° (`Alignment.html`, `Spanish.html`); step 6 rewritten (`Keyboard.html`) |
+| 4 | Badges offset, clipped footer, OK ring missing | Badges sit on their controls, window 640 px, default ring on OK (`Alignment.html`) |
+| 5 | Order skips the tab strip, dial after Degrees | Tab strip is stop 1 with opening focus; dial (6) before Degrees (7): 10-stop order (`Alignment.html`, `Keyboard.html`) |
+| 6 | Keyless `(cleared by Wrap)` string, dimmed-but-enabled box, mixed Wrap/Shrink undrawn | String removed, cleared box undimmed, mixed mini shows dash Wrap/Shrink (`Alignment.html`) |
+| 7 | Dim/dash and notices Dark-only | Dim + dash minis in Light and High Contrast; Warning icon `#facc15` on Light (`Alignment.html`, `Notices.html`) |
+| 8 | Double announce (slot + card), keyless slot string | Single inline `role=alert`, OK enabled, validate on blur or OK (`Notices.html`) |
+| 9 | Menu not anchored; Light same; HC drops two presets | Menu under the Orientation button; full 6-row menu in all themes (`Main.html`, `Light.html`, `HighContrast.html`) |
+| 10 | Spanish hyphen-minus, card without icon/Copy/close, counts in Spanish separators | Minus sign, full card header, `palette.cancel_rotation` key, Spanish pill without counts (`Spanish.html`, `Notices.html`) |
+| 11 | Step 3 vs caption on the check; Vertical `1 of 5`; presets not radio | Check stays until `Enter`; Vertical `1 of 3`; `menu item radio` roles plus tab row (`Keyboard.html`) |
+| 12 | Filtered row drawn visible-dimmed; merged/narrow overlap; 200 px narrow | Hidden row collapses with split outline; 80 px columns (`States.html`) |
+| 13 | Stacked Text box vs checkbox; silent 181–254 replacement | `To confirm` 5 and 6 above |
 | 9 | Alignment third deviates from Excel; reverse cycling undrawn | Tabs now Number, Alignment, Font; `Keyboard.html` draws both cycling directions |
 | 10 | Button drawn open only, never closed/pressed | `Main.html`, `Light.html`, `HighContrast.html` closed+pressed strips |
 | 11 | Dial shares the Orientation name; arrows/drag undescribed | `Keyboard.html` slider renamed Orientation angle, arrow directions + mouse drag |

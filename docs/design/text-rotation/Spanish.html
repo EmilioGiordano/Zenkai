@@ -33,9 +33,14 @@ code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5p
 .fld .v{flex:1}
 .spin{display:flex;flex-direction:column}.spin span{font-size:9px;line-height:1;padding:1px 5px;color:var(--muted)}
 .dial{position:relative;width:120px;height:76px;border:1px solid var(--line);border-radius:8px;background:var(--bar);overflow:hidden}
-.dial .base{position:absolute;left:8px;right:8px;bottom:8px;height:1px;background:var(--muted)}
-.dial .needle{position:absolute;left:59px;bottom:8px;width:2px;height:56px;background:var(--needle);transform-origin:50% 100%}
+.dial .pivot{position:absolute;left:14px;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:var(--muted)}
+.dial .needle{position:absolute;left:17px;top:50%;width:44px;height:2px;margin-top:-1px;background:var(--needle);transform-origin:0% 50%}
 .dial .txt{position:absolute;font-size:10px;white-space:nowrap}
+.dial .tick{position:absolute;font-size:9px;color:var(--muted)}
+.pill{position:relative;display:flex;justify-content:center;padding:12px}
+.pill>div{display:flex;gap:8px;align-items:center;padding:8px 16px;border-radius:6px;border:1px solid var(--line);background:var(--bg)}
+.spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--line);border-top-color:var(--text)}
+.status{position:relative;height:24px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--muted);background:var(--bar);border-top:1px solid var(--line)}
 .hint{font-size:12px;color:var(--muted);min-height:18px}
 .foot{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 16px}
 .btn{height:32px;min-width:76px;padding:0 16px;border-radius:6px;background:#262626;color:var(--text);font:inherit;border:1px solid transparent;display:inline-flex;align-items:center;justify-content:center}
@@ -72,7 +77,7 @@ table.str td{color:#d6d6d8}
 <div class="col2"><div class="chk"><span class="cb"></span><span>Reducir hasta ajustar</span></div></div>
 </div></div>
 <div class="grp"><div class="t">Orientación</div><div class="row2">
-<div class="dial"><div class="base"></div><div class="needle" style="transform:rotate(-45deg)"></div><div class="txt" style="left:74px;top:8px;transform:rotate(-45deg)">Texto</div></div>
+<div class="dial"><span class="tick" style="left:56px;top:2px">+90</span><span class="tick" style="right:4px;top:32px">0</span><span class="tick" style="left:56px;bottom:2px">&minus;90</span><div class="pivot"></div><div class="needle" style="transform:rotate(-45deg)"></div><div class="txt" style="left:46px;top:12px;transform:rotate(-45deg)">Texto</div></div>
 <div class="col2"><span class="lbl">Grados</span>
 <div class="fld"><span class="v">45</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div>
 <div class="chk"><span class="cb"></span><span>Texto vertical</span></div>
@@ -82,8 +87,10 @@ table.str td{color:#d6d6d8}
 </div>
 <div class="foot"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div>
 </div><div class="figcap">Pestaña Alineación (segunda, orden de Excel): los desplegables usan las palabras del diálogo de Excel (Centrar, Inferior, Superior; claves nuevas <code>format.align.h_*</code> y <code>format.align.v_*</code>); el resto es nuevo y sigue el tono informal.</div></div>
-<div><div class="notice" role="alert"><div style="font-weight:600">Aviso</div><div class="tx">Grados no válidos: escribe un número del -90 al 90.</div></div>
-<div class="figcap">Aviso de grados no válidos. Los títulos de aviso existentes (<i>Aviso</i>, <i>Copiar</i>) no cambian.</div></div>
+<div><div class="notice" role="alert"><div style="display:flex;align-items:center;gap:8px;font-weight:600"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#facc15" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Aviso</span><span style="flex:1"></span><span style="font-weight:400;font-size:12px">Copiar</span><span style="font-weight:400">&#10005;</span></div><div class="tx">Grados no válidos: escribe un número del &minus;90 al 90.</div></div>
+<div class="figcap">Aviso de grados no válidos con icono, <i>Copiar</i> y cierre, como exige la decisión 1; el rango usa el signo menos (&minus;), no el guion. Los títulos de aviso existentes (<i>Aviso</i>, <i>Copiar</i>) no cambian.</div></div>
+<div><div class="dlg" style="width:440px"><div class="pill"><div><span class="spin"></span><span>Girando el texto…</span></div></div><div class="status">Girando el texto…</div></div>
+<div class="figcap">Píldora en español: sin botón, sin foco y sin recuentos; la edición queda bloqueada y <i>Cancelar la rotación en segundo plano</i> va en la paleta. Los recuentos futuros usarían separadores españoles (82.000 de 200.001).</div></div>
 </div>
 <ol class="legend">
 <li>Horizontal y Vertical usan las palabras del diálogo de Excel (<i>Centrar</i>, <i>Inferior</i>, <i>Superior</i>); donde el catálogo existente decía otra cosa (<i>Alinear en la parte inferior</i>) hay claves nuevas (<code>format.align.h_*</code>, <code>format.align.v_*</code>). El grupo se titula <i>Alineación del texto</i>, como en Excel.</li>
