@@ -43,6 +43,7 @@ mod shown_cells;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
+mod text_split;
 mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
@@ -68,6 +69,9 @@ pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
+pub use text_split::{
+    Breaks, Consecutive, Delimiter, MAX_PIECES, Qualifier, Spaces, Split, TooManyPieces, split_line,
+};
 pub use workbook::{
     Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,
 };
