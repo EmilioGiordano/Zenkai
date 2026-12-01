@@ -182,6 +182,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
   `shrink_to_fit_and_every_vertical_alignment_round_trip` in
   `src/export/test/test_export.rs`.
+- The export doubles a quote in the text of every text rule's formula (contains, does not
+  contain, begins with, ends with), as it already did for equals, so a text such as
+  `say "hi"` writes a formula Excel parses instead of one it repairs
+  (`src/export/conditional_formatting.rs`). Stands on its own. Test:
+  `quotes_in_the_text_are_doubled_in_every_text_formula` there.
 
 Zenkai-only, not for upstream:
 

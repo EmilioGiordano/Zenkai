@@ -158,13 +158,14 @@ fn time_period_formula_str(anchor: &str, period: &PeriodType) -> String {
 }
 
 fn text_formula_str(anchor: &str, op: &TextOperator, value: &str) -> String {
-    // For Equals, double any embedded quotes (Excel formula string escaping)
-    let escaped = value.replace('"', "\"\"");
+    // A quote inside a formula string is doubled, or the formula does not parse and Excel
+    // repairs the file.
+    let value = value.replace('"', "\"\"");
     match op {
         TextOperator::Contains => {
             format!(r#"NOT(ISERROR(SEARCH("{value}",{anchor})))"#)
         }
-        TextOperator::Equals => format!(r#"{anchor}="{escaped}""#),
+        TextOperator::Equals => format!(r#"{anchor}="{value}""#),
         TextOperator::DoesNotContain => format!(r#"ISERROR(SEARCH("{value}",{anchor}))"#),
         TextOperator::BeginsWith => format!(r#"LEFT({anchor},LEN("{value}"))="{value}""#),
         TextOperator::EndsWith => format!(r#"RIGHT({anchor},LEN("{value}"))="{value}""#),
@@ -554,4 +555,35 @@ pub(crate) fn get_conditional_formatting_xml(cfs: &[ConditionalFormatting]) -> (
         )
     };
     (main_xml, ext_lst_xml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_formula_str;
+    use ironcalc_base::cf_types::TextOperator;
+
+    #[test]
+    fn quotes_in_the_text_are_doubled_in_every_text_formula() {
+        let text = r#"say "hi""#;
+        assert_eq!(
+            text_formula_str("A1", &TextOperator::Contains, text),
+            r#"NOT(ISERROR(SEARCH("say ""hi""",A1)))"#
+        );
+        assert_eq!(
+            text_formula_str("A1", &TextOperator::DoesNotContain, text),
+            r#"ISERROR(SEARCH("say ""hi""",A1))"#
+        );
+        assert_eq!(
+            text_formula_str("B2", &TextOperator::BeginsWith, text),
+            r#"LEFT(B2,LEN("say ""hi"""))="say ""hi""""#
+        );
+        assert_eq!(
+            text_formula_str("B2", &TextOperator::EndsWith, text),
+            r#"RIGHT(B2,LEN("say ""hi"""))="say ""hi""""#
+        );
+        assert_eq!(
+            text_formula_str("A1", &TextOperator::Equals, text),
+            r#"A1="say ""hi""""#
+        );
+    }
 }
