@@ -13,6 +13,7 @@ mod auto_sum;
 mod autocomplete_functions;
 mod autofit;
 mod autosave;
+mod center_runs;
 mod chart;
 mod chart_panel;
 mod chat;

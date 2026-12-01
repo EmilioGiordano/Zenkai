@@ -53,6 +53,7 @@ actions!(
         AlignLeft,
         AlignCenter,
         AlignRight,
+        AlignCenterAcrossSelection,
         AlignTop,
         AlignMiddle,
         AlignBottom,

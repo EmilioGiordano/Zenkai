@@ -203,6 +203,7 @@ pub enum Alignment {
     Left,
     Center,
     Right,
+    CenterContinuous,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -247,6 +248,7 @@ impl FormatChange {
                 Alignment::Left => HAlign::Left,
                 Alignment::Center => HAlign::Center,
                 Alignment::Right => HAlign::Right,
+                Alignment::CenterContinuous => HAlign::CenterContinuous,
             }),
             FormatChange::VerticalAlign(alignment) => StyleChange::VAlign(match alignment {
                 VerticalAlignment::Top => VAlign::Top,

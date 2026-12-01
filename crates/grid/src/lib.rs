@@ -3,6 +3,7 @@
 mod actions;
 mod autocomplete;
 mod cell_cache;
+mod center_runs;
 mod fill_handle;
 mod filter_button;
 mod formula_refs;
@@ -16,6 +17,7 @@ mod suggestion_placement;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
+pub use center_runs::{CenterRun, RunCell, RunsWindow, StartedRun, window_runs};
 pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
 pub use grid::{

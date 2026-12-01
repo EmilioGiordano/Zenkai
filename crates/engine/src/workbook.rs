@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue, Style,
-    VerticalAlignment,
+    Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
+    Style, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -368,6 +368,11 @@ fn read_error(error: ironcalc::error::XlsxError) -> EngineError {
             if message.starts_with(ironcalc::base::open_budget::BUDGET_REFUSAL_PREFIX) =>
         {
             EngineError::TooLarge(message)
+        }
+        ironcalc::error::XlsxError::Workbook(message)
+            if message.starts_with(ironcalc::base::open_budget::ARRAY_CAP_REFUSAL_PREFIX) =>
+        {
+            EngineError::refused(message)
         }
         other => EngineError::InvalidFile(format!("{other:?}")),
     }
@@ -1577,15 +1582,23 @@ impl Workbook {
         }
     }
 
-    fn style_view(&self, style: &Style) -> CellStyle {
-        let align = match style.alignment.as_ref().map(|a| &a.horizontal) {
-            Some(HorizontalAlignment::Left) => HAlign::Left,
-            Some(HorizontalAlignment::Center | HorizontalAlignment::CenterContinuous) => {
-                HAlign::Center
-            }
-            Some(HorizontalAlignment::Right) => HAlign::Right,
-            _ => HAlign::General,
+    // The alignment `cell` would report, read from the style index alone: no value is
+    // formatted and no style is copied, so a scan over empty cells stays cheap.
+    pub fn h_align(&self, sheet: SheetId, pos: CellPos) -> HAlign {
+        let model = self.model.get_model();
+        // IronCalc fails here only for a sheet that does not exist, which aligns nothing.
+        let Ok(index) = model.get_cell_style_index(sheet.0, row_i32(pos.row), col_i32(pos.col))
+        else {
+            return HAlign::default();
         };
+        let xf = usize::try_from(index)
+            .ok()
+            .and_then(|index| model.workbook.styles.cell_xfs.get(index));
+        h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
+    }
+
+    fn style_view(&self, style: &Style) -> CellStyle {
+        let align = h_align_of(style.alignment.as_ref());
         let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
             Some(VerticalAlignment::Top) => VAlign::Top,
             Some(VerticalAlignment::Center) => VAlign::Center,
@@ -1627,6 +1640,16 @@ impl Workbook {
                 model.update_range_style(&area(sheet, target), path, value)
             })
             .map_err(rejected)
+    }
+}
+
+fn h_align_of(alignment: Option<&Alignment>) -> HAlign {
+    match alignment.map(|a| &a.horizontal) {
+        Some(HorizontalAlignment::Left) => HAlign::Left,
+        Some(HorizontalAlignment::Center) => HAlign::Center,
+        Some(HorizontalAlignment::CenterContinuous) => HAlign::CenterContinuous,
+        Some(HorizontalAlignment::Right) => HAlign::Right,
+        _ => HAlign::General,
     }
 }
 
@@ -2441,6 +2464,7 @@ impl Engine for Workbook {
                     HAlign::Left => "left",
                     HAlign::Center => "center",
                     HAlign::Right => "right",
+                    HAlign::CenterContinuous => "centerContinuous",
                 }
                 .to_string(),
             ),
@@ -3638,7 +3662,7 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironcalc::base::open_budget::BUDGET_REFUSAL_PREFIX;
+    use ironcalc::base::open_budget::{ARRAY_CAP_REFUSAL_PREFIX, BUDGET_REFUSAL_PREFIX};
     use ironcalc::error::XlsxError;
 
     #[test]
@@ -4029,6 +4053,23 @@ mod tests {
     fn any_other_import_error_stays_an_invalid_file() {
         let error = read_error(XlsxError::Workbook("bad sheet".to_string()));
         assert!(matches!(error, EngineError::InvalidFile(_)));
+    }
+
+    #[test]
+    fn array_cap_refusals_reach_the_user_as_refusals() {
+        let over_single = format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: an array formula covers 1000001 cells, more than the 1000000 supported"
+        );
+        let over_sheet = format!(
+            "{ARRAY_CAP_REFUSAL_PREFIX}: the array formulas of sheet Sheet1 claim more than 4000000 cells"
+        );
+        for message in [over_single, over_sheet] {
+            let error = read_error(XlsxError::Workbook(message.clone()));
+            assert!(
+                matches!(&error, EngineError::Unsafe(text) if *text == message),
+                "{error}"
+            );
+        }
     }
 
     #[test]
