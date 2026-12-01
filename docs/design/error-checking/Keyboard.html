@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Error checking, keyboard path (Zenkai Dark)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1000px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:300px;font-size:13px;overflow:hidden}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.step{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;width:312px}
+.num{width:20px;height:20px;border-radius:10px;background:#e6b450;color:#111;font-weight:600;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}
+.menu{position:absolute;left:330px;top:52px;width:260px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:4px 0}
+.mi{height:28px;margin:0 6px;padding:0 8px;border-radius:6px;display:flex;align-items:center;gap:8px}
+.mi.hot{background:var(--accent)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+table.sr{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.sr th,.sr td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left;vertical-align:top}.sr th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
+</style></head><body>
+<h1>Error checking — keyboard only</h1>
+<p class="sub">Every step has a key; the mouse is never required. Chords act only when the grid has focus and no cell is being edited; inside the formula bar, name box or find bar they do nothing. No Alt-letter mnemonics are drawn: Zenkai dialogs draw no access keys and arrows + Tab cover the menu, like remove-duplicates/Keyboard.html.</p>
+<div class="win t-dark"><div class="tb"><span>Grid focused, A2 flagged, error-options menu open on Convert to Number</span></div>
+<div class="menu" role="menu" aria-label="Error options, A2, Number Stored as Text"><div class="mi hot focus" role="menuitem"><span>Convert to Number</span></div><div class="mi" role="menuitem"><span>Ignore Error</span></div>
+<div style="margin-top:6px;padding:4px 8px;font-size:12px;color:var(--muted)">Stop 1: menu, Convert focused. <kbd>↓</kbd> moves to Ignore Error; ring and highlight move together.</div></div>
+<div class="status"><span>Ready</span><span>Stops: 1 menu (arrows) · Esc closes · Enter activates</span></div></div>
+<div class="row">
+<div class="step"><span class="num">1</span><span>Arrows move to a flagged cell. The status bar names the flag: <i>Number Stored as Text</i>.</span></div>
+<div class="step"><span class="num">2</span><span><kbd>Alt</kbd>+<kbd>Down</kbd> opens the error menu on the flagged cell; focus lands on <i>Convert to Number</i> with the ring. <kbd>Shift</kbd>+<kbd>F10</kbd> opens the cell context menu instead, same two items.</span></div>
+<div class="step"><span class="num">3</span><span><kbd>↑</kbd><kbd>↓</kbd> move and select between the two items (one stop, no <kbd>Space</kbd> needed). <kbd>Enter</kbd> activates the focused item; <kbd>Esc</kbd> closes and focus returns to the grid cell.</span></div>
+<div class="step"><span class="num">4</span><span><kbd>Enter</kbd> on Convert converts the whole selection in one undo step; the Info notice takes no focus. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it; focus stays in the grid throughout.</span></div>
+</div>
+<h2>Focus after every step</h2>
+<table class="str"><tr><th>Step</th><th>Focus</th><th>Ring</th></tr>
+<tr><td>Arrive on flagged cell</td><td>Grid cell A2</td><td>Cell selection border only; no ring on the tag</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>Down</kbd></td><td>Menu item Convert to Number</td><td>Ring on the focused menu item</td></tr>
+<tr><td><kbd>↓</kbd> to Ignore Error</td><td>Menu item Ignore Error</td><td>Ring follows the highlight</td></tr>
+<tr><td><kbd>Enter</kbd> converts</td><td>Back on grid cell A2, menu closed</td><td>Cell selection border; notice is not focusable</td></tr>
+<tr><td><kbd>Esc</kbd> at any point</td><td>Back on the grid cell that opened the menu</td><td>Cell selection border</td></tr>
+<tr><td>Background Convert running</td><td>Stays where it was; <kbd>Tab</kbd> reaches pill Cancel first</td><td>Ring on Cancel in the pill</td></tr></table>
+<h2>Screen reader names and roles</h2>
+<table class="sr"><tr><th>Element</th><th>Role</th><th>Name (announced)</th></tr>
+<tr><td>Flagged cell</td><td>gridcell</td><td>"A2, text 49, Number Stored as Text, has error options"</td></tr>
+<tr><td>Smart tag</td><td>button, has popup menu</td><td>"Error options"</td></tr>
+<tr><td>Menu</td><td>menu</td><td>"Error options, A2, Number Stored as Text"</td></tr>
+<tr><td>Items</td><td>menuitem</td><td>"Convert to Number" / "Ignore Error"</td></tr>
+<tr><td>Result / refusal</td><td>alert</td><td>Full notice text, e.g. "Converted 5 cells to numbers. Ctrl+Z to undo."</td></tr>
+<tr><td>Progress bar</td><td>progressbar</td><td>"Converting to numbers", numeric value 0–100</td></tr>
+<tr><td>Pill Cancel</td><td>button</td><td>"Cancel"</td></tr></table>
+</body></html>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Error checking, refusals and edge states (Zenkai Dark)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--danger:#f87171;--warning:#facc15;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);--flag:#4caf7a}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}
+p.note{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.sheet{display:flex;flex-wrap:wrap;gap:28px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:620px}
+figcaption b{font-weight:600}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);width:620px;height:190px;font-size:13px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}
+.tri{position:absolute;left:0;top:0;width:0;height:0;border-style:solid;border-width:7px 7px 0 0;border-color:var(--flag) transparent transparent transparent}
+.merged{position:absolute;display:flex;align-items:center;padding:0 6px;font-size:12px;border:2px solid var(--danger);color:var(--fg)}
+.notice{position:absolute;right:12px;bottom:12px;width:420px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+.strike{text-decoration:line-through}
+</style></head><body>
+<h1 class="board">Error checking, refusals and edge states (Zenkai Dark)</h1>
+<p class="note">Every refusal is a non-modal notice card in the usual bottom-right place (remove-duplicates/Notices.html), never a modal box. Nothing is written, no undo step is pushed, and the document is not marked modified. Focus stays in the grid.</p>
+<div class="sheet">
+<figure class="t-dark"><div style="width:620px;height:190px;overflow:hidden"><div class="win" aria-label="Merged cells refused">
+<div class="hdr" style="left:0;top:0;width:40px;height:20px"></div><div class="hdr" style="left:40px;top:0;width:90px;height:20px">A</div><div class="hdr" style="left:130px;top:0;width:90px;height:20px">B</div>
+<div class="hdr" style="left:0;top:20px;width:40px;height:22px">3</div><div class="hdr" style="left:0;top:42px;width:40px;height:22px">4</div>
+<div class="merged" style="left:40px;top:20px;width:180px;height:44px">49<span class="tri"></span></div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">Convert to Number does not work on merged cells (A3:B4). Unmerge them or select a range without them.</div></div>
+<div class="status"><span>Ready</span><span>A3:B4</span></div></div></div><figcaption><b>Merged cells</b> in the selection. Excel refuses too. Checked before anything is written.</figcaption></figure>
+<figure class="t-dark"><div style="width:620px;height:190px;overflow:hidden"><div class="win" aria-label="Read-only refused">
+<div class="hdr" style="left:0;top:0;width:40px;height:20px"></div><div class="hdr" style="left:40px;top:0;width:90px;height:20px">A</div>
+<div class="hdr" style="left:0;top:20px;width:40px;height:22px">2</div>
+<div class="cell" style="left:40px;top:20px;width:90px;height:22px">49<span class="tri"></span></div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">This workbook is read-only. Use Save As to keep a copy you can edit.</div></div>
+<div class="status"><span>Read-only</span><span>A2</span></div></div></div><figcaption><b>Protected or read-only</b>: the existing read-only notice, unchanged. A protected sheet refuses the same way and names the sheet.</figcaption></figure>
+<figure class="t-dark"><div style="width:620px;height:190px;overflow:hidden"><div class="win" aria-label="Filtered rows">
+<div class="hdr" style="left:0;top:0;width:40px;height:20px"></div><div class="hdr" style="left:40px;top:0;width:90px;height:20px">A</div>
+<div class="hdr" style="left:0;top:20px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:42px;width:40px;height:22px" >3</div><div class="hdr" style="left:0;top:64px;width:40px;height:22px">4</div>
+<div class="cell" style="left:40px;top:20px;width:90px;height:22px;background:var(--sheet-fill)">49</div>
+<div class="cell" style="left:40px;top:42px;width:90px;height:22px;color:var(--muted)"><span class="strike">30</span><span class="tri"></span></div>
+<div class="cell" style="left:40px;top:64px;width:90px;height:22px;background:var(--sheet-fill)">12</div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">Converted 3 cells to numbers, including 1 hidden by the filter. Ctrl+Z to undo.</div></div>
+<div class="status"><span>Ready</span><span>A2:A4</span></div></div></div><figcaption><b>Filtered.</b> Like Excel, Convert covers the whole selection including rows the filter hides; the notice says how many were hidden so nothing converts silently.</figcaption></figure>
+<figure class="t-dark"><div style="width:620px;height:190px;overflow:hidden"><div class="win" aria-label="Whole column">
+<div class="hdr" style="left:0;top:0;width:40px;height:20px"></div><div class="hdr" style="left:40px;top:0;width:90px;height:20px">A</div>
+<div class="hdr" style="left:0;top:20px;width:40px;height:22px">1</div>
+<div class="cell" style="left:40px;top:20px;width:90px;height:22px">Qty</div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">Converted 99,800 cells to numbers in column A. Ctrl+Z to undo.</div></div>
+<div class="status"><span>Ready</span><span>Column A &nbsp; 99,800 flags</span></div></div></div><figcaption><b>Whole row or column.</b> Only flagged cells that parse are touched; header text and blanks are skipped. Over the background threshold the same counts appear on the progress pill instead (Progress.html).</figcaption></figure>
+<figure class="t-dark"><div style="width:620px;height:190px;overflow:hidden"><div class="win" aria-label="Nothing flagged">
+<div class="hdr" style="left:0;top:0;width:40px;height:20px"></div><div class="hdr" style="left:40px;top:0;width:90px;height:20px">A</div>
+<div class="hdr" style="left:0;top:20px;width:40px;height:22px">2</div>
+<div class="cell" style="left:40px;top:20px;width:90px;height:22px;justify-content:flex-end">49</div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">No numbers stored as text in the selection. Nothing was changed.</div></div>
+<div class="status"><span>Ready</span><span>A2</span></div></div></div><figcaption><b>Empty (no flags).</b> Excel shows an alert box; Zenkai shows an Info notice instead. Never an undo step, never modified.</figcaption></figure>
+</div>
+</body></html>

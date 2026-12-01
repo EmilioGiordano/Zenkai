@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Error checking, background progress (Zenkai Dark)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--danger:#f87171;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);--flag:#4caf7a}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}h2{font-size:13px;color:#e8e8e8;margin:20px 0 8px}
+p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:380px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}
+.cell.num{justify-content:flex-end}
+.tri{position:absolute;left:0;top:0;width:0;height:0;border-style:solid;border-width:7px 7px 0 0;border-color:var(--flag) transparent transparent transparent}
+.pill{position:absolute;left:0;right:0;top:120px;display:flex;justify-content:center}
+.pill>div{display:flex;gap:10px;align-items:center;padding:10px 16px;border-radius:8px;border:1px solid var(--border);background:var(--bg);box-shadow:var(--shadow);min-width:460px}
+.spin{width:16px;height:16px;border-radius:8px;border:2px solid var(--border);border-top-color:var(--primary);flex:none}
+.bar{flex:1;height:6px;border-radius:3px;background:var(--accent);overflow:hidden}
+.bar>i{display:block;height:100%;width:62%;background:var(--sheet-accent)}
+.btn{height:28px;padding:0 14px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);border:1px solid var(--border);display:flex;align-items:center}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.notice{position:absolute;right:12px;bottom:38px;width:420px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}
+.str th,.str td{border:1px solid #333;padding:5px 10px;text-align:left;font-size:12px;color:#d6d6d8}
+.str th{color:#a3a3a3;font-weight:600}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
+</style></head><body>
+<h1>Error checking — background Convert over a large range (dark)</h1>
+<p class="sub">Column A holds 100,000 flagged text numbers. Above a 10,000-cell threshold Convert runs in the background — the grid stays usable and a centred pill shows a real progress bar, the count so far, and Cancel. <kbd>Esc</kbd> also cancels while the pill has focus; the pill's Cancel carries the focus ring first so the keyboard lands there. Cancel rolls everything back: no cell is half-converted and no undo step is pushed. Finishing posts the same Info notice as the small-range path with the final count.</p>
+<div class="win t-dark">
+<div class="tb"><span>Grid usable, A1:A100000 converting in the background</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:90px;height:20px">A</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div>
+<div class="cell" style="left:40px;top:56px;width:90px;height:22px">Qty</div>
+<div class="cell num" style="left:40px;top:78px;width:90px;height:22px;background:var(--sheet-fill)">49</div>
+<div class="cell" style="left:131px;top:78px;width:90px;height:22px;color:var(--muted)">61,204 to go</div>
+<div class="pill"><div role="dialog" aria-label="Converting to numbers"><div class="spin" aria-hidden="true"></div><div><div style="font-weight:600">Converting to numbers… 61,204 of 99,800</div><div class="bar" role="progressbar" aria-valuenow="39" aria-valuemin="0" aria-valuemax="100" aria-label="Converting to numbers"><i></i></div></div><span class="btn focus">Cancel</span></div></div>
+<div class="status"><span>Converting to numbers… 39%</span><span>Column A</span></div>
+</div>
+<h2>After Cancel (same window, next moment)</h2>
+<p class="sub">Cancel restores the column exactly as it was — triangles back, values still text — and posts an Info notice. The rolled-back run leaves no undo step behind.</p>
+<div class="win t-dark" style="height:230px">
+<div class="tb"><span>Grid focused, column A rolled back</span></div>
+<div class="cell" style="left:40px;top:56px;width:90px;height:22px">Qty</div>
+<div class="cell" style="left:40px;top:78px;width:90px;height:22px">49<span class="tri"></span></div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">Conversion cancelled. Nothing was changed.</div></div>
+<div class="status"><span>Ready</span><span>Column A</span></div>
+</div>
+<h2>Keyboard + focus</h2>
+<ol class="legend"><li>While converting, <kbd>Tab</kbd> reaches the pill's Cancel first; <kbd>Enter</kbd> cancels, <kbd>Esc</kbd> cancels too and focus returns to the grid cell that started it.</li><li>The grid never blocks: arrows, selection and the palette keep working while the bar moves; a second Convert is refused with <i>Still calculating, try again in a moment</i> until the run ends.</li><li>Screen reader: the bar is <code>role=progressbar</code> with a numeric value; the notice after Cancel or finish is <code>role=alert</code>.</li></ol>
+<h2>Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>busy.converting_numbers</td><td>Converting to numbers… {done} of {count}</td><td>Convirtiendo en números… {done} de {count}</td></tr>
+<tr><td>button.cancel</td><td>Cancel</td><td>Cancelar</td></tr>
+<tr><td>notice.error_checking_cancelled</td><td>Conversion cancelled. Nothing was changed.</td><td>Conversión cancelada. No se cambió nada.</td></tr>
+<tr><td>notice.still_calculating</td><td>Still calculating, try again in a moment.</td><td>Aún se está calculando, inténtalo de nuevo en un momento.</td></tr></table>
+</body></html>

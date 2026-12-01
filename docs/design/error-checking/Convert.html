@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Error checking, convert result (Zenkai Dark)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--danger:#f87171;--warning:#facc15;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);--flag:#4caf7a}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}h2{font-size:13px;color:#e8e8e8;margin:20px 0 8px}
+p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:400px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}
+.cell.num{justify-content:flex-end}
+.tri{position:absolute;left:0;top:0;width:0;height:0;border-style:solid;border-width:7px 7px 0 0;border-color:var(--flag) transparent transparent transparent}
+.notice{position:absolute;right:12px;bottom:38px;width:420px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}
+.str th,.str td{border:1px solid #333;padding:5px 10px;text-align:left;font-size:12px;color:#d6d6d8}
+.str th{color:#a3a3a3;font-weight:600}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
+</style></head><body>
+<h1>Error checking — Convert to Number over a selection (dark)</h1>
+<p class="sub">A2:A6 selected, Convert to Number applied. All five text numbers became right-aligned numbers, the triangles are gone, and <code>=SUM(A2:A6)</code> in B7 now counts 120. One undo step restores all five cells (<kbd>Ctrl</kbd>+<kbd>Z</kbd>). A mixed selection converts only what parses: the second notice shows the partial count Excel also reports. No modal dialog and no confirm: the change is exactly reversible, so like Paste Special the result is a non-modal Info notice, not a warning.</p>
+<div class="win t-dark">
+<div class="tb"><span>Grid focused, A2:A6 converted, focus back on A2</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:90px;height:20px">A</div><div class="hdr" style="left:130px;top:36px;width:90px;height:20px">B</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div><div class="hdr" style="left:0;top:122px;width:40px;height:22px">4</div><div class="hdr" style="left:0;top:144px;width:40px;height:22px">5</div><div class="hdr" style="left:0;top:166px;width:40px;height:22px">6</div><div class="hdr" style="left:0;top:188px;width:40px;height:22px">7</div>
+<div class="cell" style="left:40px;top:56px;width:90px;height:22px">Qty</div><div class="cell" style="left:130px;top:56px;width:90px;height:22px">Total</div>
+<div class="cell num" style="left:40px;top:78px;width:90px;height:22px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">49</div><div class="cell num" style="left:130px;top:78px;width:90px;height:22px">49</div>
+<div class="cell num" style="left:40px;top:100px;width:90px;height:22px;background:var(--sheet-fill)">30</div><div class="cell num" style="left:130px;top:100px;width:90px;height:22px">30</div>
+<div class="cell num" style="left:40px;top:122px;width:90px;height:22px;background:var(--sheet-fill)">12</div><div class="cell num" style="left:130px;top:122px;width:90px;height:22px">12</div>
+<div class="cell num" style="left:40px;top:144px;width:90px;height:22px;background:var(--sheet-fill)">8</div><div class="cell num" style="left:130px;top:144px;width:90px;height:22px">8</div>
+<div class="cell num" style="left:40px;top:166px;width:90px;height:22px;background:var(--sheet-fill)">21</div><div class="cell num" style="left:130px;top:166px;width:90px;height:22px">21</div>
+<div class="cell" style="left:40px;top:188px;width:90px;height:22px">SUM</div><div class="cell num" style="left:130px;top:188px;width:90px;height:22px;font-weight:600">120</div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">Converted 5 cells to numbers. Ctrl+Z to undo.</div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A2:A6</span></div>
+</div>
+<h2>Partial conversion (same notice kind, second run)</h2>
+<p class="sub">Selection holds 6 flagged cells but only 4 parse (one has a leading apostrophe forced to text, one is a date string Excel would also refuse). Excel converts what it can; Zenkai reports both counts in the same Info notice. Nothing is written for the refused cells.</p>
+<div class="win t-dark" style="height:210px">
+<div class="tb"><span>Grid focused, mixed selection converted</span></div>
+<div class="cell num" style="left:40px;top:56px;width:90px;height:22px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">49</div>
+<div class="cell" style="left:130px;top:56px;width:120px;height:22px">'0049 (kept)<span class="tri"></span></div>
+<div class="cell" style="left:260px;top:56px;width:140px;height:22px">not-a-number<span class="tri"></span></div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span></div><div class="tx">Converted 4 of 6 cells to numbers. 2 cells were left as text. Ctrl+Z to undo.</div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A2:A7</span></div>
+</div>
+<h2>Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>notice.error_checking_converted.other</td><td>Converted {count} cells to numbers. Ctrl+Z to undo.</td><td>Se convirtieron {count} celdas en números. Ctrl+Z para deshacer.</td></tr>
+<tr><td>notice.error_checking_converted.one</td><td>Converted 1 cell to numbers. Ctrl+Z to undo.</td><td>Se convirtió 1 celda en número. Ctrl+Z para deshacer.</td></tr>
+<tr><td>notice.error_checking_partial</td><td>Converted {done} of {count} cells to numbers. {left} cells were left as text. Ctrl+Z to undo.</td><td>Se convirtieron {done} de {count} celdas en números. {left} celdas quedaron como texto. Ctrl+Z para deshacer.</td></tr>
+<tr><td>button.copy_notice</td><td>Copy</td><td>Copiar</td></tr></table>
+</body></html>
