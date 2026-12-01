@@ -114,6 +114,35 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 .dlg.alert ul.kinds{margin:6px 0 8px;padding-left:20px;line-height:1.6;font-size:14px}
 .dlg.alert p{margin:0;line-height:1.5;font-size:14px}
 .ann{font:11px/1.6 ui-monospace,Consolas,monospace;color:#e5a04a;margin:6px 0 0;padding:0;list-style:none}
+.tbr{display:flex;align-items:center;height:calc(36px*var(--f));padding:0 calc(8px*var(--f));gap:calc(2px*var(--f));background:var(--header);border-bottom:1px solid var(--border);color:var(--fg);position:relative}
+.tbr .b{width:calc(32px*var(--f));height:calc(32px*var(--f));border-radius:calc(6px*var(--f));display:flex;align-items:center;justify-content:center;flex:none;position:relative;font-size:calc(14px*var(--f));line-height:1}
+.tbr .b svg{width:calc(16px*var(--f));height:calc(16px*var(--f));fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tbr .b.pk{width:calc(16px*var(--f))}
+.tbr .g{display:flex;gap:calc(2px*var(--f));flex:none}
+.tbr .b.ar{width:calc(24px*var(--f))}.tbr .b.ar svg{width:calc(12px*var(--f));height:calc(12px*var(--f))}
+.tbr .b.hover{background:rgba(127,127,127,.18)}.tbr .b.open{background:var(--accent)}.tbr .b.on{background:var(--accent);box-shadow:inset 0 -2px 0 var(--fg)}
+.pg-hc .tbr .b.open,.pg-hc .tbr .b.hover{outline:2px solid #ffff00;outline-offset:-2px}
+.tbr .s{width:1px;height:calc(18px*var(--f));margin:0 calc(4px*var(--f));background:var(--border);flex:none}.tbr .sp{flex:1}
+.tbr .b.more{font-size:calc(18px*var(--f));padding-bottom:calc(2px*var(--f))}
+.tbr .b.pl{width:calc(112px*var(--f));font-size:calc(13px*var(--f));white-space:nowrap}
+.tbr .tip{position:absolute;top:calc(36px*var(--f));left:0;white-space:nowrap;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:calc(6px*var(--f));padding:calc(4px*var(--f)) calc(8px*var(--f));font-size:calc(12px*var(--f));z-index:3;box-shadow:var(--shadow)}
+.tbr .tip.r{right:0;left:auto}
+.tbr .nw{outline:1px dashed #e5a04a;outline-offset:2px}
+.pg-hc .tbr .tip{border:2px solid #fff}
+.pms{position:absolute;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:calc(6px*var(--f));box-shadow:var(--shadow);z-index:5;box-sizing:border-box}
+.pg-hc .pms{border:2px solid #fff}
+.pms .in{padding:calc(4px*var(--f));display:flex;flex-direction:column;gap:calc(2px*var(--f))}
+.pms .pmi{height:calc(26px*var(--f));padding:0 calc(8px*var(--f));border-radius:calc(6px*var(--f));display:flex;align-items:center;gap:calc(12px*var(--f));font-size:calc(14px*var(--f));white-space:nowrap;flex:none}
+.pms .pmi.on{background:var(--accent)}.pg-hc .pms .pmi.on{outline:2px solid #ffff00;outline-offset:-2px}
+.pms .ic{display:flex;align-items:center;justify-content:center;width:calc(16px*var(--f));height:calc(16px*var(--f));flex:none;font-size:calc(12px*var(--f))}
+.pms .ic svg{width:calc(16px*var(--f));height:calc(16px*var(--f));fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pms .rt{margin-left:auto;display:flex;align-items:center;gap:calc(8px*var(--f));color:var(--muted)}
+.pms .ck{color:var(--fg);font-weight:600}
+.pms .chv svg{width:calc(12px*var(--f));height:calc(12px*var(--f))}
+.pms .psep{height:1px;margin:calc(2px*var(--f)) calc(-4px*var(--f));background:var(--border);flex:none}
+.pms .sb{position:absolute;right:calc(2px*var(--f));width:calc(4px*var(--f));border-radius:calc(2px*var(--f));background:var(--muted)}
+.pg-hc .pms .sb{background:#fff;width:calc(6px*var(--f))}
+.dlg.alert p+p{margin-top:4px}
 </style></head><body class="pg-dark">
 <h1>Empty, incomplete and invalid entries (dark)</h1>
 <p class="sub">OK is never dimmed and always a Tab stop, as in Excel and in Remove Duplicates (NoColumns.html). A field is checked when it loses focus and when OK is pressed, never on every keystroke, so <kbd>=SUM(</kbd> says nothing while it is being typed (card 1; the grid keeps the last valid preview). Pressing OK with something wrong refuses in place: the line under the field says why with an icon and words, is a <span style="color:var(--danger)">role=alert</span> announced once, the field gets a thicker border besides the colour, nothing is added, and focus moves to the field that caused it (cards 3 to 9). Leaving a field with <kbd>Tab</kbd> shows the same message without taking focus back (card 2). A reversed Between is allowed because Excel allows it; it says so once, as a status, and does not block (card 10). Cancel and <kbd>Esc</kbd> work in every state. The 255 limit is Excel's limit for a conditional-formatting formula or text (README, To confirm); it applies to every value field, so cards 7 to 9 draw it for a formula, Equal To and Text That Contains.</p>

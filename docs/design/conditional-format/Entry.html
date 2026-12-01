@@ -114,6 +114,35 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 .dlg.alert ul.kinds{margin:6px 0 8px;padding-left:20px;line-height:1.6;font-size:14px}
 .dlg.alert p{margin:0;line-height:1.5;font-size:14px}
 .ann{font:11px/1.6 ui-monospace,Consolas,monospace;color:#e5a04a;margin:6px 0 0;padding:0;list-style:none}
+.tbr{display:flex;align-items:center;height:calc(36px*var(--f));padding:0 calc(8px*var(--f));gap:calc(2px*var(--f));background:var(--header);border-bottom:1px solid var(--border);color:var(--fg);position:relative}
+.tbr .b{width:calc(32px*var(--f));height:calc(32px*var(--f));border-radius:calc(6px*var(--f));display:flex;align-items:center;justify-content:center;flex:none;position:relative;font-size:calc(14px*var(--f));line-height:1}
+.tbr .b svg{width:calc(16px*var(--f));height:calc(16px*var(--f));fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tbr .b.pk{width:calc(16px*var(--f))}
+.tbr .g{display:flex;gap:calc(2px*var(--f));flex:none}
+.tbr .b.ar{width:calc(24px*var(--f))}.tbr .b.ar svg{width:calc(12px*var(--f));height:calc(12px*var(--f))}
+.tbr .b.hover{background:rgba(127,127,127,.18)}.tbr .b.open{background:var(--accent)}.tbr .b.on{background:var(--accent);box-shadow:inset 0 -2px 0 var(--fg)}
+.pg-hc .tbr .b.open,.pg-hc .tbr .b.hover{outline:2px solid #ffff00;outline-offset:-2px}
+.tbr .s{width:1px;height:calc(18px*var(--f));margin:0 calc(4px*var(--f));background:var(--border);flex:none}.tbr .sp{flex:1}
+.tbr .b.more{font-size:calc(18px*var(--f));padding-bottom:calc(2px*var(--f))}
+.tbr .b.pl{width:calc(112px*var(--f));font-size:calc(13px*var(--f));white-space:nowrap}
+.tbr .tip{position:absolute;top:calc(36px*var(--f));left:0;white-space:nowrap;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:calc(6px*var(--f));padding:calc(4px*var(--f)) calc(8px*var(--f));font-size:calc(12px*var(--f));z-index:3;box-shadow:var(--shadow)}
+.tbr .tip.r{right:0;left:auto}
+.tbr .nw{outline:1px dashed #e5a04a;outline-offset:2px}
+.pg-hc .tbr .tip{border:2px solid #fff}
+.pms{position:absolute;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:calc(6px*var(--f));box-shadow:var(--shadow);z-index:5;box-sizing:border-box}
+.pg-hc .pms{border:2px solid #fff}
+.pms .in{padding:calc(4px*var(--f));display:flex;flex-direction:column;gap:calc(2px*var(--f))}
+.pms .pmi{height:calc(26px*var(--f));padding:0 calc(8px*var(--f));border-radius:calc(6px*var(--f));display:flex;align-items:center;gap:calc(12px*var(--f));font-size:calc(14px*var(--f));white-space:nowrap;flex:none}
+.pms .pmi.on{background:var(--accent)}.pg-hc .pms .pmi.on{outline:2px solid #ffff00;outline-offset:-2px}
+.pms .ic{display:flex;align-items:center;justify-content:center;width:calc(16px*var(--f));height:calc(16px*var(--f));flex:none;font-size:calc(12px*var(--f))}
+.pms .ic svg{width:calc(16px*var(--f));height:calc(16px*var(--f));fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pms .rt{margin-left:auto;display:flex;align-items:center;gap:calc(8px*var(--f));color:var(--muted)}
+.pms .ck{color:var(--fg);font-weight:600}
+.pms .chv svg{width:calc(12px*var(--f));height:calc(12px*var(--f))}
+.pms .psep{height:1px;margin:calc(2px*var(--f)) calc(-4px*var(--f));background:var(--border);flex:none}
+.pms .sb{position:absolute;right:calc(2px*var(--f));width:calc(4px*var(--f));border-radius:calc(2px*var(--f));background:var(--muted)}
+.pg-hc .pms .sb{background:#fff;width:calc(6px*var(--f))}
+.dlg.alert p+p{margin-top:4px}
 </style></head><body class="pg-dark">
 <h1>Conditional Formatting, Highlight Cells Rules: where it lives (dark)</h1>
 <p class="sub">Two doors, one set of actions. The mouse door is the <b>Conditional Formatting</b> button on the toolbar, Zenkai's Home tab, with Excel's Highlight Cells Rules menu (Toolbar.html). The keyboard door is the command palette Format group, below; the toolbar has no keyboard route (Tab in the grid is Confirm and move right), so its button and its More menu are mouse only (Toolbar.html). Each command is an action; none has a default shortcut, exactly as in Excel, and Excel's <kbd>Alt</kbd>, <kbd>H</kbd>, <kbd>L</kbd> key tips cannot be bound because the keymap holds single chords only. The six rule commands are never disabled: they open on any selection, including empty cells, merged cells, filtered rows, whole columns and whole rows (see States.html). Only a read-only workbook refuses (Refusals.html); while the busy pill shows, a second trigger runs nothing and says so in the status bar (Busy.html).</p>

@@ -7,7 +7,7 @@ follow Excel's Spanish UI and the informal register of `es.properties`.
 
 Files:
 
-- `Toolbar.html`: the Conditional Formatting button on the toolbar, its states, the menu with Highlight Cells Rules and Clear Rules, why the toolbar has no keyboard route, the More button (») at 1280 px with the sidebar open, with and without the interface-size pill, its menu, measurements (dark).
+- `Toolbar.html`: the Conditional Formatting button on the toolbar, its states, the menu with Highlight Cells Rules and Clear Rules, why the toolbar has no keyboard route, the More button (») computed from the scaled widths of `toolbar.rs` at 100%, 110%, 150% and 200% (every size, sidebar open and hidden, in a table), its menu holding Conditional Formatting and the pressed Filter with their submenus, measurements (dark).
 - `Entry.html`: palette Format group and the unchanged cell menu (dark).
 - `Open.html`: how every dialog opens, with the absolute reference to the active cell selected (dark).
 - `Main.html`: Greater Than with live preview (dark). `Rules.html`: Between, Less Than, Equal To, Text That Contains, Duplicate Values, the duplicate or unique list open (dark). `Presets.html`: the six presets, list open (dark).
@@ -15,10 +15,10 @@ Files:
 - `Validation.html`: OK enabled and refusing in place, eleven states (dark).
 - `Preview.html`: the dialog when no live preview is possible (dark).
 - `Result.html`: what each rule highlights, overlap, undo, save and reopen (dark). `States.html`: merged, filtered, whole column (Greater Than and Less Than), whole row, several areas, empty (dark).
-- `ClearRules.html`: Clear Rules from Selected Cells, before and after, nothing to clear, the test for rules Zenkai cannot create, the alert dialog with counts and kinds (mixed, single, custom format), read-only (dark).
+- `ClearRules.html`: Clear Rules from Selected Cells, before and after, nothing to clear, the test for rules Zenkai cannot create, the alert dialog counting rules removed and rules trimmed separately (mixed, single, custom format, a whole column, several areas), read-only (dark).
 - `Refusals.html`: Warning cards, Info in the status bar, silent success (dark). `Busy.html`: the busy pill, a dropped keystroke, Cancel, finished with its polite announcement, a second trigger while the pill shows (dark).
 - `Keyboard.html`: Tab order for the three dialog shapes and the Clear rules alert dialog, closed and open combos, refusal focus, screen reader names, key table (dark).
-- `Light.html`, `HighContrast.html`: every state that changes with the theme, including the opening state, the click reference with inert tabs, the toolbar button and More states, the More menu and the alert dialog. `Spanish.html`: every rule, the toolbar menu, the More menu, the notices and the status lines in Spanish (dark).
+- `Light.html`, `HighContrast.html`: every state that changes with the theme, including the opening state, the click reference with inert tabs, the toolbar button and More states, the More menu at 200% with Conditional Formatting and the pressed Filter, the alert dialogs, the nothing-to-clear and Cancelled lines. `Spanish.html`: every rule, the toolbar menu, the More menu, the notices (`Aviso`) and the status lines in Spanish (dark).
 
 ## Scope
 
@@ -28,6 +28,19 @@ with a preset format, added to the selection, plus Clear Rules from Selected Cel
 can be removed once undo is gone. Not drawn, by the issue: A Date Occurring, More Rules,
 Top/Bottom, data bars, colour scales, icon sets, Clear Rules from Entire Sheet and the Rules
 Manager.
+
+## Round 4 map (third UX review, FAIL, every finding)
+
+| Finding | Severity | Answered on |
+| --- | --- | --- |
+| More arithmetic ignored the interface scale (110% bar about 1.1x wider; Conditional Formatting itself in More undrawn) | High | `Toolbar.html` section 5 (the model from `toolbar.rs` and `interface_scale::apply`, a table for 100%, 110%, 125%, 150%, 175% and 200% with the sidebar open and hidden, one board per size at 100%, 110%, 150% and 200%) and section 6 (every measurement and where it comes from) |
+| Conditional Formatting and Filter never drawn inside More; Filter's check mark only described | Medium | `Toolbar.html` section 5 (More menu at 100%, 110%, 150%; at 200% scrolled to Conditional Formatting, its first submenu and the Highlight Cells Rules level, Filter pressed with its check mark and `aria-checked`), `Light.html` and `HighContrast.html` (100% menu and the 200% menu with its submenu), `Spanish.html` (110% bar, 100% and 200% menus) |
+| Spanish submenu name was a calque | Medium | `Reglas para resaltar celdas` on every Spanish board, in the strings tables and in the decision below |
+| Spanish cards said Warning; Spanish toolbar aria-label was English | Low | `Spanish.html` (`Aviso`, `Copiar`, close label, `Formato condicional`, `Barra lateral`, `Más`) |
+| Light and HighContrast gaps: Cancelled, nothing to clear, single-rule and custom-format alert dialogs | Low | `Light.html`, `HighContrast.html` |
+| Alert dialog said removes for trimmed rules; no whole-column or several-area range | Low | `ClearRules.html` (removed and trimmed on their own lines, whole column `A:A`, areas `A2:A9, C2:C9`; the Info line after clearing counts both), `Keyboard.html`, `Light.html`, `HighContrast.html`, `Spanish.html` |
+
+Two findings of the round changed the picture beyond the review: the real bar needs 1299 px at 100% (1265 px without Conditional Formatting, 33 icon buttons, 9 separators), not the 1044 px of the earlier stand-in, so even with the sidebar hidden at 1280 px two controls are in More; and with the sidebar open at 1280 px today's bar already clips Theme before this task (1032 px against 1265 px).
 
 ## Round 3 map (second UX review, FAIL, every finding)
 
@@ -81,9 +94,9 @@ Manager.
   rule it touches is one of the six Highlight Cells Rules with exactly one of the six presets.
   It asks first when any is not: a formula rule, Top 10, a custom format (including a Greater
   Than imported from Excel with its own format), a data bar, an icon set or a colour scale. The
-  card is an alert dialog with Cancel focused; it gives the number of rules removed and names
-  each unsupported kind with its count. Rules that reach beyond the selection are trimmed, not
-  deleted.
+  card is an alert dialog with Cancel focused; it counts the rules touched, then the rules removed
+  and the rules trimmed on separate lines, and names each unsupported kind with its count. Rules that
+  reach beyond the selection are trimmed, not deleted, and the Info line after clearing counts both.
 - The toolbar has no keyboard route (Tab in the grid is Confirm and move right; see
   `docs/design/center-across/README.md`). The Conditional Formatting button and the More
   button are mouse only; the keyboard door is the six palette commands plus Clear rules. A menu
@@ -91,7 +104,11 @@ Manager.
   returns focus to the grid.
 - Toolbar width: a More button (») at the right end holds the controls that do not fit, taken
   from the right end in toolbar order with the same labels and icons. The interface-size pill is
-  state and never moves.
+  state and never moves. Widths are the rem-based sizes of `toolbar.rs` times the interface percent
+  (the sidebar too: 248 px times the percent), so what moves depends on the percent: at 1280 px with
+  the sidebar open Conditional Formatting and Filter are already in More at 100%. The menu is always
+  scrollable (at most half the window or 450 px), a pressed toggle shows a check mark
+  (`menuitemcheckbox`), and rows that open something keep their arrow.
 - Every dialog opens on the first preset, Light Red Fill with Dark Red Text; the last one used
   is not remembered.
 - Finish after a background check is announced as a polite status message with no visible
@@ -136,7 +153,7 @@ Manager.
   `#ff8080` in high contrast); the file keeps Excel's colour. Presets with a fill draw black
   text on it.
 - Spanish: Excel's names (`Es mayor que`, `Es menor que`, `Entre`, `Es igual a`, `Texto que
-  contiene`, `Valores duplicados`, `Formato condicional`, `Resaltar reglas de celdas`, `Borrar
+  contiene`, `Valores duplicados`, `Formato condicional`, `Reglas para resaltar celdas`, `Borrar
   reglas`), `Dar formato a las celdas que sean MAYORES QUE`, `que estén ENTRE`, `que contengan`, `con`, `Aceptar`, `Cancelar`, the informal
   `Escribe`, `Abre`, `Haz clic`, Ctrl+Shift, the decimal comma. Existing keys are reused
   verbatim (`notice.read_only_refused`).
@@ -171,8 +188,13 @@ Manager.
   named on the Clear rules card as formula rules, and above and below average as Top 10.
 - That the stock popup menu answers the keyboard once opened with the mouse and returns focus
   to the grid on Esc.
-- The width of the interface-size pill (about 112 px) and the toolbar total of 1044 px, measured
-  in the staging exe, since the arithmetic of the More button rests on them.
+- The widths the More arithmetic rests on, measured in the staging exe against the table of
+  `Toolbar.html` (1299 px at 100%): the interface-size pill (about 112 px times the percent), the two
+  colour pickers (assumed 16 px bare icons) and the sidebar (248 px default). The implementer computes
+  the overflow from the laid-out widths at run time, so an error here moves a control, not the rule.
+- Where gpui-component places a submenu level that fits neither side of the parent (drawn flipping to
+  the left, over the More menu, at 200%), and that `PopupMenu::scrollable(true)` keeps Up and Down
+  scrolling the highlighted row into view.
 - Whether the dark-theme lift of Red Text and Red Border belongs in this task or in a grid
   task of its own.
 
@@ -184,9 +206,11 @@ Manager.
   fallback.
 - Clear Rules needs the engine to list the rules on a range, say which are of a kind part 1
   creates, trim a rule's range and remove a rule, all as one undo step.
-- The toolbar has no overflow handling yet. The More button is new work: measure the controls,
-  move those that do not fit from the right end, and rebuild its menu from the same actions on
-  every resize. The interface-size pill is never moved.
+- The toolbar has no overflow handling yet, and today it already clips at 1280 px with the sidebar
+  open (1265 px of controls in 1032 px). The More button is new work: measure the controls, move
+  those that do not fit from the right end, and rebuild its menu (scrollable, check marks for
+  pressed toggles, submenus for Borders, AutoSum, colour pickers and Conditional Formatting) from the
+  same actions on every resize and every interface-size change. The interface-size pill is never moved.
 - A polite live-region announcement needs a hook in the app; if gpui-component has none, report
   it before implementation.
 - The button icon is a stand-in: the implementer picks the closest icon of the pinned set or
