@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use zenkai_types::{ColIdx, Range, SheetId};
 
+use crate::series::SeriesRefusal;
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("could not read {path}: {source}")]
@@ -54,6 +56,8 @@ pub enum EngineError {
     PaintTooManyCells,
     #[error("the fill would change more cells than can be filled at once")]
     FillTooManyCells,
+    #[error("{0}")]
+    Series(SeriesRefusal),
 }
 
 impl EngineError {
