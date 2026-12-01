@@ -3676,6 +3676,23 @@ mod tests {
         assert_eq!(row_pixels(15.0), 20.0);
     }
 
+    #[test]
+    fn an_automatic_height_never_passes_excels_tallest_row() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let pos = CellPos::default();
+        book.apply_style(
+            sheet,
+            Range::single(pos),
+            StyleChange::FontSize(FontSize::from_whole_points(409)),
+        )
+        .unwrap();
+        book.set_input(sheet, pos, "one\ntwo").unwrap();
+        let height = book.model.get_model().get_row_height(0, 1).unwrap();
+        // The stored height is in points, capped at Excel's tallest row.
+        assert_eq!(height / ROW_HEIGHT_FACTOR, MAX_ROW_POINTS);
+    }
+
     fn counts(book: &Workbook) -> (u64, u64, u64) {
         let edits = book.format_edits();
         (edits.numbers, edits.other, edits.moved)

@@ -17,7 +17,7 @@ use ironcalc_base::{
         ArrayKind, Cell, Col, Color, Comment, DateSystem, DefinedName, Dxf, FormulaValue, Row,
         SheetState, SpillValue, StoredKind, Table, Theme, Worksheet, WorksheetView,
     },
-    LAST_COLUMN,
+    LAST_COLUMN, MAX_ROW_HEIGHT,
     open_budget::ARRAY_CAP_REFUSAL_PREFIX,
 };
 use roxmltree::Node;
@@ -884,7 +884,10 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
         let height = match row.attribute("ht") {
             Some(s) => {
                 has_height_attribute = true;
-                s.parse::<f64>().unwrap_or(default_row_height)
+                match s.parse::<f64>() {
+                    Ok(ht) if ht.is_finite() && ht >= 0.0 => ht.min(MAX_ROW_HEIGHT),
+                    _ => default_row_height,
+                }
             }
             None => {
                 has_height_attribute = false;
