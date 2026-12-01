@@ -11,6 +11,7 @@ use crate::{
         PeriodType, TextOperator, ValueOperator,
     },
     expressions::types::{CellReferenceIndex, CellReferenceRC},
+    functions::util::compare_values,
     types::{Color, DateSystem, Dxf},
     Model,
 };
@@ -118,6 +119,51 @@ fn parse_cf_date_bound(value: &str, date_system: DateSystem) -> Option<f64> {
     }
     let serial = trimmed.parse::<f64>().ok()?.floor();
     Some(date_system.to_1900(serial as i64) as f64)
+}
+
+// A range or an array as a bound compares with nothing; an empty cell compares as Excel
+// compares it with the cell's value.
+fn scalar_bound(value: CalcResult) -> Option<CalcResult> {
+    match value {
+        CalcResult::EmptyArg => Some(CalcResult::EmptyCell),
+        CalcResult::Number(_)
+        | CalcResult::String(_)
+        | CalcResult::Boolean(_)
+        | CalcResult::EmptyCell => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether `value` passes a cellIs rule, compared as Excel's comparison operators compare:
+/// text above every number and booleans above text, text without case, and a blank as 0,
+/// "" or FALSE, so Less Than 5 formats empty cells as Excel does. An error passes nothing.
+/// Between takes its two bounds in either order.
+fn cell_is_matches(
+    operator: &ValueOperator,
+    value: &CalcResult,
+    (first, second): &(CalcResult, CalcResult),
+) -> bool {
+    if matches!(value, CalcResult::Error { .. }) {
+        return false;
+    }
+    let order = |bound: &CalcResult| compare_values(value, bound);
+    match operator {
+        ValueOperator::Equal => order(first) == 0,
+        ValueOperator::NotEqual => order(first) != 0,
+        ValueOperator::GreaterThan => order(first) > 0,
+        ValueOperator::GreaterThanOrEqual => order(first) >= 0,
+        ValueOperator::LessThan => order(first) < 0,
+        ValueOperator::LessThanOrEqual => order(first) <= 0,
+        ValueOperator::Between | ValueOperator::NotBetween => {
+            let (low, high) = if compare_values(first, second) > 0 {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let inside = order(low) >= 0 && order(high) <= 0;
+            inside == matches!(operator, ValueOperator::Between)
+        }
+    }
 }
 
 /// Stable string key for a CellValue, used for duplicate detection.
@@ -563,44 +609,73 @@ impl<'a> Model<'a> {
         stop_if_true: bool,
         ranges: &[(i32, i32, i32, i32)],
     ) {
-        let threshold = match self.evaluate_formula(formula, sheet) {
-            Some(v) => v,
-            None => return,
+        let Some(bounds) = self.cell_is_bounds(sheet, formula, formula2) else {
+            return;
         };
-        let threshold2 = formula2.and_then(|f| self.evaluate_formula(f, sheet));
-
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
-                for col in c1..=c2 {
-                    if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
+                for column in c1..=c2 {
+                    // A position without a cell takes the result the whole rule keeps for
+                    // blanks (`cf_blank_results`), so a rule over whole columns does not
+                    // keep one per row.
+                    let value = match self
+                        .workbook
+                        .worksheets
+                        .get(sheet as usize)
+                        .and_then(|worksheet| worksheet.sheet_data.get(row, column))
                     {
-                        let matches = match operator {
-                            ValueOperator::Equal => (v - threshold).abs() < f64::EPSILON,
-                            ValueOperator::GreaterThan => v > threshold,
-                            ValueOperator::GreaterThanOrEqual => v >= threshold,
-                            ValueOperator::LessThan => v < threshold,
-                            ValueOperator::LessThanOrEqual => v <= threshold,
-                            ValueOperator::NotEqual => (v - threshold).abs() >= f64::EPSILON,
-                            ValueOperator::Between => {
-                                let t2 = threshold2.unwrap_or(threshold);
-                                v >= threshold.min(t2) && v <= threshold.max(t2)
-                            }
-                            ValueOperator::NotBetween => {
-                                let t2 = threshold2.unwrap_or(threshold);
-                                v < threshold.min(t2) || v > threshold.max(t2)
-                            }
-                        };
-                        if matches {
-                            self.record_cf_result(
-                                row,
-                                col,
-                                CfCellResult::Dxf(dxf_id),
-                                stop_if_true,
-                            );
+                        Some(cell) => {
+                            self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
                         }
+                        None => continue,
+                    };
+                    if cell_is_matches(operator, &value, &bounds) {
+                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
                     }
                 }
             }
+        }
+    }
+
+    // The values a cellIs rule compares with, `None` when one is an error, which formats
+    // no cell, as the comparison in Excel gives an error.
+    fn cell_is_bounds(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+        formula2: Option<&str>,
+    ) -> Option<(CalcResult, CalcResult)> {
+        let first = scalar_bound(self.evaluate_formula_value(formula, sheet)?)?;
+        let second = match formula2 {
+            Some(formula2) => scalar_bound(self.evaluate_formula_value(formula2, sheet)?)?,
+            None => first.clone(),
+        };
+        Some((first, second))
+    }
+
+    /// What a rule gives to the positions of its range that hold no cell, which it does
+    /// not record one by one. Only a cellIs rule formats a blank: Excel compares it as 0,
+    /// as "" or as FALSE.
+    pub(crate) fn cf_blank_results(
+        &mut self,
+        sheet: u32,
+        rule: &CfRule,
+    ) -> Vec<(CfCellResult, bool)> {
+        let CfRule::CellIs {
+            operator,
+            formula,
+            formula2,
+            dxf_id,
+            stop_if_true,
+        } = rule
+        else {
+            return Vec::new();
+        };
+        match self.cell_is_bounds(sheet, formula, formula2.as_deref()) {
+            Some(bounds) if cell_is_matches(operator, &CalcResult::EmptyCell, &bounds) => {
+                vec![(CfCellResult::Dxf(*dxf_id), *stop_if_true)]
+            }
+            _ => Vec::new(),
         }
     }
 

@@ -91,6 +91,8 @@ pub(crate) struct CfRun {
     // The day of the last evaluation, for the rules that depend on today.
     day: Option<i64>,
     results: HashMap<(i32, i32), Vec<(CfCellResult, bool)>>,
+    // What the rule gives to every position of its range that holds no cell.
+    blanks: Vec<(CfCellResult, bool)>,
 }
 
 fn inside((row1, column1, row2, column2): Rect, row: i32, column: i32) -> bool {
@@ -172,6 +174,14 @@ impl CfRun {
 
     fn many_ranges(&self) -> bool {
         self.ranges.len() > MAX_CHECKED_RANGES
+    }
+
+    // Past `MAX_CHECKED_RANGES` areas a blank position is not looked for in each of them,
+    // so such a rule formats no blank.
+    fn formats_blank_at(&self, row: i32, column: i32) -> bool {
+        !self.blanks.is_empty()
+            && !self.many_ranges()
+            && self.ranges.iter().any(|&rect| inside(rect, row, column))
     }
 
     fn holds(&self, row: i32, column: i32) -> bool {
@@ -267,6 +277,7 @@ impl Model<'_> {
                     readers,
                     day: None,
                     results: HashMap::new(),
+                    blanks: Vec::new(),
                 };
                 self.evaluate_cf_run(sheet, &mut run, today);
                 runs.push(run);
@@ -356,6 +367,7 @@ impl Model<'_> {
     fn evaluate_cf_run(&mut self, sheet: u32, run: &mut CfRun, today: Option<i64>) {
         run.results = HashMap::new();
         run.day = today;
+        run.blanks = self.cf_blank_results(sheet, &run.rule);
         self.apply_cf_rule(sheet, &run.rule, &run.ranges, &run.ranges);
         self.keep_cf_results(run);
     }
@@ -396,12 +408,18 @@ impl Model<'_> {
     // stops the others leaves only its own and the ones after it.
     pub(crate) fn cf_results(&self, sheet: u32, row: i32, column: i32) -> Vec<&CfCellResult> {
         let mut merged = Vec::new();
-        let Some(runs) = self.cf_runs.get(sheet as usize) else {
+        let (Some(runs), Some(worksheet)) = (
+            self.cf_runs.get(sheet as usize),
+            self.workbook.worksheets.get(sheet as usize),
+        ) else {
             return merged;
         };
+        let blank = worksheet.sheet_data.get(row, column).is_none();
         for run in runs {
-            let Some(results) = run.results.get(&(row, column)) else {
-                continue;
+            let results = match run.results.get(&(row, column)) {
+                Some(results) => results,
+                None if blank && run.formats_blank_at(row, column) => &run.blanks,
+                None => continue,
             };
             for (result, stop_if_true) in results {
                 if *stop_if_true {

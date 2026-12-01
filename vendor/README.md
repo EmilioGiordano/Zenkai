@@ -863,6 +863,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `alignment.shrink_to_fit` and omitted when false (`src/types.rs`,
   `src/user_model/common.rs`). Stands on its own. Tests: `basic_shrink_to_fit` in
   `src/test/user_model/test_styles.rs`, `alignment_default` in `src/test/test_types.rs`.
+- A cellIs rule compares as Excel's comparison operators: text is above every number and
+  booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
+  5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound
+  may be text or a boolean; Between takes its bounds in either order, as before. A position
+  of the range without a cell is not recorded one by one: each rule keeps one result for
+  its blanks (`CfRun::blanks`, `cf_blank_results`), which `cf_results` gives to an empty
+  position inside its areas, so a rule over whole columns keeps no entry per row. A rule
+  past `MAX_CHECKED_RANGES` areas formats no blank (`src/conditional_formatting.rs`,
+  `src/cf_runs.rs`, `Model::evaluate_formula_value` in `src/model.rs`). Needs the
+  conditional formatting runs patch. Tests: the end of
+  `src/test/conditional_formatting/cell_is.rs`.
 
 Zenkai-only, not for upstream:
 
