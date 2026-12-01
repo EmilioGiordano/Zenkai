@@ -9,6 +9,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The engine splits one column into several as Excel's Convert Text to Columns does: by Tab,
+  Semicolon, Comma, Space or another character (consecutive ones as one, `"` or `'` as text
+  qualifier) or by fixed widths, each piece General, Text, a date in one of six orders, or
+  skipped, with Excel's decimal, thousands and trailing minus options. It counts the cells
+  it would overwrite and the formulas it would turn into values over the whole selection,
+  writes static values as one undo step and can be cancelled before it writes; the dialog
+  follows ([#413](https://github.com/EmilioGiordano/Zenkai/issues/413)).
 - Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
   centred over the adjacent empty cells that share the alignment, with a toolbar button
   after Align right and a command palette entry in the Format group (no default chord),
