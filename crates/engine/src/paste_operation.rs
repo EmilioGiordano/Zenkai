@@ -66,7 +66,7 @@ pub struct Loss {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MathPasted {
-    Written { text_left: u64 },
+    Written { text_left: u64, cells: u64 },
     Changed(Vec<Loss>),
 }
 
@@ -289,5 +289,6 @@ pub(crate) fn paste_math(
     }
     Ok(MathPasted::Written {
         text_left: plan.text_left,
+        cells: plan.writes.len() as u64,
     })
 }

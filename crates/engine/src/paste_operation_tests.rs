@@ -137,7 +137,13 @@ fn prices() -> Workbook {
 fn multiplying_a_column_by_a_copied_factor_matches_excel() {
     let mut book = prices();
     let pasted = apply(&mut book, "B2", "D2:D5", Operation::Multiply, Blanks::Paste);
-    assert_eq!(pasted, MathPasted::Written { text_left: 0 });
+    assert_eq!(
+        pasted,
+        MathPasted::Written {
+            text_left: 0,
+            cells: 4
+        }
+    );
     for (cell, price) in [("D2", 49.0), ("D3", 19.0), ("D4", 7.5), ("D5", 3.2)] {
         assert_eq!(number(&book, cell), price * 1.1, "{cell}");
     }
@@ -199,7 +205,13 @@ fn text_destinations_stay_and_are_counted_blanks_count_as_zero_and_errors_stay()
         ("D6", "=1/0"),
     ]);
     let pasted = apply(&mut book, "B2", "D2:D6", Operation::Add, Blanks::Paste);
-    assert_eq!(pasted, MathPasted::Written { text_left: 2 });
+    assert_eq!(
+        pasted,
+        MathPasted::Written {
+            text_left: 2,
+            cells: 3
+        }
+    );
     assert_eq!(
         shown(&book, &["D2", "D3", "D4", "D5", "D6"]),
         ["Total", "39", "n/a", "10", "#DIV/0!"]
@@ -213,7 +225,13 @@ fn text_destinations_stay_and_are_counted_blanks_count_as_zero_and_errors_stay()
 fn a_destination_formula_that_errors_stays_an_error() {
     let mut book = book_with(&[("B2", "10"), ("D2", "=NA()"), ("D3", "49")]);
     let pasted = apply(&mut book, "B2", "D2:D3", Operation::Add, Blanks::Paste);
-    assert_eq!(pasted, MathPasted::Written { text_left: 0 });
+    assert_eq!(
+        pasted,
+        MathPasted::Written {
+            text_left: 0,
+            cells: 2
+        }
+    );
     assert_eq!(shown(&book, &["D2", "D3"]), ["#N/A", "59"]);
 }
 
