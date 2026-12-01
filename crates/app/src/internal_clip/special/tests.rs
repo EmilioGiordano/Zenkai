@@ -1,11 +1,11 @@
 use proptest::prelude::*;
-use zenkai_engine::{Blanks, Engine, Operation, Orientation, Workbook};
+use zenkai_engine::{Blanks, Engine, EngineError, Operation, Orientation, Workbook};
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId,
     StyleChange,
 };
 
-use super::{Choice, Content, Merges, Refusal, Written};
+use super::{Choice, Content, Merges, Paste, Refusal, Written};
 use crate::internal_clip::{CopyOutcome, InternalClip};
 use crate::visible_cells::{CopyScope, CopyShape, layout_hiding};
 
@@ -659,4 +659,39 @@ fn multiplying_only_the_visible_rows_is_one_undo_step_and_warns_over_all_of_them
     );
     book.undo().unwrap();
     assert_eq!(snapshot(&book), before);
+}
+
+#[test]
+fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_paste() {
+    let mut book = factor_book();
+    let clip = copy(&mut book, "B2", &[], false);
+    let before = snapshot(&book);
+    let choice = operation_choice(Content::All, Operation::Multiply, Blanks::Paste);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let targets = [range("D2:D3"), range("D5")];
+    let found = clip
+        .losses(&book, SHEET, &targets, choice, &cancel)
+        .unwrap();
+    let paste = Paste {
+        targets: &targets,
+        choice,
+        approved: &found,
+    };
+    let outcome = clip.write_runs(&mut book, SHEET, paste, &cancel, |written| {
+        if written == 1 {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    assert!(
+        matches!(outcome, Err(EngineError::Cancelled)),
+        "{outcome:?}"
+    );
+    assert_eq!(snapshot(&book), before);
+    // The next undo takes back the edit before the paste, not a half paste.
+    book.undo().unwrap();
+    assert!(!book.cell(SHEET, cell("B2")).style.bold);
+    assert_eq!(
+        inputs(&book, &["D2", "D3", "D4", "D5"]),
+        ["49", "19", "7.5", "3.2"]
+    );
 }

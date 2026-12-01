@@ -52,6 +52,14 @@ pub struct Merges<'a> {
     pub target: &'a [Range],
 }
 
+// What a write is asked to do: the areas, the choice and the losses the user accepted.
+#[derive(Clone, Copy)]
+struct Paste<'a> {
+    targets: &'a [Range],
+    choice: Choice,
+    approved: &'a [Loss],
+}
+
 // The losses of several areas as one list, the way one area would report them.
 fn merge_losses(into: &mut Vec<Loss>, more: Vec<Loss>) {
     for loss in more {
@@ -234,7 +242,8 @@ impl InternalClip {
 
     // The whole paste of the dialog, in one undo step, over each of `targets`: the visible
     // runs of a selection that a filter hides rows of. A write that finds other losses than
-    // the `approved` ones writes nothing and reports them.
+    // the `approved` ones writes nothing and reports them. A cancel takes back the runs
+    // already written before it reports itself.
     pub fn write(
         &self,
         workbook: &mut Workbook,
@@ -244,6 +253,28 @@ impl InternalClip {
         approved: &[Loss],
         cancel: &AtomicBool,
     ) -> Result<Written, EngineError> {
+        let paste = Paste {
+            targets,
+            choice,
+            approved,
+        };
+        self.write_runs(workbook, sheet, paste, cancel, |_| {})
+    }
+
+    // `after_run` is told how many runs are written, which a test uses to cancel half way.
+    fn write_runs(
+        &self,
+        workbook: &mut Workbook,
+        sheet: SheetId,
+        paste: Paste<'_>,
+        cancel: &AtomicBool,
+        mut after_run: impl FnMut(usize),
+    ) -> Result<Written, EngineError> {
+        let Paste {
+            targets,
+            choice,
+            approved,
+        } = paste;
         if let [only] = targets {
             return self.write_area(workbook, sheet, *only, choice, approved, cancel);
         }
@@ -251,9 +282,10 @@ impl InternalClip {
         if found != approved {
             return Ok(Written::Changed(found));
         }
-        workbook.as_one_undo_step(|workbook| {
+        let mut wrote_any = false;
+        let written = workbook.as_one_undo_step(|workbook| {
             let (mut text_left, mut wrote) = (0, false);
-            for target in targets {
+            for (index, target) in targets.iter().enumerate() {
                 let own = self.losses(workbook, sheet, &[*target], choice, cancel)?;
                 if let Written::Done {
                     text_left: left,
@@ -262,10 +294,19 @@ impl InternalClip {
                 {
                     text_left += left;
                     wrote |= written;
+                    wrote_any |= written;
                 }
+                after_run(index + 1);
             }
             Ok(Written::Done { text_left, wrote })
-        })
+        });
+        match written {
+            Err(EngineError::Cancelled) if wrote_any => {
+                workbook.undo()?;
+                Err(EngineError::Cancelled)
+            }
+            other => other,
+        }
     }
 
     fn write_area(
