@@ -2,8 +2,13 @@
 // and as many redos brings back the edited state.
 #![allow(clippy::unwrap_used)]
 
+use std::sync::atomic::{AtomicBool, AtomicU32};
+
 use proptest::prelude::*;
-use zenkai_engine::{Engine, FillMode, FilledDown, HeaderRow, Workbook};
+use zenkai_engine::{
+    Consecutive, Delimiter, Engine, FillMode, FilledDown, HeaderRow, Qualifier, Split,
+    TextToColumns, Workbook,
+};
 use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
 
 const SIDE: i64 = 5;
@@ -29,6 +34,9 @@ enum Op {
     Height(i64, f32),
     HideRow(i64, bool),
     RemoveDuplicates(i64, i64, i64, i64, i64, bool),
+    // Column, first and last row, and whether the pieces go to the next column instead of
+    // replacing the source.
+    TextToColumns(i64, i64, i64, bool),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -132,6 +140,8 @@ fn op() -> impl Strategy<Value = Op> {
         ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>()).prop_map(
             |((a, b, c, d), key, headers)| Op::RemoveDuplicates(a, b, c, d, key, headers)
         ),
+        (0..SIDE, 0..SIDE, 0..SIDE, any::<bool>())
+            .prop_map(|(c, a, b, beside)| Op::TextToColumns(c, a, b, beside)),
     ]
 }
 
@@ -202,6 +212,22 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             return book
                 .remove_duplicate_rows(SHEET, target, headers, &[key])
                 .is_ok_and(|rows| rows.removed > 0);
+        }
+        // A refusal, such as a column with nothing to convert, changes nothing.
+        Op::TextToColumns(c, a, b, beside) => {
+            let mut job = TextToColumns::new(range(*a, *c, *b, *c));
+            job.split = Split::Delimited {
+                delimiters: vec![Delimiter::Comma],
+                consecutive: Consecutive::EachSplits,
+                qualifier: Qualifier::DoubleQuote,
+            };
+            if *beside {
+                job.destination =
+                    CellPos::new(job.source.start.row, job.source.start.col.offset(1));
+            }
+            return book
+                .text_to_columns(SHEET, &job, &AtomicBool::new(false), &AtomicU32::new(0))
+                .is_ok();
         }
     };
     result.is_ok()

@@ -1,0 +1,424 @@
+// Issue 413: Text to Columns splits one column by delimiters or fixed widths, converts each
+// piece by its column's format, writes static values rightwards as one undo step, and
+// refuses what Excel refuses before writing anything.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::atomic::{AtomicBool, AtomicU32};
+
+use zenkai_engine::{
+    Breaks, ColumnFormat, Consecutive, Delimiter, Engine, EngineError, ImportDateOrder, Qualifier,
+    Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns, Workbook,
+};
+use zenkai_types::{CellPos, Range, SheetId, ShownValues, ValueKind};
+
+const SHEET: SheetId = SheetId(0);
+
+fn pos(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn range(a1: &str) -> Range {
+    Range::parse_a1(a1).unwrap()
+}
+
+fn book_with(cells: &[(&str, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (at, input) in cells {
+        book.set_input(SHEET, pos(at), input).unwrap();
+    }
+    book
+}
+
+fn comma_split() -> Split {
+    Split::Delimited {
+        delimiters: vec![Delimiter::Comma],
+        consecutive: Consecutive::EachSplits,
+        qualifier: Qualifier::DoubleQuote,
+    }
+}
+
+fn job(source: &str, split: Split) -> TextToColumns {
+    let mut job = TextToColumns::new(range(source));
+    job.split = split;
+    job
+}
+
+fn plan(book: &Workbook, job: &TextToColumns) -> Result<SplitPlan, EngineError> {
+    book.plan_text_to_columns(SHEET, job, &AtomicBool::new(false), &AtomicU32::new(0))
+}
+
+fn run(book: &mut Workbook, job: &TextToColumns) -> Result<SplitDone, EngineError> {
+    book.text_to_columns(SHEET, job, &AtomicBool::new(false), &AtomicU32::new(0))
+}
+
+fn text(book: &Workbook, at: &str) -> String {
+    book.cell(SHEET, pos(at)).text
+}
+
+fn number(book: &Workbook, at: &str) -> Option<f64> {
+    book.cell(SHEET, pos(at)).number
+}
+
+fn every_cell(book: &Workbook) -> Vec<String> {
+    book.filled_cells(SHEET)
+        .into_iter()
+        .map(|at| format!("{at}|{}|{:?}", book.input(SHEET, at), book.cell(SHEET, at)))
+        .collect()
+}
+
+fn refusal(result: Result<SplitPlan, EngineError>) -> SplitRefusal {
+    match result {
+        Err(EngineError::TextToColumns(refusal)) => refusal,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn semicolon_values_split_into_the_columns_to_the_right() {
+    let mut book = book_with(&[("A1", "a;b;c"), ("A2", "d;e")]);
+    let split = Split::Delimited {
+        delimiters: vec![Delimiter::Semicolon],
+        consecutive: Consecutive::EachSplits,
+        qualifier: Qualifier::DoubleQuote,
+    };
+    let done = run(&mut book, &job("A1:A2", split)).unwrap();
+    let got: Vec<String> = ["A1", "B1", "C1", "A2", "B2", "C2"]
+        .iter()
+        .map(|at| text(&book, at))
+        .collect();
+    assert_eq!(got, ["a", "b", "c", "d", "e", ""]);
+    assert_eq!(done.plan.block, range("A1:C2"));
+    assert_eq!(done.plan.widest, 3);
+    assert_eq!(done.changed, [range("A1:C2")]);
+}
+
+#[test]
+fn finish_with_the_defaults_turns_numbers_stored_as_text_into_numbers() {
+    let mut book = book_with(&[("A1", "'1,234.5"), ("A2", "'007"), ("A3", "'abc")]);
+    run(&mut book, &TextToColumns::new(range("A1:A3"))).unwrap();
+    assert_eq!(number(&book, "A1"), Some(1234.5));
+    assert_eq!(number(&book, "A2"), Some(7.0));
+    assert_eq!(book.cell(SHEET, pos("A3")).kind, ValueKind::Text);
+    assert_eq!(text(&book, "A3"), "abc");
+}
+
+#[test]
+fn ids_with_leading_zeros_survive_as_text() {
+    let mut book = book_with(&[("A1", "'007,x"), ("A2", "'0042,y")]);
+    let mut job = job("A1:A2", comma_split());
+    job.formats = vec![ColumnFormat::Text];
+    run(&mut book, &job).unwrap();
+    for (at, shown) in [("A1", "007"), ("A2", "0042"), ("B1", "x")] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, ValueKind::Text, "{at}");
+        assert_eq!(text(&book, at), shown);
+    }
+}
+
+#[test]
+fn fixed_width_records_split_at_their_break_lines() {
+    let mut book = book_with(&[("A1", "'007Ann  12.50"), ("A2", "'042Bob   3.00")]);
+    let mut job = job("A1:A2", Split::FixedWidth(Breaks::new([3, 8])));
+    job.formats = vec![ColumnFormat::Text];
+    run(&mut book, &job).unwrap();
+    assert_eq!(text(&book, "A1"), "007");
+    assert_eq!(text(&book, "B1"), "Ann");
+    assert_eq!(number(&book, "C1"), Some(12.5));
+    assert_eq!(text(&book, "A2"), "042");
+    assert_eq!(text(&book, "B2"), "Bob");
+    assert_eq!(number(&book, "C2"), Some(3.0));
+}
+
+#[test]
+fn dates_are_read_in_the_chosen_order() {
+    let mut book = book_with(&[("A1", "'8/10/2026,10/8/2026")]);
+    let mut job = job("A1", comma_split());
+    job.formats = vec![
+        ColumnFormat::Date(ImportDateOrder::Dmy),
+        ColumnFormat::Date(ImportDateOrder::Mdy),
+    ];
+    run(&mut book, &job).unwrap();
+    assert_eq!(number(&book, "A1"), Some(46_303.0));
+    assert_eq!(number(&book, "B1"), Some(46_303.0));
+}
+
+// Excel splits the text a cell shows, so a formatted number splits at its grouping comma;
+// kept deliberately.
+#[test]
+fn a_number_splits_as_it_is_shown() {
+    let mut book = book_with(&[("A1", "1234.5")]);
+    book.set_number_format(SHEET, range("A1"), "#,##0.00")
+        .unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    assert_eq!(number(&book, "A1"), Some(1.0));
+    assert_eq!(number(&book, "B1"), Some(234.5));
+}
+
+#[test]
+fn the_plan_counts_overwritten_cells_and_formulas_over_the_whole_selection() {
+    let mut book = book_with(&[
+        ("A1", "a,b"),
+        ("A2", "=\"c,d\""),
+        ("A3", "e"),
+        ("B1", "x"),
+        ("B3", "z"),
+        ("C2", "y"),
+    ]);
+    let job = job("A1:A3", comma_split());
+    let planned = plan(&book, &job).unwrap();
+    assert_eq!(planned.overwritten, 2);
+    assert_eq!(planned.formulas, 1);
+    assert_eq!(planned.rows, 3);
+    assert_eq!(planned.widest, 2);
+    let done = run(&mut book, &job).unwrap();
+    assert_eq!(done.plan, planned);
+    assert_eq!(book.input(SHEET, pos("A2")), "c");
+    assert_eq!(text(&book, "B2"), "d");
+    assert_eq!(text(&book, "B3"), "");
+    assert_eq!(text(&book, "C2"), "y");
+}
+
+#[test]
+fn one_undo_restores_the_sheet_exactly_and_redo_brings_the_split_back() {
+    let mut book = book_with(&[
+        ("A1", "'007,1,234"),
+        ("A2", "=\"x,=y\""),
+        ("A3", "5-,TRUE"),
+        ("B1", "old"),
+        ("C3", "=A1"),
+    ]);
+    book.set_number_format(SHEET, range("B2"), "@").unwrap();
+    let before = every_cell(&book);
+    run(&mut book, &job("A1:A3", comma_split())).unwrap();
+    let after = every_cell(&book);
+    assert_ne!(after, before);
+    book.undo().unwrap();
+    assert_eq!(every_cell(&book), before);
+    book.redo().unwrap();
+    assert_eq!(every_cell(&book), after);
+}
+
+#[test]
+fn a_destination_elsewhere_leaves_the_source_untouched() {
+    let mut book = book_with(&[("A1", "a,1"), ("A2", "=\"b,2\""), ("D2", "w")]);
+    let source = [book.input(SHEET, pos("A1")), book.input(SHEET, pos("A2"))];
+    let mut job = job("A1:A2", comma_split());
+    job.destination = pos("D1");
+    let done = run(&mut book, &job).unwrap();
+    assert_eq!(done.plan.formulas, 0);
+    assert_eq!(done.plan.overwritten, 1);
+    assert_eq!(
+        [book.input(SHEET, pos("A1")), book.input(SHEET, pos("A2"))],
+        source
+    );
+    assert_eq!(text(&book, "D2"), "b");
+    assert_eq!(number(&book, "E2"), Some(2.0));
+}
+
+#[test]
+fn rows_without_source_text_and_skipped_columns_leave_their_cells_alone() {
+    let mut book = book_with(&[
+        ("A1", "a,b,c"),
+        ("A3", "d,e,f"),
+        ("B1", "kept"),
+        ("B2", "beside a blank"),
+    ]);
+    let mut job = job("A1:A3", comma_split());
+    job.formats = vec![ColumnFormat::General, ColumnFormat::Skip];
+    let done = run(&mut book, &job).unwrap();
+    assert_eq!(done.plan.overwritten, 0);
+    assert_eq!(
+        done.changed,
+        [range("A1"), range("C1"), range("A3"), range("C3")]
+    );
+    assert_eq!(text(&book, "B1"), "kept");
+    assert_eq!(text(&book, "B2"), "beside a blank");
+    assert_eq!(text(&book, "C1"), "c");
+    assert_eq!(text(&book, "B3"), "");
+}
+
+#[test]
+fn a_cell_formatted_as_text_keeps_the_piece_as_written() {
+    let mut book = book_with(&[("A1", "x,007,=1")]);
+    book.set_number_format(SHEET, range("B1:C1"), "@").unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    assert_eq!(book.input(SHEET, pos("B1")), "007");
+    assert_eq!(text(&book, "C1"), "=1");
+    assert_eq!(book.cell(SHEET, pos("C1")).kind, ValueKind::Text);
+}
+
+#[test]
+fn a_whole_column_is_clipped_to_the_used_range_and_progress_reaches_its_end() {
+    let book = book_with(&[("A1", "a,b"), ("A3", "c"), ("C5", "far")]);
+    let rows_read = AtomicU32::new(0);
+    let planned = book
+        .plan_text_to_columns(
+            SHEET,
+            &job("A1:A1048576", comma_split()),
+            &AtomicBool::new(false),
+            &rows_read,
+        )
+        .unwrap();
+    assert_eq!(planned.source, range("A1:A5"));
+    assert_eq!(planned.rows, 2);
+    assert_eq!(rows_read.into_inner(), 5);
+}
+
+#[test]
+fn a_cancel_stops_before_anything_is_written() {
+    let mut book = book_with(&[("A1", "a,b"), ("B1", "kept")]);
+    let before = every_cell(&book);
+    let job = job("A1", comma_split());
+    let cancel = AtomicBool::new(true);
+    let planned = book.plan_text_to_columns(SHEET, &job, &cancel, &AtomicU32::new(0));
+    assert!(matches!(planned, Err(EngineError::Cancelled)));
+    let ran = book.text_to_columns(SHEET, &job, &cancel, &AtomicU32::new(0));
+    assert!(matches!(ran, Err(EngineError::Cancelled)));
+    assert_eq!(every_cell(&book), before);
+}
+
+#[test]
+fn what_excel_refuses_is_refused_before_anything_is_written() {
+    let mut book = book_with(&[("A1", "a,b"), ("A2", "c"), ("A3", "d")]);
+    let before = every_cell(&book);
+    assert_eq!(
+        refusal(plan(&book, &job("A1:B3", comma_split()))),
+        SplitRefusal::SeveralColumns
+    );
+    assert_eq!(
+        refusal(plan(&book, &job("D1:D9", comma_split()))),
+        SplitRefusal::Nothing
+    );
+    let cases = [
+        ("A2", SplitRefusal::Overlap),
+        ("XFD1", SplitRefusal::PastLastColumn),
+        ("D1048576", SplitRefusal::PastLastRow),
+    ];
+    for (destination, refused) in cases {
+        let mut job = job("A1:A3", comma_split());
+        job.destination = pos(destination);
+        assert_eq!(refusal(plan(&book, &job)), refused, "{destination}");
+        assert!(run(&mut book, &job).is_err());
+    }
+    let mut skipped = job("A1:A3", comma_split());
+    skipped.formats = vec![ColumnFormat::Skip, ColumnFormat::Skip];
+    assert_eq!(refusal(plan(&book, &skipped)), SplitRefusal::EverySkipped);
+    let wide = book_with(&[("A1", &",".repeat(16_384))]);
+    assert_eq!(
+        refusal(plan(&wide, &job("A1", comma_split()))),
+        SplitRefusal::PastLastColumn
+    );
+    assert_eq!(every_cell(&book), before);
+}
+
+#[test]
+fn a_destination_beside_the_source_is_valid_and_only_written_cells_can_overlap() {
+    let mut book = book_with(&[("A1", "a,b"), ("A5", "c,d"), ("E1", "x,y")]);
+    let mut beside = job("A1:A5", comma_split());
+    beside.destination = book.text_to_columns_destination(SHEET, "$B$1").unwrap();
+    let done = run(&mut book, &beside).unwrap();
+    assert_eq!(done.plan.block, range("B1:C5"));
+    assert_eq!(book.input(SHEET, pos("A1")), "a,b");
+    assert_eq!(text(&book, "C5"), "d");
+    let mut skipping_the_source = job("E1", comma_split());
+    skipping_the_source.destination = pos("D1");
+    skipping_the_source.formats = vec![ColumnFormat::General, ColumnFormat::Skip];
+    let done = run(&mut book, &skipping_the_source).unwrap();
+    assert_eq!(done.changed, [range("D1")]);
+    assert_eq!(text(&book, "D1"), "x");
+    assert_eq!(book.input(SHEET, pos("E1")), "x,y");
+    let mut onto_the_source = job("E1", comma_split());
+    onto_the_source.destination = pos("D1");
+    assert_eq!(
+        refusal(plan(&book, &onto_the_source)),
+        SplitRefusal::Overlap
+    );
+}
+
+#[test]
+fn an_array_in_the_written_cells_is_refused_whole() {
+    let mut book = book_with(&[("A2", "a,b"), ("B1", "=SEQUENCE(2)")]);
+    let before = every_cell(&book);
+    let refused = refusal(plan(&book, &job("A2", comma_split())));
+    assert!(
+        matches!(refused, SplitRefusal::Array(array) if array.contains(pos("B1")) && array.contains(pos("B2"))),
+        "{refused:?}"
+    );
+    assert!(run(&mut book, &job("A2", comma_split())).is_err());
+    assert_eq!(every_cell(&book), before);
+    let mut skipped = job("A2", comma_split());
+    skipped.formats = vec![ColumnFormat::General, ColumnFormat::Skip];
+    assert!(plan(&book, &skipped).is_ok());
+}
+
+#[test]
+fn merged_cells_in_the_way_are_refused() {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_string(0, 0, "a,b").unwrap();
+    sheet
+        .merge_range(0, 1, 0, 2, "merged", &rust_xlsxwriter::Format::new())
+        .unwrap();
+    let book = Workbook::from_xlsx_bytes(&source.save_to_buffer().unwrap(), "m").unwrap();
+    assert_eq!(
+        refusal(plan(&book, &job("A1", comma_split()))),
+        SplitRefusal::Merged(range("B1:C1"))
+    );
+}
+
+#[test]
+fn rows_a_filter_hides_are_refused() {
+    let mut book = book_with(&[("A1", "head"), ("A2", "x,1"), ("A3", "y,2")]);
+    book.toggle_auto_filter(SHEET, range("A1:A3")).unwrap();
+    book.set_column_filter(
+        SHEET,
+        pos("A1").col,
+        Some(ShownValues {
+            values: vec!["x,1".to_string()],
+            blanks: false,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        refusal(plan(&book, &job("A1:A3", comma_split()))),
+        SplitRefusal::Filtered
+    );
+}
+
+#[test]
+fn the_destination_is_a_cell_on_the_same_sheet() {
+    let mut book = book_with(&[("A1", "a")]);
+    let other = book.add_sheet().unwrap();
+    let names: Vec<String> = book.sheets().into_iter().map(|info| info.name).collect();
+    let here = &names[0];
+    let there = book
+        .sheets()
+        .into_iter()
+        .find(|info| info.id == other)
+        .unwrap()
+        .name;
+    let qualified = format!("{here}!E5");
+    for (typed, at) in [
+        ("C1", "C1"),
+        ("$C$2", "C2"),
+        ("c3:d9", "C3"),
+        ("D:D", "D1"),
+        (qualified.as_str(), "E5"),
+    ] {
+        assert_eq!(
+            book.text_to_columns_destination(SHEET, typed),
+            Ok(pos(at)),
+            "{typed}"
+        );
+    }
+    assert_eq!(
+        book.text_to_columns_destination(SHEET, &format!("{there}!C1")),
+        Err(SplitRefusal::OtherSheet)
+    );
+    for typed in ["", "not a ref!", "Nowhere!A1", "A0", "XFE1", "Total"] {
+        assert_eq!(
+            book.text_to_columns_destination(SHEET, typed),
+            Err(SplitRefusal::InvalidDestination),
+            "{typed}"
+        );
+    }
+}

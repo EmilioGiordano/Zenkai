@@ -47,6 +47,8 @@ enum Op {
         key: i32,
         header_rows: i32,
     },
+    // Pastes in one edit group, evaluated once when it ends, as Text to Columns writes.
+    GroupedPastes(Vec<(u32, i32, i32, Vec<Vec<String>>)>),
     Undo,
     Redo,
 }
@@ -208,6 +210,18 @@ fn op() -> impl Strategy<Value = Op> {
             })
         )
             .prop_map(|(s, r, c, rows)| Op::Paste(s, r, c, rows)),
+        1 => prop::collection::vec(
+            (
+                0..SHEETS,
+                row.clone(),
+                column.clone(),
+                (1..3usize, 1..3usize).prop_flat_map(|(height, width)| {
+                    prop::collection::vec(prop::collection::vec(input(), width), height)
+                })
+            ),
+            1..4
+        )
+        .prop_map(Op::GroupedPastes),
         2 => (0..SHEETS, row.clone(), column.clone(), 0..3i32, 0..3i32)
             .prop_map(|(s, r, c, h, w)| Op::Clear(s, r, c, h + 1, w + 1)),
         1 => (
@@ -361,6 +375,38 @@ fn select(model: &mut UserModel, sheet: u32, row: i32, column: i32, height: i32,
         .unwrap();
 }
 
+fn paste(
+    model: &mut UserModel,
+    sheet: u32,
+    row: i32,
+    column: i32,
+    rows: &[Vec<String>],
+) -> Result<(), String> {
+    let height = i32::try_from(rows.len()).unwrap();
+    let width = i32::try_from(rows[0].len()).unwrap();
+    select(model, sheet, row, column, height, width);
+    let area = Area {
+        sheet,
+        row,
+        column,
+        width,
+        height,
+    };
+    model.paste_csv_string(&area, &tsv(rows))
+}
+
+fn grouped_pastes(
+    model: &mut UserModel,
+    pastes: &[(u32, i32, i32, Vec<Vec<String>>)],
+) -> Result<(), String> {
+    model.begin_edit_group()?;
+    let pasted = pastes
+        .iter()
+        .try_for_each(|(sheet, row, column, rows)| paste(model, *sheet, *row, *column, rows));
+    model.end_edit_group()?;
+    pasted
+}
+
 fn copy_paste(
     model: &mut UserModel,
     from: (u32, i32, i32, i32, i32),
@@ -450,19 +496,8 @@ fn unfilter(model: &mut UserModel, sheet: u32) -> Result<(), String> {
 fn apply(model: &mut UserModel, op: &Op) -> bool {
     let result = match op {
         Op::Set(sheet, row, column, value) => model.set_user_input(*sheet, *row, *column, value),
-        Op::Paste(sheet, row, column, rows) => {
-            let height = i32::try_from(rows.len()).unwrap();
-            let width = i32::try_from(rows[0].len()).unwrap();
-            select(model, *sheet, *row, *column, height, width);
-            let area = Area {
-                sheet: *sheet,
-                row: *row,
-                column: *column,
-                width,
-                height,
-            };
-            model.paste_csv_string(&area, &tsv(rows))
-        }
+        Op::Paste(sheet, row, column, rows) => paste(model, *sheet, *row, *column, rows),
+        Op::GroupedPastes(pastes) => grouped_pastes(model, pastes),
         Op::Clear(sheet, row, column, height, width) => model.range_clear_contents(&Area {
             sheet: *sheet,
             row: *row,
