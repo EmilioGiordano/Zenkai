@@ -10,14 +10,30 @@ script so the three themes cannot drift; the HTML is the deliverable.
 | `Entry.html` | Where the command lives: command palette, Edit group, `Fill series…`, three themes |
 | `Main.html`, `Light.html`, `HighContrast.html` | The Series dialog: default for numbers, for a date seed, one cell with a Stop value, a wide selection |
 | `Types.html` | Every type on the same seed cells (Linear, Growth, Date day/weekday/month/year, AutoFill), before and after, plus the reference table of expected values |
-| `Selections.html` | Which cells it works on: Stop inside or past the selection, several rows or columns, whole column, whole row, filtered rows, rows hidden by hand |
-| `Validation.html` | Every inline message, the dimmed Date unit, the dimmed Step and Stop under AutoFill |
-| `Confirm.html`, `ConfirmLight.html`, `ConfirmHighContrast.html` | The replace warning with counts, Cancel focused |
-| `Drag.html`, `DragLight.html`, `DragHighContrast.html` | Drag up and left: status text, Ctrl toggle, formulas and `#REF!`, the map of which way the pointer decides, result per source kind |
-| `Busy.html` | A large fill in the background: progress, Cancel, palette entry, cancelled and finished notices, three themes |
+| `Selections.html` | Which cells it works on: Stop inside or past the selection, several rows or columns, whole column, whole row, filtered rows, rows hidden by hand, several areas refused, columns that end at different rows |
+| `Validation.html`, `ValidationLight.html`, `ValidationHighContrast.html` | Every inline message, the blank Step value, the dimmed Date unit, the dimmed Step and Stop under AutoFill, three themes |
+| `Confirm.html`, `ConfirmLight.html`, `ConfirmHighContrast.html` | The replace warning with counts, Cancel focused, several columns, and where Cancel and Esc go |
+| `Drag.html`, `DragLight.html`, `DragHighContrast.html` | Drag up and left: status text, Ctrl toggle, formulas and `#REF!`, the map of which way the pointer decides, result per source kind, and the decision of no prompt |
+| `Busy.html` | A large fill in the background: progress strip without a button, keys while it runs, palette entry, cancelled and finished notices, three themes |
 | `Notices.html` | Refusal cards and result notices, three themes |
 | `Keyboard.html` | Tab order with numbers, default button, focus after each step, shortcuts, screen reader names and roles |
 | `Spanish.html` | The same flows with Excel's Spanish names and the informal register of `es.properties`, plus the full string table |
+
+## Round 2: the first UX review, finding by finding
+
+| Finding | Answered on |
+| --- | --- |
+| High: no refusal for several Ctrl+click areas | `Notices.html` card in three themes (also `Spanish.html`), and `Selections.html` figure i |
+| Medium: Tab order zigzags against the layout | The dialog now has Series in and Type on the left, Date unit, Step value and Stop value on the right, so the order 1 to 7 reads down the left column then the right; every dialog board is redrawn, numbers on `Keyboard.html` |
+| Medium: blank Step value not drawn | `Validation.html` section Blank Step value (Linear and Growth, with the sheet), order of checks, `Keyboard.html` field row |
+| Medium: Spanish decimal comma not drawn | `Spanish.html` section Validación (1,5 accepted, 1.5 refused, message now teaches the comma) |
+| Medium: validation, Not used and dimmed only in Dark; Not used about 2.7:1 | `ValidationLight.html` and `ValidationHighContrast.html`; the Not used text is no longer faded (muted token at full opacity, 4.7:1 on Light) |
+| Medium: drag up and left overwrites with no prompt | `Drag.html` (and Light, High Contrast) section Decision: no confirmation, before and after, with the table of paths; moved out of To confirm |
+| Medium: empty first cell sent focus to Type and AutoFill is no way out; error seed reused the text message | `Validation.html` empty first cell (focus on Series in, new wording) and a new error-value figure; `Spanish.html` has both |
+| Low: busy strip Cancel not a Tab stop | `Busy.html` strip without a button in three themes, keys table; `Keyboard.html` rows; `Spanish.html` strip |
+| Low: Cancel on the replace warning only returns to the dialog | `Confirm.html` flow figure (Cancel, Esc, Enter go back to the dialog with fields intact, a second Esc leaves); button renamed Replace |
+| Low: Spanish title Serie, serie versus series, Ready in English | `Spanish.html`: title Series, plural on everything new, Listo, note Serie y series |
+| Low: several columns ending at different rows, replace count range | `Selections.html` figure j, `Notices.html` status lines in three themes, `Confirm.html` several columns figure |
 
 ## Decisions where Excel had to be interpreted
 
@@ -28,7 +44,8 @@ script so the three themes cannot drift; the HTML is the deliverable.
   Fill finds it. No context-menu entry (Excel has none).
 - **Dialog contents.** Excel's: Series in (Rows, Columns), Type (Linear, Growth, Date,
   AutoFill), Date unit (Day, Weekday, Month, Year), Step value, Stop value, Cancel then OK in
-  Zenkai order. Trend is left out (the issue does not list it; it needs a regression). AutoFill
+  Zenkai order. Layout: Series in and Type on the left, Date unit, Step value and Stop value on
+  the right, so Tab reads Series in, Type, Date unit, Step value, Stop value. Trend is left out (the issue does not list it; it needs a regression). AutoFill
   stays because it is the existing drag behaviour and costs no new engine logic.
 - **Defaults.** Rows when the selection is one row of two or more cells, else Columns. Type
   is Date when the first cell holds a date, else Linear. Date unit Day, Step value 1, Stop
@@ -45,8 +62,21 @@ script so the three themes cannot drift; the HTML is the deliverable.
 - **Replace warning.** Excel asks "Do you want to replace the contents of the destination
   cells?" only for a drag with "Alert before overwriting cells". Zenkai asks from the dialog
   whenever a cell that will change, other than the first cell of a row or column, is not
-  empty, and states the count (AGENTS.md, priority 1). Cancel is focused; Enter or Esc returns
-  to the dialog. The drag keeps overwriting without a prompt, as part 1 decided.
+  empty, and states the count (AGENTS.md, priority 1). The confirm button says Replace
+  (`button.replace`), like Zenkai's other replace confirmations. Cancel is focused; Enter, Esc
+  or Cancel return to the dialog with every field intact, a second Esc leaves. The count is of
+  non-empty cells the fill will change, and the range is the bounding rectangle of the cells it
+  writes, seed row excluded.
+- **No prompt for the fill handle.** Dragging up or left overwrites without confirmation,
+  as down and right do and as Excel's fill handle does (its overwrite alert is for dragging
+  and dropping cells). It is a decision, not an open question: the dashed outline shows the
+  cells before release and the fill is one undo step.
+- **Several areas.** A selection with several Ctrl+click areas is refused with a Warning card
+  before the dialog opens, as Excel does (`series.multiple_areas`).
+- **Blank values.** A blank Step value is 1, as in Excel; a blank Stop value is no limit.
+  Numbers are read like a typed cell in the interface language (1,5 in Spanish).
+- **Several series, different ends.** When the columns (or rows) end at different places the
+  notice counts them and names the longest: "Filled 3 columns, the longest down to row 5."
 - **Inline validation instead of silent no-ops.** Excel does nothing when the series cannot
   run (one cell without a Stop value, a Stop value the step never reaches). The dialog stays
   open and says why, in the 36 px slot used by Goal Seek, with an icon and `role="alert"`.
@@ -61,8 +91,8 @@ script so the three themes cannot drift; the HTML is the deliverable.
   active cell does not move, one undo step. An Info notice says where it ended ("Filled down to
   row 100."), with a variant when the Stop value ended it. A drag shows no notice, as today.
 - **Background work.** A fill that outlasts the 300 ms job delay shows a progress strip
-  ("Filling… 412,000 of 800,000 cells"), a Cancel button, and "Esc cancels." Esc and the
-  palette entry `Cancel filling` cancel. The fill is computed off to the side and written as
+  ("Filling… 412,000 of 800,000 cells") and "Esc cancels.", with no button and no focus, as
+  the busy pill of every other job. Esc and the palette entry `Cancel filling` cancel. The fill is computed off to the side and written as
   one edit, so Cancel writes nothing: nothing to roll back, no undo step, Info notice "Fill
   cancelled. Nothing was changed." Applies to the dialog, the drag and the double-click fill.
 - **Drag up and left.** Same gesture, outline, status text and Ctrl/Option toggle as part 1.
@@ -94,9 +124,9 @@ script so the three themes cannot drift; the HTML is the deliverable.
   dimensional selection (Zenkai: Columns).
 - Month and Year from the 31st or 29 February clamp as EDATE does; verify on Excel.
 - Overshoot in cells versus in pixels for diagonal drags.
-- Spanish dialog title `Serie` (singular) and the palette label `Rellenar series…`.
+- Spanish `Rellenar serie` in the existing drag texts (`fill.mode_*`, Excel's Auto Fill Options
+  label) against the plural of the dialog and palette; the existing keys are left unchanged.
 - Excel's underlined letters for the dialog, if access keys are ever added.
-- Whether the plain drag should also get the replace prompt, now that the dialog has it.
 - Whether the missing keyboard shortcut is acceptable; AGENTS.md asks every command to have one
   and Excel offers only a key chain.
 
@@ -118,6 +148,7 @@ English and Spanish are listed at the foot of `Spanish.html` and of each board. 
 `series.linear`, `series.growth`, `series.date`, `series.autofill`, `series.date_unit`,
 `series.day`, `series.weekday`, `series.month`, `series.year`, `series.step`, `series.stop`,
 `series.hint_unit`, `series.not_used`, the `series.e_*` validation messages, `series.c_*` for
-the replace warning, `series.n_*` for notices, `busy.progress`, `palette.fill_series`,
+the replace warning, `series.multiple_areas`, `series.done_columns`, `series.done_rows`,
+`series.e_seed_error`, `series.n_*` for notices, `busy.progress`, `palette.fill_series`,
 `palette.cancel_fill`. Existing keys reused unchanged: `fill.mode_*`, `fill.done_down`,
 `notice.fill_too_many_cells`, `notice.read_only_refused`.
