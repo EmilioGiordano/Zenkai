@@ -530,9 +530,7 @@ fn whole_sheet_array_formula_is_rejected_quickly() {
 fn array_formulas_claiming_past_the_per_sheet_cap_are_refused_on_the_fallback_reader() {
     let row: String = ["A", "B", "C", "D", "E"]
         .iter()
-        .map(|col| {
-            format!(r#"<c r="{col}1"><f t="array" ref="{col}1:{col}1000000">1</f></c>"#)
-        })
+        .map(|col| format!(r#"<c r="{col}1"><f t="array" ref="{col}1:{col}1000000">1</f></c>"#))
         .collect();
     let sheet_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">{row}</row></sheetData></worksheet>"#
