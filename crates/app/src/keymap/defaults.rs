@@ -107,6 +107,35 @@ pub fn defaults() -> Vec<Binding> {
             Some("PasteSpecialTranspose"),
         ),
         bind("enter", ApplyPasteSpecial, Some("PasteSpecialTranspose")),
+        bind("up", PasteSpecialOperationUp, Some("PasteSpecialOperation")),
+        bind(
+            "down",
+            PasteSpecialOperationDown,
+            Some("PasteSpecialOperation"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialOperation")),
+        bind(
+            "space",
+            TogglePasteSpecialSkipBlanks,
+            Some("PasteSpecialSkipBlanks"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialSkipBlanks")),
+        bind(
+            "escape",
+            ClosePasteSpecialWarning,
+            Some("PasteSpecialWarning"),
+        ),
+        bind("tab", FocusNextControl, Some("PasteSpecialWarning")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PasteSpecialWarning"),
+        ),
+        bind(
+            "escape",
+            CancelPasteSpecial,
+            Some("Workspace && PastingSpecial"),
+        ),
         bind("ctrl-shift-c", FormatPainter, GRID),
         bind("ctrl-alt-shift-c", LockFormatPainter, GRID),
         bind("ctrl-shift-v", PaintFormat, Some("Grid && FormatPainter")),
@@ -1143,7 +1172,7 @@ mod tests {
                 .any(|binding| binding.action.name()
                     == <RemoveDuplicates as Action>::name_for_type())
         );
-        let cases: [(&str, &'static str, &[&str]); 18] = [
+        let cases: [(&str, &'static str, &[&str]); 17] = [
             (
                 "RemoveDuplicatesDialog",
                 <CloseRemoveDuplicates as Action>::name_for_type(),
@@ -1368,7 +1397,7 @@ mod tests {
                 .map(|binding| binding.chord.as_str().to_string())
                 .collect()
         };
-        let cases: [(&str, &'static str, &[&str]); 8] = [
+        let cases: [(&str, &'static str, &[&str]); 17] = [
             (
                 "Workspace",
                 <PasteSpecial as Action>::name_for_type(),
@@ -1408,6 +1437,51 @@ mod tests {
                 "PasteSpecialTranspose",
                 <TogglePasteSpecialTranspose as Action>::name_for_type(),
                 &["space"],
+            ),
+            (
+                "PasteSpecialOperation",
+                <PasteSpecialOperationUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "PasteSpecialOperation",
+                <PasteSpecialOperationDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "PasteSpecialOperation",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialSkipBlanks",
+                <TogglePasteSpecialSkipBlanks as Action>::name_for_type(),
+                &["space"],
+            ),
+            (
+                "PasteSpecialSkipBlanks",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialWarning",
+                <ClosePasteSpecialWarning as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "PasteSpecialWarning",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "PasteSpecialWarning",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "Workspace && PastingSpecial",
+                <CancelPasteSpecial as Action>::name_for_type(),
+                &["escape"],
             ),
         ];
         for (context, action, keys) in cases {
