@@ -12,34 +12,35 @@ data type heading, dark),
 text qualifier, split lines, dark),
 `Step2-fixedwidth.html` (ruler, break lines with min/max, selected-line keyboard
 pick, caption above the box, dark),
-`Step3.html` (per-column format; two states: column 3 Text with the General
-note absent, column 3 General with the note present; extra-columns warning,
+`Step3.html` (per-column format; five states: Text, General with its note,
+Date enabled, Date with the six orders open, skip; extra-columns warning,
 Destination, Advanced button, dark),
-`Destination.html` (valid $B$1 beside the source with its overwrite count,
-refused $A$2 with the corrected A2:C6 range, past-row-limit board, Default key,
-Finish enabled everywhere, dark),
+`Destination.html` (the real step 3 with the field in each state: default, invalid,
+other sheet, valid $B$1 with no count, and past XFD, overlap and past the last
+row after the Finish scan; focus ring on every refusal; Finish enabled, dark),
 `Advanced.html` (Advanced as its own modal dialog with the
 Separators / Separadores group; OK stays enabled and refuses in place, dark),
-`Overwrite.html` (warning with plural count templates plus the head, ask and
-wide-rows strings drawn; array-formula and merged refusals as Warning cards
-with the wizard drawn open behind them, dark),
+`Overwrite.html` (alertdialog over the inert wizard with Cancel focused, plural
+count templates, head, ask and wide-rows strings; array-formula and merged
+refusals as Warning cards, never focused, over the live wizard, dark),
 `Refusals.html` (Warning cards in sentence case, status-bar Info, whole-row and
-hidden-in-column boards, dark), `Busy.html` (status bar pill with spinner and
+hidden-in-column boards, dark), `Busy.html` (top-centre busy pill with spinner and
 label only — no button, never focused; palette Cancel plus Esc — no modal,
 dark),
 `Result.html` (before and after, result and no-data refusal as status bar text,
 row and column counts both plural, 1-column headline drawn, dark),
 `Keyboard.html` (no Alt mnemonics anywhere; Tab order with Step 1 stops,
 two-stop Other with the bare Other: checkbox, clear-unchecks, 6-stop fixed
-width with the selected line, 7-stop Step 3 without the date order, ←/→ for
+width with the selected line, 7-stop Step 3 and 8-stop Step 3 with Date chosen, ←/→ for
 step-3 columns, Enter in a list),
-`Light.html` (Steps 1 and full Step 3, destination error, overwrite warning
-and Advanced error in light red, light theme),
-`HighContrast.html` (Steps 2 and full Step 3 with default and focus rings,
-destination error, overwrite warning and Advanced error in high contrast),
-`Spanish.html` (Steps 2 and 3 in Spanish with checkboxes and the split
-preview, extra-columns warning in Spanish, disabled date order, Separadores,
-no Alt underlines, dark).
+`Light.html` (Steps 1, 2 and the five Step 3 states, destination error,
+alertdialog over the inert wizard, Warning card, busy pill, status text and
+Advanced error, light theme),
+`HighContrast.html` (the same boards in high contrast, with default and focus
+rings),
+`Spanish.html` (Step 3 in its five states, Step 2 with the tick and the default
+ring, overwrite alertdialog, a refusal card and the result in Spanish, no Alt
+underlines, dark).
 
 ## Decisions (maintainer's, stated as facts)
 
@@ -69,8 +70,9 @@ no Alt underlines, dark).
   preselects the step 2 checkboxes when `Next` is pressed, and never re-runs
   after `Back` then `Next`; when the guess is ambiguous step 2 opens as Excel
   does (Tab checked). Several boxes may be checked at once. Step 1's preview
-  shows exactly what Finish would write. With Fixed width picked, `Finish`
-  stays dimmed until step 2 has been seen. `Enter` is the default button
+  shows exactly what Finish would write. `Finish` is
+  never dimmed: with Fixed width picked and no break lines it writes each row
+  unsplit, as Excel does. `Enter` is the default button
   (`Next` steps 1–2, `Finish` step 3, ring drawn); inside the Other box `Enter`
   does nothing. `Tab` moves between checkbox groups, arrows move focus only,
   `Space` toggles. `Other` is two stops — its checkbox, then its field: typing
@@ -86,10 +88,13 @@ no Alt underlines, dark).
   cells the split writes intersect the source cells, except the default at the
   first source cell: beside the source (for example $B$1 for A1:A5) is valid
   and leaves the source untouched, and only an overlap like $A$2 is refused —
-  as are invalid references, pieces past column XFD, destinations that would
-  cut an array formula or touch merged cells (same shape as dedupe.array and
-  dedupe.merged, worded for Text to columns), and, in v1, destinations on
-  another sheet (Destination.html, Overwrite.html). Skipped columns leave their
+  as are invalid references, pieces past column XFD or the last row, destinations
+  that would cut an array formula or touch merged cells (same shape as
+  dedupe.array and dedupe.merged, worded for Text to columns), and, in v1,
+  destinations on another sheet. The Destination field validates the address
+  only (syntax and sheet), on blur or Finish, and shows no count; everything
+  that needs a count (past XFD, overlap, rows, overwrite) comes from the Finish
+  scan (Destination.html, Overwrite.html). Skipped columns leave their
   destination cells alone.
 - `Advanced…` opens its own modal dialog with OK and Cancel (Advanced.html),
   like Excel. Tab order is Decimal, Thousands, Trailing minus, OK, Cancel; closing
@@ -119,13 +124,17 @@ no Alt underlines, dark).
   come from a scan of the whole selection, run before Finish writes anything.
 - Busy: pressing Finish runs the full-selection scan on a background thread
   (UI thread never blocks). If the scan finds an overwrite, array or merged
-  conflict, a warning or refusal card appears with the wizard still open behind
-  it and every choice kept; Cancel or Esc on the card returns focus to the
-  wizard. Only Continue closes the wizard and runs the split. Both phases show
-  the status bar pill, like busy.removing_duplicates (spinner, label; no
-  button, never focused; no modal dialog, no progress card); Cancel from the
-  palette or Esc in the grid rolls the split back with the sheet untouched and
-  no undo step; the grid is locked meanwhile (Busy.html, Overwrite.html).
+  conflict, an overwrite opens a real alertdialog (Cancel focused) over the inert
+  wizard, and Esc on it returns focus to the wizard; an array or merged conflict
+  is a Warning card as in notice_card.rs (never focused, no Cancel) with the wizard
+  live behind and focus on Destination. Only OK closes the wizard and runs the
+  split. Both phases show the busy pill, like busy.removing_duplicates (top
+  centre, after 300 ms, spinner and label; no button, never focused; no modal
+  dialog, no progress card). While the scan runs the wizard is inert and Esc
+  cancels the scan (the wizard is live again, choices kept); the palette command
+  palette.cancel_text_to_columns does the same. After OK, Esc in the grid or that
+  command rolls the split back with the sheet untouched and no undo step; the
+  grid is locked meanwhile (Busy.html, Overwrite.html).
   After Finish the status bar carries the result counts with Ctrl+Z to undo
   (no trailing period, like remove-duplicates; plural one/other templates);
   the result block is selected and focus lands on its first cell. A column
@@ -151,7 +160,10 @@ no Alt underlines, dark).
   mono cell as the preview text; break lines are a 2 px visual with a 14 px hit
   area, exposed as separators with their column and name.
 - Step 3 keeps a dimmed Next so Back and Finish keep their places. The date order
-  is a list of all six orders, disabled unless Date is chosen. Preview columns
+  is a list of all six orders: disabled and not a Tab stop unless Date is chosen,
+  then enabled and a Tab stop (Step3.html, Keyboard.html: 7 or 8 stops). The
+  preview header of each column names its format, and skip reads Skip column with
+  the values struck through. Preview columns
   scroll sideways with listbox roles.
 - Spanish follows the informal register of es.properties and Excel's Spanish
   names: De ancho fijo, Formato de los datos en columnas, DMA MDA AMD MAD DAM
@@ -310,3 +322,44 @@ no Alt underlines, dark).
 - Destination overlap uses the A2:C6 range, past-row-limit destinations are
   drawn, and the Default text is keyed: Destination.html.
 - Cards and keys use sentence case `Text to columns`: Refusals.html.
+
+## Round 6 (this pass: every finding of the round 5 strict review, drawn on boards)
+
+- Date and Do not import column (skip) drawn as chosen formats, EN and ES: the
+  date order list enabled, a Tab stop, and open with its six orders; the preview
+  header text for both, with keys (ttc.preview.header.general / text / date /
+  skip); Step 3 now has 7 stops, or 8 with Date chosen: Step3.html, Spanish.html,
+  Keyboard.html.
+- Finish is never dimmed: Fixed width on Step 1 and a Step 2 with every break
+  line deleted draw Finish enabled and say it writes each row unsplit, as Excel
+  does; rule removed from README and Keyboard.html: Step1.html,
+  Step2-fixedwidth.html.
+- Overwrite is a real alertdialog with Cancel focused over the real wizard, inert
+  behind a scrim; Esc on it returns focus to the wizard. Array and merged
+  refusals are Warning cards as in notice_card.rs (never focused, no Cancel)
+  over the live wizard with focus on Destination: Overwrite.html. The Cancel
+  claim for cards is dropped everywhere.
+- Busy draws the wizard behind the scan, inert; Esc cancels the scan and the
+  wizard is live again; the pill is the real top-centre job pill after 300 ms,
+  not a status bar pill; the command is palette.cancel_text_to_columns: Busy.html.
+- Counts come only from the Finish scan: the Destination field validates the
+  address only and shows no count (ttc.dest.valid); past XFD, overlap and past
+  the last row are refused after the scan, all with the focus ring on the
+  field: Destination.html.
+- The General note also counts digits past 15, which General would round (a
+  16-digit ID), and no longer says "en el lugar": Step3.html, Spanish.html.
+- Light and High Contrast Step 3 are full copies of Step3.html (all five
+  states); both gain Step 2 delimited and fixed width, a Warning card, the busy
+  pill, the status bar result and the alertdialog over the wizard, with the
+  darker warning icon on white: Light.html, HighContrast.html.
+- Fixed-width break lines use a roving tabindex (only the selected line is a
+  stop), the preview carries the focus ring, and the selected line wears a
+  marker: Step2-fixedwidth.html.
+- Spanish: Step 2 draws the tick and the Siguiente ring, and the overwrite, a
+  refusal and the result are drawn, not just listed; Warning reads Aviso, as in
+  notice.title.warning: Spanish.html.
+- The alertdialog name and visible title are one key (ttc.replace.title, sentence
+  case); the wide-rows line is in every theme; Keyboard.html names the Step 1
+  group, the Advanced fields, the alertdialog, the pill and the date order list;
+  the whole-column start draws the real Step 1 dialog with its buttons:
+  Overwrite.html, Keyboard.html, Entry.html.

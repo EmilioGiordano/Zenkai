@@ -21,6 +21,66 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .sep{height:1px;margin:4px -4px;background:var(--border)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+
+
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5);--x-pick:#262626;--x-err:#f87171;--x-warn:#facc15;--x-scrim:rgba(0,0,0,.6);--x-win:#3a3b3f;--x-line:#262626;--x-def:#fafafa;--x-gl:rgba(38,38,38,.6);--x-fill:rgba(76,175,122,.14)}
+.t-light{--bg:#ffffff;--fg:#0a0a0a;--border:#e5e5e5;--muted:#737373;--primary:#171717;--on-primary:#fafafa;--secondary:#e5e5e5;--on-secondary:#171717;--ring:#525252;--header:#fafafa;--sheet-accent:#217346;--shadow:0 10px 15px -3px rgba(0,0,0,.1);--x-pick:#e5e5e5;--x-err:#b91c1c;--x-warn:#a16207;--x-scrim:rgba(0,0,0,.28);--x-win:#c9ccd1;--x-line:#e5e5e5;--x-def:#0a0a0a;--x-gl:#e5e5e5;--x-fill:rgba(33,115,70,.12)}
+.t-hc{--bg:#000000;--fg:#ffffff;--border:#ffffff;--muted:#ffffff;--primary:#ffff00;--on-primary:#000000;--secondary:#000000;--on-secondary:#ffffff;--ring:#ffff00;--header:#000000;--sheet-accent:#ffff00;--shadow:none;--x-pick:#333333;--x-err:#ffff00;--x-warn:#ffff00;--x-scrim:rgba(0,0,0,.78);--x-win:#ffffff;--x-line:#ffffff;--x-def:#ffffff;--x-gl:#ffffff;--x-fill:#333333}
+.xw{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid var(--x-win);border-radius:10px;width:980px;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;margin-bottom:12px}
+.xw *{box-sizing:border-box}
+.xtb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.xcell,.xhdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px;border-right:1px solid var(--x-gl);border-bottom:1px solid var(--x-gl)}
+.xhdr{background:var(--header);color:var(--muted);justify-content:center}
+.xcell{color:var(--fg)}.xcell.at{outline:2px solid var(--sheet-accent);outline-offset:-2px;background:var(--x-fill)}.xcell.num{justify-content:flex-end}
+.xdlg{position:absolute;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.t-hc .xdlg{border-color:#fff}
+.xdlg h3{margin:0 0 2px;font-size:13px}.xdlg .xs{margin:0 0 8px;font-size:12px;color:var(--muted)}
+.xlbl{font-size:12px;color:var(--muted)}
+.xcols{display:flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;margin:6px 0}
+.xcol{flex:1;padding:6px 8px;border-right:1px solid var(--border);font-family:'IBM Plex Mono',monospace;font-size:12px;min-height:84px;white-space:nowrap;overflow:hidden}.xcol:last-child{border-right:none}
+.xcol .hd{font-family:'IBM Plex Sans',sans-serif;font-size:11px;color:var(--muted);margin-bottom:4px;padding-bottom:2px;border-bottom:1px solid transparent}
+.xcol.pick{background:var(--x-pick)}.xcol.pick .hd{color:var(--fg);font-weight:600;border-bottom-color:var(--fg)}
+.xcol.skip .v{text-decoration:line-through;opacity:.6}
+.xradio{display:flex;gap:8px;align-items:center;height:26px;position:relative}
+.xdot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center}.xdot.on{border-color:var(--fg)}.xdot.on::after{content:"";width:6px;height:6px;border-radius:3px;background:var(--fg)}
+.xbox{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--on-primary)}.xbox.on{background:var(--primary);border-color:var(--primary)}
+.xcheck{display:flex;gap:8px;align-items:center;height:28px}
+.xorder{min-width:84px;height:24px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);padding:0 6px;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.xorder.off{opacity:.45}
+.xpop{position:absolute;left:60px;top:28px;width:104px;z-index:5;background:var(--bg);border:1px solid var(--fg);border-radius:6px;box-shadow:var(--shadow);padding:3px}
+.xpop div{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-radius:4px}.xpop div.hot{background:var(--x-pick);font-weight:600;outline:1px solid var(--fg);outline-offset:-1px}
+.xnote{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px;line-height:1.5;color:var(--fg);display:flex;gap:8px;align-items:flex-start}
+.t-hc .xnote{border-color:#fff}
+.xnote.warn{border-color:var(--x-warn)}.xnote svg{flex:none;margin-top:2px}
+.xdest{display:flex;align-items:center;gap:8px;margin-top:8px}
+.xdest .f{height:26px;flex:1;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font-family:'IBM Plex Mono',monospace;font-size:12px;padding:0 8px;display:flex;align-items:center}
+.xdest .f.bad{border-color:var(--x-err);color:var(--x-err);border-width:2px}
+.xmsg{display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:1.5;margin-top:6px;color:var(--x-err)}.xmsg.ok{color:var(--muted)}.xmsg svg{flex:none;margin-top:2px}
+.xfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.xbtn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--x-line);background:var(--secondary);color:var(--on-secondary)}
+.xbtn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.xbtn.dis{opacity:.45}.xbtn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--x-def)}
+.xfocus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.xstatus{position:absolute;left:0;right:0;bottom:0;min-height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+.xscrim{position:absolute;left:0;right:0;top:34px;bottom:26px;background:var(--x-scrim);z-index:4}
+.xcard{position:absolute;right:12px;bottom:38px;width:420px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px;z-index:9}
+.t-hc .xcard{border-color:#fff}
+.xcard .hd{display:flex;align-items:center;gap:8px;font-weight:600}.xcard .sp{flex:1}.xcard .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px;color:var(--muted)}.xcard .tx{font-size:14px;line-height:20px}
+.xpill{position:absolute;left:0;right:0;top:96px;display:flex;justify-content:center;pointer-events:none;z-index:9}
+.xpill .in{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow);padding:8px 16px;font-size:13px;color:var(--fg)}
+.t-hc .xpill .in{border-color:#fff}
+.xspin{width:14px;height:14px;border-radius:7px;border:2px solid var(--border);border-top-color:var(--sheet-accent);flex:none}.t-hc .xspin{border-color:#fff;border-top-color:#ffff00}
+.xalert{position:absolute;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px;z-index:9}.t-hc .xalert{border:2px solid #fff}
+.xalert h3{margin:0 0 8px;font-size:13px}.xalert p{margin:0 0 12px;font-size:13px;line-height:1.5}
+.xrule{position:relative;height:22px;border-bottom:1px solid var(--border);margin:0 0 4px;font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--muted)}.xrule span{position:absolute;top:2px}
+.xfw{position:relative;border:1px solid var(--border);border-radius:6px;padding:8px 10px 8px 22px;margin-top:4px;font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.8;color:var(--fg);white-space:pre}
+.xfw .bl{position:absolute;top:6px;bottom:6px;width:2px;background:var(--sheet-accent)}
+.xfw .bl.pick{box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--fg)}.xfw .bl.pick::before{content:"\25BC";position:absolute;left:-4px;top:-10px;font-size:9px;line-height:1;color:var(--fg)}
+.xfw .caret{position:absolute;top:6px;bottom:6px;width:0;border-left:2px dashed var(--fg);opacity:.8}
+.xprev{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px}.xprev .t{font-size:12px;color:var(--muted);margin-bottom:6px}.xprev .mono{font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.7;white-space:pre;color:var(--fg)}.xprev .brk{color:var(--sheet-accent);font-weight:700}
+.xtag{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:var(--sheet-accent);color:#06130c;font-size:11px;font-weight:700;text-align:center;line-height:18px;padding:0 5px;margin-right:6px;vertical-align:middle}.t-hc .xtag{color:#000}.t-light .xtag{color:#fff}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:var(--x-tb)}.str th,.str td{border:1px solid var(--x-tbb);padding:5px 10px;font-size:12px;color:var(--x-tbf);text-align:left}.str th{color:var(--x-tbh)}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #888;border-radius:4px}
+
 </style></head><body>
 <h1>Text to Columns — where it lives (dark)</h1>
 <p class="sub">Column A selected (five rows of <span style="color:#e8e8e8">a;b;c</span> values). The command sits in the command palette <b>Data</b> group directly after Remove duplicates…, and in the cell context menu directly after Remove duplicates…. Labels use sentence case like their neighbours: <b>Text to columns…</b>. Zenkai has no ribbon, so there is no Data tab. Excel's key-tip sequence <kbd>Alt</kbd>, <kbd>A</kbd>, <kbd>E</kbd> has no equivalent: the keymap holds single chords only (a chord with whitespace is rejected as a sequence in <i>crates/app/src/keymap/chord.rs</i>), so palette and menu are the only entries and the palette shows no shortcut.</p>
@@ -47,17 +107,12 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="mi"><span>Remove duplicates…</span></div><div class="mi hot"><span>Text to columns…</span></div><div class="sep"></div>
 <div class="mi"><span>Generate data…</span></div></div>
 </div>
-<p class="sub" style="margin-top:14px">The most common start: clicking the <b>A</b> header selects the whole column (over a million rows). Zenkai clips it to the used range, so the wizard opens at once with the clipped range in its title — <b>Text to columns: A1:A52310</b> — instead of the Convert Text to Columns Wizard title used for partial selections. No separate notice: the clipped range is in the title. Busy shows the same clipped range. Drawn below: the header-selected column and the wizard dialog it opens. Counts use thousands separators (52,310 rows).</p>
-<div class="win t-dark" style="height:220px">
-<div class="tb"><span>Text to columns: A1:A52310 — wizard opened at once (clipped from A:A)</span></div>
-<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
-<div class="hdr" style="left:40px;top:36px;width:120px;height:20px;background:var(--sheet-fill);border:2px solid var(--sheet-accent)">A</div><div class="hdr" style="left:160px;top:36px;width:120px;height:20px">B</div><div class="hdr" style="left:280px;top:36px;width:120px;height:20px">C</div>
-<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div>
-<div class="cell sel" style="left:40px;top:56px;width:120px;height:22px">a;b;c</div><div class="cell" style="left:160px;top:56px;width:120px;height:22px"></div>
-<div class="cell sel" style="left:40px;top:78px;width:120px;height:22px">d;e;f</div><div class="cell" style="left:160px;top:78px;width:120px;height:22px"></div>
-<div class="cell sel" style="left:40px;top:100px;width:120px;height:22px">⋮ 52,310 rows</div><div class="cell" style="left:160px;top:100px;width:120px;height:22px"></div>
-<div style="position:absolute;left:400px;top:48px;width:520px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 15px -3px rgba(0,0,0,.5);padding:14px 16px 12px" role="dialog" aria-label="Text to columns: A1:A52310"><h3 style="margin:0 0 2px;font-size:13px">Text to columns: A1:A52310</h3><p style="margin:0 0 8px;font-size:12px;color:var(--muted)">Step 1 of 3 — whole column clipped to the used range (A:A → A1:A52310).</p><div style="font-size:13px;display:flex;gap:8px;align-items:center"><span>Delimited, Tab by default</span></div><div style="font-size:12px;color:var(--muted);margin-top:6px">Preview of the first 100 rows — shows exactly what Finish would write.</div></div>
-</div>
+<p class="sub" style="margin-top:14px">The most common start: clicking the <b>A</b> header selects the whole column (over a million rows). Zenkai clips it to the used range, so the wizard opens at once with the clipped range in its title — <b>Text to columns: A1:A52310</b> — instead of the Convert Text to Columns Wizard title used for partial selections. No separate notice: the clipped range is in the title. Busy shows the same clipped range. Drawn below: the header-selected column and the real step 1 dialog it opens, with its buttons (Next is the default, Finish enabled). Counts use thousands separators (52,310 rows).</p>
+<div class="xw t-dark" style="height:440px"><div class="xtb"><span>Text to columns: A1:A52310 — wizard opened at once (clipped from A:A)</span></div><div class="xhdr" style="left:0px;top:34px;width:40px;height:20px"></div><div class="xhdr" style="left:40px;top:34px;width:120px;height:20px">A</div><div class="xhdr" style="left:160px;top:34px;width:120px;height:20px">B</div><div class="xhdr" style="left:280px;top:34px;width:120px;height:20px">C</div><div class="xhdr" style="left:0px;top:54px;width:40px;height:22px">1</div><div class="xcell at" style="left:40px;top:54px;width:120px;height:22px">a;b;c</div><div class="xcell" style="left:160px;top:54px;width:120px;height:22px"></div><div class="xcell" style="left:280px;top:54px;width:120px;height:22px"></div><div class="xhdr" style="left:0px;top:76px;width:40px;height:22px">2</div><div class="xcell at" style="left:40px;top:76px;width:120px;height:22px">d;e;f</div><div class="xcell" style="left:160px;top:76px;width:120px;height:22px"></div><div class="xcell" style="left:280px;top:76px;width:120px;height:22px"></div><div class="xhdr" style="left:0px;top:98px;width:40px;height:22px">3</div><div class="xcell at" style="left:40px;top:98px;width:120px;height:22px">⋮ 52,310 rows</div><div class="xcell" style="left:160px;top:98px;width:120px;height:22px"></div><div class="xcell" style="left:280px;top:98px;width:120px;height:22px"></div><div class="xdlg" role="dialog" aria-label="Convert Text to Columns Wizard" style="left:330px;top:44px;width:600px;"><h3>Text to columns: A1:A52310</h3><p class="xs">Choose the file type that best describes your data:</p><div class="xlbl" style="margin:6px 0 2px">Original data type</div><div role="radiogroup" aria-label="Original data type"><div class="xradio xfocus" style="height:auto;align-items:flex-start;padding:3px 8px;margin:0 -8px"><span class="xdot on" style="margin-top:2px"></span><span><b>Delimited</b><br><span class="xlbl">Characters such as commas or tabs separate each field.</span></span></div><div class="xradio" style="height:auto;align-items:flex-start;padding:3px 8px;margin:0 -8px"><span class="xdot " style="margin-top:2px"></span><span><b>Fixed width</b><br><span class="xlbl">Fields are aligned in columns with spaces between each field.</span></span></div></div><div class="xprev" role="region" aria-label="Preview of the first 100 rows"><div class="t">Preview of the first 100 rows:</div><div class="mono">a;b;c
+d;e;f
+g;h;i
+j;k;l
+m;n;o</div></div><div class="xfoot"><span class="xbtn dis">&lt; Back</span><span class="xbtn  def">Next &gt;</span><span class="xbtn pri  ">Finish</span><span class="xbtn ">Cancel</span></div></div><div class="xstatus"><span>Ready</span><span>Sheet1 &nbsp; A1:A52310</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
 <tr><td>palette.text_to_columns</td><td>Text to columns…</td><td>Texto en columnas…</td></tr>

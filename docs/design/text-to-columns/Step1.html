@@ -23,7 +23,7 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — Step 1 of 3, original data type (dark)</h1>
-<p class="sub">Excel's wording throughout. <b>Delimited</b> with <b>Tab</b> is the default, as in Excel; the sniffer never changes step 1, so <kbd>Finish</kbd> here splits on Tab only. The preview shows exactly what Finish would write: A1:A5 hold no tabs, so the column comes back unsplit with General conversion (the trick that turns numbers stored as text into numbers). The sniffed semicolon only preselects step 2's checkboxes when <kbd>Next</kbd> is pressed. <kbd>Enter</kbd> is the default button <b>Next &gt;</b> (drawn with the ring); with <b>Fixed width</b> picked, <kbd>Finish</kbd> below is dimmed until step 2 has been seen — press <kbd>Next</kbd> first so the proposed break lines are on screen. The preview reads the first 100 rows; the overwrite, column and formula counts always come from a scan of the whole selection when Finish is pressed (see Busy.html). <kbd>Cancel</kbd> changes nothing.</p>
+<p class="sub">Excel's wording throughout. <b>Delimited</b> with <b>Tab</b> is the default, as in Excel; the sniffer never changes step 1, so <kbd>Finish</kbd> here splits on Tab only. The preview shows exactly what Finish would write: A1:A5 hold no tabs, so the column comes back unsplit with General conversion (the trick that turns numbers stored as text into numbers). The sniffed semicolon only preselects step 2's checkboxes when <kbd>Next</kbd> is pressed. <kbd>Enter</kbd> is the default button <b>Next &gt;</b> (drawn with the ring); <kbd>Finish</kbd> is never dimmed, on either choice. With <b>Fixed width</b> picked (second board) and no break lines yet, <kbd>Finish</kbd> writes each row unsplit, as Excel does, with General conversion; press <kbd>Next</kbd> to see and edit the proposed break lines first. The preview label says so. The preview reads the first 100 rows; the overwrite, column and formula counts always come from a scan of the whole selection when Finish is pressed (see Busy.html). <kbd>Cancel</kbd> changes nothing.</p>
 <div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 1 of 3</h3>
 <p class="step">Choose the file type that best describes your data:</p>
@@ -37,14 +37,14 @@ j;k;l
 m;n;o</div></div>
 <div class="foot"><span class="btn dis">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
-<div class="win" style="height:560px;margin-top:12px"><div class="tb"><span>Fixed width picked on step 1 — Finish dimmed until step 2 is seen</span></div>
+<div class="win t-dark" style="height:480px;margin-top:12px"><div class="tb"><span>Fixed width picked on step 1 — Finish enabled, writes each row unsplit until break lines are set on step 2</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 1 of 3</h3>
 <p class="step">Choose the file type that best describes your data:</p>
 <div class="radio"><span class="dot"></span><span><b>Delimited</b><span class="d">Characters such as commas or tabs separate each field.</span></span></div>
-<div class="radio"><span class="dot on"></span><span><b>Fixed width</b><span class="d">Fields are aligned in columns with spaces between each field.</span></span></div>
-<div class="prev"><div class="t">Preview of the first 100 rows (no split lines yet — press Next to see the proposed break lines):</div><div class="mono">Alice    042   2024-03-02
+<div class="radio focus" style="padding:2px 8px;margin:0 -8px"><span class="dot on"></span><span><b>Fixed width</b><span class="d">Fields are aligned in columns with spaces between each field.</span></span></div>
+<div class="prev"><div class="t">Preview of the first 100 rows (no break lines yet: Finish writes each row unsplit; press Next to see the proposed break lines):</div><div class="mono">Alice    042   2024-03-02
 Bob      117   2024-03-05</div></div>
-<div class="foot"><span class="btn dis">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri dis" aria-disabled="true">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn dis">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A4</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
@@ -56,5 +56,6 @@ Bob      117   2024-03-05</div></div>
 <tr><td>ttc.step1.fixed</td><td>Fixed width</td><td>De ancho fijo</td></tr>
 <tr><td>ttc.step1.fixed.desc</td><td>Fields are aligned in columns with spaces between each field.</td><td>Los campos están alineados en columnas con espacios entre cada campo.</td></tr>
 <tr><td>ttc.preview</td><td>Preview of the first 100 rows:</td><td>Vista previa de las primeras 100 filas:</td></tr>
+<tr><td>ttc.preview.fixed_no_breaks</td><td>Preview of the first 100 rows (no break lines yet: Finish writes each row unsplit; press Next to see the proposed break lines):</td><td>Vista previa de las primeras 100 filas (aún sin líneas de corte: Finalizar escribe cada fila sin dividir; pulsa Siguiente para ver las líneas propuestas):</td></tr>
 <tr><td>button.back / next / finish / cancel</td><td>&lt; Back / Next &gt; / Finish / Cancel</td><td>&lt; Atrás / Siguiente &gt; / Finalizar / Cancelar</td></tr></table>
 </body></html>
