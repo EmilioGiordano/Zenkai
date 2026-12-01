@@ -10,6 +10,9 @@ use crate::{
 
 pub(crate) enum PendingRecalculation {
     Cells(Vec<(u32, i32, i32)>),
+    // The cells, and every conditional formatting rule: rules were added, removed or
+    // changed, which changes no cell value.
+    CellsAndRules(Vec<(u32, i32, i32)>),
     Workbook,
 }
 
@@ -18,8 +21,23 @@ impl PendingRecalculation {
         PendingRecalculation::Cells(Vec::new())
     }
 
-    pub(crate) fn add_area(&mut self, area: &Area) {
+    fn cells_mut(&mut self) -> Option<&mut Vec<(u32, i32, i32)>> {
+        match self {
+            PendingRecalculation::Cells(cells) | PendingRecalculation::CellsAndRules(cells) => {
+                Some(cells)
+            }
+            PendingRecalculation::Workbook => None,
+        }
+    }
+
+    fn add_rules(&mut self) {
         if let PendingRecalculation::Cells(cells) = self {
+            *self = PendingRecalculation::CellsAndRules(std::mem::take(cells));
+        }
+    }
+
+    pub(crate) fn add_area(&mut self, area: &Area) {
+        if let Some(cells) = self.cells_mut() {
             for row in area.row..area.row.saturating_add(area.height) {
                 for column in area.column..area.column.saturating_add(area.width) {
                     cells.push((area.sheet, row, column));
@@ -29,7 +47,7 @@ impl PendingRecalculation {
     }
 
     fn add_cleared(&mut self, sheet: u32, row: i32, column: i32, old: &[Vec<Option<Cell>>]) {
-        if let PendingRecalculation::Cells(cells) = self {
+        if let Some(cells) = self.cells_mut() {
             for (row, old_row) in (row..).zip(old) {
                 for (column, old_cell) in (column..).zip(old_row) {
                     if old_cell.is_some() {
@@ -46,7 +64,7 @@ impl PendingRecalculation {
             *self = PendingRecalculation::Workbook;
             return;
         };
-        if let PendingRecalculation::Cells(cells) = self {
+        if let Some(cells) = self.cells_mut() {
             cells.extend(
                 worksheet
                     .sheet_data
@@ -66,7 +84,7 @@ impl PendingRecalculation {
                 | Diff::SetCell {
                     sheet, row, column, ..
                 } => {
-                    if let PendingRecalculation::Cells(cells) = self {
+                    if let Some(cells) = self.cells_mut() {
                         cells.push((*sheet, *row, *column));
                     }
                 }
@@ -104,7 +122,7 @@ impl PendingRecalculation {
                     old_cells,
                     ..
                 } => {
-                    if let PendingRecalculation::Cells(cells) = self {
+                    if let Some(cells) = self.cells_mut() {
                         cells.extend(changed_cells(*sheet, removed_rows, old_cells));
                     }
                 }
@@ -168,13 +186,13 @@ impl PendingRecalculation {
                 | Diff::DeleteDefinedName { .. }
                 | Diff::UpdateDefinedName { .. }
                 | Diff::SetLocale { .. }
-                | Diff::SetTimezone { .. }
-                | Diff::AddConditionalFormatting { .. }
-                | Diff::DeleteConditionalFormatting { .. }
-                | Diff::UpdateConditionalFormatting { .. }
-                | Diff::SwapConditionalFormattingPriority { .. } => {
+                | Diff::SetTimezone { .. } => {
                     *self = PendingRecalculation::Workbook;
                 }
+                Diff::AddConditionalFormatting { .. }
+                | Diff::DeleteConditionalFormatting { .. }
+                | Diff::UpdateConditionalFormatting { .. }
+                | Diff::SwapConditionalFormattingPriority { .. } => self.add_rules(),
             }
         }
     }

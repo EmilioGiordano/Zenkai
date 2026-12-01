@@ -881,6 +881,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`text_rule_matches` in `src/conditional_formatting.rs`). Needs the cellIs comparison
   patch above for the blank results. Tests: the end of
   `src/test/conditional_formatting/text.rs`.
+- Adding, removing, changing or reordering a conditional formatting rule, and undoing or
+  redoing it, evaluates the edited cells incrementally and then every rule
+  (`PendingRecalculation::CellsAndRules`), instead of the whole workbook, since a rule
+  changes no value (`src/user_model/recalculation.rs`, `UserModel::evaluate` in
+  `src/user_model/common.rs`). Needs the incremental recalculation. Tests:
+  `conditional_formatting_rules` and
+  `a_rule_change_evaluates_the_rules_without_the_formulas` in
+  `src/test/test_recalculation_fallbacks.rs`.
 
 Zenkai-only, not for upstream:
 
