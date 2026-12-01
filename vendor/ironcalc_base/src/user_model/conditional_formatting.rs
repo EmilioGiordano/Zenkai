@@ -28,6 +28,30 @@ impl<'a> UserModel<'a> {
             .get_dxf_for_conditional_formatting(sheet, index as usize)
     }
 
+    /// Translates a formula of a CF rule as typed into the internal form the stored rules
+    /// hold; see [`crate::Model::conditional_formatting_formula_to_internal`].
+    pub fn conditional_formatting_formula_to_internal(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+    ) -> Result<String, String> {
+        self.model
+            .conditional_formatting_formula_to_internal(sheet, formula)
+    }
+
+    /// Returns the cells inside `shown` that `rule` would format over `range`, without
+    /// storing it; see [`crate::Model::conditional_formatting_matches`].
+    pub fn conditional_formatting_matches(
+        &mut self,
+        sheet: u32,
+        range: &str,
+        rule: &CfRule,
+        shown: (i32, i32, i32, i32),
+    ) -> Result<Vec<(i32, i32)>, String> {
+        self.model
+            .conditional_formatting_matches(sheet, range, rule, shown)
+    }
+
     /// Adds a new CF rule to `sheet`.
     pub fn add_conditional_formatting(
         &mut self,

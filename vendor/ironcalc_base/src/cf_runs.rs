@@ -399,6 +399,61 @@ impl Model<'_> {
         }
     }
 
+    /// Returns the cells inside `shown` (first row, first column, last row, last column)
+    /// that `rule` would format if it applied to `range` on `sheet`, sorted by row, without
+    /// storing the rule or touching what the stored rules gave. A rule that compares each
+    /// cell with the whole range, such as duplicate values, still reads all of `range`;
+    /// any other reads only what is shown, so the cost follows `shown`. The formulas of
+    /// `rule` must be in the internal form the stored rules hold, and its `dxf_id` is not
+    /// read.
+    pub fn conditional_formatting_matches(
+        &mut self,
+        sheet: u32,
+        range: &str,
+        rule: &CfRule,
+        shown: (i32, i32, i32, i32),
+    ) -> Result<Vec<(i32, i32)>, String> {
+        self.workbook.worksheet(sheet)?;
+        let mut ranges = parse_sqref(range);
+        let mut seen = HashSet::new();
+        ranges.retain(|rect| seen.insert(*rect));
+        if ranges.is_empty() {
+            return Err(format!("Invalid conditional formatting range: '{range}'"));
+        }
+        let shown_parts: Vec<Rect> = ranges
+            .iter()
+            .filter_map(|&rect| intersection(rect, shown))
+            .collect();
+        let visits = match scope(rule) {
+            Scope::Range => ranges.clone(),
+            Scope::Cell | Scope::Formula => shown_parts.clone(),
+        };
+        let stored = std::mem::take(&mut self.cf_sink);
+        self.apply_cf_rule(sheet, rule, &visits, &ranges);
+        let found = std::mem::replace(&mut self.cf_sink, stored);
+        let mut cells: HashSet<(i32, i32)> = found
+            .into_iter()
+            .map(|(row, column, _, _)| (row, column))
+            .filter(|&(row, column)| inside(shown, row, column))
+            .collect();
+        // As `CfRun::formats_blank_at` decides for a stored rule.
+        if ranges.len() <= MAX_CHECKED_RANGES && !self.cf_blank_results(sheet, rule).is_empty() {
+            let sheet_data = &self.workbook.worksheets[sheet as usize].sheet_data;
+            for &(row1, column1, row2, column2) in &shown_parts {
+                for row in row1..=row2 {
+                    for column in column1..=column2 {
+                        if sheet_data.get(row, column).is_none() {
+                            cells.insert((row, column));
+                        }
+                    }
+                }
+            }
+        }
+        let mut cells: Vec<(i32, i32)> = cells.into_iter().collect();
+        cells.sort_unstable();
+        Ok(cells)
+    }
+
     pub(crate) fn cf_today(&self) -> Option<i64> {
         crate::tz::excel_serial_for_now(&self.tz, self.evaluation_milliseconds)
             .map(|serial| serial.floor() as i64)

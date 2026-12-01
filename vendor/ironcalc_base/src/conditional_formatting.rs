@@ -1613,6 +1613,19 @@ impl<'a> Model<'a> {
         Ok(self.workbook.styles.dxfs.get(dxf_id as usize).cloned())
     }
 
+    /// Translates a formula of a CF rule as typed by the user (in the active language and
+    /// locale) into the internal English form the stored rules hold, as
+    /// [Self::add_conditional_formatting] does, or returns an error if it does not parse.
+    pub fn conditional_formatting_formula_to_internal(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+    ) -> Result<String, String> {
+        self.workbook.worksheet(sheet)?;
+        let context = self.cf_formula_context(sheet);
+        self.user_formula_to_internal(formula, &context)
+    }
+
     /// Adds a new CF rule to `sheet`, appended with priority = 1 + current max.
     /// Returns the assigned priority.
     pub fn add_conditional_formatting(

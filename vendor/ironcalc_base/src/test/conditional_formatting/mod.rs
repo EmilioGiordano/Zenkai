@@ -5,6 +5,7 @@ mod cell_is;
 mod duplicates;
 mod formula;
 mod incremental;
+mod preview;
 mod priority;
 mod stop_if_true;
 mod text;

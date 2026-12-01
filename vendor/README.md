@@ -889,6 +889,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `conditional_formatting_rules` and
   `a_rule_change_evaluates_the_rules_without_the_formulas` in
   `src/test/test_recalculation_fallbacks.rs`.
+- `conditional_formatting_matches` (on `Model` and `UserModel`) returns the cells inside a
+  shown rectangle that a rule would format over a range, without storing the rule or
+  touching the stored results, for a live preview: a rule that looks at one cell at a time
+  visits only the shown cells, one that compares with the whole range (duplicates, top 10,
+  averages, scales) reads all of it. `conditional_formatting_formula_to_internal` puts a
+  typed formula in the stored form, so a caller can build a `CfRule` to preview or compare
+  with the stored ones (`src/cf_runs.rs`, `src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Needs the conditional formatting runs patch
+  and the cellIs comparison patch (blank results). Tests:
+  `src/test/conditional_formatting/preview.rs`.
 
 Zenkai-only, not for upstream:
 
