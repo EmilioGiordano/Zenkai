@@ -5,7 +5,7 @@
 .t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
 *{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
 h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
-.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:640px;font-size:13px}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:780px;font-size:13px}
 .tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
 .dlg{position:absolute;left:190px;top:44px;width:600px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
 .dlg h3{margin:0 0 2px;font-size:13px}.dlg .step{margin:0 0 8px;font-size:12px;color:var(--muted)}
@@ -18,25 +18,30 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
 .btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
+.note{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px;line-height:1.5;color:var(--fg)}
+.note.warn{border-color:var(--sheet-accent)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 </style></head><body>
 <h1>Text to Columns — Step 3 of 3, column data format (dark)</h1>
-<p class="sub">Click a preview column, then choose its format. The third column is selected and set to <b>Text</b>, so the IDs keep their leading zeros; the header of each preview column shows its format (General, General, Text). The preview shows the first 100 rows; the column count (3) comes from a scan of the whole selection before Finish writes anything, and the overwrite warning says so when later rows hold more fields. <b>General</b> converts in place: 2 of the 6 preview values in column 1 would become numbers — only <b>Text</b> keeps a value as written. Destination defaults to the first cell of the selection ($A$1), so the first piece replaces the source and the rest fill the cells to the right; type a reference or click the grid to change it (no range-picker: neither paste-special nor goal-seek has one). <b>Advanced…</b> opens its own modal dialog (see Advanced.html). Finish writes static values, never formulas, in one undo step.</p>
+<p class="sub">Click a preview column, then choose its format. The third column is selected and set to <b>Text</b>, so the IDs keep their leading zeros; the header of each preview column shows its format (General, General, Text). <kbd>Enter</kbd> is the default button <b>Finish</b> (drawn with the ring). The preview shows the first 100 rows; the column count (3) comes from a full-selection scan when Finish is pressed. The drawn notes below name what General would change (007 → 7, date-like text → dates) and warn that 2 more columns appear below row 100 and will use General. A whole-column selection opens the same wizard with the clipped range in the title (for example Text to Columns: A1:A52310) and no separate notice. Destination defaults to the first cell of the selection ($A$1). <b>Advanced…</b> opens its own modal dialog (see Advanced.html). Finish writes static values, never formulas, in one undo step.</p>
 <div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
 <p class="step">This screen lets you select each column and set the Data Format.</p>
 <div class="prev-lbl" style="font-size:12px;color:var(--muted)">Data preview (first 100 rows, scrolls sideways):</div>
 <div class="cols" role="listbox" aria-label="Result columns" tabindex="0"><div class="col" role="option" aria-selected="false" aria-label="Column 1, General"><div class="hd">General</div>a<br>d<br>g</div><div class="col" role="option" aria-selected="false" aria-label="Column 2, General"><div class="hd">General</div>b<br>e<br>h</div><div class="col pick focus" role="option" aria-selected="true" aria-label="Column 3, Text"><div class="hd">Text</div>007<br>042<br>013</div></div>
+<div class="note warn" role="status">2 more columns appear below row 100 and will use General.</div>
 <div class="step">Column data format</div>
 <div style="display:flex;gap:18px"><div>
 <div class="radio"><span class="dot"></span><span>General</span></div>
 <div class="radio"><span class="dot on"></span><span>Text</span></div></div><div>
 <div class="radio"><span class="dot"></span><span>Date:</span><span class="order" role="listbox" aria-label="Date order" aria-disabled="true" style="opacity:.45">MDY ▾</span></div>
 <div class="radio"><span class="dot"></span><span>Do not import column (skip)</span></div></div></div>
+<div class="note" role="note">General converts in place: 007 becomes 7 and 03/02/2024 becomes a date — only Text keeps a value as written (column 3 above is Text, so 007, 042, 013 stay).</div>
 <div class="dest"><span>Destination:</span><span class="box" role="textbox" aria-label="Destination">$A$1</span><span class="btn" style="min-width:0">Advanced…</span></div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn dis" aria-hidden="true">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn dis" aria-hidden="true">Next &gt;</span><span class="btn pri def" title="Finish (Alt+F)">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>

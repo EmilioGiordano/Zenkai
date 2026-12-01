@@ -17,13 +17,13 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .dest{display:flex;align-items:center;gap:8px;margin-top:8px}.dest .box{height:26px;flex:1;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font-family:'IBM Plex Mono',monospace;font-size:12px;padding:0 8px;display:flex;align-items:center}
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
-.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}.btn u{text-underline-offset:2px}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 </style></head><body>
 <h1>Texto en columnas — paso 3 de 3 en español (oscuro)</h1>
-<p class="sub">Mismo diálogo y medidas que Step3.html, con las cadenas del Excel en español. Registro informal como en es.properties (Elige, te permite, Selecciona, Quita): nada de usted. Nombres del Excel en español: paso 1 <b>De ancho fijo</b>, aquí <b>Formato de los datos en columnas</b>, órdenes de fecha <b>DMA, MDA, AMD, MAD, DAM, ADM</b>. El carácter de puntos suspensivos es siempre el único <b>…</b> (nunca tres puntos), y los recuentos usan <b>celda/celdas</b>. Las cadenas largas (No importar columna (saltar), Siguiente/Finalizar/Cancelar) caben en el diálogo de 600 px sin ajustes. Sin letras Alt: Tab cubre los stops, como en remove-duplicates/Spanish.html. El botón Siguiente tenue mantiene su sitio para que Atrás y Finalizar no se muevan.</p>
+<p class="sub">Mismo diálogo y medidas que Step3.html, con las cadenas del Excel en español. Registro informal como en es.properties (Elige, te permite, Selecciona, Quita): nada de usted. Nombres del Excel en español: paso 1 <b>De ancho fijo</b>, aquí <b>Formato de los datos en columnas</b>, órdenes de fecha <b>DMA, MDA, AMD, MAD, DAM, ADM</b>. El carácter de puntos suspensivos es siempre el único <b>…</b> (nunca tres puntos), y los recuentos usan <b>celda/celdas</b>. Las cadenas largas (No importar columna (saltar), Siguiente/Finalizar/Cancelar) caben en el diálogo de 600 px sin ajustes. Letras Alt dibujadas y subrayadas: <b>S</b>iguiente (Alt+S), <b>A</b>trás (Alt+A), <b>F</b>inalizar (Alt+F), con Finalizar como botón predeterminado (anillo). <kbd>Enter</kbd> es Finalizar; en el cuadro Otro no hace nada. El botón Siguiente tenue mantiene su sitio para que Atrás y Finalizar no se muevan.</p>
 <div class="win t-dark"><div class="tb"><span>Asistente para convertir texto en columnas — A1:A5 seleccionado</span></div>
 <div class="dlg" role="dialog" aria-label="Asistente para convertir texto en columnas" lang="es"><h3>Asistente para convertir texto en columnas - Paso 3 de 3</h3>
 <p class="step">Esta pantalla te permite seleccionar cada columna y establecer el formato de datos.</p>
@@ -36,7 +36,7 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 <div class="radio"><span class="dot"></span><span>Fecha:</span><span class="order">DMA</span></div>
 <div class="radio"><span class="dot"></span><span>No importar columna (saltar)</span></div></div></div>
 <div class="dest"><span>Destino:</span><span class="box">$A$1</span><span class="btn" style="min-width:0">Avanzadas…</span></div>
-<div class="foot"><span class="btn">&lt; Atrás</span><span class="btn dis" aria-hidden="true">Siguiente &gt;</span><span class="btn pri">Finalizar</span><span class="btn">Cancelar</span></div></div>
+<div class="foot"><span class="btn" title="Atrás (Alt+A)">&lt; <u>A</u>trás</span><span class="btn dis" aria-hidden="true"><u>S</u>iguiente &gt;</span><span class="btn pri def" title="Finalizar (Alt+F)"><u>F</u>inalizar</span><span class="btn">Cancelar</span></div></div>
 <div class="status"><span>Listo</span><span>Hoja1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Cadenas en este estado</h2>
 <table class="str"><tr><th>Clave</th><th>English</th><th>Español</th></tr>

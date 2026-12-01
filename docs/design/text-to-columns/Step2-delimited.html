@@ -22,20 +22,21 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
 .btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — Step 2 of 3, delimited (dark)</h1>
-<p class="sub">Step 1 always opens with Tab, as in Excel; pressing <kbd>Next</kbd> applies the sniffed guess, so Semicolon is checked here (reused from <i>csv_preview</i>). Several boxes may be checked at once. Typing in <b>Other</b> checks Other at once. <b>Treat consecutive delimiters as one</b> is unchecked. Checked boxes are white with a dark tick (about 15:1, the remove-duplicates shape); the green stays for the split lines, which are about 7:1 on the dark ground. Text qualifier is a list (<b>"</b>, <b>'</b>, <b>{none}</b>); a delimiter inside a qualified value does not split, and the qualifier is stripped in the preview. The preview — the first 100 rows — redraws a split line <span style="color:#4caf7a">|</span> at every split as the options change: the row <span style="color:#e8e8e8">"a;;b";c</span> renders as <span style="color:#e8e8e8">a;;b | c</span>, two fields, because the quoted <span style="color:#e8e8e8">;;</span> stays together. The tick is white on the green box (about 7:1). Column and overwrite counts come from a scan of the whole selection, not the preview.</p>
+<p class="sub">Step 1 always opens with Tab, as in Excel; pressing <kbd>Next</kbd> applies the sniffed guess, so Semicolon is checked here (reused from <i>csv_preview</i>). Going <kbd>Back</kbd> then <kbd>Next</kbd> again keeps your boxes — the sniffer never re-runs over your choices. Several boxes may be checked at once. <kbd>Tab</kbd> moves between the Delimiters group, the Other box, consecutive, qualifier, preview and buttons; <kbd>↑</kbd><kbd>↓</kbd> only move focus inside the Delimiters group and <kbd>Space</kbd> toggles the focused box (Semicolon drawn focused below), as in any Windows dialog. Typing in <b>Other</b> checks Other at once; <kbd>Enter</kbd> inside the Other box does nothing — <kbd>Enter</kbd> elsewhere is the default button <b>Next &gt;</b> (drawn with the ring). <b>Treat consecutive delimiters as one</b> is unchecked. Checked boxes are white with a dark tick (about 15:1, the remove-duplicates shape); the green is only the split lines in the preview, about 7:1 on the dark ground. Text qualifier is a list (<b>"</b>, <b>'</b>, <b>{none}</b>); a delimiter inside a qualified value does not split, and the qualifier is stripped in the preview. The preview — the first 100 rows — redraws a split line <span style="color:#4caf7a">|</span> at every split as the options change: the row <span style="color:#e8e8e8">"a;;b";c</span> renders as <span style="color:#e8e8e8">a;;b | c</span>, two fields, because the quoted <span style="color:#e8e8e8">;;</span> stays together. Column and overwrite counts come from a full-selection scan when Finish is pressed, not the preview.</p>
 <div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A6 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <p class="step">This screen lets you set the delimiters your data contains.</p>
 <div class="grp">Delimiters</div>
 <div style="display:flex;gap:18px"><div>
 <div class="check"><span class="box"></span><span>Tab</span></div>
-<div class="check"><span class="box on">✓</span><span>Semicolon</span></div>
+<div class="check focus" style="padding:0 8px;margin:0 -8px"><span class="box on">✓</span><span>Semicolon</span></div>
 <div class="check"><span class="box"></span><span>Comma</span></div></div><div>
 <div class="check"><span class="box"></span><span>Space</span></div>
 <div class="check"><span class="box"></span><span>Other:</span><span class="other" aria-label="Other delimiter">&nbsp;</span></div></div></div>
@@ -44,7 +45,7 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="prev"><div class="t">Preview of the first 100 rows:</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
 d <span class="brk">|</span> e <span class="brk">|</span> f
 a;;b <span class="brk">|</span> c</div></div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn def" title="Next (Alt+N)">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>

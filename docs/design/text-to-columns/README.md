@@ -46,9 +46,14 @@ text, IDs with leading zeros kept as Text, dark),
   into numbers is select-the-column then Finish. Tab is the default exactly as in
   Excel, so Finish from step 1 never splits on a guessed delimiter. The sniffer
   (reused from the CSV preview guess, `crates/app/src/csv_preview.rs`) only
-  preselects the step 2 checkboxes when `Next` is pressed; when the guess is
-  ambiguous step 2 opens as Excel does (Tab checked). Several boxes may be checked
-  at once. Step 1's preview shows exactly what Finish would write.
+  preselects the step 2 checkboxes when `Next` is pressed, and never re-runs
+  after `Back` then `Next`; when the guess is ambiguous step 2 opens as Excel
+  does (Tab checked). Several boxes may be checked at once. Step 1's preview
+  shows exactly what Finish would write. With Fixed width picked, `Finish`
+  stays dimmed until step 2 has been seen. `Enter` is the default button
+  (`Next` steps 1–2, `Finish` step 3, ring drawn); inside the Other box `Enter`
+  does nothing. `Tab` moves between checkbox groups, arrows move focus only,
+  `Space` toggles.
 - `General` strips leading zeros and turns date-like text into dates; only `Text`
   keeps a value as written (Result.html shows `007` kept under Text). Step 3
   names how many preview values General would change.
@@ -63,30 +68,39 @@ text, IDs with leading zeros kept as Text, dark),
 - `Advanced…` opens its own modal dialog with OK and Cancel (Advanced.html),
   like Excel. Tab order is Decimal, Thousands, Trailing minus, OK, Cancel; closing
   either way returns focus to the Advanced button. Separators default from the
-  workbook locale.
+  workbook locale; equal or empty separators keep an inline error and disable OK.
+  Spanish trailing-minus reads Signo menos final, as in Excel's Spanish UI.
 - The overwrite warning counts overwritten cells with data AND formulas in the
   source that would become values, in one warning with Cancel focused — replacing
   a formula is data loss under AGENTS.md priority 1, and this outranks Excel
   parity here. Skipped columns never count; rows past the first 100 are named when
   they hold more fields.
-- Refusals never open the wizard and use the non-modal bottom-right notice cards
+- Refusals never open the wizard (except a whole-column selection, which opens
+  it at once) and use the non-modal bottom-right notice cards
   remove-duplicates uses (`role="alert"`, Warning or Info header, no OK button),
-  not modal dialogs: multi-column, empty, merged cells, read-only workbook,
-  filtered range, whole-column (clipped to the used range, title shows the clipped
-  range), stale sheet (Refusals.html).
+  not modal dialogs: multi-column, empty, merged cells, read-only workbook
+  (reuses the existing notice.read_only_refused string, unchanged), filtered
+  range, stale sheet (Refusals.html). Whole-column has no notice: the wizard
+  title shows the clipped range (Text to Columns: A1:A52310).
 - The preview in Steps 1 to 3 reads only the first 100 rows and every preview
   says so. The overwrite count, the step 3 column count and the formula count all
   come from a scan of the whole selection, run before Finish writes anything.
-- Busy: Cancel (or Esc) rolls the split back with the sheet untouched and no undo
-  step; the grid is locked meanwhile; the bar is a progressbar with its value.
+- Busy: pressing Finish first runs the full-selection scan with a Checking N
+  rows card and Cancel; Cancel (or Esc) rolls the split back with the sheet
+  untouched and no undo step; the grid is locked meanwhile; the bar is a
+  progressbar with its value.
   After Finish an Info notice card gives the row and column counts with Ctrl+Z to
-  undo; the result block is selected and focus lands on its first cell.
-- No Alt mnemonics are drawn on the dialog, like the other Zenkai dialogs; Tab and
-  arrows cover every control. `Alt+N` (Next), `Alt+B` (Back) and `Alt+F` (Finish)
-  still work as in Excel and are listed in Keyboard.html, not on the buttons.
-  Dimmed buttons are never tab stops. After Next or Back, focus lands on the first
-  control of the new step. Step changes, previews and step 3 columns have screen
-  reader names (Keyboard.html).
+  undo (no trailing period, like remove-duplicates); the result block is selected
+  and focus lands on its first cell. A column that appears only past row 100
+  takes General, and step 3 warns by name.
+- No Alt mnemonics are drawn on the English dialog, like the other Zenkai
+  dialogs; `Alt+N` (Next), `Alt+B` (Back) and `Alt+F` (Finish) still work as in
+  Excel and are drawn as button tooltips plus Keyboard.html. Spanish draws them
+  underlined: `Alt+S` Siguiente, `Alt+A` Atrás, `Alt+F` Finalizar
+  (Spanish.html). The default button (`Next` steps 1–2, `Finish` step 3) draws
+  the ring; `Enter` on it activates it. Dimmed buttons are never tab stops.
+  After Next or Back, focus lands on the first control of the new step. Step
+  changes, previews and step 3 columns have screen reader names (Keyboard.html).
 - Fixed-width keyboard: arrows move a caret, `Insert` or `Space` adds a break at
   the caret, `Delete` removes the selected break, `Shift`+arrows move it. `Enter`
   always means the default button, never adds a break. The ruler uses the same
@@ -97,7 +111,8 @@ text, IDs with leading zeros kept as Text, dark),
   scroll sideways with listbox roles.
 - Spanish follows the informal register of es.properties and Excel's Spanish
   names: De ancho fijo, Formato de los datos en columnas, DMA MDA AMD MAD DAM
-  ADM, the single … character, celda and celdas.
+  ADM, Signo menos final, the single … character, celda and celdas. The
+  read-only refusal reuses notice.read_only_refused verbatim.
 
 ## To confirm (in a real Excel before implementation)
 
@@ -140,3 +155,41 @@ text, IDs with leading zeros kept as Text, dark),
   columnas, single … char, celda/celdas: Spanish.html and every strings table.
 - Light focus ring contrast (#525252): Light.html.
 - High-contrast fixed-width break states: HighContrast.html.
+
+## Round 3 (this pass: every finding of the round 2 strict review, drawn on boards)
+
+- Checkbox lists: Tab moves between groups, arrows move focus only, Space
+  toggles; focused Semicolon drawn: Keyboard.html, Step2-delimited.html.
+- Enter is the default button (Next steps 1–2, Finish step 3, ring drawn on
+  every board; tooltips on Next/Finish); Other box Enter does nothing:
+  Step1.html, Step2-delimited.html, Step2-fixedwidth.html, Step3.html,
+  Keyboard.html, Destination.html, Spanish.html.
+- Fixed width at step 1: Finish dimmed until step 2 seen, second state drawn:
+  Step1.html.
+- Full-selection scan runs when Finish is pressed; Checking N rows card with
+  Cancel drawn, focus on Cancel: Busy.html (progress Cancel focus ring too).
+- Valid default Destination enables Finish (was dimmed); aria-invalid with the
+  alert as description on every invalid board: Destination.html.
+- General note drawn under the format radios (007 to 7, date-like text to
+  dates): Step3.html.
+- Column past row 100 takes General, warning names it ("2 more columns appear
+  below row 100 and will use General"): Step3.html.
+- Whole column: title shows the clipped range (Text to Columns: A1:A52310),
+  no notice; Info card removed: Entry.html, Step3.html, Refusals.html.
+- Overwrite: A3 drawn with the fx badge; singular 1-cell, 1-formula and
+  formulas-only strings in EN and ES: Overwrite.html.
+- Result notice drawn as an Info card; 5 rows for A1:A5; no trailing period:
+  Result.html.
+- Esc: wizard/progress cancels and closes, warning Esc is its Cancel back to
+  the wizard: Keyboard.html, Overwrite.html, Busy.html.
+- Sniffer never re-runs after Back then Next; tick prose fixed (white box dark
+  tick, green is split lines only): Step2-delimited.html.
+- Ruler runs to 25; 14 px hit area drawn shaded: Step2-fixedwidth.html.
+- Advanced equal/empty separators drawn as inline error with OK disabled;
+  Spanish Signo menos final: Advanced.html.
+- HighContrast preview label and qualifier drop-down mark; Busy Cancel focus:
+  HighContrast.html, Busy.html.
+- Read-only Spanish reuses notice.read_only_refused verbatim:
+  Refusals.html (whole-column Info row deleted).
+- Spanish accelerators Alt+S/A/F underlined on the buttons: Spanish.html,
+  Keyboard.html.

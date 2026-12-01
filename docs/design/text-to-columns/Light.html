@@ -16,13 +16,13 @@ h1{font-size:15px;color:#171717;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .prev .mono{font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.7;white-space:pre;color:var(--fg)}
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
-.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#fff}.str th,.str td{border:1px solid #ccc;padding:5px 10px;font-size:12px;color:#333;text-align:left}.str th{color:#666}
 </style></head><body>
 <h1>Text to Columns — Step 1 of 3, light theme</h1>
-<p class="sub">Same board as Step1.html with the light tokens (<i>remove-duplicates / paste-special Light.html</i>). The focus ring is darkened to #525252 (about 7.5:1 on white; #a3a3a3 would be about 2.4:1); dimmed Back keeps its label as its accessible description (no aria-disabled in GPUI). Delimited with Tab is the default as in Step1.html; the preview reads the first 100 rows and shows exactly what Finish would write.</p>
+<p class="sub">Same board as Step1.html with the light tokens (<i>remove-duplicates / paste-special Light.html</i>). The focus ring is darkened to #525252 (about 7.5:1 on white; #a3a3a3 would be about 2.4:1); dimmed Back keeps its label as its accessible description (no aria-disabled in GPUI). Delimited with Tab is the default as in Step1.html; <kbd>Enter</kbd> is the default button <b>Next &gt;</b> (ring drawn); the preview reads the first 100 rows and shows exactly what Finish would write.</p>
 <div class="win t-light"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 1 of 3</h3>
 <p class="step">Choose the file type that best describes your data:</p>
@@ -33,7 +33,7 @@ d;e;f
 g;h;i
 j;k;l
 m;n;o</div></div>
-<div class="foot"><span class="btn dis">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn dis">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#171717">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>

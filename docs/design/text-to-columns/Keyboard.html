@@ -21,22 +21,22 @@ ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}.row{display:flex;gap:
 .tag{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:var(--sheet-accent);color:#06130c;font-size:11px;font-weight:700;text-align:center;line-height:18px;padding:0 5px;margin-right:6px}
 </style></head><body>
 <h1>Text to Columns — keyboard only</h1>
-<p class="sub">Every control is reachable from the keyboard; the mouse is never required. No access-key letters are drawn on the dialog (same rule as the other Zenkai dialogs, and the dimmed <kbd>Back</kbd> on step 1 and dimmed <kbd>Next</kbd> on step 3 are never tab stops); <kbd>Tab</kbd> walks every stop and <kbd>↑</kbd><kbd>↓</kbd> move inside radio groups and checkbox lists. <kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>B</kbd> / <kbd>F</kbd> match Excel and are listed here and in the dialog tooltip, not drawn on the buttons. <kbd>Enter</kbd> always activates the focused button — including on the fixed-width ruler, where break lines use <kbd>Insert</kbd>/<kbd>Space</kbd> instead (resolved). After <kbd>Next</kbd> or <kbd>Back</kbd>, focus lands on the first control of the new step. Step changes, the preview and step-3 columns all have screen reader names (listed below).</p>
-<div class="win t-dark"><div class="tb"><span>Step 2 delimited, focus on the Delimiters group — 8 stops</span></div>
+<p class="sub">Every control is reachable from the keyboard; the mouse is never required. No access-key letters are drawn on the dialog (same rule as the other Zenkai dialogs, and the dimmed <kbd>Back</kbd> on step 1 and dimmed <kbd>Next</kbd> on step 3 are never tab stops); <kbd>Tab</kbd> walks every stop and <kbd>↑</kbd><kbd>↓</kbd> move inside radio groups and checkbox lists. <kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>B</kbd> / <kbd>F</kbd> match Excel and are listed here and in the dialog tooltip, not drawn on the buttons. <kbd>Enter</kbd> always activates the focused button — including on the fixed-width ruler, where break lines use <kbd>Insert</kbd>/<kbd>Space</kbd> instead (resolved). After <kbd>Next</kbd> or <kbd>Back</kbd>, focus lands on the first control of the new step. Step changes, the preview and step-3 columns have screen reader names (listed below). <kbd>Tab</kbd> moves between groups; <kbd>↑</kbd><kbd>↓</kbd> only move focus inside a checkbox list and <kbd>Space</kbd> toggles the focused box. <kbd>Enter</kbd> is the default button (<b>Next &gt;</b> steps 1–2, <b>Finish</b> step 3, ring drawn); in the Other box it does nothing. Spanish: <kbd>Alt</kbd>+<kbd>S</kbd> Siguiente, <kbd>Alt</kbd>+<kbd>A</kbd> Atrás, <kbd>Alt</kbd>+<kbd>F</kbd> Finalizar (underlined in Spanish.html).</p>
+<div class="win t-dark"><div class="tb"><span>Step 2 delimited, focus on the Delimiters group — 9 stops, Semicolon focused, Next is default</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <div class="focus" style="padding:4px 8px;margin:0 -8px"><div class="check"><span><span class="tag">1</span>Tab</span></div>
-<div class="check"><span class="box on">✓</span><span>Semicolon</span></div>
+<div class="check focus" style="padding:0 8px;margin:0 -8px"><span class="box on">✓</span><span>Semicolon (focused — Space toggles, arrows move focus only)</span></div>
 <div class="check"><span class="box"></span><span>Comma</span></div>
 <div class="check"><span class="box"></span><span>Space</span></div></div>
-<div class="check"><span class="box"></span><span><span class="tag">2</span>Other:</span><span>[ ]</span></div>
+<div class="check"><span class="box"></span><span><span class="tag">2</span>Other:</span><span>[ ] (Enter here does nothing)</span></div>
 <div class="check"><span class="box"></span><span><span class="tag">3</span>Treat consecutive delimiters as one</span></div>
 <div class="check"><span><span class="tag">4</span>Text qualifier:</span><span>[" ▾]</span></div>
-<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">5</span>Preview (scrolls) <span style="margin-left:auto"><span class="tag">6</span>Back <span class="tag">7</span>Next <span class="tag">8</span>Finish <span class="tag">9</span>Cancel — 9 stops; dimmed buttons are skipped</span></div></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">5</span>Preview (scrolls) <span style="margin-left:auto"><span class="tag">6</span>Back <span class="tag">7</span>Next (default, ring — tooltip: Next (Alt+N)) <span class="tag">8</span>Finish <span class="tag">9</span>Cancel — 9 stops; dimmed buttons are skipped</span></div></div>
 <div class="status"><span>Ready</span><span>Tab stops: 1 group, 2 Other, 3 consecutive, 4 qualifier, 5 preview, 6 Back, 7 Next, 8 Finish, 9 Cancel</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 2 fixed width, focus on the preview — caret at column 12</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <div class="check"><span><span class="tag">1</span>Preview, caret at column 12 (dashed marker)</span></div>
-<div style="margin-top:6px;font-size:12px;color:var(--muted)">Arrows move the caret; <kbd>Insert</kbd>/<kbd>Space</kbd> adds a line; <kbd>Delete</kbd> removes the selected line; <kbd>Shift</kbd>+arrows move it; <kbd>Enter</kbd> = default button.</div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)">Arrows move the caret; <kbd>Insert</kbd>/<kbd>Space</kbd> adds a line; <kbd>Delete</kbd> removes the selected line; <kbd>Shift</kbd>+arrows move it; <kbd>Enter</kbd> = default button <b>Next &gt;</b> (ring drawn), never a break.</div>
 <div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">2</span>Back <span class="tag">3</span>Next <span class="tag">4</span>Finish <span class="tag">5</span>Cancel</div></div>
 <div class="status"><span>Ready</span><span>Tab stops: 1 preview, 2 Back, 3 Next, 4 Finish, 5 Cancel</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3, focus on the result columns — 8 stops</span></div>
@@ -63,10 +63,12 @@ ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}.row{display:flex;gap:
 <tr><td>Destination error</td><td>alert</td><td>The inline error text; Finish is disabled until it clears</td></tr></table>
 <h2>Key table</h2>
 <table class="keys"><tr><th>Key</th><th>Where</th><th>Does</th></tr>
-<tr><td><kbd>Enter</kbd></td><td>Any step</td><td>Activates the focused button; on a radio group selects and keeps focus</td></tr>
-<tr><td><kbd>Esc</kbd></td><td>Any step, warning, progress</td><td>Cancel: changes nothing, closes the dialog; on progress rolls the split back</td></tr>
-<tr><td><kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>B</kbd> / <kbd>F</kbd></td><td>Steps 1–3</td><td>Next / Back / Finish, as in Excel</td></tr>
-<tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Radio groups, checkbox lists, step-3 columns</td><td>Move and select together</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Any step</td><td>Default button (Next steps 1–2, Finish step 3, ring drawn); on a focused button activates it; in the Other box does nothing</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Any step, progress</td><td>Cancel: changes nothing, closes the wizard; on progress rolls the split back</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Overwrite warning</td><td>Same as its Cancel: returns to the wizard, changes nothing</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>B</kbd> / <kbd>F</kbd> (ES: <kbd>S</kbd> / <kbd>A</kbd> / <kbd>F</kbd>)</td><td>Steps 1–3</td><td>Next / Back / Finish (ES: Siguiente / Atrás / Finalizar), as in Excel; drawn as button tooltip, underlined in Spanish.html</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Checkbox lists</td><td>Move focus only; <kbd>Space</kbd> toggles the focused box</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Radio groups, step-3 columns</td><td>Move and select together</td></tr>
 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Fixed-width preview</td><td>Move the caret one column</td></tr>
 <tr><td><kbd>Insert</kbd> / <kbd>Space</kbd></td><td>Fixed-width preview</td><td>Add a break line at the caret</td></tr>
 <tr><td><kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd></td><td>Fixed-width preview</td><td>Move the selected break line</td></tr>

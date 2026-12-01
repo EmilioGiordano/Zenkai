@@ -19,6 +19,8 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
 .btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
+.fw .hit{position:absolute;top:6px;bottom:6px;width:14px;background:rgba(76,175,122,.22);border-left:1px dashed var(--sheet-accent);border-right:1px dashed var(--sheet-accent)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
@@ -26,18 +28,18 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
 </style></head><body>
 <h1>Text to Columns — Step 2 of 3, fixed width (dark)</h1>
-<p class="sub">Excel proposed two break lines for the fixed-width records below; the second one is selected (ring). The ruler uses the same 12 px mono cell as the preview text, so each label sits on its character column and the lines land between fields, not inside <span style="color:#e8e8e8">042</span> or the date. Each line is a 2 px visual with a 14 px hit area, exposed as <span style="color:#e8e8e8">separator</span> with its column. The dashed marker is the keyboard caret (column 12). Arrows move the caret, <kbd>Insert</kbd> or <kbd>Space</kbd> adds a line at the caret, <kbd>Delete</kbd> removes the selected line, <kbd>Shift</kbd>+arrows move the selected line; <kbd>Enter</kbd> always means the default button. Column and overwrite counts come from a scan of the whole selection; the preview shows the first 100 rows.</p>
+<p class="sub">Excel proposed two break lines for the fixed-width records below; the second one is selected (ring). The ruler uses the same 12 px mono cell as the preview text and runs to 25, covering the full record width, so each label sits on its character column and the lines land between fields, not inside <span style="color:#e8e8e8">042</span> or the date. Each line is a 2 px visual with a 14 px hit area — the shaded 14 px band drawn around the selected line below — exposed as <span style="color:#e8e8e8">separator</span> with its column. The dashed marker is the keyboard caret (column 12). Arrows move the caret, <kbd>Insert</kbd> or <kbd>Space</kbd> adds a line at the caret, <kbd>Delete</kbd> removes the selected line, <kbd>Shift</kbd>+arrows move the selected line; <kbd>Enter</kbd> is the default button <b>Next &gt;</b> (drawn with the ring), never a break. Column and overwrite counts come from a full-selection scan when Finish is pressed; the preview shows the first 100 rows.</p>
 <div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A4 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <p class="step">This screen lets you set field widths (column breaks).</p>
 <p class="step">To create a break line, click at the desired position. To delete a break line, double click on the line. To move a break line, click and drag it.</p>
-<div class="rule" aria-hidden="true"><span style="left:22px">0</span><span style="left:58px">5</span><span style="left:94px">10</span><span style="left:130px">15</span><span style="left:166px">20</span></div>
+<div class="rule" aria-hidden="true"><span style="left:22px">0</span><span style="left:58px">5</span><span style="left:94px">10</span><span style="left:130px">15</span><span style="left:166px">20</span><span style="left:202px">25</span></div>
 <div class="fw" role="group" aria-label="Fixed-width preview. Caret at column 12.">Preview of the first 100 rows:
-Alice    042   2024-03-02<span class="bl" style="left:87px" role="separator" aria-valuenow="9" aria-label="Column break at 9"></span><span class="bl pick" style="left:130px" role="separator" aria-valuenow="15" aria-label="Column break at 15, selected"></span><span class="caret" style="left:108px" aria-hidden="true"></span>
+Alice    042   2024-03-02<span class="bl" style="left:87px" role="separator" aria-valuenow="9" aria-label="Column break at 9"></span><span class="hit" style="left:123px" aria-hidden="true"></span><span class="bl pick" style="left:130px" role="separator" aria-valuenow="15" aria-label="Column break at 15, selected"></span><span class="caret" style="left:108px" aria-hidden="true"></span>
 Bob      117   2024-03-05
 Cecilia  203   2024-03-09
 Dan      315   2024-03-11</div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn def" title="Next (Alt+N)">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A4</span></div></div>
 <ol class="legend"><li>Click on empty preview space creates a break line; double click on a line deletes it; drag moves it. Lines never overlap: a dragged line stops at its neighbours. Hit area is 14 px around the 2 px visual.</li><li>Keyboard: <kbd>Tab</kbd> reaches the preview, <kbd>←</kbd><kbd>→</kbd> move the caret one column, <kbd>Insert</kbd> or <kbd>Space</kbd> adds a line at the caret, <kbd>Delete</kbd> removes the selected line, <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> moves the selected line, <kbd>Enter</kbd> activates the default button, <kbd>Esc</kbd> cancels the wizard.</li></ol>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
