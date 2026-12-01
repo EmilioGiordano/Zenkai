@@ -1,4 +1,9 @@
-use zenkai_engine::{Blanks, Engine, EngineError, Orientation, PasteContent, Workbook};
+use std::sync::atomic::AtomicBool;
+
+use zenkai_engine::{
+    Blanks, Engine, EngineError, Loss, MathPaste, MathPasted, Operation, Orientation, PasteContent,
+    Workbook, tiled_extent,
+};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use super::{ClipBlock, InternalClip};
@@ -19,20 +24,66 @@ pub enum Content {
 pub struct Choice {
     pub content: Content,
     pub orientation: Orientation,
+    pub operation: Operation,
+    pub blanks: Blanks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     PastSheetEdge,
     TransposeBlocked,
+    Merged(Range),
+    Shape { rows: u32, cols: u16 },
 }
 
-// The merged cells that decide a transposed paste: those of the sheet copied from and those
-// of the sheet pasted into.
+// What a write did: the cells of text it left alone, or the losses that no longer are the
+// ones the user was warned about.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Written {
+    Done { text_left: u64, wrote: bool },
+    Changed(Vec<Loss>),
+}
+
+// The merged cells that decide a paste: those of the sheet copied from and those of the sheet
+// pasted into.
 #[derive(Clone, Copy)]
 pub struct Merges<'a> {
     pub source: &'a [Range],
     pub target: &'a [Range],
+}
+
+fn is_whole_line(selection: Range) -> bool {
+    let whole_rows = selection.start.col == ColIdx::default() && selection.end.col == ColIdx::LAST;
+    let whole_cols = selection.start.row == RowIdx::default() && selection.end.row == RowIdx::LAST;
+    whole_rows || whole_cols
+}
+
+fn round_up(length: u32, unit: u32) -> u32 {
+    length.div_ceil(unit) * unit
+}
+
+// The last line a fill reaches along one axis: the used lines, rounded up to whole blocks and
+// never past the selection.
+fn clipped_end(start: u32, used: u32, unit: u32, selected: u32) -> i64 {
+    i64::from(start) + i64::from(round_up(used, unit).min(selected)) - 1
+}
+
+fn tile_origins(target: Range, block: (u32, u16)) -> Vec<CellPos> {
+    let rows = tiled_extent(target.rows(), block.0);
+    let cols = tiled_extent(u32::from(target.cols()), u32::from(block.1));
+    (0..rows / block.0)
+        .flat_map(|down| {
+            (0..cols / u32::from(block.1)).map(move |across| {
+                CellPos::new(
+                    target.start.row.offset(i64::from(down * block.0)),
+                    target
+                        .start
+                        .col
+                        .offset(i64::from(across * u32::from(block.1))),
+                )
+            })
+        })
+        .collect()
 }
 
 impl InternalClip {
@@ -45,84 +96,233 @@ impl InternalClip {
         }
     }
 
-    pub fn special_refusal(
+    // The cells a paste writes, as Excel reads a selection: one cell takes the whole block, a
+    // single copied cell fills any selection, and a block fills a selection that holds it a
+    // whole number of times. A whole row or column is clipped to the used range. A cut is
+    // pasted once, from the first cell. `None` when there is nothing to write.
+    pub fn special_target(
         &self,
         sheet: SheetId,
-        origin: CellPos,
+        selection: Range,
+        used_end: CellPos,
         orientation: Orientation,
         merges: Merges<'_>,
-    ) -> Option<Refusal> {
+    ) -> Result<Option<Range>, Refusal> {
         let (rows, cols) = self.pasted_size(orientation);
+        let origin = selection.start;
         let end_row = i64::from(origin.row.get()) + i64::from(rows) - 1;
         let end_col = i64::from(origin.col.get()) + i64::from(cols) - 1;
-        if end_row >= i64::from(MAX_ROWS) || end_col >= i64::from(MAX_COLS) {
-            return Some(Refusal::PastSheetEdge);
-        }
-        if orientation == Orientation::AsCopied {
-            return None;
-        }
-        let target = Range::new(
+        let block = Range::new(
             origin,
             CellPos::new(RowIdx::clamped(end_row), ColIdx::clamped(end_col)),
         );
-        let over_the_source = self.sheet == sheet && target.intersects(&self.range);
-        let over_merged = merges
+        let fills = !self.cut && selection.cell_count() > 1;
+        let holds_block =
+            selection.rows() % rows == 0 && u32::from(selection.cols()) % u32::from(cols) == 0;
+        let target = if !fills {
+            if end_row >= i64::from(MAX_ROWS) || end_col >= i64::from(MAX_COLS) {
+                return Err(Refusal::PastSheetEdge);
+            }
+            block
+        } else if (rows, cols) == (1, 1) || holds_block {
+            if is_whole_line(selection) {
+                let Some(used) = selection.clip_to(used_end) else {
+                    return Ok(None);
+                };
+                let end = CellPos::new(
+                    RowIdx::clamped(clipped_end(
+                        origin.row.get(),
+                        used.rows(),
+                        rows,
+                        selection.rows(),
+                    )),
+                    ColIdx::clamped(clipped_end(
+                        u32::from(origin.col.get()),
+                        u32::from(used.cols()),
+                        u32::from(cols),
+                        u32::from(selection.cols()),
+                    )),
+                );
+                Range::new(origin, end)
+            } else {
+                selection
+            }
+        } else {
+            return Err(Refusal::Shape { rows, cols });
+        };
+        if orientation == Orientation::Transposed {
+            let over_the_source = self.sheet == sheet && target.intersects(&self.range);
+            let over_merged = merges
+                .target
+                .iter()
+                .any(|merged| merged.intersects(&target))
+                || merges
+                    .source
+                    .iter()
+                    .any(|merged| merged.intersects(&self.range));
+            if over_the_source || over_merged {
+                return Err(Refusal::TransposeBlocked);
+            }
+        } else if let Some(merged) = merges
             .target
             .iter()
-            .any(|merged| merged.intersects(&target))
-            || merges
-                .source
-                .iter()
-                .any(|merged| merged.intersects(&self.range));
-        (over_the_source || over_merged).then_some(Refusal::TransposeBlocked)
+            .find(|merged| merged.intersects(&target))
+        {
+            return Err(Refusal::Merged(*merged));
+        }
+        Ok(Some(target))
     }
 
-    // Callers check `special_refusal` first: the engine writes nothing for a block it
+    fn needs_math(&self, target: Range, choice: Choice) -> bool {
+        let (rows, cols) = self.pasted_size(choice.orientation);
+        let tiled = target.cell_count() > u64::from(rows) * u64::from(cols);
+        choice.operation != Operation::None
+            || (choice.content == Content::Values && (choice.blanks == Blanks::Skip || tiled))
+    }
+
+    // What the paste would lose in `target`, read before it writes.
+    pub fn losses(
+        &self,
+        workbook: &Workbook,
+        sheet: SheetId,
+        target: Range,
+        choice: Choice,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Loss>, EngineError> {
+        if choice.operation == Operation::None {
+            return Ok(Vec::new());
+        }
+        let operands = clipboard::operands(workbook, self.sheet, &self.shape);
+        let math = self.math_of(&operands, choice);
+        workbook.math_losses(sheet, target, &math, cancel)
+    }
+
+    fn math_of<'a>(
+        &self,
+        operands: &'a [Vec<zenkai_engine::Operand>],
+        choice: Choice,
+    ) -> MathPaste<'a> {
+        MathPaste {
+            source: operands,
+            orientation: choice.orientation,
+            operation: choice.operation,
+            blanks: choice.blanks,
+        }
+    }
+
+    // The whole paste of the dialog, in one undo step. A write that finds other losses than
+    // the `approved` ones writes nothing and reports them.
+    pub fn write(
+        &self,
+        workbook: &mut Workbook,
+        sheet: SheetId,
+        target: Range,
+        choice: Choice,
+        approved: &[Loss],
+        cancel: &AtomicBool,
+    ) -> Result<Written, EngineError> {
+        if !self.needs_math(target, choice) {
+            self.paste_special(workbook, sheet, target, choice)?;
+            return Ok(Written::Done {
+                text_left: 0,
+                wrote: true,
+            });
+        }
+        let operands = clipboard::operands(workbook, self.sheet, &self.shape);
+        let math = self.math_of(&operands, choice);
+        let formats = choice.content == Content::All;
+        if formats {
+            let found = workbook.math_losses(sheet, target, &math, cancel)?;
+            if found != approved {
+                return Ok(Written::Changed(found));
+            }
+        }
+        let write = |workbook: &mut Workbook| -> Result<MathPasted, EngineError> {
+            let pasted = workbook.paste_math(sheet, target, &math, approved, cancel)?;
+            if formats && matches!(pasted, MathPasted::Written { .. }) {
+                self.paste_blocks(workbook, sheet, target, PasteContent::Formats, choice)?;
+            }
+            Ok(pasted)
+        };
+        let pasted = if formats {
+            workbook.as_one_undo_step(write)?
+        } else {
+            write(workbook)?
+        };
+        Ok(match pasted {
+            MathPasted::Written { text_left, cells } => Written::Done {
+                text_left,
+                wrote: formats || cells > 0,
+            },
+            MathPasted::Changed(found) => Written::Changed(found),
+        })
+    }
+
+    // Callers check `special_target` first: the engine writes nothing for a block it
     // refuses, but a paste of several blocks would stop half way.
     pub fn paste_special(
         &self,
         workbook: &mut Workbook,
         sheet: SheetId,
-        origin: CellPos,
+        target: Range,
         choice: Choice,
     ) -> Result<(), EngineError> {
-        let Choice {
-            content,
-            orientation,
-        } = choice;
-        let content = match content {
-            Content::All if orientation == Orientation::AsCopied => {
-                return self.paste(workbook, sheet, origin);
+        if self.cut {
+            return self.paste(workbook, sheet, target.start);
+        }
+        let content = match choice.content {
+            Content::Values => {
+                return self.paste_values(workbook, sheet, target.start, choice.orientation);
             }
-            Content::Values => return self.paste_values(workbook, sheet, origin, orientation),
             Content::All => PasteContent::All,
             Content::Formulas => PasteContent::Formulas,
             Content::Formats => PasteContent::Formats,
         };
-        let paste_block = |workbook: &mut Workbook, block: &ClipBlock| {
+        self.paste_blocks(workbook, sheet, target, content, choice)
+    }
+
+    fn paste_blocks(
+        &self,
+        workbook: &mut Workbook,
+        sheet: SheetId,
+        target: Range,
+        content: PasteContent,
+        choice: Choice,
+    ) -> Result<(), EngineError> {
+        let orientation = choice.orientation;
+        let paste_block = |workbook: &mut Workbook, block: &ClipBlock, at: CellPos, area: Range| {
             let (row_offset, col_offset) = match orientation {
                 Orientation::AsCopied => (block.row_offset, u32::from(block.col_offset)),
                 Orientation::Transposed => (u32::from(block.col_offset), block.row_offset),
             };
-            let at = CellPos::new(
-                origin.row.offset(i64::from(row_offset)),
-                origin.col.offset(i64::from(col_offset)),
+            let place = CellPos::new(
+                at.row.offset(i64::from(row_offset)),
+                at.col.offset(i64::from(col_offset)),
             );
+            let area = if self.blocks.len() == 1 {
+                area
+            } else {
+                Range::single(place)
+            };
             workbook.paste_special(
                 sheet,
-                Range::single(at),
+                area,
                 &block.copied,
                 content,
                 orientation,
-                Blanks::Paste,
+                choice.blanks,
             )
         };
         match self.blocks.as_slice() {
-            [only] => paste_block(workbook, only),
+            [only] => paste_block(workbook, only, target.start, target),
             blocks => workbook.as_one_undo_step(|workbook| {
-                blocks
-                    .iter()
-                    .try_for_each(|block| paste_block(workbook, block))
+                tile_origins(target, self.pasted_size(orientation))
+                    .into_iter()
+                    .try_for_each(|at| {
+                        blocks
+                            .iter()
+                            .try_for_each(|block| paste_block(workbook, block, at, target))
+                    })
             }),
         }
     }

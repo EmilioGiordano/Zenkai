@@ -1,4 +1,4 @@
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Operand, Workbook};
 use zenkai_types::{CellPos, SheetId, ValueKind};
 
 use crate::visible_cells::CopyShape;
@@ -37,6 +37,27 @@ pub fn cell_values(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Ve
                         (ValueKind::Number, Some(number)) => number.to_string(),
                         _ if view.text.starts_with('=') => format!("'{}", view.text),
                         _ => view.text,
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// The copied cells as an operation reads them: what each one computes to, never its formula.
+pub fn operands(workbook: &Workbook, sheet: SheetId, shape: &CopyShape) -> Vec<Vec<Operand>> {
+    shape
+        .rows()
+        .map(|row| {
+            shape
+                .cols()
+                .map(|col| {
+                    let view = workbook.cell(sheet, CellPos::new(row, col));
+                    match (view.kind, view.number) {
+                        (ValueKind::Number, Some(number)) => Operand::Number(number),
+                        (ValueKind::Empty, _) => Operand::Blank,
+                        (ValueKind::Error, _) => Operand::Error(view.text),
+                        _ => Operand::Text(view.text),
                     }
                 })
                 .collect()
