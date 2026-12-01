@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Pegado especial, parte 2 (español, Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--grid:rgba(38,38,38,.6);--sheet-accent:#4caf7a;--sheet-fill:rgba(76,175,122,.14);--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:500px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}.cell.num{justify-content:flex-end}.cell.bold{font-weight:600}
+.dlg{position:absolute;left:270px;top:44px;width:440px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 10px;font-size:13px}
+.grp{border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px}.grp .t{font-size:12px;color:var(--muted)}
+.radio,.check{display:flex;align-items:center;gap:8px;height:26px}
+.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center}.dot.on{border-color:var(--fg)}.dot.on::after{content:"";width:6px;height:6px;border-radius:3px;background:var(--fg)}
+.box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px}.box.on{background:var(--sheet-accent);border-color:var(--sheet-accent)}
+.cols{display:flex;gap:8px}.cols .grp{flex:1;margin-bottom:0}.checks{display:flex;gap:16px;margin-top:10px}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;text-align:left;font-size:12px;color:#d6d6d8}.str th{color:#a3a3a3;font-weight:600}
+</style></head><body>
+<h1>Pegado especial, parte 2 — diálogo en español (oscuro)</h1>
+<p class="sub">Mismo diálogo y medidas que Main.html, con cadenas en español y el registro informal del catálogo existente (Copia, Elige, inténtalo). Las cadenas largas (Multiplicar, Omitir blancos, Aceptar, Cancelar) caben en el diálogo de 440 px sin ajustes. Sin letras Alt: Tab cubre los stops.</p>
+<div class="win t-dark">
+<div class="tb"><span>Cuadrícula enfocada, B2 copiado (1,1), D2:D5 seleccionado</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:90px;height:20px">A</div><div class="hdr" style="left:130px;top:36px;width:90px;height:20px">B</div><div class="hdr" style="left:220px;top:36px;width:90px;height:20px">C</div><div class="hdr" style="left:310px;top:36px;width:90px;height:20px">D</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div>
+<div class="cell" style="left:40px;top:56px;width:90px;height:22px">Artículo</div><div class="cell" style="left:130px;top:56px;width:90px;height:22px">Factor</div><div class="cell" style="left:310px;top:56px;width:90px;height:22px">Precio</div>
+<div class="cell num" style="left:130px;top:78px;width:90px;height:22px;border:2px dashed var(--fg)">1,1</div>
+<div class="cell num bold" style="left:310px;top:78px;width:90px;height:22px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">49,00 €</div>
+<div class="dlg" role="dialog" aria-label="Pegado especial" lang="es"><h3>Pegado especial</h3>
+<div class="cols"><div class="grp"><div class="t">Pegar</div><div class="radio focus" style="padding:0 8px;margin:0 -8px"><span class="dot on"></span><span>Todo</span></div><div class="radio"><span class="dot"></span><span>Fórmulas</span></div><div class="radio"><span class="dot"></span><span>Valores</span></div><div class="radio"><span class="dot"></span><span>Formatos</span></div></div>
+<div class="grp"><div class="t">Operación</div><div class="radio"><span class="dot on"></span><span>Ninguna</span></div><div class="radio"><span class="dot"></span><span>Sumar</span></div><div class="radio"><span class="dot"></span><span>Restar</span></div><div class="radio"><span class="dot"></span><span>Multiplicar</span></div><div class="radio"><span class="dot"></span><span>Dividir</span></div></div></div>
+<div class="checks"><div class="check"><span class="box"></span><span>Omitir blancos</span></div><div class="check"><span class="box"></span><span>Transponer</span></div></div>
+<div class="foot"><span class="btn">Cancelar</span><span class="btn pri">Aceptar</span></div></div>
+<div class="status"><span>Listo</span><span>Hoja1 &nbsp; D2:D5 &nbsp; 1×1 copiado</span></div>
+</div>
+<h2>Cadenas en este estado</h2>
+<table class="str"><tr><th>Clave</th><th>English</th><th>Español</th></tr>
+<tr><td>paste_special.operation</td><td>Operation</td><td>Operación</td></tr>
+<tr><td>paste_special.op_none</td><td>None</td><td>Ninguna</td></tr>
+<tr><td>paste_special.op_add</td><td>Add</td><td>Sumar</td></tr>
+<tr><td>paste_special.op_subtract</td><td>Subtract</td><td>Restar</td></tr>
+<tr><td>paste_special.op_multiply</td><td>Multiply</td><td>Multiplicar</td></tr>
+<tr><td>paste_special.op_divide</td><td>Divide</td><td>Dividir</td></tr>
+<tr><td>paste_special.skip_blanks</td><td>Skip blanks</td><td>Omitir blancos</td></tr>
+<tr><td>paste_special.warn_title</td><td>Paste would lose values</td><td>El pegado perdería valores</td></tr>
+<tr><td>notice.paste_special_cancelled</td><td>Paste cancelled. Nothing changed.</td><td>Pegado cancelado. No cambió nada.</td></tr></table>
+</body></html>

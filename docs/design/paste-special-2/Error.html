@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Paste Special part 2, refusals (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--header:#171717;--warning:#facc15;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1020px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:250px;overflow:hidden;font-size:13px}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.notice{position:absolute;left:230px;top:44px;width:520px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .tx{font-size:13px;line-height:1.5}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1020px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1020px}
+.cards{display:flex;gap:12px;margin-top:12px;flex-wrap:wrap}.card{width:318px;background:#0a0a0a;border:1px solid #3a3b3f;border-radius:8px;padding:10px 12px;color:#d6d6d8;font-size:12.5px;line-height:1.55}
+.dlgcut{background:#0a0a0a;border:1px solid #262626;border-radius:10px;padding:14px 16px 12px;width:440px;color:#fafafa;font-size:13px}
+.dim{opacity:.45}
+</style></head><body>
+<h1>Paste Special part 2 — refusals and blocked states (dark)</h1>
+<p class="sub">Refusals and results use the non-modal notice cards of remove-duplicates/Notices.html (bottom-right card, Copy + dismiss, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>J</kbd> focuses it, <kbd>Esc</kbd> dismisses, focus returns to the grid). Nothing is written; no undo step is pushed; the selection does not move. The drawn card is the whole-row case: a whole column was copied with Multiply and the target would run past the sheet edge.</p>
+<div class="win t-dark"><div class="tb"><span>Grid focused, whole column B copied, A1 selected, Multiply</span></div>
+<div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Warning</span><span style="flex:1"></span><span style="font-weight:400;font-size:12px;padding:2px 8px">Copy</span><span style="font-weight:400;font-size:12px">Dismiss</span></div><div class="tx">The copied cells would extend past the edge of the sheet.</div></div>
+<div class="status"><span>The copied cells would extend past the edge of the sheet.</span><span>Sheet1, A1</span></div></div>
+<div class="cards">
+<div class="card"><b>Whole row or column.</b> Allowed and tiled like a block: copying one row and Add-pasting over three rows adds it to each row. Refused only past the sheet edge or into a filtered range (same notices as part 1).</div>
+<div class="card"><b>Merged cells.</b> Target range touches merged cells, or the source holds merged cells with Transpose: refused. Card: <i>Paste Special does not work on merged cells (B3:C6). Unmerge them or pick another target.</i> Checked before the dialog opens when the target is known, and again at OK.</div>
+<div class="card"><b>Filtered.</b> Several rows into a filtered range reuses <i>filter.paste_refused</i>: <i>Can't paste several rows into a filtered range. Clear the filter or paste into one row.</i></div>
+<div class="card"><b>Read-only workbook.</b> <i>notice.read_only_refused</i>, unchanged: <i>This workbook is read-only. Use Save As to keep a copy you can edit.</i> Zenkai has no per-sheet protection model, so a protected sheet from Excel surfaces here as the same refusal; the dialog never opens.</div>
+<div class="card"><b>Empty clipboard.</b> No internal copy (or text from another app): the dialog never opens; the part-1 empty notice is reused unchanged.</div>
+<div class="card"><b>Cut.</b> After a Cut only <i>All</i> with Operation None is offered. The Paste group keeps its part-1 dimming; the Operation group, Skip blanks and Transpose are dimmed the same way and skipped by <kbd>Tab</kbd> (drawn below). A cut moves whole cells, so math and blank-skipping have nothing to combine with.</div>
+</div>
+<h2>Cut state — dialog with dimmed part-2 options (dark)</h2>
+<p class="sub">The focus ring sits on the Paste group, on All. Formulas, Values, Formats, the whole Operation group except None, Skip blanks and Transpose are dimmed with the same aria-disabled text as part 1; the line under the title says why. Tab stops after a cut: 1 Paste group → 2 Cancel → 3 OK.</p>
+<div class="dlgcut" role="dialog" aria-label="Paste Special after cut"><b style="font-size:13px">Paste Special</b><p style="font-size:12px;color:#a3a3a3;margin:8px 0">Cut can only be pasted as All. Copy to use the other options.</p>
+<div style="display:flex;gap:8px"><div style="flex:1"><div style="font-size:12px;color:#a3a3a3">Paste</div><div style="display:flex;align-items:center;gap:8px;height:26px">● All</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Formulas</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Values</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Formats</div></div>
+<div style="flex:1"><div style="font-size:12px;color:#a3a3a3">Operation</div><div style="display:flex;align-items:center;gap:8px;height:26px">● None</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Add</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Subtract</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Multiply</div><div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">○ Divide</div></div></div>
+<div class="dim" style="display:flex;align-items:center;gap:8px;height:26px">☐ Skip blanks &nbsp;&nbsp; ☐ Transpose</div>
+<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><span style="min-width:76px;height:28px;display:flex;align-items:center;justify-content:center;border:1px solid #262626;background:#262626;border-radius:6px">Cancel</span><span style="min-width:76px;height:28px;display:flex;align-items:center;justify-content:center;background:#fafafa;color:#171717;font-weight:600;border-radius:6px">OK</span></div></div>
+<h2>Strings in these states</h2>
+<table class="str"><tr><th>Key</th><th>English</th><th>Español</th></tr>
+<tr><td>notice.paste_past_sheet_edge (reuse)</td><td>The copied cells would extend past the edge of the sheet.</td><td>Las celdas copiadas se saldrían del borde de la hoja.</td></tr>
+<tr><td>filter.paste_refused (reuse)</td><td>Can't paste several rows into a filtered range. Clear the filter or paste into one row.</td><td>No se pueden pegar varias filas en un rango filtrado. Borra el filtro o pega en una sola fila.</td></tr>
+<tr><td>notice.paste_special_merged (proposed)</td><td>Paste Special does not work on merged cells (B3:C6). Unmerge them or pick another target.</td><td>El pegado especial no funciona en celdas combinadas (B3:C6). Sepáralas o elige otro destino.</td></tr>
+<tr><td>notice.read_only_refused (reuse)</td><td>This workbook is read-only. Use Save As to keep a copy you can edit.</td><td>Este libro es de solo lectura. Usa Guardar como para conservar una copia que puedas editar.</td></tr>
+<tr><td>notice.paste_special_empty (reuse)</td><td>Nothing to paste. Copy cells first.</td><td>No hay nada que pegar. Copia celdas primero.</td></tr></table>
+</body></html>

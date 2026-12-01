@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Paste Special part 2, data-loss warning (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--warning:#facc15;--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1020px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:330px;overflow:hidden;font-size:13px}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:280px;top:48px;width:420px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:12px}
+.dlg h2{margin:0;font-size:15px;color:var(--fg)}
+.dlg .scope{margin:0;font-size:13px;color:var(--muted)}
+.dlg .body{margin:0;font-size:13px;line-height:1.55;color:var(--fg)}
+.warnline{display:flex;gap:10px;align-items:flex-start}
+.warnline svg{flex:none;margin-top:1px}
+.row{display:flex;align-items:center;gap:8px}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;justify-content:flex-end}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1020px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1020px}
+</style></head><body>
+<h1>Paste Special part 2 — warning before a lossy paste (dark)</h1>
+<p class="sub">AGENTS.md priority 1: anything that can lose data warns first with counts, with Cancel focused. OK in the Paste Special dialog does <b>not</b> write yet when the preview finds lossy cells; this modal warning opens instead. <kbd>Esc</kbd> and Cancel return to the Paste Special dialog with every choice kept, so the user can pick another operation; they do not drop back to the grid. One undo step undoes the whole paste after Continue.</p>
+<div class="win t-dark"><div class="tb"><span>Paste Special dialog confirmed, Divide by 0 over D2:D5</span></div>
+<div class="dlg" role="dialog" aria-modal="true" aria-label="Paste would lose values"><h2>Paste would lose values</h2>
+<p class="scope">Divide D2:D5 by B2 (0), Values</p>
+<div class="warnline"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><p class="body" style="margin:0">4 cells would become #DIV/0! and lose their values (D2, D3, D4, D5). This cannot be previewed. Continue anyway?</p></div>
+<div class="foot"><span class="btn focus">Cancel</span><span class="btn">Continue</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; D2:D5</span></div></div>
+<h2>When the warning opens, and when it does not</h2>
+<ol class="legend"><li>Opens when the preview finds at least one lossy cell: Divide by a zero source, Multiply/Add/Subtract/Divide over a blank source with Skip blanks off (blank counts as zero), or any operation over a text destination (becomes #VALUE!). Counts name the cells when 4 or fewer fit; otherwise “4 of 1,204 cells would…” with the first cells named.</li><li>Never opens for a clean paste (All + Multiply by 1.1 over numbers): OK writes at once, no notice, status stays <i>Ready</i>.</li><li>Focus lands on Cancel (the ring is drawn on Cancel, not on Continue). <kbd>Tab</kbd> moves Cancel → Continue → Cancel. <kbd>Esc</kbd> is Cancel and returns to the Paste Special dialog, choices kept. <kbd>Enter</kbd> on focused Cancel cancels; Continue is never the default: <kbd>Enter</kbd> anywhere else does nothing until Tab reaches a button.</li><li>Screen reader: dialog role, label <i>Paste would lose values</i>; the scope line is the description; Cancel and Continue are buttons, Cancel announced first in reading order.</li><li>After Continue, the result is one undo step: <kbd>Ctrl</kbd>+<kbd>Z</kbd> restores every overwritten value and format at once.</li></ol>
+<h2>Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>paste_special.warn_title</td><td>Paste would lose values</td><td>El pegado perdería valores</td></tr>
+<tr><td>paste_special.warn_body.one</td><td>1 cell would become #DIV/0! and lose its value (D2). This cannot be previewed. Continue anyway?</td><td>1 celda mostraría #¡DIV/0! y perdería su valor (D2). Esto no se puede previsualizar. ¿Continuar de todos modos?</td></tr>
+<tr><td>paste_special.warn_body.other</td><td>{count} cells would become #DIV/0! and lose their values (D2, D3, D4, D5). This cannot be previewed. Continue anyway?</td><td>{count} celdas mostrarían #¡DIV/0! y perderían sus valores (D2, D3, D4, D5). Esto no se puede previsualizar. ¿Continuar de todos modos?</td></tr>
+<tr><td>paste_special.warn_value</td><td>{count} cells would become #VALUE! and lose their values ({cells}). This cannot be previewed. Continue anyway?</td><td>{count} celdas mostrarían #¡VALOR! y perderían sus valores ({cells}). Esto no se puede previsualizar. ¿Continuar de todos modos?</td></tr>
+<tr><td>paste_special.warn_zero</td><td>{count} cells would become 0 and lose their values ({cells}). This cannot be previewed. Continue anyway?</td><td>{count} celdas se quedarían en 0 y perderían sus valores ({cells}). Esto no se puede previsualizar. ¿Continuar de todos modos?</td></tr>
+<tr><td>button.continue</td><td>Continue</td><td>Continuar</td></tr>
+<tr><td>button.cancel</td><td>Cancel</td><td>Cancelar</td></tr></table>
+</body></html>

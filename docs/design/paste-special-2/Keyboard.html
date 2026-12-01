@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Paste Special part 2, keyboard path (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1020px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:360px;font-size:13px;overflow:hidden}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:300px;top:48px;width:380px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:12px 14px}
+.radio,.check{display:flex;gap:8px;align-items:center;min-height:24px;font-size:13px}.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none}.dot.on{position:relative;border-color:var(--fg)}.dot.on::after{content:"";position:absolute;left:3px;top:3px;width:6px;height:6px;border-radius:3px;background:var(--fg)}
+.box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none}.box.on{background:var(--sheet-accent);border-color:var(--sheet-accent)}
+.stop{font-size:11px;color:var(--muted);margin-left:auto}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1020px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1020px}.row{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}
+.step{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;width:312px}
+.num{width:20px;height:20px;border-radius:10px;background:#e6b450;color:#111;font-weight:600;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}
+</style></head><body>
+<h1>Paste Special part 2 — keyboard only</h1>
+<p class="sub">Every control is reachable from the keyboard; the mouse is never required. Chords act only when the grid has focus and no cell is being edited; inside the formula bar, name box or find bar they do nothing. OK keeps the part-1 default ring (Enter pastes), except in the lossy warning where Cancel is focused instead.</p>
+<div class="win t-dark"><div class="tb"><span>Grid focused, B2 copied, D2:D5 selected</span></div>
+<div class="dlg" role="dialog" aria-label="Paste Special"><b style="font-size:13px">Paste Special</b>
+<div style="margin-top:8px;display:flex;gap:8px"><div class="focus" style="flex:1;padding:6px;border-radius:6px"><div class="radio"><span class="dot on"></span><span>All</span><span class="stop">stop 1</span></div><div class="radio"><span class="dot"></span><span>Formulas</span></div><div class="radio"><span class="dot"></span><span>Values</span></div><div class="radio"><span class="dot"></span><span>Formats</span></div></div>
+<div style="flex:1;padding:6px"><div class="radio"><span class="dot on"></span><span>None</span><span class="stop">stop 2</span></div><div class="radio"><span class="dot"></span><span>Add</span></div><div class="radio"><span class="dot"></span><span>Subtract</span></div><div class="radio"><span class="dot"></span><span>Multiply</span></div><div class="radio"><span class="dot"></span><span>Divide</span></div></div></div>
+<div style="display:flex;gap:16px;margin-top:6px;font-size:12px"><span class="check"><span class="box"></span>Skip blanks</span><span style="color:var(--muted)">stop 3, Space</span><span class="check"><span class="box"></span>Transpose</span><span style="color:var(--muted)">stop 4, Space</span></div>
+<div style="display:flex;gap:8px;margin-top:6px;font-size:12px;justify-content:flex-end"><span>Cancel (5)</span><span>OK (6, default)</span></div></div>
+<div class="status"><span>Ready</span><span>Stops: 1 Paste · 2 Operation · 3 Skip blanks · 4 Transpose · 5 Cancel · 6 OK</span></div></div>
+<div class="row">
+<div class="step"><span class="num">1</span><span><kbd>Ctrl</kbd>+<kbd>C</kbd> copies B2. Arrows select D2:D5. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> opens the dialog; focus lands on <i>All</i> (stop 1).</span></div>
+<div class="step"><span class="num">2</span><span><kbd>Tab</kbd> moves 1 → 2 → 3 → 4 → 5 → 6 → back to 1. <kbd>↑</kbd><kbd>↓</kbd> move and select inside the focused group (Paste or Operation); each group is one Tab stop. No Alt mnemonics.</span></div>
+<div class="step"><span class="num">3</span><span><kbd>Space</kbd> toggles Skip blanks (stop 3) and Transpose (stop 4). <kbd>Enter</kbd> on a focused button activates that button; <kbd>Enter</kbd> in a group is OK. <kbd>Esc</kbd> cancels, keeps D2:D5, focus returns to the grid.</span></div>
+<div class="step"><span class="num">4</span><span>After a Cut, dimmed options are skipped by <kbd>Tab</kbd>: stops are 1 Paste group → 2 Cancel → 3 OK. Same keys, fewer stops.</span></div>
+</div>
+<h2>Tab order, accelerators, default ring, focus after every step</h2>
+<table class="str"><tr><th>Stop</th><th>Control</th><th>Keys</th><th>Focus after</th></tr>
+<tr><td>1</td><td>Paste group (All default)</td><td><kbd>↑</kbd><kbd>↓</kbd> select; <kbd>Enter</kbd> = OK</td><td>Ring on the group (All); grid on close</td></tr>
+<tr><td>2</td><td>Operation group (None default)</td><td><kbd>↑</kbd><kbd>↓</kbd> select; <kbd>Enter</kbd> = OK</td><td>Ring on the group; grid on close</td></tr>
+<tr><td>3</td><td>Skip blanks checkbox</td><td><kbd>Space</kbd> toggles; <kbd>Enter</kbd> = OK</td><td>Stays on the checkbox; grid on close</td></tr>
+<tr><td>4</td><td>Transpose checkbox</td><td><kbd>Space</kbd> toggles; <kbd>Enter</kbd> = OK</td><td>Stays on the checkbox; grid on close</td></tr>
+<tr><td>5</td><td>Cancel</td><td><kbd>Enter</kbd> cancels</td><td>Grid, selection kept</td></tr>
+<tr><td>6</td><td>OK (default button)</td><td><kbd>Enter</kbd> pastes / warns</td><td>Grid; or warning with focus on its Cancel</td></tr></table>
+<h2>Screen reader names and roles</h2>
+<table class="str"><tr><th>Element</th><th>Role</th><th>Name (en / es)</th></tr>
+<tr><td>Dialog</td><td>dialog</td><td>Paste Special / Pegado especial</td></tr>
+<tr><td>Paste options</td><td>radiogroup</td><td>Paste / Pegar</td></tr>
+<tr><td>Each paste choice</td><td>radiobutton</td><td>All, Formulas, Values, Formats / Todo, Fórmulas, Valores, Formatos</td></tr>
+<tr><td>Operation options</td><td>radiogroup</td><td>Operation / Operación</td></tr>
+<tr><td>Each operation</td><td>radiobutton</td><td>None, Add, Subtract, Multiply, Divide / Ninguna, Sumar, Restar, Multiplicar, Dividir</td></tr>
+<tr><td>Skip blanks</td><td>checkbox</td><td>Skip blanks, unchecked / Omitir blancos, sin marcar</td></tr>
+<tr><td>Transpose</td><td>checkbox</td><td>Transpose, unchecked / Transponer, sin marcar</td></tr>
+<tr><td>Cancel / OK / Continue</td><td>button (OK is default)</td><td>Cancel, OK, Continue / Cancelar, Aceptar, Continuar</td></tr>
+<tr><td>Cut explanation line</td><td>description of dimmed options</td><td>Cut can only be pasted as All… / Lo cortado solo se puede pegar como Todo…</td></tr>
+<tr><td>Warning dialog</td><td>alertdialog</td><td>Paste would lose values / El pegado perdería valores</td></tr>
+<tr><td>Result / refusal cards</td><td>alert (Info) / alert (Warning)</td><td>status text itself / status text itself</td></tr></table>
+</body></html>

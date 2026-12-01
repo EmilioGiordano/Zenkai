@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Paste Special part 2 (high contrast)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+.t-hc{--bg:#000000;--fg:#ffffff;--border:#ffffff;--muted:#ffffff;--primary:#ffff00;--on-primary:#000000;--secondary:#000000;--on-secondary:#ffffff;--btn-line:#ffffff;--ring:#ffff00;--warning:#ffff00;--header:#000000;--grid:rgba(255,255,255,.6);--sheet-accent:#ffff00;--sheet-fill:rgba(255,255,0,.3);--shadow:none}
+*{box-sizing:border-box}body{margin:0;background:#1a1a1a;color:#fff;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#fff;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55;color:#fff}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #fff;border-radius:10px;width:980px;height:480px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--header);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--fg)}.cell.num{justify-content:flex-end}
+.dlg{position:absolute;left:270px;top:44px;width:440px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px 16px 12px}
+.dlg h3{margin:0 0 10px;font-size:13px}
+.grp{border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px}.grp .t{font-size:12px;color:var(--muted)}
+.radio,.check{display:flex;align-items:center;gap:8px;height:26px}
+.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center}.dot.on{border-color:var(--primary)}.dot.on::after{content:"";width:6px;height:6px;border-radius:3px;background:var(--primary)}
+.box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none}.box.on{background:var(--primary);border-color:var(--primary)}
+.cols{display:flex;gap:8px}.cols .grp{flex:1;margin-bottom:0}.checks{display:flex;gap:16px;margin-top:10px}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--btn-line);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+.warnline{display:flex;gap:10px;align-items:flex-start;margin-top:12px}
+</style></head><body>
+<h1>Paste Special part 2 — high contrast theme</h1>
+<p class="sub">Same dialog, measures and Tab order as Main.html, with high-contrast tokens. Below the dialog the lossy warning is drawn in the same theme: yellow border accents, Cancel focused (never the destructive Continue), warning icon in theme warning yellow.</p>
+<div class="win t-hc">
+<div class="tb"><span>Grid focused, B2 copied (0), D2:D5 selected, Divide</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:90px;height:20px">B</div><div class="hdr" style="left:130px;top:36px;width:90px;height:20px">D</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">2</div>
+<div class="cell num" style="left:40px;top:56px;width:90px;height:22px;border:2px dashed var(--fg)">0</div>
+<div class="cell num" style="left:130px;top:56px;width:90px;height:22px;border:2px solid var(--sheet-accent);background:var(--sheet-fill)">49.00</div>
+<div class="dlg" role="dialog" aria-label="Paste Special"><h3>Paste Special</h3>
+<div class="cols"><div class="grp"><div class="t">Paste</div><div class="radio"><span class="dot on"></span><span>Values</span></div><div class="radio"><span class="dot"></span><span>All</span></div><div class="radio"><span class="dot"></span><span>Formulas</span></div><div class="radio"><span class="dot"></span><span>Formats</span></div></div>
+<div class="grp"><div class="t">Operation</div><div class="radio"><span class="dot"></span><span>None</span></div><div class="radio"><span class="dot"></span><span>Add</span></div><div class="radio"><span class="dot"></span><span>Subtract</span></div><div class="radio"><span class="dot"></span><span>Multiply</span></div><div class="radio focus" style="padding:0 8px;margin:0 -8px"><span class="dot on"></span><span>Divide</span></div></div></div>
+<div class="checks"><div class="check"><span class="box"></span><span>Skip blanks</span></div><div class="check"><span class="box"></span><span>Transpose</span></div></div>
+<div class="warnline"><span style="color:var(--warning);font-weight:700">!</span><span>OK would open the warning: 4 cells would become #DIV/0!. Cancel is focused there.</span></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; D2:D5</span></div>
+</div>
+</body></html>
