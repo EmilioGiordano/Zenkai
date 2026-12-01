@@ -22,7 +22,7 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — Destination validation (dark)</h1>
-<p class="sub">Destination is a typed reference: type it or click the grid while the field is focused (arrows keep editing the field, they never move the grid while the dialog is open). There is no range-picker button: neither paste-special nor goal-seek has one. Errors are inline, in the same slot under the field (the field carries <span style="color:#e8e8e8">aria-invalid</span> with the alert as its description), and the wizard stays open; <kbd>Finish</kbd> is disabled until the reference is valid. <kbd>Enter</kbd> is the default button <b>Finish</b> (ring drawn below, including on the valid default where Finish is enabled). Refusals before the wizard opens are notice cards instead (see Refusals.html). In v1 the destination must be on the same sheet. Skipped columns leave their destination cells untouched.</p>
+<p class="sub">Destination is a typed reference: type it or click the grid while the field is focused (arrows keep editing the field, they never move the grid while the dialog is open). There is no range-picker button: neither paste-special nor goal-seek has one. Errors are inline, in the same slot under the field (the field carries <span style="color:#e8e8e8">aria-invalid</span> with the alert as its description), and the wizard stays open; <kbd>Finish</kbd> is disabled until the reference is valid. <kbd>Enter</kbd> is the default button <b>Finish</b> (ring drawn below, including on the valid boards where Finish is enabled). A destination is refused only when the cells the split writes intersect the source cells, except the default at the first source cell: beside the source (for example $B$1 for A1:A5) is valid and leaves the source untouched. Refusals before the wizard opens are notice cards instead (see Refusals.html). In v1 the destination must be on the same sheet. Skipped columns leave their destination cells untouched.</p>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination $A$1, the default</span></div>
 <div class="dlg"><h3>Destination</h3>
 <div class="dest"><span class="box" role="textbox" aria-label="Destination" aria-invalid="false">$A$1</span></div>
@@ -41,10 +41,16 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="errslot" role="alert" id="dest-err-2"><span>The split needs 3 columns but only 1 fits to the right of $XFD$1. Pick a destination further left.</span></div>
 <div class="foot"><span class="btn pri dis def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
-<div class="win t-dark"><div class="tb"><span>Step 3 — destination $B$2 overlaps source rows</span></div>
+<div class="win t-dark"><div class="tb"><span>Step 3 — destination $B$1 beside the source (valid, Finish enabled)</span></div>
 <div class="dlg"><h3>Destination</h3>
-<div class="dest"><span class="box bad" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-3">$B$2</span></div>
-<div class="errslot" role="alert" id="dest-err-3"><span>$B$2 overlaps the source rows below the first cell. Only the default ($A$1) may overlap the source; pick a destination clear of rows 1–5, or keep the default.</span></div>
+<div class="dest"><span class="box" role="textbox" aria-label="Destination" aria-invalid="false">$B$1</span></div>
+<div class="errslot ok"><span>Valid: writes $B$1:$D$5 and leaves the source A1:A5 untouched. 3 cells with data (B2:B4) will be replaced — confirmed in the overwrite warning on Finish.</span></div>
+<div class="foot"><span class="btn pri def" title="Finish (Alt+F)">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<div class="win t-dark"><div class="tb"><span>Step 3 — destination $A$2 writes into the source (refused)</span></div>
+<div class="dlg"><h3>Destination</h3>
+<div class="dest"><span class="box bad focus" role="textbox" aria-label="Destination" aria-invalid="true" aria-describedby="dest-err-3">$A$2</span></div>
+<div class="errslot" role="alert" id="dest-err-3"><span>$A$2 would write into the source (A2:A6 meets A1:A5). Only the default ($A$1) may touch the source; pick a destination clear of it or beside it, for example $B$1.</span></div>
 <div class="foot"><span class="btn pri dis def">Finish</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <div class="win t-dark"><div class="tb"><span>Step 3 — destination Sheet2!$A$1, refused in v1</span></div>
@@ -58,6 +64,8 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <tr><td>ttc.destination</td><td>Destination:</td><td>Destino:</td></tr>
 <tr><td>ttc.dest.invalid</td><td>That reference is not valid. Type a cell on this sheet, for example $C$1.</td><td>Esa referencia no es válida. Escribe una celda de esta hoja, por ejemplo $C$1.</td></tr>
 <tr><td>ttc.dest.past_end</td><td>The split needs {n} columns but only {m} fit to the right of {ref}. Pick a destination further left.</td><td>La división necesita {n} columnas, pero solo caben {m} a la derecha de {ref}. Elige un destino más a la izquierda.</td></tr>
-<tr><td>ttc.dest.overlap</td><td>{ref} overlaps the source rows below the first cell. Only the default ({def}) may overlap the source; pick a destination clear of rows {r1}–{r2}, or keep the default.</td><td>{ref} se superpone con las filas de origen debajo de la primera celda. Solo el valor predeterminado ({def}) puede superponerse con el origen; elige un destino fuera de las filas {r1}–{r2} o mantén el predeterminado.</td></tr>
+<tr><td>ttc.dest.valid_replace.one</td><td>Valid: writes {dest} and leaves the source {src} untouched. 1 cell with data ({range}) will be replaced — confirmed in the overwrite warning on Finish.</td><td>Válido: escribe {dest} y deja intacto el origen {src}. Se reemplazará 1 celda con datos ({range}); se confirma en el aviso de reemplazo al finalizar.</td></tr>
+<tr><td>ttc.dest.valid_replace.other</td><td>Valid: writes {dest} and leaves the source {src} untouched. {count} cells with data ({range}) will be replaced — confirmed in the overwrite warning on Finish.</td><td>Válido: escribe {dest} y deja intacto el origen {src}. Se reemplazarán {count} celdas con datos ({range}); se confirma en el aviso de reemplazo al finalizar.</td></tr>
+<tr><td>ttc.dest.overlap</td><td>{ref} would write into the source ({written} meets {src}). Only the default ({def}) may touch the source; pick a destination clear of it or beside it.</td><td>{ref} escribiría en el origen ({written} coincide con {src}). Solo el valor predeterminado ({def}) puede tocar el origen; elige un destino fuera de él o a su lado.</td></tr>
 <tr><td>ttc.dest.other_sheet</td><td>In this version the destination must be on the same sheet ({sheet}). Cross-sheet destinations are refused.</td><td>En esta versión el destino debe estar en la misma hoja ({sheet}). Los destinos de otra hoja se rechazan.</td></tr></table>
 </body></html>

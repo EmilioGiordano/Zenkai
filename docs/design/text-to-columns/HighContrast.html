@@ -21,18 +21,19 @@ h1{font-size:15px;color:#fff;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--btn-line);background:var(--secondary);color:var(--on-secondary)}
 .btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 </style></head><body>
 <h1>Text to Columns — Step 2 delimited, high contrast</h1>
-<p class="sub">Same board as Step2-delimited.html with the high-contrast tokens (<i>remove-duplicates / paste-special HighContrast.html</i>): white borders, yellow primary and split lines, no shadow. The checked Semicolon box is yellow with a black tick (yellow on black is about 19:1; the tick is the primary on the dark box). Step 2 below adds the fixed-width break-line states: unselected line (yellow), selected line (yellow with the double ring), caret (white dashed). The qualifier strips in the preview here too.</p>
+<p class="sub">Same board as Step2-delimited.html with the high-contrast tokens (<i>remove-duplicates / paste-special HighContrast.html</i>): white borders, yellow primary and split lines, no shadow. The checked Semicolon box is yellow with a black tick (yellow on black is about 19:1) and carries the focus ring; the default button <b>Next &gt;</b> draws the default ring, as does <b>Finish</b> on step 3 below. Step 2 further below adds the fixed-width break-line states: unselected line (yellow), selected line (yellow with the double ring), caret (white dashed). Step 3 is drawn at the bottom with its focused column and default-ringed Finish, so every step is covered in high contrast. The qualifier strips in the preview here too.</p>
 <div class="win t-hc"><div class="tb"><span>Convert Text to Columns Wizard — A1:A6 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <p class="step">This screen lets you set the delimiters your data contains.</p>
 <div class="grp">Delimiters</div>
 <div style="display:flex;gap:18px"><div>
 <div class="check"><span class="box"></span><span>Tab</span></div>
-<div class="check"><span class="box on">✓</span><span>Semicolon</span></div>
+<div class="check focus" style="padding:0 8px;margin:0 -8px"><span class="box on">✓</span><span>Semicolon (focused — Space toggles)</span></div>
 <div class="check"><span class="box"></span><span>Comma</span></div></div><div>
 <div class="check"><span class="box"></span><span>Space</span></div>
 <div class="check"><span class="box"></span><span>Other:</span><span class="other">&nbsp;</span></div></div>
@@ -41,15 +42,23 @@ h1{font-size:15px;color:#fff;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000
 <div class="prev"><div class="t">Preview of the first 100 rows:</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
 d <span class="brk">|</span> e <span class="brk">|</span> f
 a;;b <span class="brk">|</span> c</div></div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn def" title="Next (Alt+N)">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
 <h2 style="font-size:14px;color:#fff;margin:16px 0 8px">Fixed width in high contrast</h2>
 <div class="win t-hc" style="height:340px"><div class="tb"><span>Convert Text to Columns Wizard — A1:A4 selected, break at 9 and 15 (selected), caret at 12</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard" style="left:200px;top:40px"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <p class="step">This screen lets you set field widths (column breaks).</p>
-<div style="position:relative;border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:4px;font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.8;color:var(--fg);white-space:pre">Preview of the first 100 rows:
-Alice    042   2024-03-02<span style="position:absolute;top:30px;bottom:8px;left:109px;width:2px;background:var(--sheet-accent)" role="separator" aria-valuenow="9" aria-label="Column break at 9"></span><span style="position:absolute;top:30px;bottom:8px;left:152px;width:2px;background:var(--sheet-accent);box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring)" role="separator" aria-valuenow="15" aria-label="Column break at 15, selected"></span><span style="position:absolute;top:30px;bottom:8px;left:130px;width:0;border-left:2px dashed var(--fg)" aria-hidden="true"></span>
+<div style="font-size:12px;color:var(--muted);margin-bottom:4px">Preview of the first 100 rows:</div>
+<div style="position:relative;border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:4px;font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.8;color:var(--fg);white-space:pre">Alice    042   2024-03-02<span style="position:absolute;top:8px;bottom:8px;left:109px;width:2px;background:var(--sheet-accent)" role="separator" aria-valuenow="9" aria-valuemin="0" aria-valuemax="25" aria-label="Column break at 9"></span><span style="position:absolute;top:8px;bottom:8px;left:152px;width:2px;background:var(--sheet-accent);box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring)" role="separator" aria-valuenow="15" aria-valuemin="0" aria-valuemax="25" aria-label="Column break at 15, selected"></span><span style="position:absolute;top:8px;bottom:8px;left:130px;width:0;border-left:2px dashed var(--fg)" aria-hidden="true"></span>
 Bob      117   2024-03-05</div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn def" title="Next (Alt+N)">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A4</span></div></div>
+<h2 style="font-size:14px;color:#fff;margin:16px 0 8px">Step 3 in high contrast</h2>
+<div class="win t-hc" style="height:340px"><div class="tb"><span>Convert Text to Columns Wizard — A1:A3 selected, column 3 Text (focused), Finish is default</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard" style="left:200px;top:40px"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
+<p class="step">Column data format — result columns: General, General, Text.</p>
+<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:4px;font-family:'IBM Plex Mono',monospace;font-size:12px">a | b | 007</div>
+<div class="focus" style="padding:2px 8px;margin:4px -8px;font-size:12px">Column 3, Text (focused — ←/→ picks the column)</div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn pri def" title="Finish (Alt+F)">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A3</span></div></div>
 </body></html>

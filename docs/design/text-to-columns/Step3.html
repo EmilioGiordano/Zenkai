@@ -26,12 +26,12 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 </style></head><body>
 <h1>Text to Columns — Step 3 of 3, column data format (dark)</h1>
-<p class="sub">Click a preview column, then choose its format. The third column is selected and set to <b>Text</b>, so the IDs keep their leading zeros; the header of each preview column shows its format (General, General, Text). <kbd>Enter</kbd> is the default button <b>Finish</b> (drawn with the ring). The preview shows the first 100 rows; the column count (3) comes from a full-selection scan when Finish is pressed. The drawn notes below name what General would change (007 → 7, date-like text → dates) and warn that 2 more columns appear below row 100 and will use General. A whole-column selection opens the same wizard with the clipped range in the title (for example Text to Columns: A1:A52310) and no separate notice. Destination defaults to the first cell of the selection ($A$1). <b>Advanced…</b> opens its own modal dialog (see Advanced.html). Finish writes static values, never formulas, in one undo step.</p>
-<div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
+<p class="sub">Click a preview column, then choose its format. Same split as the other boards (A1:A3 hold a;b;·, d;e;·, g;h;·); the third field varies here so the General note has something to count: 007, a date-like value, and c. The third column is selected and set to <b>Text</b>, so 007 keeps its leading zero; the header of each preview column shows its format (General, General, Text). <kbd>Enter</kbd> is the default button <b>Finish</b> (drawn with the ring). The preview shows the first 100 rows; the column count (3) comes from a full-selection scan when Finish is pressed. The drawn notes below are keyed (<span style="color:#e8e8e8">ttc.format.general_note.one/other</span> names the 2 values General would change; <span style="color:#e8e8e8">ttc.format.extra_columns.one/other</span> warns that 2 more columns appear below row 100 and will use General). A whole-column selection opens the same wizard with the clipped range in the title (for example Text to columns: A1:A52310) and no separate notice. Destination defaults to the first cell of the selection ($A$1). <b>Advanced…</b> opens its own modal dialog (see Advanced.html). Finish writes static values, never formulas, in one undo step.</p>
+<div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A3 selected (a;b;· rows)</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
 <p class="step">This screen lets you select each column and set the Data Format.</p>
 <div class="prev-lbl" style="font-size:12px;color:var(--muted)">Data preview (first 100 rows, scrolls sideways):</div>
-<div class="cols" role="listbox" aria-label="Result columns" tabindex="0"><div class="col" role="option" aria-selected="false" aria-label="Column 1, General"><div class="hd">General</div>a<br>d<br>g</div><div class="col" role="option" aria-selected="false" aria-label="Column 2, General"><div class="hd">General</div>b<br>e<br>h</div><div class="col pick focus" role="option" aria-selected="true" aria-label="Column 3, Text"><div class="hd">Text</div>007<br>042<br>013</div></div>
+<div class="cols" role="listbox" aria-label="Result columns" tabindex="0"><div class="col" role="option" aria-selected="false" aria-label="Column 1, General"><div class="hd">General</div>a<br>d<br>g</div><div class="col" role="option" aria-selected="false" aria-label="Column 2, General"><div class="hd">General</div>b<br>e<br>h</div><div class="col pick focus" role="option" aria-selected="true" aria-label="Column 3, Text"><div class="hd">Text</div>007<br>2024-03-02<br>c</div></div>
 <div class="note warn" role="status">2 more columns appear below row 100 and will use General.</div>
 <div class="step">Column data format</div>
 <div style="display:flex;gap:18px"><div>
@@ -39,10 +39,10 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 <div class="radio"><span class="dot on"></span><span>Text</span></div></div><div>
 <div class="radio"><span class="dot"></span><span>Date:</span><span class="order" role="listbox" aria-label="Date order" aria-disabled="true" style="opacity:.45">MDY ▾</span></div>
 <div class="radio"><span class="dot"></span><span>Do not import column (skip)</span></div></div></div>
-<div class="note" role="note">General converts in place: 007 becomes 7 and 03/02/2024 becomes a date — only Text keeps a value as written (column 3 above is Text, so 007, 042, 013 stay).</div>
+<div class="note" role="note">General converts in place: 2 values here would change (007 → 7, 2024-03-02 → date) — only Text keeps a value as written (column 3 above is Text, so 007 stays).</div>
 <div class="dest"><span>Destination:</span><span class="box" role="textbox" aria-label="Destination">$A$1</span><span class="btn" style="min-width:0">Advanced…</span></div>
 <div class="foot"><span class="btn">&lt; Back</span><span class="btn dis" aria-hidden="true">Next &gt;</span><span class="btn pri def" title="Finish (Alt+F)">Finish</span><span class="btn">Cancel</span></div></div>
-<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A3</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
 <tr><td>ttc.step3.select</td><td>This screen lets you select each column and set the Data Format.</td><td>Esta pantalla te permite seleccionar cada columna y establecer el formato de datos.</td></tr>
@@ -52,6 +52,10 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 <tr><td>ttc.format.date</td><td>Date:</td><td>Fecha:</td></tr>
 <tr><td>ttc.format.date_order</td><td>DMY / MDY / YMD / MYD / DYM / YDM</td><td>DMA / MDA / AMD / MAD / DAM / ADM</td></tr>
 <tr><td>ttc.format.skip</td><td>Do not import column (skip)</td><td>No importar columna (saltar)</td></tr>
+<tr><td>ttc.format.general_note.one</td><td>General converts in place: 1 value here would change ({example}) — only Text keeps a value as written.</td><td>General convierte en el lugar: 1 valor cambiaría aquí ({example}); solo Texto conserva el valor tal cual.</td></tr>
+<tr><td>ttc.format.general_note.other</td><td>General converts in place: {count} values here would change ({examples}) — only Text keeps a value as written.</td><td>General convierte en el lugar: {count} valores cambiarían aquí ({examples}); solo Texto conserva el valor tal cual.</td></tr>
+<tr><td>ttc.format.extra_columns.one</td><td>1 more column appears below row 100 and will use General.</td><td>1 columna más aparece más allá de la fila 100 y usará General.</td></tr>
+<tr><td>ttc.format.extra_columns.other</td><td>{count} more columns appear below row 100 and will use General.</td><td>{count} columnas más aparecen más allá de la fila 100 y usarán General.</td></tr>
 <tr><td>ttc.destination</td><td>Destination:</td><td>Destino:</td></tr>
 <tr><td>ttc.advanced</td><td>Advanced…</td><td>Avanzadas…</td></tr></table>
 </body></html>

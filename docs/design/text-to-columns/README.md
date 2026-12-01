@@ -5,21 +5,29 @@ mockups). Tokens copy `remove-duplicates` / `paste-special`
 (`t-dark`, `t-light`, `t-hc`). Excel's wording goes on every label; Spanish labels
 follow Excel's Spanish UI.
 
-Files: `Entry.html` (palette Data group and context menu placement, dark),
-`Step1.html` (Delimited or Fixed width with preview, dark),
-`Step2-delimited.html` (checkboxes, consecutive delimiters, text qualifier, split
-lines, dark), `Step2-fixedwidth.html` (ruler, break lines, mouse and keyboard, dark),
-`Step3.html` (per-column format, Destination, Advanced button, dark),
-`Destination.html` (destination validation states, dark),
-`Advanced.html` (Advanced as its own modal dialog, dark),
-`Overwrite.html` (warning with the count of cells, dark),
-`Refusals.html` (notice cards for every refusal state, dark),
-`Busy.html` (background progress for a large column, dark),
-`Result.html` (before and after: `a;b;c`, fixed-width records, numbers stored as
-text, IDs with leading zeros kept as Text, dark),
-`Keyboard.html` (Tab order, shortcuts), `Light.html` (Step 1, light theme),
-`HighContrast.html` (Step 2 delimited, high contrast tokens),
-`Spanish.html` (Step 3 in Spanish, dark).
+Files: `Entry.html` (palette Data group and context menu placement, whole-column
+start drawn, dark), `Step1.html` (Delimited or Fixed width with preview, Original
+data type heading, dark),
+`Step2-delimited.html` (checkboxes, Other as two stops, consecutive delimiters,
+text qualifier, split lines, dark),
+`Step2-fixedwidth.html` (ruler, break lines with min/max, selected-line keyboard
+pick, caption above the box, dark),
+`Step3.html` (per-column format, General count note, extra-columns warning, both
+keyed, Destination, Advanced button, dark),
+`Destination.html` (valid $B$1 beside the source with its overwrite count, refused
+$A$2, dark), `Advanced.html` (Advanced as its own modal dialog with the
+Separators / Separadores group, dark),
+`Overwrite.html` (warning with plural count templates, array-formula and merged
+refusals as Warning cards, dark),
+`Refusals.html` (Warning cards, status-bar Info, whole-row and hidden-in-column
+boards, dark), `Busy.html` (status bar pill with Cancel, no modal, dark),
+`Result.html` (before and after, result and no-data refusal as status bar text,
+dark), `Keyboard.html` (Tab order with Step 1 stops, two-stop Other,
+clear-unchecks, visible Alt tooltips, ←/→ for step-3 columns, Enter in a list),
+`Light.html` (Steps 1 and 3, light theme),
+`HighContrast.html` (Steps 2 and 3, default and focus rings, high contrast
+tokens), `Spanish.html` (Steps 2 and 3 in Spanish, disabled date order,
+Separadores, dark).
 
 ## Decisions (maintainer's, stated as facts)
 
@@ -53,7 +61,8 @@ text, IDs with leading zeros kept as Text, dark),
   stays dimmed until step 2 has been seen. `Enter` is the default button
   (`Next` steps 1–2, `Finish` step 3, ring drawn); inside the Other box `Enter`
   does nothing. `Tab` moves between checkbox groups, arrows move focus only,
-  `Space` toggles.
+  `Space` toggles. `Other` is two stops — its checkbox, then its field: typing
+  checks it, clearing unchecks it, and `Space` in the field types a space.
 - `General` strips leading zeros and turns date-like text into dates; only `Text`
   keeps a value as written (Result.html shows `007` kept under Text). Step 3
   names how many preview values General would change.
@@ -61,10 +70,15 @@ text, IDs with leading zeros kept as Text, dark),
   right; no column is inserted. Destination defaults to the first cell of the
   selection on the same sheet. It is a typed reference: type it or click the grid
   while the field is focused. There is no range-picker button: neither
-  paste-special nor goal-seek has one. Only the default overlap (the first source
-  cell) is allowed; any other overlap with the source rows is refused, as are
-  invalid references, pieces past column XFD, and, in v1, destinations on another
-  sheet (Destination.html). Skipped columns leave their destination cells alone.
+  paste-special nor goal-seek has one. A destination is refused only when the
+  cells the split writes intersect the source cells, except the default at the
+  first source cell: beside the source (for example $B$1 for A1:A5) is valid
+  and leaves the source untouched, and only an overlap like $A$2 is refused —
+  as are invalid references, pieces past column XFD, destinations that would
+  cut an array formula or touch merged cells (same shape as dedupe.array and
+  dedupe.merged, worded for Text to columns), and, in v1, destinations on
+  another sheet (Destination.html, Overwrite.html). Skipped columns leave their
+  destination cells alone.
 - `Advanced…` opens its own modal dialog with OK and Cancel (Advanced.html),
   like Excel. Tab order is Decimal, Thousands, Trailing minus, OK, Cancel; closing
   either way returns focus to the Advanced button. Separators default from the
@@ -76,23 +90,34 @@ text, IDs with leading zeros kept as Text, dark),
   parity here. Skipped columns never count; rows past the first 100 are named when
   they hold more fields.
 - Refusals never open the wizard (except a whole-column selection, which opens
-  it at once) and use the non-modal bottom-right notice cards
-  remove-duplicates uses (`role="alert"`, Warning or Info header, no OK button),
-  not modal dialogs: multi-column, empty, merged cells, read-only workbook
-  (reuses the existing notice.read_only_refused string, unchanged), filtered
-  range, stale sheet (Refusals.html). Whole-column has no notice: the wizard
-  title shows the clipped range (Text to Columns: A1:A52310).
+  it at once). Warnings and Errors are the non-modal bottom-right notice cards
+  remove-duplicates uses (`role="alert"`, Warning header with Copy and close,
+  no OK button), not modal dialogs: multi-column, whole row, merged cells,
+  read-only workbook (reuses the existing notice.read_only_refused string,
+  unchanged), filtered range, hidden rows inside a whole column, stale sheet
+  (Refusals.html). Info goes to the status bar only (`notices.rs`: Info never
+  gets a card), so the empty-selection refusal and the success result are
+  status bar text (Refusals.html, Result.html). Whole-column has no notice:
+  the wizard title shows the clipped range (Text to columns: A1:A52310).
 - The preview in Steps 1 to 3 reads only the first 100 rows and every preview
   says so. The overwrite count, the step 3 column count and the formula count all
   come from a scan of the whole selection, run before Finish writes anything.
-- Busy: pressing Finish first runs the full-selection scan with a Checking N
-  rows card and Cancel; Cancel (or Esc) rolls the split back with the sheet
-  untouched and no undo step; the grid is locked meanwhile; the bar is a
-  progressbar with its value.
-  After Finish an Info notice card gives the row and column counts with Ctrl+Z to
-  undo (no trailing period, like remove-duplicates); the result block is selected
-  and focus lands on its first cell. A column that appears only past row 100
-  takes General, and step 3 warns by name.
+- Busy: pressing Finish closes the wizard and runs the full-selection scan,
+  then the split, on a background thread (UI thread never blocks). Both phases
+  show the status bar pill, like busy.removing_duplicates (spinner, label,
+  Cancel; no modal dialog, no progress card); Cancel (or Esc) rolls the split
+  back with the sheet untouched and no undo step; the grid is locked meanwhile
+  (Busy.html).
+  After Finish the status bar carries the result counts with Ctrl+Z to undo
+  (no trailing period, like remove-duplicates; plural one/other templates);
+  the result block is selected and focus lands on its first cell. A column
+  that appears only past row 100 takes General, and step 3 warns by name
+  (keyed one/other templates).
+- Menu and palette labels use sentence case like their neighbours:
+  "Text to columns…" (palette.remove_duplicates and menu.remove_duplicates
+  read "Remove duplicates…"). Dialog and wizard titles keep Excel's wording.
+  Every new string is a real key with EN and ES values, plural one/other
+  templates where a count appears, and no design notes inside values.
 - No Alt mnemonics are drawn on the English dialog, like the other Zenkai
   dialogs; `Alt+N` (Next), `Alt+B` (Back) and `Alt+F` (Finish) still work as in
   Excel and are drawn as button tooltips plus Keyboard.html. Spanish draws them
@@ -193,3 +218,37 @@ text, IDs with leading zeros kept as Text, dark),
   Refusals.html (whole-column Info row deleted).
 - Spanish accelerators Alt+S/A/F underlined on the buttons: Spanish.html,
   Keyboard.html.
+
+## Round 4 (this pass: every finding of the round 3 strict review, drawn on boards)
+
+- Overlap rule fixed: a destination is refused only when the written cells
+  intersect the source (except the default at the first source cell). $B$1 for
+  A1:A5 drawn valid with Finish enabled and its overwrite count; $A$2 drawn
+  refused: Destination.html.
+- Destination cells inside an array formula or a merged range refused as
+  Warning cards (same shape as dedupe.array and dedupe.merged, worded for Text
+  to columns, EN and ES): Overwrite.html.
+- Info is status bar text, never a card: success result and no-data refusal
+  drawn as status bar text: Result.html, Refusals.html.
+- Refusals: whole-row selection and hidden rows inside a whole column drawn:
+  Refusals.html.
+- Busy is a status bar pill with Cancel (spinner, label, Cancel; Cancel rolls
+  back), like busy.removing_duplicates — no modal dialog, no Checking card,
+  no status.working: Busy.html.
+- Other is two stops with the clear-unchecks rule, Enter in a list, Step 1
+  stops board, visible Alt tooltips, ←/→ for step-3 columns: Keyboard.html,
+  Step2-delimited.html.
+- Fixed width: Tab reaches the selected break line (←/→ picks another),
+  separators carry min 0 and max 25, caption above the preview box:
+  Step2-fixedwidth.html, Keyboard.html, HighContrast.html.
+- Step 3: General note names its drawn count, preview matches the other
+  boards, both notes keyed one/other: Step3.html.
+- Entry: whole-column start drawn; sentence case "Text to columns…";
+  ttc.title.clipped holds only the title: Entry.html.
+- Step 1 gains the Original data type heading: Step1.html, Keyboard.html.
+- High contrast draws default and focus rings and covers step 3; light covers
+  step 3 too: HighContrast.html, Light.html.
+- Counts are plural one/other templates (no fixed examples); Spanish date
+  order disabled until Date, Separadores group, step 2 in Spanish, no design
+  notes in values: Overwrite.html, Step3.html, Result.html, Spanish.html,
+  Advanced.html.

@@ -23,7 +23,7 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — where it lives (dark)</h1>
-<p class="sub">Column A selected (five rows of <span style="color:#e8e8e8">a;b;c</span> values). The command sits in the command palette <b>Data</b> group directly after Remove duplicates…, and in the cell context menu directly after Remove duplicates…. Zenkai has no ribbon, so there is no Data tab. Excel's key-tip sequence <kbd>Alt</kbd>, <kbd>A</kbd>, <kbd>E</kbd> has no equivalent: the keymap holds single chords only (a chord with whitespace is rejected as a sequence in <i>crates/app/src/keymap/chord.rs</i>), so palette and menu are the only entries and the palette shows no shortcut.</p>
+<p class="sub">Column A selected (five rows of <span style="color:#e8e8e8">a;b;c</span> values). The command sits in the command palette <b>Data</b> group directly after Remove duplicates…, and in the cell context menu directly after Remove duplicates…. Labels use sentence case like their neighbours: <b>Text to columns…</b>. Zenkai has no ribbon, so there is no Data tab. Excel's key-tip sequence <kbd>Alt</kbd>, <kbd>A</kbd>, <kbd>E</kbd> has no equivalent: the keymap holds single chords only (a chord with whitespace is rejected as a sequence in <i>crates/app/src/keymap/chord.rs</i>), so palette and menu are the only entries and the palette shows no shortcut.</p>
 <div class="win t-dark">
 <div class="tb"><span>Grid focused, A1:A5 selected</span></div>
 <div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
@@ -36,22 +36,31 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="cell sel" style="left:40px;top:144px;width:120px;height:22px">m;n;o</div><div class="cell" style="left:160px;top:144px;width:120px;height:22px"></div><div class="cell" style="left:280px;top:144px;width:120px;height:22px"></div>
 <div class="pal" role="dialog" aria-label="Command palette"><div class="q"><span>⌕</span><b>text to columns</b><span style="font-size:12px">Ctrl+Shift+P</span></div>
 <div class="opt"><span>Remove duplicates…</span><span class="g">Data</span><span class="sp"></span></div>
-<div class="opt hot"><span>Text to Columns…</span><span class="g">Data</span><span class="sp"></span></div>
+<div class="opt hot"><span>Text to columns…</span><span class="g">Data</span><span class="sp"></span></div>
 <div class="opt"><span>Goal Seek…</span><span class="g">Data</span><span class="sp"></span></div></div>
 </div>
-<p class="sub" style="margin-top:14px">Cell context menu (right click on the A1:A5 selection). The entry reads <b>Text to Columns…</b> with the ellipsis, like the other entries that open a dialog (Remove duplicates…, Paste special…).</p>
+<p class="sub" style="margin-top:14px">Cell context menu (right click on the A1:A5 selection). The entry reads <b>Text to columns…</b> with the single … character, like the other entries that open a dialog (Remove duplicates…, Paste special…).</p>
 <div class="win t-dark" style="height:280px">
 <div class="tb"><span>Right click on A1:A5</span></div>
 <div class="cell sel" style="left:40px;top:56px;width:120px;height:110px">A1:A5</div>
 <div class="menu"><div class="mi"><span>Sort A to Z</span></div><div class="mi"><span>Sort Z to A</span></div><div class="sep"></div>
-<div class="mi"><span>Remove duplicates…</span></div><div class="mi hot"><span>Text to Columns…</span></div><div class="sep"></div>
+<div class="mi"><span>Remove duplicates…</span></div><div class="mi hot"><span>Text to columns…</span></div><div class="sep"></div>
 <div class="mi"><span>Generate data…</span></div></div>
 </div>
-<p class="sub" style="margin-top:14px">The most common start: clicking the <b>A</b> header selects the whole column (over a million rows). Zenkai clips it to the used range, so the wizard opens at once as <b>Text to Columns: A1:A52310</b> and Busy shows the clipped range. No separate notice: the clipped range is in the title.</p>
+<p class="sub" style="margin-top:14px">The most common start: clicking the <b>A</b> header selects the whole column (over a million rows). Zenkai clips it to the used range, so the wizard opens at once as <b>Text to columns: A1:A52310</b> and Busy shows the clipped range. No separate notice: the clipped range is in the title. Drawn below: the header-selected column and the wizard title it opens.</p>
+<div class="win t-dark" style="height:220px">
+<div class="tb"><span>Text to columns: A1:A52310 — wizard opened at once (clipped from A:A)</span></div>
+<div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
+<div class="hdr" style="left:40px;top:36px;width:120px;height:20px;background:var(--sheet-fill);border:2px solid var(--sheet-accent)">A</div><div class="hdr" style="left:160px;top:36px;width:120px;height:20px">B</div><div class="hdr" style="left:280px;top:36px;width:120px;height:20px">C</div>
+<div class="hdr" style="left:0;top:56px;width:40px;height:22px">1</div><div class="hdr" style="left:0;top:78px;width:40px;height:22px">2</div><div class="hdr" style="left:0;top:100px;width:40px;height:22px">3</div>
+<div class="cell sel" style="left:40px;top:56px;width:120px;height:22px">a;b;c</div><div class="cell" style="left:160px;top:56px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:78px;width:120px;height:22px">d;e;f</div><div class="cell" style="left:160px;top:78px;width:120px;height:22px"></div>
+<div class="cell sel" style="left:40px;top:100px;width:120px;height:22px">⋮ 52310 rows</div><div class="cell" style="left:160px;top:100px;width:120px;height:22px"></div>
+</div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
-<tr><td>palette.text_to_columns</td><td>Text to Columns…</td><td>Texto en columnas…</td></tr>
-<tr><td>menu.text_to_columns</td><td>Text to Columns…</td><td>Texto en columnas…</td></tr>
+<tr><td>palette.text_to_columns</td><td>Text to columns…</td><td>Texto en columnas…</td></tr>
+<tr><td>menu.text_to_columns</td><td>Text to columns…</td><td>Texto en columnas…</td></tr>
 <tr><td>palette.group.data</td><td>Data</td><td>Datos</td></tr>
-<tr><td>ttc.title.clipped</td><td>Text to Columns: {range} (clipped from {col}, no separate notice)</td><td>Texto en columnas: {range} (recortado de {col}, sin aviso aparte)</td></tr></table>
+<tr><td>ttc.title.clipped</td><td>Text to columns: {range}</td><td>Texto en columnas: {range}</td></tr></table>
 </body></html>

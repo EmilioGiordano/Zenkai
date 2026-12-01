@@ -23,7 +23,7 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 </style></head><body>
 <h1>Texto en columnas — paso 3 de 3 en español (oscuro)</h1>
-<p class="sub">Mismo diálogo y medidas que Step3.html, con las cadenas del Excel en español. Registro informal como en es.properties (Elige, te permite, Selecciona, Quita): nada de usted. Nombres del Excel en español: paso 1 <b>De ancho fijo</b>, aquí <b>Formato de los datos en columnas</b>, órdenes de fecha <b>DMA, MDA, AMD, MAD, DAM, ADM</b>. El carácter de puntos suspensivos es siempre el único <b>…</b> (nunca tres puntos), y los recuentos usan <b>celda/celdas</b>. Las cadenas largas (No importar columna (saltar), Siguiente/Finalizar/Cancelar) caben en el diálogo de 600 px sin ajustes. Letras Alt dibujadas y subrayadas: <b>S</b>iguiente (Alt+S), <b>A</b>trás (Alt+A), <b>F</b>inalizar (Alt+F), con Finalizar como botón predeterminado (anillo). <kbd>Enter</kbd> es Finalizar; en el cuadro Otro no hace nada. El botón Siguiente tenue mantiene su sitio para que Atrás y Finalizar no se muevan.</p>
+<p class="sub">Mismo diálogo y medidas que Step3.html, con las cadenas del Excel en español. Registro informal como en es.properties (Elige, te permite, Selecciona, Quita): nada de usted. Nombres del Excel en español: paso 1 <b>De ancho fijo</b>, aquí <b>Formato de los datos en columnas</b>, órdenes de fecha <b>DMA, MDA, AMD, MAD, DAM, ADM</b> (la lista queda tenue hasta elegir Fecha, como en Step3.html); el diálogo Avanzadas agrupa los separadores bajo <b>Separadores</b>, como en el Excel en español (ver Advanced.html). El carácter de puntos suspensivos es siempre el único <b>…</b> (nunca tres puntos), y los recuentos usan <b>celda/celdas</b> con formas singulares y plurales. Las cadenas largas (No importar columna (saltar), Siguiente/Finalizar/Cancelar) caben en el diálogo de 600 px sin ajustes. Letras Alt dibujadas y subrayadas: <b>S</b>iguiente (Alt+S), <b>A</b>trás (Alt+A), <b>F</b>inalizar (Alt+F), con Finalizar como botón predeterminado (anillo). <kbd>Enter</kbd> es Finalizar; en el cuadro Otro no hace nada. El botón Siguiente tenue mantiene su sitio para que Atrás y Finalizar no se muevan. Abajo, el paso 2 en español: los delimitadores usan Punto y coma, no el anglicismo, y el calificador queda entrecomillado.</p>
 <div class="win t-dark"><div class="tb"><span>Asistente para convertir texto en columnas — A1:A5 seleccionado</span></div>
 <div class="dlg" role="dialog" aria-label="Asistente para convertir texto en columnas" lang="es"><h3>Asistente para convertir texto en columnas - Paso 3 de 3</h3>
 <p class="step">Esta pantalla te permite seleccionar cada columna y establecer el formato de datos.</p>
@@ -33,11 +33,27 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 <div style="display:flex;gap:18px"><div>
 <div class="radio"><span class="dot"></span><span>General</span></div>
 <div class="radio"><span class="dot on"></span><span>Texto</span></div></div><div>
-<div class="radio"><span class="dot"></span><span>Fecha:</span><span class="order">DMA</span></div>
+<div class="radio"><span class="dot"></span><span>Fecha:</span><span class="order" role="listbox" aria-label="Orden de fecha" aria-disabled="true" style="opacity:.45">DMA</span></div>
 <div class="radio"><span class="dot"></span><span>No importar columna (saltar)</span></div></div></div>
 <div class="dest"><span>Destino:</span><span class="box">$A$1</span><span class="btn" style="min-width:0">Avanzadas…</span></div>
 <div class="foot"><span class="btn" title="Atrás (Alt+A)">&lt; <u>A</u>trás</span><span class="btn dis" aria-hidden="true"><u>S</u>iguiente &gt;</span><span class="btn pri def" title="Finalizar (Alt+F)"><u>F</u>inalizar</span><span class="btn">Cancelar</span></div></div>
 <div class="status"><span>Listo</span><span>Hoja1 &nbsp; A1:A5</span></div></div>
+<h2 style="font-size:13px;color:#e8e8e8;margin:16px 0 8px">Paso 2 delimitado en español</h2>
+<div class="win t-dark" style="height:420px"><div class="tb"><span>Asistente — A1:A6 seleccionado, Punto y coma marcado</span></div>
+<div class="dlg" role="dialog" aria-label="Asistente para convertir texto en columnas" lang="es" style="left:190px;top:40px"><h3>Asistente para convertir texto en columnas - Paso 2 de 3</h3>
+<p class="step">Esta pantalla te permite establecer los delimitadores que contienen tus datos.</p>
+<div class="step">Delimitadores</div>
+<div style="display:flex;gap:18px"><div>
+<div class="radio"><span class="dot"></span><span>Tabulación</span></div>
+<div class="radio"><span class="dot on"></span><span>Punto y coma</span></div>
+<div class="radio"><span class="dot"></span><span>Coma</span></div></div><div>
+<div class="radio"><span class="dot"></span><span>Espacio</span></div>
+<div class="radio"><span class="dot"></span><span>Otro:</span><span class="box" style="width:36px;height:24px;border:1px solid var(--muted);border-radius:4px">&nbsp;</span></div></div></div>
+<div class="radio" style="margin-top:4px"><span class="dot"></span><span>Considerar delimitadores consecutivos como uno solo</span></div>
+<div class="radio"><span>Calificador de texto:</span><span class="order">" ▾</span></div>
+<div class="step">Vista previa de las primeras 100 filas:</div>
+<div class="foot"><span class="btn">&lt; Atrás</span><span class="btn" title="Siguiente (Alt+S)">Siguiente &gt;</span><span class="btn pri">Finalizar</span><span class="btn">Cancelar</span></div></div>
+<div class="status"><span>Listo</span><span>Hoja1 &nbsp; A1:A6</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Cadenas en este estado</h2>
 <table class="str"><tr><th>Clave</th><th>English</th><th>Español</th></tr>
 <tr><td>ttc.title</td><td>Convert Text to Columns Wizard</td><td>Asistente para convertir texto en columnas</td></tr>
@@ -51,7 +67,14 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 <tr><td>ttc.format.skip</td><td>Do not import column (skip)</td><td>No importar columna (saltar)</td></tr>
 <tr><td>ttc.destination</td><td>Destination:</td><td>Destino:</td></tr>
 <tr><td>ttc.advanced</td><td>Advanced…</td><td>Avanzadas…</td></tr>
-<tr><td>ttc.replace.body</td><td>There's already data here. {n} cells with data ({range}) will be replaced…</td><td>Ya hay datos aquí. Se reemplazarán {n} celdas con datos ({range})… (1 celda con datos para el singular)</td></tr>
+<tr><td>ttc.replace.cells.one</td><td>1 cell with data ({range}) will be replaced.</td><td>Se reemplazará 1 celda con datos ({range}).</td></tr>
+<tr><td>ttc.replace.cells.other</td><td>{count} cells with data ({range}) will be replaced.</td><td>Se reemplazarán {count} celdas con datos ({range}).</td></tr>
+<tr><td>ttc.step2.set_delims</td><td>This screen lets you set the delimiters your data contains.</td><td>Esta pantalla te permite establecer los delimitadores que contienen tus datos.</td></tr>
+<tr><td>ttc.delimiters</td><td>Delimiters</td><td>Delimitadores</td></tr>
+<tr><td>ttc.delim.tab/semicolon/comma/space/other</td><td>Tab / Semicolon / Comma / Space / Other:</td><td>Tabulación / Punto y coma / Coma / Espacio / Otro:</td></tr>
+<tr><td>ttc.consecutive</td><td>Treat consecutive delimiters as one</td><td>Considerar delimitadores consecutivos como uno solo</td></tr>
+<tr><td>ttc.qualifier</td><td>Text qualifier:</td><td>Calificador de texto:</td></tr>
 <tr><td>button.back / next / finish / cancel</td><td>&lt; Back / Next &gt; / Finish / Cancel</td><td>&lt; Atrás / Siguiente &gt; / Finalizar / Cancelar</td></tr>
-<tr><td>status.ready / working</td><td>Ready / Working…</td><td>Listo / Trabajando…</td></tr></table>
+<tr><td>status.ready</td><td>Ready</td><td>Listo</td></tr>
+<tr><td>busy.splitting_columns</td><td>Splitting columns…</td><td>Dividiendo columnas…</td></tr></table>
 </body></html>
