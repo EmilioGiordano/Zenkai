@@ -16,8 +16,9 @@ fn item(label: &'static str, action: impl Action) -> Entry {
 
 // Excel's context menu, trimmed to what Zenkai supports. A right click on a row or column
 // header shows only the insert and delete of its own line and the size and visibility
-// commands of the lines.
-pub fn entries(target: MenuTarget) -> Vec<Entry> {
+// commands of the lines. The error rows come after the paste group whenever the tag
+// would show: the active cell is flagged or a flagged cell is visible in the selection.
+pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
     let rows = target != MenuTarget::ColumnHeader;
     let columns = target != MenuTarget::RowHeader;
     let mut entries = vec![
@@ -28,6 +29,16 @@ pub fn entries(target: MenuTarget) -> Vec<Entry> {
         item(t!("menu.paste_special"), actions::PasteSpecial),
         Entry::Separator,
     ];
+    if show_errors {
+        entries.extend([
+            item(
+                t!("menu.convert_to_number"),
+                actions::ConvertToNumber,
+            ),
+            item(t!("menu.ignore_error"), actions::IgnoreError),
+            Entry::Separator,
+        ]);
+    }
     if rows {
         entries.push(item(t!("menu.insert_rows"), actions::InsertRows));
     }
@@ -77,8 +88,13 @@ pub fn entries(target: MenuTarget) -> Vec<Entry> {
 }
 
 // Actions go to the grid so they act on the selection the right click just set.
-pub fn build(menu: PopupMenu, grid_focus: FocusHandle, target: MenuTarget) -> PopupMenu {
-    entries(target)
+pub fn build(
+    menu: PopupMenu,
+    grid_focus: FocusHandle,
+    target: MenuTarget,
+    show_errors: bool,
+) -> PopupMenu {
+    entries(target, show_errors)
         .into_iter()
         .fold(menu.action_context(grid_focus), |menu, entry| match entry {
             Entry::Item(label, action) => menu.menu(label, action),
@@ -93,7 +109,11 @@ mod tests {
     use super::{Entry, entries};
 
     fn labels(target: MenuTarget) -> Vec<&'static str> {
-        entries(target)
+        labels_with(target, false)
+    }
+
+    fn labels_with(target: MenuTarget, show_errors: bool) -> Vec<&'static str> {
+        entries(target, show_errors)
             .iter()
             .map(|entry| match entry {
                 Entry::Item(label, _) => *label,
@@ -103,7 +123,7 @@ mod tests {
     }
 
     fn action_of(target: MenuTarget, label: &str) -> String {
-        entries(target)
+        entries(target, true)
             .into_iter()
             .find_map(|entry| match entry {
                 Entry::Item(found, action) if found == label => Some(action.name().to_string()),
@@ -222,6 +242,39 @@ mod tests {
                 action_of(target, "Remove duplicates…"),
                 "zenkai::RemoveDuplicates"
             );
+        }
+    }
+
+    #[test]
+    fn error_rows_follow_the_paste_group_when_the_tag_shows() {
+        for target in [
+            MenuTarget::Cells,
+            MenuTarget::RowHeader,
+            MenuTarget::ColumnHeader,
+        ] {
+            let plain = labels_with(target, false);
+            assert!(!plain.contains(&"Convert to number"));
+            assert!(!plain.contains(&"Ignore error"));
+            let shown = labels_with(target, true);
+            let at = shown
+                .iter()
+                .position(|label| *label == "Convert to number")
+                .unwrap();
+            assert_eq!(
+                shown[at - 2..at + 3],
+                [
+                    "Paste special…",
+                    "-",
+                    "Convert to number",
+                    "Ignore error",
+                    "-"
+                ]
+            );
+            assert_eq!(
+                action_of(target, "Convert to number"),
+                "zenkai::ConvertToNumber"
+            );
+            assert_eq!(action_of(target, "Ignore error"), "zenkai::IgnoreError");
         }
     }
 

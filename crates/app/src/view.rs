@@ -38,6 +38,7 @@ mod csv_files;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+mod error_convert;
 mod fill_handle;
 mod filters;
 mod format_cells;
@@ -89,7 +90,7 @@ use crate::csv_export_size::ExportSize;
 use crate::csv_io;
 use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
-use crate::document::{self, ChangedFile, Document, DocumentSave, FileJob};
+use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, FileJob};
 use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
@@ -272,6 +273,11 @@ pub struct Workspace {
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
+    conversion: Option<error_convert::Conversion>,
+    conversion_requests: u64,
+    error_menu: Option<CellPos>,
+    error_focus: FocusHandle,
+    undo_transient: Option<(WorkbookId, EditMark, error_convert::UndoSlot)>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
@@ -523,6 +529,11 @@ impl Workspace {
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
             removal: None,
+            conversion: None,
+            conversion_requests: 0,
+            error_menu: None,
+            error_focus: cx.focus_handle(),
+            undo_transient: None,
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
             fill_run: None,
@@ -1355,6 +1366,7 @@ impl Workspace {
         match event {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
+                self.error_menu = None;
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
@@ -1610,6 +1622,7 @@ impl Workspace {
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1626,6 +1639,7 @@ impl Workspace {
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1678,6 +1692,8 @@ impl Workspace {
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_conversion(id, cx);
+                this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -3911,6 +3927,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
+            LongJob::ConvertingNumbers => t!("busy.converting_numbers"),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
@@ -4129,6 +4146,9 @@ impl Workspace {
         {
             right = right.child(t!("status.read_only"));
         }
+        if let Some(flag) = self.error_status(cx) {
+            right = right.child(flag);
+        }
         if self.documents.shown_text().is_none()
             && self.documents.shown_pdf().is_none()
             && self.documents.shown_notes().is_none()
@@ -4286,12 +4306,33 @@ impl Workspace {
                             .h_full()
                             .child(self.grid.clone())
                             .children(self.render_review_popover(cx))
+                            .children(self.render_error_tag(cx))
+                            .children(self.render_error_menu(cx))
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
+                                let error_context =
+                                    self.documents.sheet_on_screen().map(|document| {
+                                        (document.shared_workbook(), document.sheet)
+                                    });
                                 move |menu, _, cx| {
-                                    let target = grid.read(cx).menu_target();
-                                    selection_menu::build(menu, grid_focus.clone(), target)
+                                    let grid = grid.read(cx);
+                                    let target = grid.menu_target();
+                                    let show_errors =
+                                        error_context.as_ref().is_some_and(|(shared, sheet)| {
+                                            error_convert::error_tag_at(
+                                                grid,
+                                                &document::read_shared(shared),
+                                                *sheet,
+                                            )
+                                            .is_some()
+                                        });
+                                    selection_menu::build(
+                                        menu,
+                                        grid_focus.clone(),
+                                        target,
+                                        show_errors,
+                                    )
                                 }
                             }),
                     )
@@ -4337,6 +4378,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = error_convert::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();

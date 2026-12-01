@@ -376,6 +376,7 @@ impl Workspace {
             document.view = view;
         }
         self.clipboard_source = None;
+        self.error_menu = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         self.format_dialog = None;

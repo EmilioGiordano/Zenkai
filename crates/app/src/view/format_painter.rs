@@ -162,13 +162,19 @@ impl Workspace {
             Input::UndoRedo
         };
         self.disarm_format_painter(input, cx);
-        self.edit_keeping_format_painter(
-            window,
-            cx,
-            move |wb| {
-                if redo { wb.redo() } else { wb.undo() }
-            },
-        );
+        let slot = super::error_convert::UndoSlot::new();
+        let mark = self.documents.active().map(|document| {
+            (document.id, document.edit_mark())
+        });
+        let edit_slot = slot.clone();
+        let queued = self.edit_keeping_format_painter(window, cx, move |wb| {
+            if redo { wb.redo() } else { wb.undo() }?;
+            edit_slot.fill(wb.take_transient_undo_step());
+            Ok(())
+        });
+        if queued {
+            self.undo_transient = mark.map(|(id, mark)| (id, mark, slot));
+        }
     }
 
     fn painter_selection(&self, cx: &App) -> Option<Source> {
