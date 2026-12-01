@@ -1,4 +1,4 @@
-use zenkai_engine::{Engine, EngineError, Orientation, PasteContent, Workbook};
+use zenkai_engine::{Blanks, Engine, EngineError, Orientation, PasteContent, Workbook};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use super::{ClipBlock, InternalClip};
@@ -108,7 +108,14 @@ impl InternalClip {
                 origin.row.offset(i64::from(row_offset)),
                 origin.col.offset(i64::from(col_offset)),
             );
-            workbook.paste_special(sheet, at, &block.copied, content, orientation)
+            workbook.paste_special(
+                sheet,
+                Range::single(at),
+                &block.copied,
+                content,
+                orientation,
+                Blanks::Paste,
+            )
         };
         match self.blocks.as_slice() {
             [only] => paste_block(workbook, only),

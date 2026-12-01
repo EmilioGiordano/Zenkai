@@ -28,7 +28,8 @@ use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
     walk_within,
 };
-use crate::paste_special::{self, Orientation, PasteContent};
+use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
+use crate::paste_special::{self, Blanks, Orientation, PasteContent};
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
@@ -42,7 +43,7 @@ use zenkai_types::{
 };
 
 const LOCALE: &str = "en";
-const MAX_FILL_CELLS: u64 = 1_000_000;
+pub(crate) const MAX_FILL_CELLS: u64 = 1_000_000;
 // IronCalc's undo history keeps about 1.5 KB per styled cell (measured: 2.8M cells cost
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;
@@ -159,15 +160,37 @@ pub trait Engine: Send {
     ) -> Result<(), EngineError>;
     // Paste Special for a copy, never a cut: only the content kind asked for, the block
     // turned over when `orientation` says so. Formulas keep the target's own formats, and
-    // formats keep the target's own content. Refuses a block past the sheet edge.
+    // formats keep the target's own content. A `target` that holds the block a whole number
+    // of times is filled with it; any other takes it once from its first cell. Refuses a
+    // block past the sheet edge.
     fn paste_special(
         &mut self,
         sheet: SheetId,
-        at: CellPos,
+        target: Range,
         copied: &Copied,
         content: PasteContent,
         orientation: Orientation,
+        blanks: Blanks,
     ) -> Result<(), EngineError>;
+    // What a Paste Special with an operation would lose in `target`, before it writes.
+    fn math_losses(
+        &self,
+        sheet: SheetId,
+        target: Range,
+        math: &MathPaste<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Loss>, EngineError>;
+    // Paste Special with an operation, or Values with Skip blanks, over `target`, in one
+    // undo step. It writes nothing, and says what it found instead, when its losses are not
+    // the `approved` ones. A cancel stops it before anything is written.
+    fn paste_math(
+        &mut self,
+        sheet: SheetId,
+        target: Range,
+        math: &MathPaste<'_>,
+        approved: &[Loss],
+        cancel: &AtomicBool,
+    ) -> Result<MathPasted, EngineError>;
     fn apply_style(
         &mut self,
         sheet: SheetId,
@@ -2217,12 +2240,34 @@ impl Engine for Workbook {
     fn paste_special(
         &mut self,
         sheet: SheetId,
-        at: CellPos,
+        target: Range,
         copied: &Copied,
         content: PasteContent,
         orientation: Orientation,
+        blanks: Blanks,
     ) -> Result<(), EngineError> {
-        paste_special::paste_special(self, sheet, at, copied, content, orientation)
+        paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks)
+    }
+
+    fn math_losses(
+        &self,
+        sheet: SheetId,
+        target: Range,
+        math: &MathPaste<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Loss>, EngineError> {
+        paste_operation::plan(self, sheet, target, math, cancel).map(|plan| plan.losses)
+    }
+
+    fn paste_math(
+        &mut self,
+        sheet: SheetId,
+        target: Range,
+        math: &MathPaste<'_>,
+        approved: &[Loss],
+        cancel: &AtomicBool,
+    ) -> Result<MathPasted, EngineError> {
+        paste_operation::paste_math(self, sheet, target, math, approved, cancel)
     }
 
     // Ctrl+D / Ctrl+R: the first row (or column) of the target is extended over the rest
