@@ -1928,8 +1928,9 @@ impl Engine for Workbook {
         })
     }
 
-    // The fill handle: the cells of `target` past `source` (below it or to its right)
-    // repeat the source pattern, formulas shifted, in one undo step.
+    // The fill handle: the cells of `target` past `source`, on whichever side it grew,
+    // repeat the source pattern, formulas shifted, in one undo step. Above or left of the
+    // source a series runs backwards and copies repeat the pattern backwards, as in Excel.
     fn extend(
         &mut self,
         sheet: SheetId,
@@ -1940,18 +1941,8 @@ impl Engine for Workbook {
         let Some(direction) = FillDirection::between(source, target) else {
             return Ok(());
         };
-        let down = direction == FillDirection::Down;
-        let rest = if down {
-            Range::new(
-                CellPos::new(source.end.row.offset(1), source.start.col),
-                CellPos::new(target.end.row, source.end.col),
-            )
-        } else {
-            Range::new(
-                CellPos::new(source.start.row, source.end.col.offset(1)),
-                CellPos::new(source.end.row, target.end.col),
-            )
-        };
+        let columns = direction.fills_columns();
+        let rest = direction.past(source, target);
         if rest.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
@@ -1959,86 +1950,57 @@ impl Engine for Workbook {
         let lines: Vec<Option<Series>> = (0..source_line_count(source, direction))
             .map(|index| self.series(sheet, source_line(source, direction, index), mode))
             .collect();
-        let (source_rows, source_cols) = (source.rows(), u32::from(source.cols()));
-        let lines_to_fill = if down {
-            (rest.start.col.get()..=rest.end.col.get())
-                .map(|col| {
-                    let col = ColIdx::clamped(i64::from(col));
-                    let shared = (source_rows == 1
-                        && matches!(
-                            lines.get(usize::from(col.get() - source.start.col.get())),
-                            Some(None)
-                        ))
-                    .then(|| CellPos::new(source.start.row, col));
-                    let line = Range::new(
-                        CellPos::new(rest.start.row, col),
-                        CellPos::new(rest.end.row, col),
-                    );
-                    (shared, line)
-                })
-                .collect()
+        let line_length = if columns {
+            source.rows()
         } else {
-            (rest.start.row.get()..=rest.end.row.get())
-                .map(|row| {
-                    let row = RowIdx::clamped(i64::from(row));
-                    let shared = (source_cols == 1
-                        && matches!(
-                            lines.get((row.get() - source.start.row.get()) as usize),
-                            Some(None)
-                        ))
-                    .then(|| CellPos::new(row, source.start.col));
-                    let line = Range::new(
-                        CellPos::new(row, rest.start.col),
-                        CellPos::new(row, rest.end.col),
-                    );
-                    (shared, line)
-                })
-                .collect()
+            u32::from(source.cols())
         };
+        // The cells of `rest` that the `index`th source line fills.
+        let rest_line = |index: u32| {
+            if columns {
+                let col = source.start.col.offset(i64::from(index));
+                Range::new(
+                    CellPos::new(rest.start.row, col),
+                    CellPos::new(rest.end.row, col),
+                )
+            } else {
+                let row = source.start.row.offset(i64::from(index));
+                Range::new(
+                    CellPos::new(row, rest.start.col),
+                    CellPos::new(row, rest.end.col),
+                )
+            }
+        };
+        let lines_to_fill = (0..source_line_count(source, direction))
+            .map(|index| {
+                let line = rest_line(index);
+                let shared = if line_length == 1 && matches!(lines.get(index as usize), Some(None))
+                {
+                    source_line(source, direction, index).next()
+                } else {
+                    None
+                };
+                (shared, line)
+            })
+            .collect();
         let number_formats = lines
             .iter()
             .enumerate()
             .filter_map(|(index, series)| {
-                let line = if down {
-                    let col = source.start.col.offset(index as i64);
-                    Range::new(
-                        CellPos::new(rest.start.row, col),
-                        CellPos::new(rest.end.row, col),
-                    )
-                } else {
-                    let row = source.start.row.offset(index as i64);
-                    Range::new(
-                        CellPos::new(row, rest.start.col),
-                        CellPos::new(row, rest.end.col),
-                    )
-                };
+                let index = index as u32;
+                let line = rest_line(index);
                 if let Some(Series::Dates { format, .. }) = series {
                     return Some((line, format.clone()));
                 }
                 if mode == FillMode::Copy
                     && let Some(format) =
-                        self.copied_date_format(sheet, source_line(source, direction, index as u32))
+                        self.copied_date_format(sheet, source_line(source, direction, index))
                 {
                     return Some((line, format));
                 }
-                let text_formatted = if down {
-                    let col = source.start.col.offset(index as i64);
-                    (source.start.row.get()..=source.end.row.get()).all(|row| {
-                        self.cell(sheet, CellPos::new(RowIdx::clamped(i64::from(row)), col))
-                            .style
-                            .num_fmt
-                            == "@"
-                    })
-                } else {
-                    let row = source.start.row.offset(index as i64);
-                    (source.start.col.get()..=source.end.col.get()).all(|col| {
-                        self.cell(sheet, CellPos::new(row, ColIdx::clamped(i64::from(col))))
-                            .style
-                            .num_fmt
-                            == "@"
-                    })
-                };
-                text_formatted.then(|| (line, "@".to_string()))
+                source_line(source, direction, index)
+                    .all(|pos| self.cell(sheet, pos).style.num_fmt == "@")
+                    .then(|| (line, "@".to_string()))
             })
             .collect::<Vec<_>>();
         // As `fill`, the rows a filter hides keep what they hold.
@@ -2053,6 +2015,7 @@ impl Engine for Workbook {
             })
             .collect();
         let styled = self.range_has_style(sheet, source);
+        let line_length = i64::from(line_length);
         self.fill_lines(
             sheet,
             rest,
@@ -2060,24 +2023,28 @@ impl Engine for Workbook {
             &number_formats,
             &[],
             |model, pos| {
-                let (row, col) = (pos.row.get(), pos.col.get());
-                let (line, step) = if down {
-                    (col - source.start.col.get(), row - source.start.row.get())
+                let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
+                let (first_row, first_col) = (
+                    i64::from(source.start.row.get()),
+                    i64::from(source.start.col.get()),
+                );
+                let (line, step) = if columns {
+                    (col - first_col, row - first_row)
                 } else {
-                    (
-                        u16::try_from(row - source.start.row.get()).unwrap_or(0),
-                        u32::from(col - source.start.col.get()),
-                    )
+                    (row - first_row, col - first_col)
                 };
-                if let Some(Some(series)) = lines.get(usize::from(line)) {
-                    return Ok(series.at(f64::from(step)));
+                let series = usize::try_from(line)
+                    .ok()
+                    .and_then(|line| lines.get(line))
+                    .and_then(Option::as_ref);
+                if let Some(series) = series {
+                    return Ok(series.at(step as f64));
                 }
-                let (from_row, from_col) = if down {
-                    let offset = (row - source.start.row.get()) % source_rows;
-                    (source.start.row.get() + offset, u32::from(col))
+                let offset = step.rem_euclid(line_length);
+                let (from_row, from_col) = if columns {
+                    (first_row + offset, col)
                 } else {
-                    let offset = (u32::from(col) - u32::from(source.start.col.get())) % source_cols;
-                    (row, u32::from(source.start.col.get()) + offset)
+                    (row, first_col + offset)
                 };
                 model
                     .extend_to(
@@ -3388,9 +3355,10 @@ impl Trend {
 }
 
 fn source_line_count(source: Range, direction: FillDirection) -> u32 {
-    match direction {
-        FillDirection::Down => u32::from(source.cols()),
-        FillDirection::Right => source.rows(),
+    if direction.fills_columns() {
+        u32::from(source.cols())
+    } else {
+        source.rows()
     }
 }
 
@@ -3400,19 +3368,24 @@ fn source_line(
     direction: FillDirection,
     index: u32,
 ) -> impl Iterator<Item = CellPos> {
-    let length = match direction {
-        FillDirection::Down => source.rows(),
-        FillDirection::Right => u32::from(source.cols()),
+    let down_columns = direction.fills_columns();
+    let length = if down_columns {
+        source.rows()
+    } else {
+        u32::from(source.cols())
     };
-    (0..length).map(move |step| match direction {
-        FillDirection::Down => CellPos::new(
-            source.start.row.offset(i64::from(step)),
-            source.start.col.offset(i64::from(index)),
-        ),
-        FillDirection::Right => CellPos::new(
-            source.start.row.offset(i64::from(index)),
-            source.start.col.offset(i64::from(step)),
-        ),
+    (0..length).map(move |step| {
+        if down_columns {
+            CellPos::new(
+                source.start.row.offset(i64::from(step)),
+                source.start.col.offset(i64::from(index)),
+            )
+        } else {
+            CellPos::new(
+                source.start.row.offset(i64::from(index)),
+                source.start.col.offset(i64::from(step)),
+            )
+        }
     })
 }
 

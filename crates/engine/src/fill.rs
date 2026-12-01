@@ -14,18 +14,50 @@ pub enum FillMode {
 pub enum FillDirection {
     Down,
     Right,
+    Up,
+    Left,
 }
 
 impl FillDirection {
-    // Excel fills down when the target passes the last row, else right when it passes the
-    // last column.
+    // `target` is the source grown along one edge; the edge it passes is the direction.
     pub fn between(source: Range, target: Range) -> Option<FillDirection> {
         if target.end.row > source.end.row {
             Some(FillDirection::Down)
         } else if target.end.col > source.end.col {
             Some(FillDirection::Right)
+        } else if target.start.row < source.start.row {
+            Some(FillDirection::Up)
+        } else if target.start.col < source.start.col {
+            Some(FillDirection::Left)
         } else {
             None
+        }
+    }
+
+    // Down and up fill each source column; right and left each source row.
+    pub(crate) fn fills_columns(self) -> bool {
+        matches!(self, FillDirection::Down | FillDirection::Up)
+    }
+
+    // The cells of `target` past the source in this direction, which the fill writes.
+    pub(crate) fn past(self, source: Range, target: Range) -> Range {
+        match self {
+            FillDirection::Down => Range::new(
+                CellPos::new(source.end.row.offset(1), source.start.col),
+                CellPos::new(target.end.row, source.end.col),
+            ),
+            FillDirection::Up => Range::new(
+                CellPos::new(target.start.row, source.start.col),
+                CellPos::new(source.start.row.offset(-1), source.end.col),
+            ),
+            FillDirection::Right => Range::new(
+                CellPos::new(source.start.row, source.end.col.offset(1)),
+                CellPos::new(source.end.row, target.end.col),
+            ),
+            FillDirection::Left => Range::new(
+                CellPos::new(source.start.row, target.start.col),
+                CellPos::new(source.end.row, source.start.col.offset(-1)),
+            ),
         }
     }
 }
@@ -252,5 +284,40 @@ mod tests {
             Some(FillDirection::Right)
         );
         assert_eq!(FillDirection::between(source, source), None);
+    }
+
+    #[test]
+    fn a_target_grown_above_or_left_fills_up_or_left() {
+        let source = Range::new(at(4, 4), at(5, 5));
+        let up = Range::new(at(1, 4), at(5, 5));
+        let left = Range::new(at(4, 1), at(5, 5));
+        assert_eq!(FillDirection::between(source, up), Some(FillDirection::Up));
+        assert_eq!(
+            FillDirection::between(source, left),
+            Some(FillDirection::Left)
+        );
+        assert_eq!(
+            FillDirection::Up.past(source, up),
+            Range::new(at(1, 4), at(3, 5))
+        );
+        assert_eq!(
+            FillDirection::Left.past(source, left),
+            Range::new(at(4, 1), at(5, 3))
+        );
+    }
+
+    #[test]
+    fn the_cells_past_the_source_down_or_right_exclude_the_source() {
+        let source = Range::new(at(1, 1), at(2, 2));
+        let down = Range::new(at(1, 1), at(5, 2));
+        let right = Range::new(at(1, 1), at(2, 6));
+        assert_eq!(
+            FillDirection::Down.past(source, down),
+            Range::new(at(3, 1), at(5, 2))
+        );
+        assert_eq!(
+            FillDirection::Right.past(source, right),
+            Range::new(at(1, 3), at(2, 6))
+        );
     }
 }
