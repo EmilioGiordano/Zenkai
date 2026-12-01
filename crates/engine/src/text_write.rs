@@ -1,5 +1,5 @@
-// Text to Columns, writing: the inputs of every written rectangle, worked out before the
-// first one is written.
+// Text to Columns, writing: the inputs of every written rectangle, worked out and checked
+// before the first one is written.
 
 use ironcalc::base::number_format::get_num_fmt_str;
 use ironcalc::base::types::Worksheet;
@@ -11,7 +11,7 @@ use crate::filtered_clear::row_styles;
 use crate::text_convert::{TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of};
 use crate::text_to_columns::{SplitPlan, TextToColumns, column_runs};
-use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, Workbook, check_input, col_i32, row_i32};
 
 pub(crate) struct BlockWrite {
     origin: CellPos,
@@ -77,18 +77,32 @@ impl Workbook {
         Ok(writes)
     }
 
+    // Every input is checked before the first rectangle is written, and a rectangle the
+    // engine still refuses takes back those written before it, so a failure leaves the sheet
+    // as it was.
     pub(crate) fn write_blocks(
         &mut self,
         sheet: SheetId,
         writes: &[BlockWrite],
     ) -> Result<(), EngineError> {
-        self.as_one_undo_step(|book| {
+        writes
+            .iter()
+            .flat_map(|write| write.rows.iter().flatten())
+            .try_for_each(|input| check_input(input))?;
+        let mut written = 0;
+        let result = self.as_one_undo_step(|book| {
             // The step evaluates once when it ends, not once per rectangle.
             book.model.pause_evaluation();
-            writes
-                .iter()
-                .try_for_each(|write| book.set_inputs(sheet, write.origin, &write.rows))
-        })
+            writes.iter().try_for_each(|write| {
+                book.set_inputs(sheet, write.origin, &write.rows)?;
+                written += 1;
+                Ok(())
+            })
+        });
+        if result.is_err() && written > 0 {
+            self.undo()?;
+        }
+        result
     }
 }
 

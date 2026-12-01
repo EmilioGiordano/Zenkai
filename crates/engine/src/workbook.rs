@@ -347,7 +347,7 @@ pub(crate) fn select(
 
 // Typed, pasted and imported text reaches the engine parser without going through
 // the file preflight, so formulas get the same limits here.
-fn check_input(text: &str) -> Result<(), EngineError> {
+pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
         zenkai_xlsx_reader::limits::check_formula_text(text).map_err(EngineError::Rejected)?;

@@ -247,6 +247,21 @@ fn a_cell_formatted_as_text_keeps_the_piece_as_written() {
 }
 
 #[test]
+fn an_input_refused_in_a_later_rectangle_leaves_every_rectangle_unwritten() {
+    let long = format!("'a,b,={}", "x".repeat(10_000));
+    let mut book = book_with(&[("A1", &long), ("C1", "kept")]);
+    book.set_number_format(SHEET, range("C1"), "@").unwrap();
+    let before = every_cell(&book);
+    let mut job = job("A1", comma_split());
+    job.formats = vec![ColumnFormat::General, ColumnFormat::Skip];
+    assert!(matches!(
+        run(&mut book, &job),
+        Err(EngineError::Rejected(_))
+    ));
+    assert_eq!(every_cell(&book), before);
+}
+
+#[test]
 fn a_whole_column_is_clipped_to_the_used_range_and_progress_reaches_its_end() {
     let book = book_with(&[("A1", "a,b"), ("A3", "c"), ("C5", "far")]);
     let rows_read = AtomicU32::new(0);
