@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fill Series, replace warning (Zenkai High Contrast)</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet"><style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px;color:#e8e8e8}
+h2{font-size:13px;font-weight:600;margin:26px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 14px;color:#a3a5ab;font-size:12px;max-width:1080px;line-height:1.55}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--text:#fafafa;--muted:#a3a3a3;--line:#262626;--grid:#1b1b1b;--field:#a3a3a3;--accent:#4caf7a;--fill:rgba(76,175,122,.14);--ring:#737373;--hover:#262626;--danger:#f87171;--warning:#facc15;--primary:#fafafa;--onprimary:#171717;--secondary:#262626;--onsecondary:#fafafa;--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5);--btnline:transparent}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--text:#0a0a0a;--muted:#737373;--line:#e5e5e5;--grid:#efefef;--field:#737373;--accent:#217346;--fill:rgba(33,115,70,.14);--ring:#a3a3a3;--hover:#f5f5f5;--danger:#dc2626;--warning:#a16207;--primary:#171717;--onprimary:#fafafa;--secondary:#e5e5e5;--onsecondary:#171717;--shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--btnline:transparent}
+.t-hc{--bg:#000000;--bar:#000000;--text:#ffffff;--muted:#ffffff;--line:#ffffff;--grid:#999999;--field:#ffffff;--accent:#ffff00;--fill:rgba(255,255,0,.3);--ring:#ffff00;--hover:#333333;--danger:#ff6b6b;--warning:#ffff00;--primary:#ffff00;--onprimary:#000000;--secondary:#000000;--onsecondary:#ffffff;--shadow:none;--btnline:#ffffff}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
+.fb{height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+.fb .name{min-width:64px;height:22px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;padding:0 8px;font-size:12px}
+.fb .fx{color:var(--muted);font-style:italic;font-size:12px}
+.fb .ct{font-size:12px;font-family:var(--mono)}
+.gr{position:relative}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.hdr.on{background:var(--line);color:var(--accent)}
+.hdr.gap{box-shadow:inset 0 -3px 0 var(--accent)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--text)}
+.cell.r{justify-content:flex-end}
+.cell.c{justify-content:center}
+.cell.new{font-weight:600}
+.ov{position:absolute;pointer-events:none}
+.sb{position:absolute;left:0;right:0;bottom:0;height:24px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;justify-content:space-between;padding:0 8px;gap:12px;font-size:12px;color:var(--muted)}
+.sb .l{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden}
+.sb .l span{overflow:hidden;text-overflow:ellipsis}
+.sb .busy{color:var(--primary)}
+.sb .info,.sb .hint{color:var(--text)}
+.sb .btn{height:18px;padding:0 8px;min-width:0;font-size:11.5px;border-radius:4px}
+.bar{width:140px;height:6px;border-radius:3px;border:1px solid var(--primary);overflow:hidden;flex:none}
+.bar i{display:block;height:100%;background:var(--primary)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:5}
+.row{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:500px}
+figcaption b{font-weight:600;color:#e4e4e6}
+table.t{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:6px 0}
+table.t td,table.t th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.t th{color:#e4e4e6;font-weight:600}
+.notice{width:420px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px;color:var(--muted)}
+.notice .tx{font-size:14px;line-height:20px}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.step{display:flex;gap:10px;align-items:flex-start;margin:6px 0;font-size:12.5px;line-height:1.5;color:#c4c5c9;max-width:1040px}
+.step .num{position:static;flex:none}
+.dlg{position:relative;width:468px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--text);font-size:14px}
+.dlg h3{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.dcols{display:flex;gap:12px}
+.dcol{width:208px;display:flex;flex-direction:column;gap:10px}
+.grp{position:relative;border:1px solid var(--line);border-radius:6px;padding:6px 10px 8px}
+.grp .lg{font-size:12px;color:var(--muted);line-height:18px;margin-bottom:4px}
+.grp .hint{font-size:12px;line-height:16px;color:var(--text);margin-top:2px}
+.dim{opacity:.5}
+.rad{display:flex;align-items:center;gap:8px;height:26px;padding:0 6px;margin:0 -6px;border-radius:6px}
+.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--text)}
+.dot.on::after{content:"";width:6px;height:6px;border-radius:3px;background:var(--text)}
+.fld{position:relative;display:flex;align-items:center;gap:8px}
+.fld label{width:84px;flex:none;font-size:14px}
+.inp{flex:1;min-width:0;height:30px;border:1px solid var(--field);border-radius:6px;background:var(--bg);color:var(--text);padding:0 8px;font-size:14px;font-family:var(--mono);display:flex;align-items:center;white-space:nowrap}
+.inp.ph{color:var(--muted);font-family:inherit;font-size:12.5px;opacity:.7}
+.inp.bad{border:2px solid var(--danger);padding:0 7px}
+.caret{display:inline-block;width:1px;height:16px;background:var(--text);margin-left:1px}
+.slot{height:36px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--text)}
+.slot svg{flex:none;margin-top:2px}
+.foot{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:4px 5px 4px 0;position:relative}
+.btn{min-width:76px;height:30px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--btnline);background:var(--secondary);color:var(--onsecondary);font-size:14px;position:relative}
+.btn.pri{background:var(--primary);color:var(--onprimary);font-weight:600}
+.note{font-size:12px;color:var(--muted);line-height:17px}
+.pal{width:600px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);overflow:hidden;font-size:14px}
+.pal .q{display:flex;align-items:center;gap:10px;height:44px;padding:0 16px;color:var(--muted);border-bottom:1px solid var(--line)}
+.pal .opt{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:6px;margin:2px 4px}
+.pal .opt.sel{background:var(--hover);box-shadow:inset 0 0 0 1px var(--ring)}
+.pal .opt .g{font-size:12px;color:var(--muted)}
+.pal .opt .sp{flex:1}
+.pal .opt .ks{font-size:12px;color:var(--muted)}
+</style></head><body><h1>Fill Series, replace warning (Zenkai High Contrast)</h1><p class="sub">AGENTS.md priority 1: anything that can lose data warns first with counts. Excel's own wording (<i>Do you want to replace the contents of the destination cells?</i>) with OK and Cancel, plus the count. It appears only when a cell that will change, other than the first cell of a row or column, is not empty. The cells of the series that were empty never trigger it.</p><div class="row"><figure><div class="win t-hc" style="width:782px;height:332px"><div class="fb"><div class="name">A1:A6</div><span class="fx">fx</span><span class="ct">1</span></div><div class="gr" style="height:276px"><div class="hdr" style="left:0;top:0;width:40px;height:22px"></div><div class="hdr on" style="left:40px;top:0;width:84px;height:22px">A</div><div class="hdr" style="left:124px;top:0;width:84px;height:22px">B</div><div class="hdr" style="left:208px;top:0;width:84px;height:22px">C</div><div class="hdr on" style="left:0;top:22px;width:40px;height:22px">1</div><div class="cell r" style="left:40px;top:22px;width:84px;height:22px">1</div><div class="cell " style="left:124px;top:22px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:22px;width:84px;height:22px"></div><div class="hdr on" style="left:0;top:44px;width:40px;height:22px">2</div><div class="cell r" style="left:40px;top:44px;width:84px;height:22px">5</div><div class="cell " style="left:124px;top:44px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:44px;width:84px;height:22px"></div><div class="hdr on" style="left:0;top:66px;width:40px;height:22px">3</div><div class="cell " style="left:40px;top:66px;width:84px;height:22px"></div><div class="cell " style="left:124px;top:66px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:66px;width:84px;height:22px"></div><div class="hdr on" style="left:0;top:88px;width:40px;height:22px">4</div><div class="cell " style="left:40px;top:88px;width:84px;height:22px">n/a</div><div class="cell " style="left:124px;top:88px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:88px;width:84px;height:22px"></div><div class="hdr on" style="left:0;top:110px;width:40px;height:22px">5</div><div class="cell r" style="left:40px;top:110px;width:84px;height:22px">9</div><div class="cell " style="left:124px;top:110px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:110px;width:84px;height:22px"></div><div class="hdr on" style="left:0;top:132px;width:40px;height:22px">6</div><div class="cell " style="left:40px;top:132px;width:84px;height:22px"></div><div class="cell " style="left:124px;top:132px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:132px;width:84px;height:22px"></div><div class="hdr" style="left:0;top:154px;width:40px;height:22px">7</div><div class="cell " style="left:40px;top:154px;width:84px;height:22px"></div><div class="cell " style="left:124px;top:154px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:154px;width:84px;height:22px"></div><div class="hdr" style="left:0;top:176px;width:40px;height:22px">8</div><div class="cell " style="left:40px;top:176px;width:84px;height:22px"></div><div class="cell " style="left:124px;top:176px;width:84px;height:22px"></div><div class="cell " style="left:208px;top:176px;width:84px;height:22px"></div><div class="ov" style="left:40px;top:22px;width:84px;height:132px;background:var(--fill);border:2px solid var(--accent)"></div><div class="ov" style="left:40px;top:22px;width:84px;height:22px;border:2px solid var(--accent)"></div><div style="position:absolute;left:300px;top:60px;z-index:6"><div class="dlg" role="alertdialog" aria-label="Series" aria-modal="true" style="width:420px"><h3>Series</h3><div style="font-size:14px;line-height:20px">Do you want to replace the contents of the destination cells?</div><div style="font-size:14px;line-height:20px">3 cells in A2:A6 already contain data.</div><div class="note">Ctrl+Z undoes the fill in one step.</div><div class="foot"><span class="btn focus" role="button">Cancel</span><span class="btn pri" role="button">OK</span></div></div></div></div><div class="sb"><div class="l "><span>Ready</span></div><div></div></div></div><figcaption><b>The overwrite warning.</b> Linear, Step value 1 over A1:A6 would replace A2, A4 and A5, which already hold data. It opens after OK, before anything is written, with <b>Cancel focused</b> (ring). Enter or Esc cancels and returns to the Series dialog with its fields intact; Tab reaches OK.</figcaption></figure></div><div class="row"><figure><div class="t-hc" style="background:var(--bg);padding:14px;border:1px solid #3a3b3f"><div class="dlg" role="alertdialog" aria-label="Series" aria-modal="true" style="width:420px"><h3>Series</h3><div style="font-size:14px;line-height:20px">Do you want to replace the contents of the destination cells?</div><div style="font-size:14px;line-height:20px">1 cell in A2:A4 already contains data.</div><div class="note">Ctrl+Z undoes the fill in one step.</div><div class="foot"><span class="btn" role="button">Cancel</span><span class="btn pri focus" role="button">OK</span></div></div></div><figcaption><b>One cell, focus on OK after Tab.</b> Singular text. The ring moves to OK; Enter now applies the fill in one undo step.</figcaption></figure><figure><div class="t-hc" style="background:var(--bg);padding:14px;border:1px solid #3a3b3f"><div class="dlg" role="alertdialog" aria-label="Series" aria-modal="true" style="width:420px"><h3>Series</h3><div style="font-size:14px;line-height:20px">Do you want to replace the contents of the destination cells?</div><div style="font-size:14px;line-height:20px">12,400 cells in A2:A50001 already contain data.</div><div class="note">Ctrl+Z undoes the fill in one step.</div><div class="foot"><span class="btn focus" role="button">Cancel</span><span class="btn pri" role="button">OK</span></div></div></div><figcaption><b>A large count.</b> The count is real and uses the thousands separator of the interface language. The check reads the destination without copying it, and runs before the background job starts.</figcaption></figure></div></body></html>
