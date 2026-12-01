@@ -146,6 +146,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and an empty row there is dropped. This covers the fallback reader; the fast reader already
   did both ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)).
 
+### Settings
+
+- A setting in `settings.json` that this version does not know, such as one written by a
+  newer Zenkai or a mistyped name, no longer locks Settings. The known settings load and
+  can be changed, Settings shows a warning naming the unknown one, and it stays in the file
+  when Zenkai writes it. A real syntax error still keeps the last valid settings and leaves
+  the file untouched ([#415](https://github.com/EmilioGiordano/Zenkai/issues/415)).
+
 ## [0.1.2]
 
 ### Spreadsheet
