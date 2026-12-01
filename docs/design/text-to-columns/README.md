@@ -6,8 +6,8 @@ mockups). Tokens copy `remove-duplicates` / `paste-special`
 follow Excel's Spanish UI.
 
 Files: `Entry.html` (palette Data group and context menu placement, whole-column
-start drawn, dark), `Step1.html` (Delimited or Fixed width with preview, Original
-data type heading, dark),
+start drawn on Steps 1, 2 and 3 with the step and range in the title, dark), `Step1.html` (Delimited or Fixed width with preview, Original
+data type heading, source cells that are not text with the preview note, dark),
 `Step2-delimited.html` (checkboxes, Other as two stops, consecutive delimiters,
 text qualifier, split lines, dark),
 `Step2-fixedwidth.html` (ruler, break lines with min/max, selected-line keyboard
@@ -17,30 +17,34 @@ A1:A250, General with its note, Date enabled, Date with the six orders open, ski
 and every column skipped refused in place; no counts before Finish, dark),
 `Destination.html` (the real step 3 with the field in each state: default, invalid,
 other sheet, valid $B$1 with no count, and past XFD, overlap and past the last
-row after the Finish scan; focus ring on every refusal; Finish enabled, dark),
+row after the Finish scan; focus ring on every refusal; Finish enabled; the same
+three refusals found by Finish from Step 1 or 2, which move the wizard to Step 3, dark),
 `Advanced.html` (Advanced as its own modal dialog with the
 Separators / Separadores group; OK stays enabled and refuses in place, dark),
 `Overwrite.html` (Finish-scan alertdialog over the inert wizard with Cancel focused:
 overwrite and formula, formulas alone, General losses alone from Step 1, all
-together, unparsed dates alone; plural count templates; array-formula and merged
-refusals as Warning cards, never focused, over the live wizard, dark),
+together, unparsed dates alone, text General turns into a date alone, cells that
+are not text, {range} for scattered cells; plural count templates; array-formula and
+merged refusals as Warning cards, never focused, over the live wizard, also from
+Step 1 and 2 where they move the wizard to Step 3, dark),
 `Refusals.html` (Warning cards in sentence case, status-bar Info, whole-row and
 hidden-in-column boards, dark), `Busy.html` (top-centre busy pill with spinner and
-label only — no button, never focused; palette Cancel plus Esc — no modal,
-dark),
+label only — no button, never focused; palette Cancel plus Esc — no modal;
+the static reduce-motion ring in Dark, Light and High Contrast),
 `Result.html` (before and after, result and no-data refusal as status bar text,
 row and column counts both plural, 1-column headline drawn, dark),
-`Keyboard.html` (no Alt mnemonics anywhere; Tab order with Step 1 stops,
+`Keyboard.html` (no Alt mnemonics anywhere; the Finish-scan alertdialog as 2 stops;
+Step 3 with focus on Destination after a refusal jump; Tab order with Step 1 stops,
 two-stop Other with the bare Other: checkbox, clear-unchecks, 6-stop fixed
 width with the selected line, 7-stop Step 3 and 8-stop Step 3 with Date chosen, ←/→ for
 step-3 columns, Enter in a list),
 `Light.html` (Steps 1, 2 and the five Step 3 states, destination error,
-alertdialog over the inert wizard, Warning card, busy pill, status text and
-Advanced error, light theme),
+alertdialog over the inert wizard (with the date-like line), Warning card (also the
+Step 1 jump), busy pill, status text and Advanced error, light theme),
 `HighContrast.html` (the same boards in high contrast, with default and focus
 rings),
 `Spanish.html` (Step 3 in its six states opening on DMA, Step 2 with the tick and the
-default ring, the Finish-scan alertdialog in four variants, two refusal cards, the
+default ring, the Finish-scan alertdialog in six variants (adding text General turns into a date, and {range} past 3 areas), the array refusal found from Step 1 that moves the wizard to Step 3, two refusal cards, the
 result and the cancelled status line in Spanish, no Alt underlines, dark).
 
 ## Decisions (maintainer's, stated as facts)
@@ -108,12 +112,15 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   Spanish trailing-minus reads Signo menos final, as in Excel's Spanish UI.
 - The Finish-scan warning counts overwritten cells with data, formulas in the
   source that would become values, values General would change (leading zeros
-  dropped, digits past 15 rounded) and Date values that do not parse (they stay
-  text), in one alertdialog with Cancel focused, whichever step Finish was pressed
+  dropped, digits past 15 rounded), text General would turn into a date (1-2,
+  MAR1) and Date values that do not parse (they stay text), in one alertdialog with Cancel focused, whichever step Finish was pressed
   from and whenever one count is not zero: losses alone, formulas alone or all
   together (Overwrite.html). Dropping data is data loss under AGENTS.md
   priority 1, and this outranks Excel parity here. Text and skipped columns
-  never count; rows past the first 100 are named when they hold more fields. The
+  never count; cells that already hold a date or a number are never counted as
+  becoming a date; rows past the first 100 are named when they hold more fields.
+  {range} in the overwrite line is the bounding range of the cells with data up to 3
+  separate areas, and past 3 areas the first area plus "and N more". The
   head reads "There's already data here." only when cells are overwritten,
   otherwise "The split will change some values."; the ask is "Do you want to
   continue?". When every column is set to skip, Finish refuses in place with
@@ -135,7 +142,8 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   (Refusals.html). Info goes to the status bar only (`notices.rs`: Info never
   gets a card), so the empty-selection refusal and the success result are
   status bar text (Refusals.html, Result.html). Whole-column has no notice:
-  the wizard title shows the clipped range (Text to columns: A1:A52310).
+  the wizard title keeps Excel's wording and the step and adds the clipped range on
+  every step (Convert Text to Columns Wizard - Step 1 of 3 (A1:A52310)).
 - The preview in Steps 1 to 3 reads only the first 100 rows and every preview
   says so. Before Finish there are no counts anywhere. Every count (cells overwritten,
   formulas that become values, values General would change, Date values that do not
@@ -146,7 +154,10 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   conflict, an overwrite opens a real alertdialog (Cancel focused) over the inert
   wizard, and Esc on it returns focus to the wizard; an array or merged conflict
   is a Warning card as in notice_card.rs (never focused, no Cancel) with the wizard
-  live behind and focus on Destination. Only OK closes the wizard and runs the
+  live behind and focus on Destination. When Finish was pressed from Step 1 or 2,
+  a refused destination (array, merged, overlap, past XFD, past the last row) moves
+  the wizard to Step 3 with the focus ring on Destination, every choice kept. Only
+  OK closes the wizard and runs the
   split. Both phases show the busy pill, like busy.removing_duplicates (top
   centre, after 300 ms, spinner and label; no button, never focused; no modal
   dialog, no progress card). While the scan runs the wizard is inert and Esc
@@ -208,6 +219,10 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   from memory; Zenkai warns because it is data loss).
 - The wording of the multi-area refusal (Excel says it cannot run on a multiple
   selection).
+- That Excel turns text such as 1-2 or MAR1 into a date under General (from memory;
+  the Finish scan counts it either way).
+- That Excel splits a number, date or logical cell by the text it shows, and leaves an
+  error cell as it is (the engine does the same today).
 
 ## Round 2 (this pass: every finding of the strict review, High to Low)
 
@@ -428,3 +443,31 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   with every line deleted has 5 stops, and a dimmed Back or Next is aria-disabled and
   not a stop, everywhere (Keyboard.html); the sentence case of Text to columns is
   recorded under Decisions.
+
+
+## Round 8 (this pass: every finding of the round 7 strict review, drawn on boards)
+
+- Text that General would turn into a date (1-2, MAR1) is counted in the same Finish-scan
+  alertdialog, Cancel focused, EN and ES, alone from Step 2 and in the combined board:
+  Overwrite.html, Spanish.html, Light.html, HighContrast.html. Step 3's General note keeps
+  its promise that Finish counts the values: Step3.html.
+- A destination refused by Finish from Step 1 or 2 (array, merged, overlap, past XFD,
+  past the last row) moves the wizard to Step 3 with the focus ring on Destination:
+  Overwrite.html (array from Step 1, merged from Step 2), Destination.html (past XFD,
+  overlap, past the last row), Spanish.html, Light.html, HighContrast.html,
+  Keyboard.html.
+- The whole-column title keeps the step: Convert Text to Columns Wizard - Step 1 of 3
+  (A1:A52310), with Steps 2 and 3 drawn; the key is ttc.title.step_range and the dialog
+  name is the same text: Entry.html, Refusals.html.
+- {range} in the overwrite count is the bounding range of the cells (up to 3 areas),
+  and past 3 areas the first area plus "and N more" (ttc.replace.range.more):
+  Overwrite.html, Spanish.html.
+- Source cells that are not text split the text they show, as the engine does; an
+  error cell is left as it is and never counted: Step1.html, Overwrite.html.
+- ttc.busy.cancel_rollback is deleted and the static reduce-motion ring is drawn in
+  three themes: Busy.html.
+- Low findings: every preview region carries its aria-label and every Delimiters group
+  its name; every card closes with notice.close (Close notification, Cerrar la
+  notificación); the Finish-scan alertdialog has its own numbered stops board:
+  Step1.html, Step2-delimited.html, Overwrite.html, Spanish.html, Light.html,
+  HighContrast.html, Keyboard.html.
