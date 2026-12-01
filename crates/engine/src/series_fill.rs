@@ -536,6 +536,9 @@ fn covers_whole(written: Range, cells: u64) -> bool {
     written.cell_count() == cells
 }
 
+// Values written from one top-left cell, row by row.
+type Block = (CellPos, Vec<Vec<String>>);
+
 fn built_blocks(
     lines: &[PlannedLine],
     columns: bool,
@@ -543,7 +546,7 @@ fn built_blocks(
     cells: u64,
     cancel: &AtomicBool,
     progress: &AtomicU64,
-) -> Result<Vec<(CellPos, Vec<Vec<String>>)>, EngineError> {
+) -> Result<Vec<Block>, EngineError> {
     let mut built = 0u32;
     let mut values: Vec<Vec<Vec<String>>> = Vec::with_capacity(lines.len());
     for line in lines {
@@ -555,7 +558,7 @@ fn built_blocks(
             for _ in 0..length {
                 index += 1;
                 built += 1;
-                if built % CANCEL_CHECK_CELLS == 0 {
+                if built.is_multiple_of(CANCEL_CHECK_CELLS) {
                     progress.fetch_add(u64::from(CANCEL_CHECK_CELLS), Ordering::Relaxed);
                     if cancel.load(Ordering::Relaxed) {
                         return Err(EngineError::Cancelled);
