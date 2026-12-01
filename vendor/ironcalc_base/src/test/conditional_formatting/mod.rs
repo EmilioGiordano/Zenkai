@@ -7,6 +7,7 @@ mod formula;
 mod incremental;
 mod preview;
 mod priority;
+mod range;
 mod stop_if_true;
 mod text;
 mod time_period;

@@ -899,6 +899,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/conditional_formatting.rs`). Needs the conditional formatting runs patch
   and the cellIs comparison patch (blank results). Tests:
   `src/test/conditional_formatting/preview.rs`.
+- `set_conditional_formatting_range` (on `Model` and `UserModel`, one
+  `UpdateConditionalFormatting` undo step) changes only the range of a rule, keeping its
+  format (no new dxf, unlike `update_conditional_formatting`) and priority; the relative
+  references of a formula or cellIs rule move with the top-left cell of its areas, so
+  every cell keeps reading what it read, for trimming a rule to the cells outside a
+  selection (`src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
+  `src/test/conditional_formatting/range.rs`.
 
 Zenkai-only, not for upstream:
 

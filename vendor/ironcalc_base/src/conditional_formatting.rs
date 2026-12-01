@@ -10,7 +10,10 @@ use crate::{
         ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon, IconThreshold,
         PeriodType, TextOperator, ValueOperator,
     },
-    expressions::types::{CellReferenceIndex, CellReferenceRC},
+    expressions::{
+        parser::{stringify::to_english_string, Node},
+        types::{CellReferenceIndex, CellReferenceRC},
+    },
     functions::util::compare_values,
     types::{Color, DateSystem, Dxf},
     Model,
@@ -119,6 +122,15 @@ fn parse_cf_date_bound(value: &str, date_system: DateSystem) -> Option<f64> {
     }
     let serial = trimmed.parse::<f64>().ok()?.floor();
     Some(date_system.to_1900(serial as i64) as f64)
+}
+
+// The top-left cell of the box around `areas`, which the formulas of a rule are relative
+// to, as `parse_cf_rule_formula` reads them.
+fn top_left(areas: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+    areas
+        .iter()
+        .map(|&(row, column, _, _)| (row, column))
+        .reduce(|(top, left), (row, column)| (top.min(row), left.min(column)))
 }
 
 // A range or an array as a bound compares with nothing; an empty cell compares as Excel
@@ -1774,6 +1786,78 @@ impl<'a> Model<'a> {
             ws.conditional_formatting[index].priority = other;
         }
         Ok(())
+    }
+
+    /// Sets the range the CF rule at `index` on `sheet` applies to, keeping its kind, format
+    /// and priority. The relative references of its formulas are relative to the top-left
+    /// cell of its areas, so they move with that cell and every cell keeps reading what it
+    /// read. Returns the previous entry.
+    pub fn set_conditional_formatting_range(
+        &mut self,
+        sheet: u32,
+        index: usize,
+        range: &str,
+    ) -> Result<ConditionalFormatting, String> {
+        let Some(to) = top_left(&parse_sqref(range)) else {
+            return Err(format!("Invalid conditional formatting range: '{range}'"));
+        };
+        let old = self
+            .workbook
+            .worksheet(sheet)?
+            .conditional_formatting
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("Conditional formatting index {index} out of bounds"))?;
+        let mut rule = old.cf_rule.clone();
+        if let Some(from) = top_left(&parse_sqref(&old.range)).filter(|from| *from != to) {
+            let sheet_name = self.workbook.worksheet(sheet)?.get_name();
+            let mut move_formula = |formula: &mut String| {
+                *formula = self.cf_formula_moved(&sheet_name, formula, from, to);
+            };
+            match &mut rule {
+                CfRule::Formula { formula, .. } => move_formula(formula),
+                CfRule::CellIs {
+                    formula, formula2, ..
+                } => {
+                    move_formula(formula);
+                    if let Some(formula2) = formula2 {
+                        move_formula(formula2);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let entry = &mut self.workbook.worksheet_mut(sheet)?.conditional_formatting[index];
+        entry.range = range.to_string();
+        entry.cf_rule = rule;
+        Ok(old)
+    }
+
+    // `formula` read at `from` written at `to`; one that does not parse is kept as it is.
+    fn cf_formula_moved(
+        &mut self,
+        sheet_name: &str,
+        formula: &str,
+        (from_row, from_column): (i32, i32),
+        (to_row, to_column): (i32, i32),
+    ) -> String {
+        let trimmed = formula.trim();
+        let body = trimmed.strip_prefix('=').unwrap_or(trimmed);
+        let at = |row, column| CellReferenceRC {
+            sheet: sheet_name.to_string(),
+            row,
+            column,
+        };
+        let node = self.parse_internal_formula(body, &at(from_row, from_column));
+        if let Node::ParseErrorKind { .. } = node {
+            return formula.to_string();
+        }
+        let moved = to_english_string(&node, &at(to_row, to_column));
+        if trimmed.starts_with('=') {
+            format!("={moved}")
+        } else {
+            moved
+        }
     }
 
     /// Inserts a CF entry at `index` without modifying priority (used for undo/redo).

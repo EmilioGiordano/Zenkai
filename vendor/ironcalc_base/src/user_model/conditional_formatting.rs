@@ -141,6 +141,39 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Sets the range the CF rule at `index` on `sheet` applies to, keeping its kind,
+    /// format and priority, as one undo step; see
+    /// [`crate::Model::set_conditional_formatting_range`].
+    pub fn set_conditional_formatting_range(
+        &mut self,
+        sheet: u32,
+        index: u32,
+        range: &str,
+    ) -> Result<(), String> {
+        let old = self
+            .model
+            .set_conditional_formatting_range(sheet, index as usize, range)?;
+        let new_rule = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .conditional_formatting
+            .get(index as usize)
+            .map(|cf| cf.cf_rule.clone())
+            .ok_or_else(|| format!("Conditional formatting index {index} out of bounds"))?;
+        self.push_diff_list(vec![Diff::UpdateConditionalFormatting {
+            sheet,
+            index,
+            old_range: old.range,
+            old_rule: Box::new(old.cf_rule),
+            old_priority: old.priority,
+            new_range: range.to_string(),
+            new_rule: Box::new(new_rule),
+        }]);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
     /// Raises the priority of the CF rule at `index` on `sheet` by swapping its
     /// priority with the next-higher-priority rule. No-op if it is already the
     /// highest-priority rule.
