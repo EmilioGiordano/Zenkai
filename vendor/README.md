@@ -874,6 +874,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/cf_runs.rs`, `Model::evaluate_formula_value` in `src/model.rs`). Needs the
   conditional formatting runs patch. Tests: the end of
   `src/test/conditional_formatting/cell_is.rs`.
+- A text rule reads cells as the formula Excel writes for it does: contains, does not
+  contain, begins with and ends with read a number or a boolean as its text, every text rule
+  reads a blank as "" (so does not contain formats empty cells, through the rule's blank
+  result), an error matches only does not contain (ISERROR), and equals compares text only
+  (`text_rule_matches` in `src/conditional_formatting.rs`). Needs the cellIs comparison
+  patch above for the blank results. Tests: the end of
+  `src/test/conditional_formatting/text.rs`.
 
 Zenkai-only, not for upstream:
 

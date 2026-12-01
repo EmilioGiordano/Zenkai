@@ -166,6 +166,29 @@ fn cell_is_matches(
     }
 }
 
+/// Whether `value` passes a text rule as the formula Excel writes for it decides:
+/// SEARCH, LEFT and RIGHT read a number or a boolean as its text and a blank as "", and an
+/// error makes the formula an error, which only "does not contain" (ISERROR) turns into a
+/// match. Equals compares text alone, as `A1="text"` does. `search` is lowercase.
+fn text_rule_matches(operator: &TextOperator, value: &CalcResult, search: &str) -> bool {
+    let text = match (operator, value) {
+        (_, CalcResult::Error { .. }) => return *operator == TextOperator::DoesNotContain,
+        (_, CalcResult::String(text)) => text.to_lowercase(),
+        (_, CalcResult::EmptyCell) => String::new(),
+        (TextOperator::Equals, _) => return false,
+        (_, CalcResult::Number(number)) => format!("{number}"),
+        (_, CalcResult::Boolean(boolean)) => boolean.to_string(),
+        _ => return false,
+    };
+    match operator {
+        TextOperator::Contains => text.contains(search),
+        TextOperator::DoesNotContain => !text.contains(search),
+        TextOperator::BeginsWith => text.starts_with(search),
+        TextOperator::EndsWith => text.ends_with(search),
+        TextOperator::Equals => text == search,
+    }
+}
+
 /// Stable string key for a CellValue, used for duplicate detection.
 fn cell_value_key(v: &crate::cell::CellValue) -> Option<String> {
     use crate::cell::CellValue;
@@ -654,28 +677,43 @@ impl<'a> Model<'a> {
     }
 
     /// What a rule gives to the positions of its range that hold no cell, which it does
-    /// not record one by one. Only a cellIs rule formats a blank: Excel compares it as 0,
-    /// as "" or as FALSE.
+    /// not record one by one. Only cellIs and text rules format a blank: Excel compares it
+    /// as 0, as "" or as FALSE, and searches in it as "".
     pub(crate) fn cf_blank_results(
         &mut self,
         sheet: u32,
         rule: &CfRule,
     ) -> Vec<(CfCellResult, bool)> {
-        let CfRule::CellIs {
-            operator,
-            formula,
-            formula2,
-            dxf_id,
-            stop_if_true,
-        } = rule
-        else {
-            return Vec::new();
+        let blank = CalcResult::EmptyCell;
+        let (formats_blank, dxf_id, stop_if_true) = match rule {
+            CfRule::CellIs {
+                operator,
+                formula,
+                formula2,
+                dxf_id,
+                stop_if_true,
+            } => (
+                self.cell_is_bounds(sheet, formula, formula2.as_deref())
+                    .is_some_and(|bounds| cell_is_matches(operator, &blank, &bounds)),
+                dxf_id,
+                stop_if_true,
+            ),
+            CfRule::Text {
+                operator,
+                value,
+                dxf_id,
+                stop_if_true,
+            } => (
+                text_rule_matches(operator, &blank, &value.to_lowercase()),
+                dxf_id,
+                stop_if_true,
+            ),
+            _ => return Vec::new(),
         };
-        match self.cell_is_bounds(sheet, formula, formula2.as_deref()) {
-            Some(bounds) if cell_is_matches(operator, &CalcResult::EmptyCell, &bounds) => {
-                vec![(CfCellResult::Dxf(*dxf_id), *stop_if_true)]
-            }
-            _ => Vec::new(),
+        if formats_blank {
+            vec![(CfCellResult::Dxf(*dxf_id), *stop_if_true)]
+        } else {
+            Vec::new()
         }
     }
 
@@ -778,25 +816,21 @@ impl<'a> Model<'a> {
         let search = value.to_lowercase();
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
-                for col in c1..=c2 {
-                    if let Ok(CellValue::String(s)) = self.get_cell_value_by_index(sheet, row, col)
+                for column in c1..=c2 {
+                    // A position without a cell takes the rule's result for blanks.
+                    let cell_value = match self
+                        .workbook
+                        .worksheets
+                        .get(sheet as usize)
+                        .and_then(|worksheet| worksheet.sheet_data.get(row, column))
                     {
-                        let cell_lower = s.to_lowercase();
-                        let matches = match operator {
-                            TextOperator::Contains => cell_lower.contains(search.as_str()),
-                            TextOperator::DoesNotContain => !cell_lower.contains(search.as_str()),
-                            TextOperator::BeginsWith => cell_lower.starts_with(search.as_str()),
-                            TextOperator::EndsWith => cell_lower.ends_with(search.as_str()),
-                            TextOperator::Equals => cell_lower == search.as_str(),
-                        };
-                        if matches {
-                            self.record_cf_result(
-                                row,
-                                col,
-                                CfCellResult::Dxf(dxf_id),
-                                stop_if_true,
-                            );
+                        Some(cell) => {
+                            self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
                         }
+                        None => continue,
+                    };
+                    if text_rule_matches(operator, &cell_value, &search) {
+                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
                     }
                 }
             }
