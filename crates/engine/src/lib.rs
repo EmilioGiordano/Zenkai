@@ -43,6 +43,7 @@ mod shown_cells;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
+mod text_convert;
 mod text_split;
 mod theme_slots;
 #[cfg(test)]
@@ -69,6 +70,10 @@ pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
+pub use text_convert::{
+    CalendarDate, ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TargetFormat,
+    TrailingMinus, cell_input, convert,
+};
 pub use text_split::{
     Breaks, Consecutive, Delimiter, MAX_PIECES, Qualifier, Spaces, Split, TooManyPieces, split_line,
 };
