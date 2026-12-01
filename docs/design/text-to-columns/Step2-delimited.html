@@ -12,7 +12,7 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .grp{font-size:12px;color:var(--muted);margin:8px 0 2px}
 .check{display:flex;align-items:center;gap:8px;height:28px}
 .box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center;color:var(--bg);font-size:11px}
-.box.on{background:var(--sheet-accent);border-color:var(--sheet-accent);color:#fff}
+.box.on{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
 .other{width:36px;height:24px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--muted);text-align:center;font:inherit}
 .other.full{color:var(--fg)}
 .qual{width:120px;height:26px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit;padding:0 6px}
@@ -28,7 +28,7 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — Step 2 of 3, delimited (dark)</h1>
-<p class="sub">Semicolon is checked because the CSV sniffing (reused from <i>csv_preview</i>) found it; several boxes may be checked at once. <b>Treat consecutive delimiters as one</b> is unchecked. Text qualifier is <b>"</b>; a delimiter inside a qualified value does not split. The preview redraws a split line <span style="color:#4caf7a">|</span> at every split as the options change — the row <span style="color:#e8e8e8">"a;;b";c</span> splits into two fields, not three, because the quoted <span style="color:#e8e8e8">;;</span> stays together.</p>
+<p class="sub">Step 1 always opens with Tab, as in Excel; pressing <kbd>Next</kbd> applies the sniffed guess, so Semicolon is checked here (reused from <i>csv_preview</i>). Several boxes may be checked at once. Typing in <b>Other</b> checks Other at once. <b>Treat consecutive delimiters as one</b> is unchecked. Checked boxes are white with a dark tick (about 15:1, the remove-duplicates shape); the green stays for the split lines, which are about 7:1 on the dark ground. Text qualifier is a list (<b>"</b>, <b>'</b>, <b>{none}</b>); a delimiter inside a qualified value does not split, and the qualifier is stripped in the preview. The preview — the first 100 rows — redraws a split line <span style="color:#4caf7a">|</span> at every split as the options change: the row <span style="color:#e8e8e8">"a;;b";c</span> renders as <span style="color:#e8e8e8">a;;b | c</span>, two fields, because the quoted <span style="color:#e8e8e8">;;</span> stays together. The tick is white on the green box (about 7:1). Column and overwrite counts come from a scan of the whole selection, not the preview.</p>
 <div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A6 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
 <p class="step">This screen lets you set the delimiters your data contains.</p>
@@ -40,18 +40,19 @@ kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;borde
 <div class="check"><span class="box"></span><span>Space</span></div>
 <div class="check"><span class="box"></span><span>Other:</span><span class="other" aria-label="Other delimiter">&nbsp;</span></div></div></div>
 <div class="check" style="margin-top:4px"><span class="box"></span><span>Treat consecutive delimiters as one</span></div>
-<div class="check"><span>Text qualifier:</span><span class="qual">"</span></div>
-<div class="prev"><div class="t">Data preview</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
+<div class="check"><span>Text qualifier:</span><span class="qual" role="listbox" aria-label="Text qualifier">" ▾</span></div>
+<div class="prev"><div class="t">Preview of the first 100 rows:</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
 d <span class="brk">|</span> e <span class="brk">|</span> f
-"a;;b" <span class="brk">|</span> c</div></div>
+a;;b <span class="brk">|</span> c</div></div>
 <div class="foot"><span class="btn">&lt; Back</span><span class="btn">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
-<tr><td>ttc.step2.set_delims</td><td>This screen lets you set the delimiters your data contains.</td><td>Esta pantalla le permite establecer los delimitadores que contienen sus datos.</td></tr>
+<tr><td>ttc.step2.set_delims</td><td>This screen lets you set the delimiters your data contains.</td><td>Esta pantalla te permite establecer los delimitadores que contienen tus datos.</td></tr>
 <tr><td>ttc.delimiters</td><td>Delimiters</td><td>Delimitadores</td></tr>
 <tr><td>ttc.delim.tab/semicolon/comma/space/other</td><td>Tab / Semicolon / Comma / Space / Other:</td><td>Tabulación / Punto y coma / Coma / Espacio / Otro:</td></tr>
 <tr><td>ttc.consecutive</td><td>Treat consecutive delimiters as one</td><td>Considerar delimitadores consecutivos como uno solo</td></tr>
 <tr><td>ttc.qualifier</td><td>Text qualifier:</td><td>Calificador de texto:</td></tr>
-<tr><td>ttc.data_preview</td><td>Data preview</td><td>Vista previa de los datos</td></tr></table>
+<tr><td>ttc.qualifier.double/single/none</td><td>" / ' / {none}</td><td>" / ' / {ninguno}</td></tr>
+<tr><td>ttc.data_preview</td><td>Preview of the first 100 rows:</td><td>Vista previa de las primeras 100 filas:</td></tr></table>
 </body></html>

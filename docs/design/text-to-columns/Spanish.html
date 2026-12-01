@@ -5,7 +5,7 @@
 .t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
 *{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
 h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
-.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:600px;font-size:13px}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:640px;font-size:13px}
 .tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
 .dlg{position:absolute;left:190px;top:44px;width:600px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
 .dlg h3{margin:0 0 2px;font-size:13px}.dlg .step{margin:0 0 8px;font-size:12px;color:var(--muted)}
@@ -17,36 +17,41 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .dest{display:flex;align-items:center;gap:8px;margin-top:8px}.dest .box{height:26px;flex:1;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font-family:'IBM Plex Mono',monospace;font-size:12px;padding:0 8px;display:flex;align-items:center}
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
-.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}.btn.dis{opacity:.45}
 .focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
 .status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 </style></head><body>
 <h1>Texto en columnas — paso 3 de 3 en español (oscuro)</h1>
-<p class="sub">Mismo diálogo y medidas que Step3.html, con las cadenas del Excel en español. Las cadenas largas (No importar columna (saltar), Considerar delimitadores consecutivos como uno solo, Atrás/Siguiente/Finalizar/Cancelar) caben en el diálogo de 600 px sin ajustes. Sin letras Alt: Tab cubre los stops, como en remove-duplicates/Spanish.html. Forma informal, como el catálogo existente (Elige, Copia).</p>
+<p class="sub">Mismo diálogo y medidas que Step3.html, con las cadenas del Excel en español. Registro informal como en es.properties (Elige, te permite, Selecciona, Quita): nada de usted. Nombres del Excel en español: paso 1 <b>De ancho fijo</b>, aquí <b>Formato de los datos en columnas</b>, órdenes de fecha <b>DMA, MDA, AMD, MAD, DAM, ADM</b>. El carácter de puntos suspensivos es siempre el único <b>…</b> (nunca tres puntos), y los recuentos usan <b>celda/celdas</b>. Las cadenas largas (No importar columna (saltar), Siguiente/Finalizar/Cancelar) caben en el diálogo de 600 px sin ajustes. Sin letras Alt: Tab cubre los stops, como en remove-duplicates/Spanish.html. El botón Siguiente tenue mantiene su sitio para que Atrás y Finalizar no se muevan.</p>
 <div class="win t-dark"><div class="tb"><span>Asistente para convertir texto en columnas — A1:A5 seleccionado</span></div>
 <div class="dlg" role="dialog" aria-label="Asistente para convertir texto en columnas" lang="es"><h3>Asistente para convertir texto en columnas - Paso 3 de 3</h3>
-<p class="step">Esta pantalla le permite seleccionar cada columna y establecer el formato de datos.</p>
+<p class="step">Esta pantalla te permite seleccionar cada columna y establecer el formato de datos.</p>
+<div class="step">Vista previa de los datos (primeras 100 filas, se desplaza lateralmente):</div>
 <div class="cols"><div class="col"><div class="hd">General</div>a<br>d<br>g</div><div class="col"><div class="hd">General</div>b<br>e<br>h</div><div class="col pick focus"><div class="hd">Texto</div>007<br>042<br>013</div></div>
-<div class="step">Formato de los datos en columna</div>
+<div class="step">Formato de los datos en columnas</div>
 <div style="display:flex;gap:18px"><div>
 <div class="radio"><span class="dot"></span><span>General</span></div>
 <div class="radio"><span class="dot on"></span><span>Texto</span></div></div><div>
-<div class="radio"><span class="dot"></span><span>Fecha:</span><span class="order">DMY</span></div>
+<div class="radio"><span class="dot"></span><span>Fecha:</span><span class="order">DMA</span></div>
 <div class="radio"><span class="dot"></span><span>No importar columna (saltar)</span></div></div></div>
-<div class="dest"><span>Destino:</span><span class="box">$A$1</span><span class="btn" style="min-width:0">Avanzadas...</span></div>
-<div class="foot"><span class="btn">&lt; Atrás</span><span class="btn pri">Finalizar</span><span class="btn">Cancelar</span></div></div>
+<div class="dest"><span>Destino:</span><span class="box">$A$1</span><span class="btn" style="min-width:0">Avanzadas…</span></div>
+<div class="foot"><span class="btn">&lt; Atrás</span><span class="btn dis" aria-hidden="true">Siguiente &gt;</span><span class="btn pri">Finalizar</span><span class="btn">Cancelar</span></div></div>
 <div class="status"><span>Listo</span><span>Hoja1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Cadenas en este estado</h2>
 <table class="str"><tr><th>Clave</th><th>English</th><th>Español</th></tr>
 <tr><td>ttc.title</td><td>Convert Text to Columns Wizard</td><td>Asistente para convertir texto en columnas</td></tr>
-<tr><td>ttc.step3.select</td><td>This screen lets you select each column and set the Data Format.</td><td>Esta pantalla le permite seleccionar cada columna y establecer el formato de datos.</td></tr>
-<tr><td>ttc.format</td><td>Column data format</td><td>Formato de los datos en columna</td></tr>
+<tr><td>ttc.step1.fixed</td><td>Fixed width</td><td>De ancho fijo</td></tr>
+<tr><td>ttc.step3.select</td><td>This screen lets you select each column and set the Data Format.</td><td>Esta pantalla te permite seleccionar cada columna y establecer el formato de datos.</td></tr>
+<tr><td>ttc.step3.preview_label</td><td>Data preview (first 100 rows, scrolls sideways):</td><td>Vista previa de los datos (primeras 100 filas, se desplaza lateralmente):</td></tr>
+<tr><td>ttc.format</td><td>Column data format</td><td>Formato de los datos en columnas</td></tr>
 <tr><td>ttc.format.general/text</td><td>General / Text</td><td>General / Texto</td></tr>
 <tr><td>ttc.format.date</td><td>Date:</td><td>Fecha:</td></tr>
+<tr><td>ttc.format.date_order</td><td>DMY / MDY / YMD / MYD / DYM / YDM</td><td>DMA / MDA / AMD / MAD / DAM / ADM</td></tr>
 <tr><td>ttc.format.skip</td><td>Do not import column (skip)</td><td>No importar columna (saltar)</td></tr>
 <tr><td>ttc.destination</td><td>Destination:</td><td>Destino:</td></tr>
-<tr><td>ttc.advanced</td><td>Advanced...</td><td>Avanzadas...</td></tr>
-<tr><td>button.back / finish / cancel</td><td>&lt; Back / Finish / Cancel</td><td>&lt; Atrás / Finalizar / Cancelar</td></tr>
-<tr><td>status.ready</td><td>Ready</td><td>Listo</td></tr></table>
+<tr><td>ttc.advanced</td><td>Advanced…</td><td>Avanzadas…</td></tr>
+<tr><td>ttc.replace.body</td><td>There's already data here. {n} cells with data ({range}) will be replaced…</td><td>Ya hay datos aquí. Se reemplazarán {n} celdas con datos ({range})… (1 celda con datos para el singular)</td></tr>
+<tr><td>button.back / next / finish / cancel</td><td>&lt; Back / Next &gt; / Finish / Cancel</td><td>&lt; Atrás / Siguiente &gt; / Finalizar / Cancelar</td></tr>
+<tr><td>status.ready / working</td><td>Ready / Working…</td><td>Listo / Trabajando…</td></tr></table>
 </body></html>

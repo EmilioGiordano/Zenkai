@@ -22,7 +22,7 @@ table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0
 kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
 </style></head><body>
 <h1>Text to Columns — overwrite warning (dark)</h1>
-<p class="sub">Splitting A1:A5 on <span style="color:#e8e8e8">;</span> into three columns would write over B2:B4, which hold data. The warning names the count (Zenkai decision, priority 1): <b>3 cells with data will be replaced</b>. <kbd>OK</kbd> replaces them; <kbd>Cancel</kbd> (or <kbd>Esc</kbd>) changes nothing and returns to the wizard. Either way the whole conversion stays one undo step (<kbd>Ctrl</kbd>+<kbd>Z</kbd> restores the sheet exactly).</p>
+<p class="sub">Splitting A1:A5 on <span style="color:#e8e8e8">;</span> into three columns would write over B2:B4, which hold data, and A3 holds a formula that would become a static value. One warning names both counts (Zenkai decision, priority 1): <b>3 cells with data (B2:B4) will be replaced, and 1 formula in the source will become a value</b>. Replacing a formula is data loss, so this warning outranks Excel parity. Focus starts on <kbd>Cancel</kbd>, so <kbd>Enter</kbd> changes nothing; <kbd>Esc</kbd> does the same and returns to the wizard. Counts come from a scan of the whole selection — if rows past the first 100 hold more fields, the warning says so ("including rows past row 100"). Columns set to skip keep their destination cells. The whole conversion stays one undo step (<kbd>Ctrl</kbd>+<kbd>Z</kbd> restores the sheet exactly).</p>
 <div class="win t-dark"><div class="tb"><span>Finish pressed — B2:B4 hold data</span></div>
 <div class="hdr" style="left:0;top:36px;width:40px;height:20px"></div>
 <div class="hdr" style="left:40px;top:36px;width:120px;height:20px">A</div><div class="hdr" style="left:160px;top:36px;width:120px;height:20px">B</div><div class="hdr" style="left:280px;top:36px;width:120px;height:20px">C</div>
@@ -32,12 +32,14 @@ kbd{font-family:monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555
 <div class="cell" style="left:40px;top:100px;width:120px;height:22px">g;h;i</div><div class="cell at" style="left:160px;top:100px;width:120px;height:22px">keep me</div>
 <div class="cell" style="left:40px;top:122px;width:120px;height:22px">j;k;l</div><div class="cell at" style="left:160px;top:122px;width:120px;height:22px">keep me</div>
 <div class="dlg" role="alertdialog" aria-label="Replace data"><h3>Text to Columns</h3>
-<p>There's already data here. 3 cells with data will be replaced. Do you want to replace them?</p>
-<div class="foot"><span class="btn">Cancel</span><span class="btn pri focus">OK</span></div></div>
+<p>There's already data here. 3 cells with data (B2:B4) will be replaced, and 1 formula in the source will become a value. Do you want to replace them?</p>
+<div class="foot"><span class="btn focus">Cancel</span><span class="btn pri">OK</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
 <tr><td>ttc.replace.title</td><td>Text to Columns</td><td>Texto en columnas</td></tr>
-<tr><td>ttc.replace.body</td><td>There's already data here. {n} cells with data will be replaced. Do you want to replace them?</td><td>Ya hay datos aquí. Se reemplazarán {n} celdas con datos. ¿Desea reemplazarlas?</td></tr>
+<tr><td>ttc.replace.body</td><td>There's already data here. {n} cells with data ({range}) will be replaced, and {m} formulas in the source will become values. Do you want to replace them?</td><td>Ya hay datos aquí. Se reemplazarán {n} celdas con datos ({range}) y {m} fórmulas del origen se convertirán en valores. ¿Quieres reemplazarlos?</td></tr>
+<tr><td>ttc.replace.body.one_cell</td><td>There's already data here. 1 cell with data ({range}) will be replaced. Do you want to replace it?</td><td>Ya hay datos aquí. Se reemplazará 1 celda con datos ({range}). ¿Quieres reemplazarla?</td></tr>
+<tr><td>ttc.replace.body.wide_rows</td><td>Rows past row 100 hold more fields; the counts above already include them.</td><td>Las filas más allá de la fila 100 tienen más campos; los recuentos anteriores ya las incluyen.</td></tr>
 <tr><td>button.ok / cancel</td><td>OK / Cancel</td><td>Aceptar / Cancelar</td></tr></table>
 </body></html>

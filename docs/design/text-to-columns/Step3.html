@@ -15,9 +15,6 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 .radio{display:flex;gap:8px;align-items:center;height:26px}.dot{width:14px;height:14px;border-radius:7px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center}.dot.on{border-color:var(--fg)}.dot.on::after{content:"";width:6px;height:6px;border-radius:3px;background:var(--fg)}
 .order{width:80px;height:24px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit;padding:0 4px}
 .dest{display:flex;align-items:center;gap:8px;margin-top:8px}.dest .box{height:26px;flex:1;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font-family:'IBM Plex Mono',monospace;font-size:12px;padding:0 8px;display:flex;align-items:center}
-.adv{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px}.adv .t{color:var(--muted);margin-bottom:6px}
-.adv .frow{display:flex;align-items:center;gap:8px;height:26px}.adv .fld{width:60px;height:24px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit;text-align:center}
-.cbx{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none}
 .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
 .btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
@@ -26,31 +23,30 @@ h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1
 table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
 </style></head><body>
 <h1>Text to Columns — Step 3 of 3, column data format (dark)</h1>
-<p class="sub">Click a preview column, then choose its format. The third column is selected and set to <b>Text</b>, so the IDs keep their leading zeros; the header of each preview column shows its format (General, General, Text). Destination defaults to the first cell of the selection ($A$1), so the first piece replaces the source and the rest fill the cells to the right. Finish writes static values, never formulas, in one undo step.</p>
+<p class="sub">Click a preview column, then choose its format. The third column is selected and set to <b>Text</b>, so the IDs keep their leading zeros; the header of each preview column shows its format (General, General, Text). The preview shows the first 100 rows; the column count (3) comes from a scan of the whole selection before Finish writes anything, and the overwrite warning says so when later rows hold more fields. <b>General</b> converts in place: 2 of the 6 preview values in column 1 would become numbers — only <b>Text</b> keeps a value as written. Destination defaults to the first cell of the selection ($A$1), so the first piece replaces the source and the rest fill the cells to the right; type a reference or click the grid to change it (no range-picker: neither paste-special nor goal-seek has one). <b>Advanced…</b> opens its own modal dialog (see Advanced.html). Finish writes static values, never formulas, in one undo step.</p>
 <div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A5 selected</span></div>
 <div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
 <p class="step">This screen lets you select each column and set the Data Format.</p>
-<div class="cols"><div class="col"><div class="hd">General</div>a<br>d<br>g</div><div class="col"><div class="hd">General</div>b<br>e<br>h</div><div class="col pick focus"><div class="hd">Text</div>007<br>042<br>013</div></div>
+<div class="prev-lbl" style="font-size:12px;color:var(--muted)">Data preview (first 100 rows, scrolls sideways):</div>
+<div class="cols" role="listbox" aria-label="Result columns" tabindex="0"><div class="col" role="option" aria-selected="false" aria-label="Column 1, General"><div class="hd">General</div>a<br>d<br>g</div><div class="col" role="option" aria-selected="false" aria-label="Column 2, General"><div class="hd">General</div>b<br>e<br>h</div><div class="col pick focus" role="option" aria-selected="true" aria-label="Column 3, Text"><div class="hd">Text</div>007<br>042<br>013</div></div>
 <div class="step">Column data format</div>
 <div style="display:flex;gap:18px"><div>
 <div class="radio"><span class="dot"></span><span>General</span></div>
 <div class="radio"><span class="dot on"></span><span>Text</span></div></div><div>
-<div class="radio"><span class="dot"></span><span>Date:</span><span class="order">MDY</span></div>
+<div class="radio"><span class="dot"></span><span>Date:</span><span class="order" role="listbox" aria-label="Date order" aria-disabled="true" style="opacity:.45">MDY ▾</span></div>
 <div class="radio"><span class="dot"></span><span>Do not import column (skip)</span></div></div></div>
-<div class="dest"><span>Destination:</span><span class="box">$A$1</span><span class="btn" style="min-width:0">Advanced...</span></div>
-<div class="adv"><div class="t">Advanced Text Import Settings (open via Advanced...)</div>
-<div class="frow"><span style="width:150px">Decimal separator:</span><span class="fld">.</span><span style="width:150px;margin-left:12px">Thousands separator:</span><span class="fld">,</span></div>
-<div class="frow"><span class="cbx"></span><span>Trailing minus for negative numbers</span></div></div>
-<div class="foot"><span class="btn">&lt; Back</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
+<div class="dest"><span>Destination:</span><span class="box" role="textbox" aria-label="Destination">$A$1</span><span class="btn" style="min-width:0">Advanced…</span></div>
+<div class="foot"><span class="btn">&lt; Back</span><span class="btn dis" aria-hidden="true">Next &gt;</span><span class="btn pri">Finish</span><span class="btn">Cancel</span></div></div>
 <div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
 <h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
 <table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
-<tr><td>ttc.step3.select</td><td>This screen lets you select each column and set the Data Format.</td><td>Esta pantalla le permite seleccionar cada columna y establecer el formato de datos.</td></tr>
-<tr><td>ttc.format</td><td>Column data format</td><td>Formato de los datos en columna</td></tr>
+<tr><td>ttc.step3.select</td><td>This screen lets you select each column and set the Data Format.</td><td>Esta pantalla te permite seleccionar cada columna y establecer el formato de datos.</td></tr>
+<tr><td>ttc.step3.preview_label</td><td>Data preview (first 100 rows, scrolls sideways):</td><td>Vista previa de los datos (primeras 100 filas, se desplaza lateralmente):</td></tr>
+<tr><td>ttc.format</td><td>Column data format</td><td>Formato de los datos en columnas</td></tr>
 <tr><td>ttc.format.general/text</td><td>General / Text</td><td>General / Texto</td></tr>
 <tr><td>ttc.format.date</td><td>Date:</td><td>Fecha:</td></tr>
+<tr><td>ttc.format.date_order</td><td>DMY / MDY / YMD / MYD / DYM / YDM</td><td>DMA / MDA / AMD / MAD / DAM / ADM</td></tr>
 <tr><td>ttc.format.skip</td><td>Do not import column (skip)</td><td>No importar columna (saltar)</td></tr>
 <tr><td>ttc.destination</td><td>Destination:</td><td>Destino:</td></tr>
-<tr><td>ttc.advanced</td><td>Advanced...</td><td>Avanzadas...</td></tr>
-<tr><td>ttc.adv.decimal/thousands/trailing</td><td>Decimal separator: / Thousands separator: / Trailing minus for negative numbers</td><td>Separador decimal: / Separador de miles: / Signo menos detrás para números negativos</td></tr></table>
+<tr><td>ttc.advanced</td><td>Advanced…</td><td>Avanzadas…</td></tr></table>
 </body></html>
