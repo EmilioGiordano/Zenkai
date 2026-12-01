@@ -45,8 +45,10 @@ mod style_growth;
 mod table_headers;
 mod text_convert;
 mod text_numbers;
+mod text_source;
 mod text_split;
 mod text_to_columns;
+mod text_write;
 mod theme_slots;
 #[cfg(test)]
 mod used_end_property;

@@ -4,32 +4,17 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use ironcalc::base::number_format::get_num_fmt_str;
-use ironcalc::base::types::{Cell, Worksheet};
-use zenkai_types::{CellPos, GoToTarget, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId, parse_go_to};
+use ironcalc::base::types::Cell;
+use zenkai_types::{CellPos, GoToTarget, MAX_COLS, MAX_ROWS, Range, SheetId, parse_go_to};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
-use crate::filtered_clear::row_styles;
 use crate::model::{for_each_within, position};
-use crate::text_convert::{ColumnFormat, NumberMarks, TargetFormat, cell_input};
-use crate::text_split::{Split, split_line};
-use crate::workbook::{Engine, Workbook, col_i32, rejected, row_i32};
-
-// Per written cell: its piece, its input and the undo step's copy of the input, as strings;
-// the undo step's old cell and the paste's map of old cells by place.
-const SPLIT_CELL_BYTES: u64 =
-    (3 * size_of::<String>() + 2 * size_of::<Option<Cell>>() + size_of::<(i32, i32)>()) as u64;
-// The text of each piece is held as the piece, the input, the pasted text and the undo step.
-const SPLIT_TEXT_COPIES: u64 = 4;
-const SPLIT_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
-
-fn within_budget(cells: u64, text_bytes: u64) -> bool {
-    cells
-        .saturating_mul(SPLIT_CELL_BYTES)
-        .saturating_add(text_bytes.saturating_mul(SPLIT_TEXT_COPIES))
-        <= SPLIT_BUDGET_BYTES
-}
+use crate::text_convert::{ColumnFormat, NumberMarks};
+use crate::text_source::{SourceRows, offset_of, within_budget};
+use crate::text_split::Split;
+use crate::text_write::BlockWrite;
+use crate::workbook::{Engine, Workbook, col_i32, row_i32};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SplitRefusal {
@@ -83,7 +68,7 @@ impl TextToColumns {
         }
     }
 
-    fn format(&self, piece: usize) -> ColumnFormat {
+    pub(crate) fn format(&self, piece: usize) -> ColumnFormat {
         self.formats.get(piece).copied().unwrap_or_default()
     }
 }
@@ -112,41 +97,8 @@ pub struct SplitDone {
     pub changed: Vec<Range>,
 }
 
-struct SourceRow {
-    row: RowIdx,
-    pieces: Vec<String>,
-    formula: bool,
-}
-
-struct SourceRows {
-    source: Range,
-    rows: Vec<SourceRow>,
-    widest: usize,
-    text_bytes: u64,
-}
-
-struct BlockWrite {
-    origin: CellPos,
-    rows: Vec<Vec<String>>,
-}
-
-impl BlockWrite {
-    fn range(&self) -> Range {
-        let height = i64::try_from(self.rows.len()).unwrap_or(i64::MAX);
-        let width = self.rows.first().map_or(0, Vec::len);
-        let width = i64::try_from(width).unwrap_or(i64::MAX);
-        Range::new(
-            self.origin,
-            CellPos::new(
-                self.origin.row.offset(height - 1),
-                self.origin.col.offset(width - 1),
-            ),
-        )
-    }
-}
-
 // Neighbouring pieces that are written, as (first piece, count).
-fn column_runs(job: &TextToColumns, widest: usize) -> Vec<(usize, usize)> {
+pub(crate) fn column_runs(job: &TextToColumns, widest: usize) -> Vec<(usize, usize)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for piece in (0..widest).filter(|piece| job.format(*piece) != ColumnFormat::Skip) {
         match runs.last_mut() {
@@ -155,10 +107,6 @@ fn column_runs(job: &TextToColumns, widest: usize) -> Vec<(usize, usize)> {
         }
     }
     runs
-}
-
-fn offset_of(row: RowIdx, from: RowIdx) -> i64 {
-    i64::from(row.get()) - i64::from(from.get())
 }
 
 impl Workbook {
@@ -204,9 +152,9 @@ impl Workbook {
         self.checked_plan(sheet, job, &rows)
     }
 
-    // Plans again on the sheet as it is now, then writes. A cancel is honoured until the
-    // write starts, leaving the sheet untouched; the write is one engine paste per rectangle
-    // and runs to its end.
+    // Plans again on the sheet as it is now, then writes, as one undo step. A cancel is
+    // honoured until the write starts, leaving the sheet untouched; the write is one engine
+    // paste per rectangle and runs to its end.
     pub fn text_to_columns(
         &mut self,
         sheet: SheetId,
@@ -220,82 +168,11 @@ impl Workbook {
         if cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
-        self.as_one_undo_step(|book| {
-            // The step evaluates once when it ends, not once per rectangle.
-            book.model.pause_evaluation();
-            writes
-                .iter()
-                .try_for_each(|write| book.set_inputs(sheet, write.origin, &write.rows))
-        })?;
+        self.write_blocks(sheet, &writes)?;
         Ok(SplitDone {
             plan,
             changed: writes.iter().map(BlockWrite::range).collect(),
         })
-    }
-
-    // Excel splits the text a cell shows, so a number is split as it is formatted.
-    fn split_source(
-        &self,
-        sheet: SheetId,
-        job: &TextToColumns,
-        cancel: &AtomicBool,
-        rows_read: &AtomicU32,
-    ) -> Result<SourceRows, EngineError> {
-        if job.source.cols() != 1 {
-            return Err(SplitRefusal::SeveralColumns.into());
-        }
-        let source = job
-            .source
-            .clip_to(self.used_end(sheet))
-            .ok_or(SplitRefusal::Nothing)?;
-        let mut cells: Vec<(i32, bool)> = Vec::new();
-        let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
-        for_each_within(sheet_data, source, |row, _, cell| {
-            if !matches!(cell, Cell::EmptyCell { .. }) {
-                cells.push((row, cell.has_formula()));
-            }
-        });
-        cells.sort_unstable_by_key(|(row, _)| *row);
-        let mut found = SourceRows {
-            source,
-            rows: Vec::new(),
-            widest: 0,
-            text_bytes: 0,
-        };
-        let mut pieces_read: u64 = 0;
-        for (row, formula) in cells {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(EngineError::Cancelled);
-            }
-            let pos = position(row, col_i32(source.start.col));
-            rows_read.store(
-                u32::try_from(offset_of(pos.row, source.start.row) + 1).unwrap_or(u32::MAX),
-                Ordering::Relaxed,
-            );
-            let text = self
-                .formatted_text(sheet, pos)
-                .ok_or_else(|| rejected(format!("cell {pos} could not be read")))?;
-            if text.is_empty() {
-                continue;
-            }
-            let pieces = split_line(&text, &job.split).map_err(|_| SplitRefusal::PastLastColumn)?;
-            pieces_read += pieces.len() as u64;
-            found.text_bytes += pieces.iter().map(|piece| piece.len() as u64).sum::<u64>();
-            if !within_budget(pieces_read, found.text_bytes) {
-                return Err(SplitRefusal::TooLarge.into());
-            }
-            found.widest = found.widest.max(pieces.len());
-            found.rows.push(SourceRow {
-                row: pos.row,
-                pieces,
-                formula,
-            });
-        }
-        rows_read.store(source.rows(), Ordering::Relaxed);
-        if found.rows.is_empty() {
-            return Err(SplitRefusal::Nothing.into());
-        }
-        Ok(found)
     }
 
     fn checked_plan(
@@ -435,126 +312,11 @@ impl Workbook {
         });
         Ok(count)
     }
-
-    fn block_writes(
-        &self,
-        sheet: SheetId,
-        job: &TextToColumns,
-        rows: &SourceRows,
-        plan: &SplitPlan,
-    ) -> Result<Vec<BlockWrite>, EngineError> {
-        let ws = worksheet(self.model.get_model(), sheet)?;
-        let targets = TargetFormats::of(self, ws, plan.block);
-        let spaces = job.split.spaces();
-        let runs = column_runs(job, rows.widest);
-        let mut writes = Vec::new();
-        for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
-            let row_offset = offset_of(row_run[0].row, rows.source.start.row);
-            for (first, count) in &runs {
-                let origin = CellPos::new(
-                    plan.block.start.row.offset(row_offset),
-                    plan.block.start.col.offset(*first as i64),
-                );
-                let inputs = row_run
-                    .iter()
-                    .enumerate()
-                    .map(|(index, source_row)| {
-                        let row = origin.row.offset(index as i64);
-                        (*first..*first + *count)
-                            .filter_map(|piece| {
-                                let text = source_row.pieces.get(piece).map_or("", String::as_str);
-                                let col = plan.block.start.col.offset(piece as i64);
-                                let target = targets.at(ws, CellPos::new(row, col));
-                                cell_input(text, job.format(piece), job.marks, spaces, target)
-                            })
-                            .collect()
-                    })
-                    .collect();
-                writes.push(BlockWrite {
-                    origin,
-                    rows: inputs,
-                });
-            }
-        }
-        Ok(writes)
-    }
-}
-
-// Which cells of the block are formatted as Text, read as `Worksheet::get_style` does but
-// with the row and column styles looked up once, not once per cell.
-struct TargetFormats {
-    text_styles: Vec<bool>,
-    row_styles: std::collections::HashMap<i32, Option<i32>>,
-    first_col: i32,
-    column_styles: Vec<i32>,
-}
-
-impl TargetFormats {
-    fn of(book: &Workbook, ws: &Worksheet, block: Range) -> TargetFormats {
-        let styles = &book.model.get_model().workbook.styles;
-        let text_styles = styles
-            .cell_xfs
-            .iter()
-            .map(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@")
-            .collect();
-        let first_col = col_i32(block.start.col);
-        let column_styles = (first_col..=col_i32(block.end.col))
-            .map(|col| {
-                ws.cols
-                    .iter()
-                    .find(|range| (range.min..=range.max).contains(&col))
-                    .and_then(|range| range.style)
-                    .unwrap_or(0)
-            })
-            .collect();
-        TargetFormats {
-            text_styles,
-            row_styles: row_styles(ws),
-            first_col,
-            column_styles,
-        }
-    }
-
-    fn at(&self, ws: &Worksheet, pos: CellPos) -> TargetFormat {
-        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
-        let style = match ws.sheet_data.get(row, col) {
-            Some(cell) => cell.get_style(),
-            None => match self.row_styles.get(&row) {
-                Some(Some(style)) => *style,
-                _ => self
-                    .column_styles
-                    .get((col - self.first_col) as usize)
-                    .copied()
-                    .unwrap_or(0),
-            },
-        };
-        let text = usize::try_from(style)
-            .ok()
-            .and_then(|index| self.text_styles.get(index))
-            .copied()
-            .unwrap_or(false);
-        if text {
-            TargetFormat::Text
-        } else {
-            TargetFormat::Other
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_budget_holds_exactly_as_many_cells_and_bytes_as_it_names() {
-        let cells = SPLIT_BUDGET_BYTES / SPLIT_CELL_BYTES;
-        assert!(within_budget(cells, 0));
-        assert!(!within_budget(cells + 1, 0));
-        let bytes = SPLIT_BUDGET_BYTES / SPLIT_TEXT_COPIES;
-        assert!(within_budget(0, bytes));
-        assert!(!within_budget(0, bytes + 1));
-        assert!(!within_budget(u64::MAX, u64::MAX));
-    }
 
     #[test]
     fn skipped_pieces_cut_the_written_columns_into_runs() {
