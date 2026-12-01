@@ -260,7 +260,14 @@ fn an_unknown_field_is_written_back_at_the_end_of_its_own_section() {
     )
     .unwrap();
     let written: Value = serde_json::from_str(&settings.to_json().unwrap()).unwrap();
-    let last_key = |node: &Value| node.as_object().unwrap().keys().last().cloned().unwrap();
+    let last_key = |node: &Value| {
+        node.as_object()
+            .unwrap()
+            .keys()
+            .next_back()
+            .cloned()
+            .unwrap()
+    };
     assert_eq!(last_key(&written), "sync");
     assert_eq!(last_key(&written["general"]), "ribbon");
     assert_eq!(last_key(&written["agents"]), "voice");
