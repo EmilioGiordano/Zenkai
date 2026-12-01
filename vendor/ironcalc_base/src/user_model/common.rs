@@ -587,6 +587,11 @@ impl<'a> UserModel<'a> {
         !self.history.redo_stack.is_empty()
     }
 
+    /// Forgets the steps [UserModel::redo] could take, for a change kept outside the history
+    pub fn clear_redo(&mut self) {
+        self.history.redo_stack.clear();
+    }
+
     /// Returns how many steps [UserModel::undo] can take
     pub fn undo_depth(&self) -> usize {
         self.history.undo_stack.len()

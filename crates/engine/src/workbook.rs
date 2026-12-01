@@ -3469,6 +3469,7 @@ impl Engine for Workbook {
             return Ok(0);
         }
         let count = flagged.len();
+        self.model.clear_redo();
         if persistent {
             self.log_bookkeeping(sheet, bounding_range(&flagged));
             self.ignored

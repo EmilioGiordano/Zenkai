@@ -229,6 +229,17 @@ fn an_edit_after_an_undone_ignore_drops_the_ignore_from_redo() {
 }
 
 #[test]
+fn an_ignore_after_an_undone_edit_leaves_nothing_to_redo() {
+    let mut book = text_rows(&[&["49"], &["x"]]);
+    book.set_input(SHEET, pos(1, 0), "z").unwrap();
+    book.undo().unwrap();
+    book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap();
+    book.redo().unwrap();
+    assert_eq!(book.input(SHEET, pos(1, 0)), "x");
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+}
+
+#[test]
 fn session_ignores_are_not_saved() {
     let mut book = text_rows(&[&["49", "30"]]);
     assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], false), Ok(1));
