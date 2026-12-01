@@ -1,0 +1,129 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Text rotation, Format Cells Alignment tab, Zenkai Dark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:22px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
+ol.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field-line:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--sel:#1d4ed8}
+.win{position:relative;width:1280px;height:560px;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
+.grid{position:absolute;left:0;top:0;right:0}
+.cell,.hdr{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.cell{border-right:1px solid var(--line);border-bottom:1px solid var(--line);color:var(--text)}
+.cell .rot{display:inline-block;white-space:nowrap}
+.ov{position:absolute;pointer-events:none}
+.hostdlg{position:absolute;left:0;right:0;top:56px;display:flex;justify-content:center}
+.dlg{position:relative;width:560px;padding:0;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:0 10px 15px -3px rgba(0,0,0,.5);color:var(--text)}
+.tabs{display:flex;gap:4px;height:36px;border-bottom:1px solid var(--line);padding:0 16px}
+.tab{position:relative;display:flex;align-items:center;height:36px;padding:0 16px;font-size:14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;border-radius:4px 4px 0 0}
+.tab.on{color:var(--text);font-weight:500;border-bottom-color:var(--text)}
+.body{min-height:300px;display:flex;flex-direction:column;gap:12px;padding:16px;position:relative}
+.grp{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.grp .t{font-size:12px;color:var(--muted);margin-bottom:2px}
+.row2{display:flex;gap:24px}
+.col2{display:flex;flex-direction:column;gap:8px;flex:1}
+.lbl{font-size:14px;line-height:20px}
+.dd{position:relative;height:32px;display:flex;align-items:center;padding:0 8px;border:1px solid var(--field-line);border-radius:6px;font-size:14px;gap:8px}
+.dd .v{flex:1}
+.dd.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.chk{display:flex;align-items:center;gap:8px;height:28px;font-size:14px}
+.cb{position:relative;width:16px;height:16px;flex:none;border-radius:4px;border:1px solid var(--field-line);display:flex;align-items:center;justify-content:center}
+.cb svg{width:12px;height:12px;stroke:var(--text);fill:none;stroke-width:2.2;stroke-linecap:round}
+.fld{position:relative;height:32px;width:110px;display:flex;align-items:center;padding:0 4px 0 8px;border:1px solid var(--field-line);border-radius:6px;font-size:14px;gap:4px}
+.fld .v{flex:1}
+.spin{display:flex;flex-direction:column;gap:0}
+.spin span{font-size:9px;line-height:1;padding:1px 5px;color:var(--muted)}
+.dial{position:relative;width:120px;height:76px;border:1px solid var(--line);border-radius:8px;background:var(--bar);overflow:hidden}
+.dial .base{position:absolute;left:8px;right:8px;bottom:8px;height:1px;background:var(--muted)}
+.dial .needle{position:absolute;left:59px;bottom:8px;width:2px;height:56px;background:#e6b450;transform-origin:50% 100%}
+.dial .txt{position:absolute;font-size:10px;color:var(--text);white-space:nowrap}
+.hint{font-size:12px;color:var(--muted);line-height:1.5;min-height:18px}
+.foot{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 16px}
+.btn{position:relative;height:32px;min-width:76px;padding:0 16px;border-radius:6px;background:#262626;color:var(--text);font:inherit;border:1px solid transparent;display:inline-flex;align-items:center;justify-content:center}
+.btn.primary{background:var(--text);color:#171717;font-weight:500}
+.btn.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:7}
+table.str{border-collapse:collapse;font-size:12px;max-width:1100px;margin-top:8px}
+table.str th,table.str td{border:1px solid #3a3b3f;padding:4px 10px;text-align:left;vertical-align:top}
+table.str th{color:#a3a5ab;font-weight:500;background:#141416}
+table.str td{color:#d6d6d8}
+.status{position:absolute;left:0;right:0;bottom:0;height:24px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;padding:0 10px;font-size:12px}
+</style></head><body>
+<h1>Format Cells, Alignment tab with Orientation, Zenkai Dark</h1>
+<p class="sub">Opened from the Orientation menu (Format Cell Alignment&hellip;) or <span class="k">Ctrl+1</span> on the last-used tab. B3 (45&deg;) is the selection. Focus opens on Horizontal. OK is the default button, so <span class="k">Enter</span> applies from any field. Numbered badges are the Tab order, drawn in Keyboard.html.</p>
+<div class="win t-dark">
+<div class="grid" style="top:0">
+<div class="hdr" style="left:0;top:0;width:44px;height:24px"></div>
+<div class="hdr" style="left:44px;top:0;width:120px;height:24px">A</div>
+<div class="hdr" style="left:164px;top:0;width:120px;height:24px">B</div>
+<div class="cell" style="left:44px;top:24px;width:120px;height:24px">Diaz</div>
+<div class="cell" style="left:164px;top:24px;width:120px;height:24px"><span class="rot" style="transform:rotate(-45deg)">Region</span></div>
+<div class="ov" style="left:164px;top:24px;width:120px;height:24px;border:2px solid var(--accent)"></div>
+</div>
+<div class="hostdlg"><div class="dlg" role="dialog" aria-label="Format Cells: Alignment">
+<div class="tabs"><span class="tab">Number</span><span class="tab">Font</span><span class="tab on">Alignment</span></div>
+<div class="body">
+<div class="grp"><div class="t">Text alignment</div><div class="row2">
+<div class="col2"><span class="lbl">Horizontal</span><div class="dd focus"><span class="v">Center</span><span>&#9662;</span></div></div>
+<div class="col2"><span class="lbl">Vertical</span><div class="dd"><span class="v">Bottom</span><span>&#9662;</span></div></div>
+</div></div>
+<div class="grp"><div class="t">Text control</div><div class="row2">
+<div class="col2"><div class="chk"><span class="cb"></span><span>Wrap text</span></div></div>
+<div class="col2"><div class="chk"><span class="cb"></span><span>Shrink to fit</span></div></div>
+</div></div>
+<div class="grp"><div class="t">Orientation</div><div class="row2">
+<div class="dial"><div class="base"></div><div class="needle" style="transform:rotate(-45deg)"></div><div class="txt" style="left:74px;top:8px;transform:rotate(-45deg)">Text</div></div>
+<div class="col2"><span class="lbl">Degrees</span>
+<div class="fld"><span class="v">45</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div>
+<div class="chk"><span class="cb"></span><span>Vertical text</span></div>
+</div>
+</div></div>
+<div class="hint">Only the settings you change are applied to the selected cells.</div>
+</div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn primary">OK</span></div>
+</div></div>
+<span class="num" style="left:452px;top:120px">1</span>
+<span class="num" style="left:758px;top:120px">2</span>
+<span class="num" style="left:452px;top:252px">3</span>
+<span class="num" style="left:758px;top:252px">4</span>
+<span class="num" style="left:452px;top:330px">5</span>
+<span class="num" style="left:660px;top:398px">6</span>
+<span class="num" style="left:660px;top:428px">7</span>
+<span class="num" style="left:452px;top:398px">8</span>
+<span class="num" style="left:1052px;top:494px">10</span>
+<span class="num" style="left:962px;top:494px">9</span>
+<div class="status"><span>Ready</span></div>
+</div>
+<ol class="legend">
+<li><b>Third tab, appended after Font</b>: Number, Font, <b>Alignment</b>. Existing tab order is untouched; <span class="k">Ctrl+Tab</span> / <span class="k">Ctrl+PageDown</span> cycle in the same key context as today. Title is <code>Format Cells: Alignment</code>, Excel's title.</li>
+<li><b>Text alignment</b> mirrors the toolbar: Horizontal lists General, Left, Center, Right, Center Across Selection; Vertical lists Top, Center, Bottom. A value from a file that the group cannot show (Justify, Distributed) opens blank, as mixed selections do on the Font tab, and is kept on save unless changed (Notices.html).</li>
+<li><b>Text control</b> mirrors the toolbar: Wrap text and Shrink to fit checkboxes read the active cell and apply to the whole selection, like Wrap text today. Checking one still clears the other, in the same undo step (part 1, unchanged).</li>
+<li><b>Orientation</b> is Excel's: a dial, a Degrees field (&minus;90 to 90, spinner &plusmn;1 with <span class="k">&uarr;</span>/<span class="k">&darr;</span>), and a Vertical text checkbox for stacked (255). The needle and the Text label sit at the current 45&deg;. Degrees and the dial move together; checking Vertical text dims Degrees and the dial and skips them in Tab order until unchecked, which restores the previous degrees.</li>
+<li><b>Mixed selections</b> open Degrees blank with the needle hidden; Vertical text shows a dash. Touching a control applies it; untouched blanks change nothing (Font tab rule).</li>
+</ol>
+<h2>Strings shown</h2>
+<table class="str"><tr><th>Key</th><th>English</th><th>Spanish</th></tr>
+<tr><td>format.title.alignment</td><td>Format Cells: Alignment</td><td>Formato de celdas: Alineaci&oacute;n</td></tr>
+<tr><td>format.tab.alignment</td><td>Alignment</td><td>Alineaci&oacute;n</td></tr>
+<tr><td>format.align.text_alignment</td><td>Text alignment</td><td>Alineaci&oacute;n de texto</td></tr>
+<tr><td>format.align.horizontal</td><td>Horizontal</td><td>Horizontal</td></tr>
+<tr><td>format.align.vertical</td><td>Vertical</td><td>Vertical</td></tr>
+<tr><td>format.align.text_control</td><td>Text control</td><td>Control del texto</td></tr>
+<tr><td>format.align.wrap</td><td>Wrap text</td><td>Ajustar texto</td></tr>
+<tr><td>format.align.shrink</td><td>Shrink to fit</td><td>Reducir hasta ajustar</td></tr>
+<tr><td>format.align.orientation</td><td>Orientation</td><td>Orientaci&oacute;n</td></tr>
+<tr><td>format.align.degrees</td><td>Degrees</td><td>Grados</td></tr>
+<tr><td>format.align.vertical_text</td><td>Vertical text</td><td>Texto vertical</td></tr>
+<tr><td>format.align.only_changes</td><td>Only the settings you change are applied to the selected cells.</td><td>Solo se aplican a las celdas seleccionadas los ajustes que cambies.</td></tr>
+<tr><td>format.align.mixed</td><td>Settings left blank differ between the selected cells. Only the settings you change are applied.</td><td>Los ajustes en blanco difieren entre las celdas seleccionadas. Solo se aplican los que cambies.</td></tr>
+<tr><td>button.ok (existing)</td><td>OK</td><td>Aceptar</td></tr>
+<tr><td>button.cancel (existing)</td><td>Cancel</td><td>Cancelar</td></tr>
+</table>
+</body></html>

@@ -1,0 +1,92 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Text rotation, grid states, Zenkai Dark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
+ol.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code{font-family:var(--mono);font-size:11.5px}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--line:#262626;--grid:#1b1b1b;--accent:#4caf7a}
+.row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.card{border:1px solid #3a3b3f;border-radius:8px;overflow:hidden;width:620px}
+.cap{padding:10px 12px;font-size:12px;color:#a3a5ab;line-height:1.5;background:#0c0c0d}
+.cap b{color:#e4e4e6}
+.mini{position:relative;background:var(--bg);height:150px;overflow:hidden}
+.cell,.hdr{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--text)}
+.cell .rot{display:inline-block;white-space:nowrap;line-height:1}
+.cell .stack{writing-mode:vertical-rl;text-orientation:upright;letter-spacing:2px;line-height:1.1}
+.cell .wrap{text-align:center}
+.ov{position:absolute;pointer-events:none}
+.fbtn{position:absolute;width:16px;height:16px;border-radius:3px;background:var(--bar);border:1px solid var(--line);font-size:9px;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+</style></head><body>
+<h1>Text rotation, every grid state (Zenkai Dark)</h1>
+<p class="sub">Row height never changes for rotation; text is clipped to the cell, as in Excel. Angles illustrative.</p>
+<div class="row">
+<div class="card t-dark"><div class="mini">
+<div class="hdr" style="left:0;top:0;width:40px;height:22px"></div>
+<div class="hdr" style="left:40px;top:0;width:150px;height:22px">A</div>
+<div class="hdr" style="left:190px;top:0;width:150px;height:22px">B</div>
+<div class="hdr" style="left:0;top:22px;width:40px;height:106px">3</div>
+<div class="cell" style="left:40px;top:22px;width:150px;height:106px"><span class="rot" style="transform:rotate(-90deg)">Up 90&deg;</span></div>
+<div class="cell" style="left:190px;top:22px;width:150px;height:106px"><span class="stack">Stacked</span></div>
+</div><div class="cap"><b>90&deg; is not stacked.</b> A3 Rotate Text Up: the whole line turns and reads bottom to top. B3 Vertical Text: one upright character per line. The menu and the dialog keep them apart; both round-trip (Roundtrip.html).</div></div>
+<div class="card t-dark"><div class="mini">
+<div class="hdr" style="left:0;top:0;width:40px;height:22px"></div>
+<div class="hdr" style="left:40px;top:0;width:150px;height:22px">A</div>
+<div class="hdr" style="left:190px;top:0;width:150px;height:22px">B</div>
+<div class="hdr" style="left:0;top:22px;width:40px;height:106px">3</div>
+<div class="cell" style="left:40px;top:22px;width:150px;height:106px"><span class="rot" style="transform:rotate(-45deg);font-size:9px">Quarterly revenue forecast</span></div>
+<div class="cell" style="left:190px;top:22px;width:150px;height:106px"><span class="rot" style="transform:rotate(-45deg);white-space:normal;width:110px;font-size:10px">Notes for the board meeting</span></div>
+</div><div class="cap"><b>Shrink + 45&deg; (A3).</b> Scaled to the unrotated fit, then rotated; never spills, never grows the row. <b>Wrap + 45&deg; (B3).</b> The wrapped block rotates as one piece; row height still comes only from Wrap, as today.</div></div>
+<div class="card t-dark"><div class="mini">
+<div class="hdr" style="left:0;top:0;width:40px;height:22px"></div>
+<div class="hdr" style="left:40px;top:0;width:200px;height:22px">A</div>
+<div class="hdr" style="left:240px;top:0;width:200px;height:22px">B</div>
+<div class="hdr" style="left:0;top:22px;width:40px;height:106px">3</div>
+<div class="cell" style="left:40px;top:22px;width:400px;height:50px"><span class="rot" style="transform:rotate(-45deg)">Merged A3:B3 at 45&deg;</span></div>
+<div class="cell" style="left:40px;top:72px;width:200px;height:56px"><span class="rot" style="transform:rotate(-45deg)">Narrow, clipped</span></div>
+<div class="cell" style="left:240px;top:72px;width:200px;height:56px"><span class="rot" style="transform:rotate(-45deg)">1,234,567</span></div>
+<div class="ov" style="left:40px;top:22px;width:400px;height:50px;border:2px solid var(--accent)"></div>
+</div><div class="cap"><b>Merged cells rotate inside the merged bounds</b> (A3:B3, allowed, one undo step). <b>Narrow columns clip</b>; rotated text never spills into a neighbour. <b>Rotated numbers never show ####</b>: B4 draws clipped instead (To confirm).</div></div>
+<div class="card t-dark"><div class="mini">
+<div class="hdr" style="left:0;top:0;width:40px;height:22px"></div>
+<div class="hdr" style="left:40px;top:0;width:150px;height:22px">A</div>
+<div class="hdr" style="left:190px;top:0;width:150px;height:22px">B</div>
+<div class="hdr" style="left:340px;top:0;width:150px;height:22px">C</div>
+<div class="hdr" style="left:0;top:22px;width:40px;height:22px">1</div>
+<div class="hdr" style="left:0;top:44px;width:40px;height:22px">2</div>
+<div class="hdr" style="left:0;top:66px;width:40px;height:22px">3</div>
+<div class="fbtn" style="left:322px;top:2px">&#9662;</div>
+<div class="cell" style="left:40px;top:22px;width:150px;height:22px"><span class="rot" style="transform:rotate(-45deg)">North</span></div>
+<div class="cell" style="left:40px;top:44px;width:150px;height:22px;background:#141414;color:#737373">South (hidden)</div>
+<div class="cell" style="left:40px;top:66px;width:150px;height:22px"><span class="rot" style="transform:rotate(-45deg)">West</span></div>
+<div class="cell" style="left:340px;top:22px;width:150px;height:22px"></div>
+<div class="ov" style="left:40px;top:22px;width:150px;height:66px;border:2px dashed var(--accent)"></div>
+</div><div class="cap"><b>Filtered and whole-column selections are allowed.</b> A1:A3 with row 2 filtered out: rotation applies to the hidden row too, in the same undo step, exactly like Bold on a filtered range. No notice. Whole column B is stored on empty cells and shows when text is typed.</div></div>
+<div class="card t-dark"><div class="mini">
+<div class="hdr" style="left:0;top:0;width:40px;height:22px"></div>
+<div class="hdr" style="left:40px;top:0;width:150px;height:22px">A</div>
+<div class="hdr" style="left:190px;top:0;width:150px;height:22px">B</div>
+<div class="hdr" style="left:0;top:22px;width:40px;height:106px">1</div>
+<div class="cell" style="left:40px;top:22px;width:150px;height:106px"><span class="rot" style="transform:rotate(-45deg)">45&deg; and flat</span></div>
+<div class="cell" style="left:190px;top:22px;width:150px;height:106px"><span class="rot" style="transform:rotate(45deg)">Only &minus;45&deg;</span></div>
+<div class="ov" style="left:40px;top:22px;width:300px;height:106px;border:2px dashed var(--accent)"></div>
+</div><div class="cap"><b>Mixed selection (A1:B1, 45&deg; and &minus;45&deg;).</b> No menu item is checked; the dialog opens Degrees blank with the needle hidden and Vertical text dashed. Touching one preset or field applies it to the whole selection in one undo step; untouched blanks change nothing.</div></div>
+<div class="card t-dark"><div class="mini">
+<div class="hdr" style="left:0;top:0;width:40px;height:22px"></div>
+<div class="hdr" style="left:40px;top:0;width:150px;height:22px">A</div>
+<div class="hdr" style="left:0;top:22px;width:40px;height:106px">1</div>
+<div class="cell" style="left:40px;top:22px;width:150px;height:106px">Plain header</div>
+<div class="ov" style="left:40px;top:22px;width:150px;height:106px;border:2px solid var(--accent)"></div>
+</div><div class="cap"><b>Empty cells and 0&deg;.</b> Applying rotation to empty A1 stores it silently and shows when text is typed, like Bold. Angle 0&deg; (and unchecking Vertical text) clears rotation back to flat; the menu shows no check.</div></div>
+</div>
+<ol class="legend">
+<li>Rotation never changes row height, column width, or the Wrap/Shrink flags; it only changes how the shaped line is drawn. AutoFit row height with rotated text stays as today (To confirm).</li>
+<li>A cell whose file holds both <code>wrapText</code> and <code>shrinkToFit</code> keeps part 1's rule (drawn wrapped); rotation adds on top of whichever wins and both flags are kept on save.</li>
+</ol>
+</body></html>

@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Text rotation, notices and progress, Zenkai Dark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#b5b5b5;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#e5e5e5}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#b5b5b5}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:960px}
+figcaption b{font-weight:600}
+code{font-family:var(--mono);font-size:11.5px}
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--danger:#f87171;--warning:#facc15;--list-hover:#262626;--field-line:#a3a3a3;--header:#171717;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font-size:14px}
+.notice{position:absolute;right:12px;bottom:12px;width:440px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.pill{position:absolute;left:0;right:0;top:60px;display:flex;justify-content:center}
+.pill>div{display:flex;gap:8px;align-items:center;padding:8px 16px;border-radius:6px;border:1px solid var(--border);background:var(--bg);box-shadow:var(--shadow)}
+.spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--border);border-top-color:var(--primary)}
+.sbtn{height:28px;padding:0 12px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;font-size:14px;border:1px solid transparent;display:inline-flex;align-items:center}
+.dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;color:var(--fg)}
+.slot{display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--danger)}
+.fld{display:flex;align-items:center;height:32px;padding:0 8px;border:1px solid var(--danger);border-radius:6px;font-size:14px;color:var(--fg)}
+table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px;max-width:1200px}
+table.keys td,table.keys th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+.status{position:absolute;left:0;right:0;bottom:0;height:24px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--muted);background:var(--header);border-top:1px solid var(--border)}
+</style></head><body>
+<h1 class="board">Text rotation, refusals, progress and strings (Zenkai Dark)</h1>
+<p class="note">Every end state is a notice card or an inline line, never a modal box, like remove-duplicates: refusals are Warning cards bottom right, success is silent with the status bar on <i>Ready</i>. A rotation that warns before changing anything keeps <b>Cancel focused</b>; one undo step undoes it.</p>
+<div class="sheet">
+<figure class="t-dark" style="width:620px"><div style="width:620px;height:150px;overflow:hidden"><div class="win" style="width:620px;height:150px"><div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#facc15" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh">&#10005;</span></div><div class="tx">This workbook is read-only. Use Save As to keep a copy you can edit.</div></div></div></div><figcaption><b>Read-only refusal</b> (existing string, unchanged): preset, palette command, or dialog OK while read-only. Nothing changes, no undo step, focus stays where it was.</figcaption></figure>
+<figure class="t-dark" style="width:620px"><div style="width:620px;height:150px;overflow:hidden"><div class="win" style="width:620px;height:150px"><div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#facc15" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh">&#10005;</span></div><div class="tx">Still calculating, try again in a moment.</div></div></div></div><figcaption><b>Still calculating</b> (existing string): the dialog opens but OK is refused; the dialog stays open so no typed degrees are lost. Toolbar presets are refused the same way.</figcaption></figure>
+<figure class="t-dark" style="width:620px"><div style="width:620px;height:210px;overflow:hidden"><div class="win" style="width:620px;height:210px"><div style="position:absolute;left:100px;top:16px"><div class="dlg"><div style="font-size:14px">Degrees</div><div class="fld">4x5</div><div class="slot"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Invalid degrees: enter a number from &minus;90 to 90.</span></div></div></div></div></div><figcaption><b>Invalid degrees.</b> Non-numeric or out-of-range input keeps the dialog open on Degrees with a Warning card (InvalidSize precedent) and a warning border on the field, not only a colour. Dot and comma are both accepted as the decimal separator; the value rounds to the nearest whole degree (To confirm).</figcaption></figure>
+<figure class="t-dark" style="width:620px"><div style="width:620px;height:170px;overflow:hidden"><div class="win" style="width:620px;height:170px"><div class="pill"><div><span class="spin"></span><span>Rotating text&hellip; 41%</span><span class="sbtn">Cancel</span></div></div><div class="status">Rotating text&hellip;</div></div></div></div><figcaption><b>Large range runs in the background</b> with progress and Cancel (same pill as copy/fill). Cancel rolls the whole change back: no partial rotation, no undo step. Success closes the pill silently; <span class="k">Ctrl+Z</span> undoes it in one step. Threshold and counts in the README.</figcaption></figure>
+<figure class="t-dark" style="width:620px"><div style="width:620px;height:150px;overflow:hidden"><div class="win" style="width:620px;height:150px"><div class="notice" role="status"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Info</span><span class="sp"></span><span class="gh">Copy</span><span class="gh">&#10005;</span></div><div class="tx">Rotation cancelled. Nothing was changed.</div></div></div></div><figcaption><b>Cancel after the pill.</b> Info notice; the document is untouched and not marked modified.</figcaption></figure>
+<figure class="t-dark" style="width:620px"><div style="width:620px;height:60px;overflow:hidden"><div class="win" style="width:620px;height:60px"><div class="status">Ready</div></div><figcaption><b>Success and empty.</b> OK says nothing; status stays <i>Ready</i>. Rotating an empty selection is stored and silent, like Bold on an empty cell: no notice, one undo step only once text exists to show it.</figcaption></div></figure>
+</div>
+<table class="keys"><tr><th>Key</th><th>English</th><th>Spanish</th></tr>
+<tr><td><code>notice.read_only_refused</code> (existing)</td><td>This workbook is read-only. Use Save As to keep a copy you can edit.</td><td>Este libro es de solo lectura. Usa Guardar como para conservar una copia que puedas editar.</td></tr>
+<tr><td><code>notice.still_calculating</code> (existing)</td><td>Still calculating, try again in a moment.</td><td>A&uacute;n se est&aacute; calculando, int&eacute;ntalo de nuevo en un momento.</td></tr>
+<tr><td><code>notice.invalid_degrees</code></td><td>Invalid degrees: enter a number from &minus;90 to 90.</td><td>Grados no v&aacute;lidos: escribe un n&uacute;mero del -90 al 90.</td></tr>
+<tr><td><code>notice.rotation_cancelled</code></td><td>Rotation cancelled. Nothing was changed.</td><td>Rotaci&oacute;n cancelada. No se cambi&oacute; nada.</td></tr>
+<tr><td><code>busy.rotating</code></td><td>Rotating text&hellip;</td><td>Girando el texto...</td></tr>
+<tr><td><code>status.ready</code> (existing)</td><td>Ready</td><td>Listo</td></tr>
+<tr><td><code>button.cancel</code> (existing)</td><td>Cancel</td><td>Cancelar</td></tr>
+<tr><td><code>plan.rotation_degrees</code></td><td>text rotation {degrees}&deg;</td><td>giro del texto {degrees}&deg;</td></tr>
+<tr><td><code>plan.rotation_stacked</code></td><td>vertical text (stacked)</td><td>texto vertical (apilado)</td></tr>
+<tr><td><code>plan.rotation_none</code></td><td>text rotation off</td><td>giro del texto desactivado</td></tr>
+<tr><td><code>palette.rotate_ccw</code></td><td>Angle Counterclockwise</td><td>&Aacute;ngulo ascendente</td></tr>
+<tr><td><code>palette.rotate_cw</code></td><td>Angle Clockwise</td><td>&Aacute;ngulo descendente</td></tr>
+<tr><td><code>palette.rotate_vertical</code></td><td>Vertical Text</td><td>Texto vertical</td></tr>
+<tr><td><code>palette.rotate_up</code></td><td>Rotate Text Up</td><td>Girar texto hacia arriba</td></tr>
+<tr><td><code>palette.rotate_down</code></td><td>Rotate Text Down</td><td>Girar texto hacia abajo</td></tr>
+<tr><td><code>palette.format_cells_alignment</code></td><td>Format cells: Alignment&hellip;</td><td>Formato de celdas: Alineaci&oacute;n...</td></tr>
+</table>
+</body></html>
