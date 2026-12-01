@@ -44,6 +44,7 @@ mod streamed_write;
 mod style_growth;
 mod table_headers;
 mod text_convert;
+mod text_numbers;
 mod text_split;
 mod text_to_columns;
 mod theme_slots;
@@ -72,9 +73,10 @@ pub use saved::Stamp;
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
 pub use text_convert::{
-    CalendarDate, ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TargetFormat,
-    TrailingMinus, cell_input, convert,
+    ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TargetFormat, TrailingMinus,
+    cell_input, convert,
 };
+pub use text_numbers::CalendarDate;
 pub use text_split::{
     Breaks, Consecutive, Delimiter, MAX_PIECES, Qualifier, Spaces, Split, TooManyPieces, split_line,
 };
