@@ -12,6 +12,7 @@ pub struct IgnoreOp {
     pub id: u32,
     pub cells: Vec<CellPos>,
     pub persistent: bool,
+    model_depth: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -21,6 +22,7 @@ pub struct IgnoredNumbers {
     undo: Vec<IgnoreOp>,
     redo: Vec<IgnoreOp>,
     transient_step: bool,
+    model_depth: usize,
 }
 
 impl IgnoredNumbers {
@@ -58,10 +60,28 @@ impl IgnoredNumbers {
             .is_some_and(|cells| cells.contains(&(pos.row.get(), u32::from(pos.col.get()))))
     }
 
-    pub fn add(&mut self, sheet: SheetId, id: u32, cells: Vec<CellPos>, persistent: bool) {
+    // Ignores live beside the model's history, so each remembers how many model steps
+    // preceded it; undo and redo interleave the two by that depth. A model depth that
+    // moved without an undo or redo here means a new edit, which empties the redo side.
+    pub fn sync(&mut self, model_depth: usize) {
+        if model_depth != self.model_depth {
+            self.redo.clear();
+            self.model_depth = model_depth;
+        }
+    }
+
+    pub fn add(
+        &mut self,
+        sheet: SheetId,
+        id: u32,
+        cells: Vec<CellPos>,
+        persistent: bool,
+        model_depth: usize,
+    ) {
         if cells.is_empty() {
             return;
         }
+        self.sync(model_depth);
         if persistent {
             let entry = self.file.entry(id).or_default();
             for pos in &cells {
@@ -76,11 +96,16 @@ impl IgnoredNumbers {
             id,
             cells,
             persistent,
+            model_depth,
         });
         self.transient_step = false;
     }
 
-    pub fn pop_undo(&mut self) -> Option<IgnoreOp> {
+    pub fn pop_undo(&mut self, model_depth: usize) -> Option<IgnoreOp> {
+        self.sync(model_depth);
+        if self.undo.last()?.model_depth < model_depth {
+            return None;
+        }
         let op = self.undo.pop()?;
         self.remove(&op);
         self.redo.push(op.clone());
@@ -88,7 +113,11 @@ impl IgnoredNumbers {
         Some(op)
     }
 
-    pub fn pop_redo(&mut self) -> Option<IgnoreOp> {
+    pub fn pop_redo(&mut self, model_depth: usize) -> Option<IgnoreOp> {
+        self.sync(model_depth);
+        if self.redo.last()?.model_depth > model_depth {
+            return None;
+        }
         let op = self.redo.pop()?;
         self.apply(&op);
         self.undo.push(op.clone());
@@ -182,6 +211,10 @@ impl IgnoredNumbers {
             )
             .collect();
         self.session = kept;
+    }
+
+    pub fn model_stepped(&mut self, model_depth: usize) {
+        self.model_depth = model_depth;
     }
 
     pub fn take_transient_step(&mut self) -> bool {
@@ -317,7 +350,7 @@ mod tests {
     #[test]
     fn edits_clear_only_the_cells_they_cover() {
         let mut ignored = IgnoredNumbers::default();
-        ignored.add(SheetId(0), 1, vec![pos("A1"), pos("B2")], true);
+        ignored.add(SheetId(0), 1, vec![pos("A1"), pos("B2")], true, 0);
         ignored.edited(1, Range::parse_a1("A1").unwrap());
         assert!(!ignored.is_ignored(1, pos("A1")));
         assert!(ignored.is_ignored(1, pos("B2")));
@@ -326,20 +359,43 @@ mod tests {
     #[test]
     fn undo_and_redo_restore_the_sets() {
         let mut ignored = IgnoredNumbers::default();
-        ignored.add(SheetId(0), 1, vec![pos("A1")], true);
-        ignored.add(SheetId(0), 1, vec![pos("B2")], false);
-        assert!(!ignored.pop_undo().unwrap().persistent);
+        ignored.add(SheetId(0), 1, vec![pos("A1")], true, 0);
+        ignored.add(SheetId(0), 1, vec![pos("B2")], false, 0);
+        assert!(!ignored.pop_undo(0).unwrap().persistent);
         assert!(!ignored.is_ignored(1, pos("B2")));
-        assert!(!ignored.pop_redo().unwrap().persistent);
+        assert!(!ignored.pop_redo(0).unwrap().persistent);
         assert!(ignored.is_ignored(1, pos("B2")));
         assert!(ignored.take_transient_step());
         assert!(!ignored.take_transient_step());
     }
 
     #[test]
+    fn a_model_step_newer_than_an_ignore_is_undone_first() {
+        let mut ignored = IgnoredNumbers::default();
+        ignored.add(SheetId(0), 1, vec![pos("A1")], true, 1);
+        assert!(ignored.pop_undo(2).is_none());
+        ignored.model_stepped(1);
+        assert!(ignored.pop_undo(1).is_some());
+        ignored.model_stepped(0);
+        assert!(ignored.pop_redo(0).is_none());
+        ignored.model_stepped(1);
+        assert!(ignored.pop_redo(1).is_some());
+        assert!(ignored.is_ignored(1, pos("A1")));
+    }
+
+    #[test]
+    fn a_new_model_edit_empties_the_redo_side() {
+        let mut ignored = IgnoredNumbers::default();
+        ignored.add(SheetId(0), 1, vec![pos("A1")], true, 1);
+        assert!(ignored.pop_undo(1).is_some());
+        assert!(ignored.pop_redo(2).is_none());
+        assert!(!ignored.is_ignored(1, pos("A1")));
+    }
+
+    #[test]
     fn inserted_and_deleted_lines_shift_the_sets() {
         let mut ignored = IgnoredNumbers::default();
-        ignored.add(SheetId(0), 1, vec![pos("A3"), pos("B1")], true);
+        ignored.add(SheetId(0), 1, vec![pos("A3"), pos("B1")], true, 0);
         ignored.shift_lines(1, LineAxis::Row, 2, 1, true);
         assert!(ignored.is_ignored(1, pos("A4")));
         assert!(ignored.is_ignored(1, pos("B1")));

@@ -1742,6 +1742,7 @@ impl Workbook {
         let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
         let result = self.model.step(step, run).map_err(rejected);
+        self.ignored.model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
@@ -2848,10 +2849,8 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        // A side-only ignore undoes before any model step: every edit runs through
-        // one queue, so the common immediate undo always pops the latest action.
         self.ignored.clear_transient_step();
-        if let Some(op) = self.ignored.pop_undo() {
+        if let Some(op) = self.ignored.pop_undo(self.model.undo_depth()) {
             if op.persistent {
                 let range = bounding_range(&op.cells);
                 self.log_bookkeeping(op.sheet, range);
@@ -2864,7 +2863,7 @@ impl Engine for Workbook {
 
     fn redo(&mut self) -> Result<(), EngineError> {
         self.ignored.clear_transient_step();
-        if let Some(op) = self.ignored.pop_redo() {
+        if let Some(op) = self.ignored.pop_redo(self.model.undo_depth()) {
             if op.persistent {
                 let range = bounding_range(&op.cells);
                 self.log_bookkeeping(op.sheet, range);
@@ -3472,10 +3471,12 @@ impl Engine for Workbook {
         let count = flagged.len();
         if persistent {
             self.log_bookkeeping(sheet, bounding_range(&flagged));
-            self.ignored.add(sheet, id, flagged, true);
+            self.ignored
+                .add(sheet, id, flagged, true, self.model.undo_depth());
             self.rebuild_ignored_xml(sheet);
         } else {
-            self.ignored.add(sheet, id, flagged, false);
+            self.ignored
+                .add(sheet, id, flagged, false, self.model.undo_depth());
         }
         Ok(count)
     }
