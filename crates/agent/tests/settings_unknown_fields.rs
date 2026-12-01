@@ -137,7 +137,16 @@ fn a_value_of_the_wrong_type_is_still_an_error_with_its_position() {
     assert!(matches!(error, SettingsError::Parse { line: 3, .. }));
 }
 
-const SECTIONS: [&str; 5] = ["", "general", "appearance", "agents", "advanced"];
+const SECTIONS: [&str; 7] = [
+    "",
+    "general",
+    "appearance",
+    "agents",
+    "advanced",
+    "agents.servers.a",
+    "agents.servers.b",
+];
+const FIRST_SERVER: usize = 5;
 
 fn extra_value() -> impl Strategy<Value = Value> {
     prop_oneof![
@@ -161,17 +170,27 @@ fn extras() -> impl Strategy<Value = Vec<(usize, String, Value)>> {
     )
 }
 
+fn object_at<'a>(root: &'a mut Map<String, Value>, path: &str) -> &'a mut Map<String, Value> {
+    path.split('.').fold(root, |object, segment| {
+        object
+            .entry(segment)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .unwrap()
+    })
+}
+
 fn document(extras: &[(usize, String, Value)]) -> Value {
     let mut root = Map::new();
     for (section, key, value) in extras {
-        let target = if *section == 0 {
-            &mut root
-        } else {
-            root.entry(SECTIONS[*section])
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .unwrap()
+        let target = match section {
+            0 => &mut root,
+            _ => object_at(&mut root, SECTIONS[*section]),
         };
+        if *section >= FIRST_SERVER {
+            target.entry("name").or_insert_with(|| Value::from("A"));
+            target.entry("command").or_insert_with(|| Value::from("a"));
+        }
         target.insert(key.clone(), value.clone());
     }
     Value::Object(root)
@@ -180,7 +199,10 @@ fn document(extras: &[(usize, String, Value)]) -> Value {
 fn field<'a>(document: &'a Value, section: usize, key: &str) -> Option<&'a Value> {
     match section {
         0 => document.get(key),
-        _ => document.get(SECTIONS[section])?.get(key),
+        _ => SECTIONS[section]
+            .split('.')
+            .try_fold(document, |node, segment| node.get(segment))?
+            .get(key),
     }
 }
 
@@ -228,4 +250,24 @@ proptest! {
         }
         prop_assert_eq!(reloaded.to_json().unwrap(), text);
     }
+}
+
+#[test]
+fn an_unknown_field_is_written_back_at_the_end_of_its_own_section() {
+    let settings = Settings::parse(
+        r#"{ "sync": 1, "general": { "ribbon": true, "autosave_seconds": 30 },
+            "agents": { "voice": "on", "servers": { "a": { "cwd": ".", "name": "A", "command": "a" } } } }"#,
+    )
+    .unwrap();
+    let written: Value = serde_json::from_str(&settings.to_json().unwrap()).unwrap();
+    let last_key = |node: &Value| node.as_object().unwrap().keys().last().cloned().unwrap();
+    assert_eq!(last_key(&written), "sync");
+    assert_eq!(last_key(&written["general"]), "ribbon");
+    assert_eq!(last_key(&written["agents"]), "voice");
+    assert_eq!(last_key(&written["agents"]["servers"]["a"]), "cwd");
+    assert_eq!(
+        written["general"]["autosave_seconds"],
+        json!(30),
+        "the known settings stay in place"
+    );
 }
