@@ -37,13 +37,6 @@ fn hides_rows(view: &FilterView, layout: &Layout, target: Range) -> bool {
     shown < last.get() - first.get() + 1
 }
 
-// Paste Special writes every cell of its target, so a target that holds a row the filter
-// hides is refused, one value over a selection included.
-pub fn special_paste_refused(view: Option<&FilterView>, layout: &Layout, target: Range) -> bool {
-    view.filter(|view| !view.filtered_out.is_empty())
-        .is_some_and(|view| hides_rows(view, layout, target))
-}
-
 // `payload` is the pasted block's rows and columns; `target` is where it would land.
 pub fn paste_route(
     view: Option<&FilterView>,
@@ -73,7 +66,7 @@ pub fn paste_route(
 mod tests {
     use zenkai_types::{ColumnCriteria, FilterView, Range, RowIdx, ShownValues};
 
-    use super::{PasteAction, PasteRoute, filtered_out, paste_route, special_paste_refused};
+    use super::{PasteAction, PasteRoute, filtered_out, paste_route};
     use crate::visible_cells::layout_hiding;
 
     fn range(text: &str) -> Range {
@@ -114,23 +107,6 @@ mod tests {
             range(target),
             action,
         )
-    }
-
-    #[test]
-    fn a_special_paste_is_refused_over_hidden_rows_even_for_one_value() {
-        let layout = layout_hiding(&[2, 3, 4], &[]);
-        let view = filtered();
-        assert!(special_paste_refused(Some(&view), &layout, range("A2:A8")));
-        assert!(special_paste_refused(Some(&view), &layout, range("B1:B10")));
-        assert!(!special_paste_refused(Some(&view), &layout, range("A6:A8")));
-        assert!(!special_paste_refused(None, &layout, range("A2:A8")));
-        let mut unfiltered = filtered();
-        unfiltered.filtered_out.clear();
-        assert!(!special_paste_refused(
-            Some(&unfiltered),
-            &layout,
-            range("A2:A8")
-        ));
     }
 
     #[test]

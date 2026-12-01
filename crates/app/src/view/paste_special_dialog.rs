@@ -3,6 +3,7 @@ use std::sync::Arc;
 use gpui_kit::*;
 use zenkai_engine::{Engine, Operation};
 use zenkai_i18n::t;
+use zenkai_types::{CellPos, Range};
 
 use super::paste_special_run::{CancelPaste, Pasting};
 use super::remove_duplicates::{Duplicates, Origin};
@@ -14,7 +15,7 @@ use crate::actions::{
     TogglePasteSpecialTranspose,
 };
 use crate::dialog_focus;
-use crate::filter::visible::special_paste_refused;
+use crate::filter::visible::{PasteAction, PasteRoute, paste_route};
 use crate::internal_clip::InternalClip;
 use crate::internal_clip::special::{Content, Merges, Refusal};
 use crate::paste_special::State;
@@ -150,8 +151,40 @@ impl Workspace {
                 return;
             }
         };
-        if special_paste_refused(self.filter_view(), self.grid.read(cx).layout(), target) {
-            self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
+        let action = if clip.cut {
+            PasteAction::Cut
+        } else {
+            PasteAction::Copy
+        };
+        let route = paste_route(
+            self.filter_view(),
+            self.grid.read(cx).layout(),
+            selection.range(),
+            clip.pasted_size(choice.orientation),
+            target,
+            action,
+        );
+        let runs = match route {
+            PasteRoute::Refuse => {
+                self.notify(Severity::Warning, t!("filter.paste_refused"), cx);
+                return;
+            }
+            PasteRoute::FillSelection => {
+                let layout = self.grid.read(cx).layout();
+                layout
+                    .shown_row_runs(target.start.row, target.end.row)
+                    .into_iter()
+                    .map(|(first, last)| {
+                        Range::new(
+                            CellPos::new(first, target.start.col),
+                            CellPos::new(last, target.end.col),
+                        )
+                    })
+                    .collect()
+            }
+            PasteRoute::Plain => vec![target],
+        };
+        if runs.is_empty() {
             return;
         }
         let pasting = Pasting {
@@ -159,6 +192,7 @@ impl Workspace {
             state: dialog.state,
             clip,
             target,
+            runs,
             cancel: CancelPaste::default(),
         };
         self.begin_paste_special(pasting, window, cx);

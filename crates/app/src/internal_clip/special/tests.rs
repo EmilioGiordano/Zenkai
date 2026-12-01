@@ -502,9 +502,9 @@ fn operation_choice(content: Content, operation: Operation, blanks: Blanks) -> C
 fn written(clip: &InternalClip, book: &mut Workbook, target: &str, choice: Choice) -> Written {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let found = clip
-        .losses(book, SHEET, range(target), choice, &cancel)
+        .losses(book, SHEET, &[range(target)], choice, &cancel)
         .unwrap();
-    clip.write(book, SHEET, range(target), choice, &found, &cancel)
+    clip.write(book, SHEET, &[range(target)], choice, &found, &cancel)
         .unwrap()
 }
 
@@ -572,7 +572,7 @@ fn a_write_that_finds_other_losses_than_the_approved_ones_writes_nothing() {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let before = snapshot(&book);
     let outcome = clip
-        .write(&mut book, SHEET, range("D2:D5"), choice, &[], &cancel)
+        .write(&mut book, SHEET, &[range("D2:D5")], choice, &[], &cancel)
         .unwrap();
     assert!(matches!(outcome, Written::Changed(found) if found.len() == 1 && found[0].count == 4));
     assert_eq!(snapshot(&book), before);
@@ -592,4 +592,71 @@ fn values_pasted_over_a_selection_fill_it_with_the_copied_cell() {
         inputs(&book, &["D2", "D3", "D4", "D5"]),
         ["1.1", "1.1", "1.1", "1.1"]
     );
+}
+
+fn written_over(
+    clip: &InternalClip,
+    book: &mut Workbook,
+    targets: &[&str],
+    choice: Choice,
+) -> Written {
+    let targets: Vec<Range> = targets.iter().map(|target| range(target)).collect();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let found = clip.losses(book, SHEET, &targets, choice, &cancel).unwrap();
+    clip.write(book, SHEET, &targets, choice, &found, &cancel)
+        .unwrap()
+}
+
+#[test]
+fn a_fill_over_the_visible_runs_of_a_filtered_selection_leaves_the_hidden_rows_alone() {
+    let mut book = factor_book();
+    let clip = copy(&mut book, "B2", &[], false);
+    let before = snapshot(&book);
+    for (content, operation) in [
+        (Content::All, Operation::Multiply),
+        (Content::Values, Operation::Multiply),
+        (Content::Values, Operation::None),
+        (Content::Formulas, Operation::None),
+        (Content::Formats, Operation::None),
+    ] {
+        let choice = operation_choice(content, operation, Blanks::Skip);
+        written_over(&clip, &mut book, &["D2:D3", "D5"], choice);
+        assert_eq!(inputs(&book, &["D4"]), ["7.5"], "{content:?} {operation:?}");
+        assert!(!book.cell(SHEET, cell("D4")).style.bold);
+        book.undo().unwrap();
+        assert_eq!(snapshot(&book), before, "{content:?} {operation:?}");
+    }
+}
+
+#[test]
+fn multiplying_only_the_visible_rows_is_one_undo_step_and_warns_over_all_of_them() {
+    let mut book = factor_book();
+    book.set_input(SHEET, cell("B2"), "0").unwrap();
+    let clip = copy(&mut book, "B2", &[], false);
+    let choice = operation_choice(Content::Values, Operation::Divide, Blanks::Paste);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let targets = [range("D2:D3"), range("D5")];
+    let found = clip
+        .losses(&book, SHEET, &targets, choice, &cancel)
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 3);
+    assert_eq!(found[0].first, [cell("D2"), cell("D3"), cell("D5")]);
+    let stale = clip
+        .write(&mut book, SHEET, &targets, choice, &[], &cancel)
+        .unwrap();
+    assert!(matches!(stale, Written::Changed(_)));
+    let before = snapshot(&book);
+    clip.write(&mut book, SHEET, &targets, choice, &found, &cancel)
+        .unwrap();
+    assert_eq!(
+        [
+            book.cell(SHEET, cell("D2")).text,
+            book.cell(SHEET, cell("D4")).text,
+            book.cell(SHEET, cell("D5")).text
+        ],
+        ["#DIV/0!", "7.5", "#DIV/0!"]
+    );
+    book.undo().unwrap();
+    assert_eq!(snapshot(&book), before);
 }

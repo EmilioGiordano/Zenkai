@@ -22,7 +22,10 @@ pub(super) struct Pasting {
     pub(super) origin: Origin,
     pub(super) state: State,
     pub(super) clip: Arc<InternalClip>,
+    // The area the paste covers, and the runs of it that are written: the visible ones
+    // when a filter hides rows of a selection one copied cell fills.
     pub(super) target: Range,
+    pub(super) runs: Vec<Range>,
     pub(super) cancel: CancelPaste,
 }
 
@@ -61,7 +64,7 @@ struct Job {
     clip: Arc<InternalClip>,
     cancel: CancelPaste,
     sheet: SheetId,
-    target: Range,
+    runs: Vec<Range>,
     choice: Choice,
 }
 
@@ -74,9 +77,10 @@ fn write_of(
     if cancel.load(Ordering::SeqCst) {
         return Ok(Finished::Cancelled);
     }
-    match job.clip.write(
-        workbook, job.sheet, job.target, job.choice, approved, cancel,
-    ) {
+    match job
+        .clip
+        .write(workbook, job.sheet, &job.runs, job.choice, approved, cancel)
+    {
         Ok(Written::Done { text_left, wrote }) => {
             // A cancel that came while it wrote takes the paste back, as a cancelled filter does.
             if wrote && cancel.load(Ordering::SeqCst) {
@@ -146,7 +150,8 @@ impl Workspace {
             return;
         };
         let clip = pasting.clip.clone();
-        let (sheet, target) = (pasting.origin.sheet, pasting.target);
+        let sheet = pasting.origin.sheet;
+        let runs = pasting.runs.clone();
         let cancel = pasting.cancel.clone();
         let started = cancel.clone();
         self.paste_run = Some(PasteRun {
@@ -161,7 +166,7 @@ impl Workspace {
                     clip.losses(
                         &document::read_shared(&shared),
                         sheet,
-                        target,
+                        &runs,
                         choice,
                         &cancel,
                     )
@@ -326,7 +331,7 @@ impl Workspace {
             clip,
             cancel: pasting.cancel.clone(),
             sheet,
-            target,
+            runs: pasting.runs.clone(),
             choice: pasting.state.choice(),
         };
         let queued = self.edit(window, cx, move |workbook| {

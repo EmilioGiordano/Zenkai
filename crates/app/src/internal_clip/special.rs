@@ -1,8 +1,8 @@
 use std::sync::atomic::AtomicBool;
 
 use zenkai_engine::{
-    Blanks, Engine, EngineError, Loss, MathPaste, MathPasted, Operation, Orientation, PasteContent,
-    Workbook, tiled_extent,
+    Blanks, Engine, EngineError, Loss, MathPaste, MathPasted, NAMED_CELLS, Operation, Orientation,
+    PasteContent, Workbook, tiled_extent,
 };
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
@@ -50,6 +50,21 @@ pub enum Written {
 pub struct Merges<'a> {
     pub source: &'a [Range],
     pub target: &'a [Range],
+}
+
+// The losses of several areas as one list, the way one area would report them.
+fn merge_losses(into: &mut Vec<Loss>, more: Vec<Loss>) {
+    for loss in more {
+        match into.iter_mut().find(|own| own.result == loss.result) {
+            Some(own) => {
+                own.count += loss.count;
+                let room = NAMED_CELLS.saturating_sub(own.first.len());
+                own.first.extend(loss.first.into_iter().take(room));
+            }
+            None => into.push(loss),
+        }
+    }
+    into.sort_by_key(|loss| loss.result == "0");
 }
 
 fn is_whole_line(selection: Range) -> bool {
@@ -180,21 +195,28 @@ impl InternalClip {
             || (choice.content == Content::Values && (choice.blanks == Blanks::Skip || tiled))
     }
 
-    // What the paste would lose in `target`, read before it writes.
+    // What the paste would lose in `targets`, read before it writes.
     pub fn losses(
         &self,
         workbook: &Workbook,
         sheet: SheetId,
-        target: Range,
+        targets: &[Range],
         choice: Choice,
         cancel: &AtomicBool,
     ) -> Result<Vec<Loss>, EngineError> {
+        let mut found = Vec::new();
         if choice.operation == Operation::None {
-            return Ok(Vec::new());
+            return Ok(found);
         }
         let operands = clipboard::operands(workbook, self.sheet, &self.shape);
         let math = self.math_of(&operands, choice);
-        workbook.math_losses(sheet, target, &math, cancel)
+        for target in targets {
+            merge_losses(
+                &mut found,
+                workbook.math_losses(sheet, *target, &math, cancel)?,
+            );
+        }
+        Ok(found)
     }
 
     fn math_of<'a>(
@@ -210,9 +232,43 @@ impl InternalClip {
         }
     }
 
-    // The whole paste of the dialog, in one undo step. A write that finds other losses than
+    // The whole paste of the dialog, in one undo step, over each of `targets`: the visible
+    // runs of a selection that a filter hides rows of. A write that finds other losses than
     // the `approved` ones writes nothing and reports them.
     pub fn write(
+        &self,
+        workbook: &mut Workbook,
+        sheet: SheetId,
+        targets: &[Range],
+        choice: Choice,
+        approved: &[Loss],
+        cancel: &AtomicBool,
+    ) -> Result<Written, EngineError> {
+        if let [only] = targets {
+            return self.write_area(workbook, sheet, *only, choice, approved, cancel);
+        }
+        let found = self.losses(workbook, sheet, targets, choice, cancel)?;
+        if found != approved {
+            return Ok(Written::Changed(found));
+        }
+        workbook.as_one_undo_step(|workbook| {
+            let (mut text_left, mut wrote) = (0, false);
+            for target in targets {
+                let own = self.losses(workbook, sheet, &[*target], choice, cancel)?;
+                if let Written::Done {
+                    text_left: left,
+                    wrote: written,
+                } = self.write_area(workbook, sheet, *target, choice, &own, cancel)?
+                {
+                    text_left += left;
+                    wrote |= written;
+                }
+            }
+            Ok(Written::Done { text_left, wrote })
+        })
+    }
+
+    fn write_area(
         &self,
         workbook: &mut Workbook,
         sheet: SheetId,

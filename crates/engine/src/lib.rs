@@ -65,7 +65,7 @@ pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
-pub use paste_operation::{Loss, MathPaste, MathPasted, Operand, Operation};
+pub use paste_operation::{Loss, MathPaste, MathPasted, NAMED_CELLS, Operand, Operation};
 pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
 pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};

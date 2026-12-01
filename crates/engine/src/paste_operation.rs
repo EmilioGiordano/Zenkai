@@ -6,7 +6,7 @@ use crate::error::EngineError;
 use crate::paste_special::{Blanks, Orientation};
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
 
-const NAMED_CELLS: usize = 4;
+pub const NAMED_CELLS: usize = 4;
 const CANCEL_CHECK_CELLS: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
