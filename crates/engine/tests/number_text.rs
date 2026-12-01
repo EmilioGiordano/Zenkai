@@ -181,6 +181,53 @@ fn ignore_is_one_undo_step() {
     assert!(!book.number_text_flag(SHEET, pos(0, 0)));
 }
 
+fn state(book: &Workbook) -> (bool, bool, String) {
+    (
+        book.number_text_flag(SHEET, pos(0, 0)),
+        book.number_text_flag(SHEET, pos(0, 1)),
+        book.input(SHEET, pos(1, 0)),
+    )
+}
+
+fn ignore_then_edit_then_walk_the_history(persistent: bool) {
+    let mut book = text_rows(&[&["49", "30"], &["x", "y"]]);
+    let expected = |a1: bool, edited: &str| (a1, true, edited.to_string());
+    book.ignore_number_text(SHEET, &[pos(0, 0)], persistent)
+        .unwrap();
+    book.set_input(SHEET, pos(1, 0), "z").unwrap();
+    assert_eq!(state(&book), expected(false, "z"));
+    book.undo().unwrap();
+    assert_eq!(state(&book), expected(false, "x"));
+    book.undo().unwrap();
+    assert_eq!(state(&book), expected(true, "x"));
+    book.redo().unwrap();
+    assert_eq!(state(&book), expected(false, "x"));
+    book.redo().unwrap();
+    assert_eq!(state(&book), expected(false, "z"));
+}
+
+#[test]
+fn undo_after_a_persistent_ignore_and_an_edit_goes_in_strict_order() {
+    ignore_then_edit_then_walk_the_history(true);
+}
+
+#[test]
+fn undo_after_a_session_ignore_and_an_edit_goes_in_strict_order() {
+    ignore_then_edit_then_walk_the_history(false);
+}
+
+#[test]
+fn an_edit_after_an_undone_ignore_drops_the_ignore_from_redo() {
+    let mut book = text_rows(&[&["49"], &["x"]]);
+    book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap();
+    book.undo().unwrap();
+    book.set_input(SHEET, pos(1, 0), "z").unwrap();
+    book.undo().unwrap();
+    book.redo().unwrap();
+    assert!(book.number_text_flag(SHEET, pos(0, 0)));
+    assert_eq!(book.input(SHEET, pos(1, 0)), "z");
+}
+
 #[test]
 fn session_ignores_are_not_saved() {
     let mut book = text_rows(&[&["49", "30"]]);
