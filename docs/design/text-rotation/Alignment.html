@@ -11,7 +11,9 @@ p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
 ol.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
 code,.k{font-family:var(--mono);font-size:11.5px}
 .k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
-.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field-line:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--sel:#1d4ed8}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field-line:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--sel:#1d4ed8;--needle:#e6b450}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--panel:#ffffff;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--field-line:#737373;--line:#e5e5e5;--accent:#217346;--ring:#a3a3a3;--sel:#1d4ed8;--needle:#8a6d1b}
+.t-hc{--bg:#000000;--bar:#000000;--panel:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--field-line:#ffffff;--line:#ffffff;--accent:#ffff00;--ring:#ffff00;--sel:#ffff00;--needle:#ffff00}
 .win{position:relative;width:1280px;height:560px;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
 .grid{position:absolute;left:0;top:0;right:0}
 .cell,.hdr{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:0 6px;font-size:12px}
@@ -42,7 +44,7 @@ code,.k{font-family:var(--mono);font-size:11.5px}
 .spin span{font-size:9px;line-height:1;padding:1px 5px;color:var(--muted)}
 .dial{position:relative;width:120px;height:76px;border:1px solid var(--line);border-radius:8px;background:var(--bar);overflow:hidden}
 .dial .base{position:absolute;left:8px;right:8px;bottom:8px;height:1px;background:var(--muted)}
-.dial .needle{position:absolute;left:59px;bottom:8px;width:2px;height:56px;background:#e6b450;transform-origin:50% 100%}
+.dial .needle{position:absolute;left:59px;bottom:8px;width:2px;height:56px;background:var(--needle);transform-origin:50% 100%}
 .dial .txt{position:absolute;font-size:10px;color:var(--text);white-space:nowrap}
 .hint{font-size:12px;color:var(--muted);line-height:1.5;min-height:18px}
 .foot{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 16px}
@@ -50,6 +52,17 @@ code,.k{font-family:var(--mono);font-size:11.5px}
 .btn.primary{background:var(--text);color:#171717;font-weight:500}
 .btn.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
 .num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:7}
+.dim{opacity:.45}
+.pop{position:absolute;top:34px;left:0;right:0;background:var(--bg);border:1px solid var(--field-line);border-radius:6px;z-index:5;font-size:14px}
+.pop div{padding:6px 8px}.pop .hot{background:var(--sel);color:#fff}
+.dash{font-weight:600}
+h2.states{margin-top:26px}
+.row3{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;margin-top:12px}
+.mini{position:relative;width:560px;border:1px solid #3a3b3f;border-radius:8px;overflow:hidden;background:var(--bg)}
+.cap{padding:10px 12px;font-size:12px;color:#a3a5ab;line-height:1.5}
+.cap b{color:#e4e4e6}
+.t-light .cap{color:#55585e}.t-light .cap b{color:#111}
+.t-hc .cap{color:#fff}.t-hc .cap b{color:#ffff00}
 table.str{border-collapse:collapse;font-size:12px;max-width:1100px;margin-top:8px}
 table.str th,table.str td{border:1px solid #3a3b3f;padding:4px 10px;text-align:left;vertical-align:top}
 table.str th{color:#a3a5ab;font-weight:500;background:#141416}
@@ -68,7 +81,7 @@ table.str td{color:#d6d6d8}
 <div class="ov" style="left:164px;top:24px;width:120px;height:24px;border:2px solid var(--accent)"></div>
 </div>
 <div class="hostdlg"><div class="dlg" role="dialog" aria-label="Format Cells: Alignment">
-<div class="tabs"><span class="tab">Number</span><span class="tab">Font</span><span class="tab on">Alignment</span></div>
+<div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div>
 <div class="body">
 <div class="grp"><div class="t">Text alignment</div><div class="row2">
 <div class="col2"><span class="lbl">Horizontal</span><div class="dd focus"><span class="v">Center</span><span>&#9662;</span></div></div>
@@ -93,21 +106,29 @@ table.str td{color:#d6d6d8}
 <span class="num" style="left:758px;top:120px">2</span>
 <span class="num" style="left:452px;top:252px">3</span>
 <span class="num" style="left:758px;top:252px">4</span>
-<span class="num" style="left:452px;top:330px">5</span>
-<span class="num" style="left:660px;top:398px">6</span>
-<span class="num" style="left:660px;top:428px">7</span>
-<span class="num" style="left:452px;top:398px">8</span>
-<span class="num" style="left:1052px;top:494px">10</span>
-<span class="num" style="left:962px;top:494px">9</span>
+<span class="num" style="left:660px;top:398px">5</span>
+<span class="num" style="left:660px;top:428px">6</span>
+<span class="num" style="left:452px;top:360px">7</span>
+<span class="num" style="left:962px;top:494px">8</span>
+<span class="num" style="left:1052px;top:494px">9</span>
 <div class="status"><span>Ready</span></div>
 </div>
 <ol class="legend">
-<li><b>Third tab, appended after Font</b>: Number, Font, <b>Alignment</b>. Existing tab order is untouched; <span class="k">Ctrl+Tab</span> / <span class="k">Ctrl+PageDown</span> cycle in the same key context as today. Title is <code>Format Cells: Alignment</code>, Excel's title.</li>
-<li><b>Text alignment</b> mirrors the toolbar: Horizontal lists General, Left, Center, Right, Center Across Selection; Vertical lists Top, Center, Bottom. A value from a file that the group cannot show (Justify, Distributed) opens blank, as mixed selections do on the Font tab, and is kept on save unless changed (Notices.html).</li>
+<li><b>Second tab, Excel's order</b>: Number, <b>Alignment</b>, Font. <span class="k">Ctrl+Tab</span> / <span class="k">Ctrl+PageDown</span> cycle forward, <span class="k">Ctrl+Shift+Tab</span> / <span class="k">Ctrl+PageUp</span> cycle back (Keyboard.html draws both directions). Title is <code>Format Cells: Alignment</code>, Excel's title.</li>
+<li><b>Text alignment</b> uses Excel's dialog words, not the toolbar verbs: Horizontal lists General, Left, Center, Right, Center Across Selection; Vertical lists Top, Center, Bottom (new catalog keys below). Fill, Justify, Distributed and Indent have no control here and are never offered; a file value the group cannot show opens the list blank and is kept on save unless changed (Notices.html). The open lists are drawn below.</li>
 <li><b>Text control</b> mirrors the toolbar: Wrap text and Shrink to fit checkboxes read the active cell and apply to the whole selection, like Wrap text today. Checking one still clears the other, in the same undo step (part 1, unchanged).</li>
 <li><b>Orientation</b> is Excel's: a dial, a Degrees field (&minus;90 to 90, spinner &plusmn;1 with <span class="k">&uarr;</span>/<span class="k">&darr;</span>), and a Vertical text checkbox for stacked (255). The needle and the Text label sit at the current 45&deg;. Degrees and the dial move together; checking Vertical text dims Degrees and the dial and skips them in Tab order until unchecked, which restores the previous degrees.</li>
-<li><b>Mixed selections</b> open Degrees blank with the needle hidden; Vertical text shows a dash. Touching a control applies it; untouched blanks change nothing (Font tab rule).</li>
+<li><b>Mixed selections</b> open Degrees blank with the needle hidden; Vertical text shows a dash (drawn below). Touching a control applies it; untouched blanks change nothing (Font tab rule). Tab order is the single 9-stop order drawn here and in Keyboard.html: 1 Horizontal, 2 Vertical, 3 Wrap text, 4 Shrink to fit, 5 Degrees, 6 Vertical text, 7 dial, 8 Cancel, 9 OK.</li>
 </ol>
+<h2 class="states">Drawn states: open lists, mixed selection, Vertical text checked, Wrap/Shrink exclusion</h2>
+<div class="row3">
+<div class="mini t-dark"><div class="dlg" style="border:none;box-shadow:none"><div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Text alignment</div><div class="row2"><div class="col2"><span class="lbl">Horizontal</span><div class="dd" style="position:relative"><span class="v">Center</span><span>&#9662;</span><div class="pop"><div>General</div><div>Left</div><div class="hot">Center</div><div>Right</div><div>Center Across Selection</div></div></div></div><div class="col2"><span class="lbl">Vertical</span><div class="dd" style="position:relative"><span class="v">Bottom</span><span>&#9662;</span><div class="pop"><div>Top</div><div>Center</div><div class="hot">Bottom</div></div></div></div></div></div></div></div><div class="cap"><b>Open lists.</b> Fill, Justify, Distributed and Indent are not offered: no control shows them and no list contains them. A file holding one opens blank instead.</div></div>
+<div class="mini t-dark"><div class="dlg" style="border:none;box-shadow:none"><div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Text alignment</div><div class="row2"><div class="col2"><span class="lbl">Horizontal</span><div class="dd"><span class="v"></span><span>&#9662;</span></div></div><div class="col2"><span class="lbl">Vertical</span><div class="dd"><span class="v"></span><span>&#9662;</span></div></div></div></div><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="dial"><div class="base"></div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld"><span class="v"></span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb dash">&ndash;</span><span>Vertical text</span></div></div></div></div><div class="hint">Settings left blank differ between the selected cells. Only the settings you change are applied.</div></div></div><div class="cap"><b>Mixed selection.</b> Degrees blank, needle hidden (dial keeps only its baseline), Vertical text shows a dash. The mixed hint replaces the default hint.</div></div>
+<div class="mini t-dark"><div class="dlg" style="border:none;box-shadow:none"><div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="dial dim"><div class="base"></div><div class="txt" style="left:44px;top:8px">Text</div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld dim"><span class="v">45</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"><svg viewBox="0 0 12 12"><path d="M2 6.5 5 9l5-6"/></svg></span><span>Vertical text</span></div></div></div></div></div></div><div class="cap"><b>Vertical text checked.</b> Stacked (255): Degrees and the dial dim to 45% opacity, leave the Tab order, and keep the previous degrees for unchecking. The Text label sits upright.</div></div>
+<div class="mini t-dark"><div class="dlg" style="border:none;box-shadow:none"><div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Text control</div><div class="row2"><div class="col2"><div class="chk"><span class="cb"><svg viewBox="0 0 12 12"><path d="M2 6.5 5 9l5-6"/></svg></span><span>Wrap text</span></div></div><div class="col2"><div class="chk dim"><span class="cb"></span><span>Shrink to fit (cleared by Wrap)</span></div></div></div></div></div></div><div class="cap"><b>Wrap/Shrink exclusion in the dialog.</b> Checking one clears the other in the same undo step (part 1, unchanged); the cleared box dims until touched. Rotation never flips either flag by itself.</div></div>
+<div class="mini t-light"><div class="dlg" style="border:none;box-shadow:none;background:var(--bg)"><div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="dial"><div class="base"></div><div class="needle" style="transform:rotate(-45deg)"></div><div class="txt" style="left:74px;top:8px;transform:rotate(-45deg)">Text</div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld"><span class="v">45</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"></span><span>Vertical text</span></div></div></div></div></div></div><div class="cap"><b>Light.</b> Dial and needle use the <code>--needle: #8a6d1b</code> token (4.6:1 on white); the Dark hard-code <code>#e6b450</code> is gone.</div></div>
+<div class="mini t-hc"><div class="dlg" style="border:none;box-shadow:none;background:var(--bg)"><div class="tabs"><span class="tab">Number</span><span class="tab on">Alignment</span><span class="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="dial"><div class="base"></div><div class="needle" style="transform:rotate(-45deg)"></div><div class="txt" style="left:74px;top:8px;transform:rotate(-45deg)">Text</div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld"><span class="v">45</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"></span><span>Vertical text</span></div></div></div></div></div></div><div class="cap"><b>High Contrast.</b> Dial and needle use <code>--needle: #ffff00</code>; fields keep 1 px white borders.</div></div>
+</div>
 <h2>Strings shown</h2>
 <table class="str"><tr><th>Key</th><th>English</th><th>Spanish</th></tr>
 <tr><td>format.title.alignment</td><td>Format Cells: Alignment</td><td>Formato de celdas: Alineaci&oacute;n</td></tr>
@@ -115,6 +136,14 @@ table.str td{color:#d6d6d8}
 <tr><td>format.align.text_alignment</td><td>Text alignment</td><td>Alineaci&oacute;n de texto</td></tr>
 <tr><td>format.align.horizontal</td><td>Horizontal</td><td>Horizontal</td></tr>
 <tr><td>format.align.vertical</td><td>Vertical</td><td>Vertical</td></tr>
+<tr><td>format.align.h_general</td><td>General</td><td>General</td></tr>
+<tr><td>format.align.h_left</td><td>Left</td><td>Izquierda</td></tr>
+<tr><td>format.align.h_center</td><td>Center</td><td>Centrar</td></tr>
+<tr><td>format.align.h_right</td><td>Right</td><td>Derecha</td></tr>
+<tr><td>format.align.h_across</td><td>Center Across Selection</td><td>Centrar en la selecci&oacute;n</td></tr>
+<tr><td>format.align.v_top</td><td>Top</td><td>Superior</td></tr>
+<tr><td>format.align.v_center</td><td>Center</td><td>Centrar</td></tr>
+<tr><td>format.align.v_bottom</td><td>Bottom</td><td>Inferior</td></tr>
 <tr><td>format.align.text_control</td><td>Text control</td><td>Control del texto</td></tr>
 <tr><td>format.align.wrap</td><td>Wrap text</td><td>Ajustar texto</td></tr>
 <tr><td>format.align.shrink</td><td>Shrink to fit</td><td>Reducir hasta ajustar</td></tr>

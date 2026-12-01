@@ -41,9 +41,9 @@ is no script in them. Same tokens, themes and level of detail as
    Angle Clockwise −45°, Vertical Text stacked (255), Rotate Text Up 90°,
    Rotate Text Down −90°. The check follows the active cell; mixed selections
    check nothing.
-3. **Alignment is the third tab, appended after Font** (Number, Font,
-   Alignment), not in Excel's tab order (Number, Alignment, …), so the two
-   just-shipped tabs keep their order and Ctrl+Tab paths. Title
+3. **Alignment is the second tab, in Excel's order** (Number,
+   Alignment, Font). `Ctrl+Tab` / `Ctrl+PageDown` cycle forward,
+   `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle back. Title
    `Format Cells: Alignment`; body shares the 408 px dialog body.
 4. **Degrees is −90 to 90, whole degrees.** Spinner and arrow keys step ±1;
    PgUp/PgDn step ±15; both `.` and `,` parse; the value rounds to the
@@ -70,8 +70,10 @@ is no script in them. Same tokens, themes and level of detail as
    than 200,000 cells in the selection (To confirm).
 10. **Pressed look is the existing fill-only look**, same as part 1; no new
     notice strings beyond degrees, cancel and progress (all else reused).
-11. **Dropdown values reuse the catalog strings** (`Centrar`, `Alinear en la
-    parte inferior`), not Excel's dialog nouns (`Bottom`); flagged below.
+11. **Dropdown values use Excel's dialog words in each language**: Bottom,
+    Center, Top in English; Inferior, Centrar, Superior in Spanish. New
+    catalog keys `format.align.h_*` / `format.align.v_*` cover them where
+    the existing strings differ (e.g. `Alinear en la parte inferior`).
 
 ## For the implementer
 
@@ -82,15 +84,19 @@ is no script in them. Same tokens, themes and level of detail as
 - `CellStyle` gains a rotation (`Rotation`: off / degrees −90..90 / stacked);
   `StyleChange::Rotation(..)` goes through `style()` so `last_style` makes
   F4 repeat it. Dialog OK writes only touched controls, like the Font tab.
-- `FormatTab::ALL` gains `Alignment` after `Font`; `FormatCellsAlignment`
-  opens `Ctrl+1`'s dialog on it (existing `FormatCells` keeps last-used tab).
+- `FormatTab::ALL` gains `Alignment` between `Number` and `Font`;
+  `FormatCellsAlignment` opens `Ctrl+1`'s dialog on it (existing
+  `FormatCells` keeps last-used tab).
 - Strings, both locale files (tables in `Alignment.html`, `Notices.html`,
   `Spanish.html`): `toolbar.orientation`, `orientation.*` (5 presets +
   format row), `palette.rotate_*`, `palette.format_cells_alignment`,
-  `format.tab.alignment`, `format.title.alignment`, `format.align.*`,
-  `notice.invalid_degrees`, `notice.rotation_cancelled`, `busy.rotating`,
-  `plan.rotation_degrees|stacked|none`. No `#[allow]`; `cargo fmt` + clippy
-  clean.
+  `format.tab.alignment`, `format.title.alignment`, `format.align.*`
+  (incl. new `h_general|left|center|right|across`,
+  `v_top|center|bottom`), `notice.invalid_degrees`,
+  `notice.rotation_cancelled`, `busy.rotating`, `busy.rotating_column`,
+  `plan.rotation_degrees|stacked|none`. The dial and needle use theme
+  tokens (`--needle`: Dark `#e6b450`, Light `#8a6d1b`, HC `#ffff00`).
+  No `#[allow]`; `cargo fmt` + clippy clean.
 - Engine: read/write `textRotation` per `Roundtrip.html` (0/absent = off,
   1..90 as-is, 91..180 = 90 − value, 255 = stacked; 181..254 kept, drawn
   flat); new alignment path in `apply_style` next to `alignment.vertical`.
@@ -118,6 +124,21 @@ is no script in them. Same tokens, themes and level of detail as
 2. Background threshold of 200,000 cells: keep, or the engine implementer
    sets it from measurement?
 3. Degrees rounding and the ±15 PgUp/PgDn step: keep, or fractional degrees?
-4. Dialog dropdown values: catalog strings (`Centrar`, `Alinear en la parte
-   inferior`) or Excel's dialog nouns (`Center`, `Bottom`)?
-5. AutoFit row height with rotated text: stays as today (board) or grows?
+4. AutoFit row height with rotated text: stays as today (board) or grows?
+
+## Round 2 map (strict review of round 1, every finding drawn)
+
+| # | Finding | Answered on |
+|---|---------|-------------|
+| 1 | Two contradictory Tab orders (10 vs 9 stops) | `Alignment.html` badges fixed to the single 9-stop order; `Keyboard.html` step 5 repeats it |
+| 2 | Mixed selection, Vertical-checked dimming, Wrap/Shrink exclusion prose-only | `Alignment.html` drawn states: mixed, Vertical-checked, exclusion |
+| 3 | Dialog Dark-only, needle hard-coded | `Alignment.html` Light + High Contrast dialogs, `--needle` token |
+| 4 | Lists drawn closed only; Fill/Justify/Distributed/Indent unstated | `Alignment.html` open lists + omission note |
+| 5 | Boards draw Center/Bottom vs decision 11 catalog reuse | Decision 11 now Excel's own words; `Alignment.html` + `Spanish.html` draw Bottom/Center and Inferior/Centrar/Superior with new keys |
+| 6 | Invalid degrees inline slot vs Warning card | `Notices.html` Warning card over the dialog, focus back on Degrees |
+| 7 | Pill lacks focused Cancel, Esc, counts, whole-column run | `Notices.html` focused Cancel, cell counts, Esc path, whole-column pill |
+| 8 | Spanish three dots vs ellipsis | `Spanish.html` + `Notices.html` use … everywhere |
+| 9 | Alignment third deviates from Excel; reverse cycling undrawn | Tabs now Number, Alignment, Font; `Keyboard.html` draws both cycling directions |
+| 10 | Button drawn open only, never closed/pressed | `Main.html`, `Light.html`, `HighContrast.html` closed+pressed strips |
+| 11 | Dial shares the Orientation name; arrows/drag undescribed | `Keyboard.html` slider renamed Orientation angle, arrow directions + mouse drag |
+| 12 | Spanish hyphen-minus vs English minus sign | `Spanish.html` + `Notices.html` use − (U+2212) in both languages |

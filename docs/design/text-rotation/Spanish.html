@@ -8,7 +8,7 @@ h1{font-size:15px;font-weight:600;margin:0 0 4px}
 p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
 ol.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
 code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
-.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field-line:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--hover:#262626;--danger:#f87171}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field-line:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--hover:#262626;--danger:#f87171;--needle:#e6b450}
 .row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
 .menu{width:280px;padding:4px;border-radius:8px;background:var(--panel);border:1px solid var(--line);color:var(--text)}
 .mi{display:flex;align-items:center;gap:10px;height:28px;padding:0 8px;border-radius:4px;font-size:14px}
@@ -34,7 +34,7 @@ code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5p
 .spin{display:flex;flex-direction:column}.spin span{font-size:9px;line-height:1;padding:1px 5px;color:var(--muted)}
 .dial{position:relative;width:120px;height:76px;border:1px solid var(--line);border-radius:8px;background:var(--bar);overflow:hidden}
 .dial .base{position:absolute;left:8px;right:8px;bottom:8px;height:1px;background:var(--muted)}
-.dial .needle{position:absolute;left:59px;bottom:8px;width:2px;height:56px;background:#e6b450;transform-origin:50% 100%}
+.dial .needle{position:absolute;left:59px;bottom:8px;width:2px;height:56px;background:var(--needle);transform-origin:50% 100%}
 .dial .txt{position:absolute;font-size:10px;white-space:nowrap}
 .hint{font-size:12px;color:var(--muted);min-height:18px}
 .foot{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 16px}
@@ -58,14 +58,14 @@ table.str td{color:#d6d6d8}
 <div class="mi"><span class="ck"></span><span class="t">Girar texto hacia arriba</span></div>
 <div class="mi"><span class="ck"></span><span class="t">Girar texto hacia abajo</span></div>
 <div class="msep"></div>
-<div class="mi"><span class="ck"></span><span class="t">Formato de alineación de celdas...</span></div>
+<div class="mi"><span class="ck"></span><span class="t">Formato de alineación de celdas…</span></div>
 </div><div class="figcap">Menú Orientación con Ángulo ascendente (45&deg;) marcado. El botón se llama <i>Orientación</i>, como la pestaña.</div></div>
 <div><div class="dlg" role="dialog" aria-label="Formato de celdas: Alineación">
-<div class="tabs"><span class="tab">Número</span><span class="tab">Fuente</span><span class="tab on">Alineación</span></div>
+<div class="tabs"><span class="tab">Número</span><span class="tab on">Alineación</span><span class="tab">Fuente</span></div>
 <div class="body">
-<div class="grp"><div class="t">Alineación de texto</div><div class="row2">
+<div class="grp"><div class="t">Alineación del texto</div><div class="row2">
 <div class="col2"><span class="lbl">Horizontal</span><div class="dd"><span class="v">Centrar</span><span>&#9662;</span></div></div>
-<div class="col2"><span class="lbl">Vertical</span><div class="dd"><span class="v">Alinear en la parte inferior</span><span>&#9662;</span></div></div>
+<div class="col2"><span class="lbl">Vertical</span><div class="dd"><span class="v">Inferior</span><span>&#9662;</span></div></div>
 </div></div>
 <div class="grp"><div class="t">Control del texto</div><div class="row2">
 <div class="col2"><div class="chk"><span class="cb"></span><span>Ajustar texto</span></div></div>
@@ -81,12 +81,12 @@ table.str td{color:#d6d6d8}
 <div class="hint">Solo se aplican a las celdas seleccionadas los ajustes que cambies.</div>
 </div>
 <div class="foot"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div>
-</div><div class="figcap">Pestaña Alineación: los desplegables reutilizan las cadenas ya enviadas del catálogo (Centrar, Alinear en la parte inferior); el resto es nuevo y sigue el tono informal.</div></div>
+</div><div class="figcap">Pestaña Alineación (segunda, orden de Excel): los desplegables usan las palabras del diálogo de Excel (Centrar, Inferior, Superior; claves nuevas <code>format.align.h_*</code> y <code>format.align.v_*</code>); el resto es nuevo y sigue el tono informal.</div></div>
 <div><div class="notice" role="alert"><div style="font-weight:600">Aviso</div><div class="tx">Grados no válidos: escribe un número del -90 al 90.</div></div>
 <div class="figcap">Aviso de grados no válidos. Los títulos de aviso existentes (<i>Aviso</i>, <i>Copiar</i>) no cambian.</div></div>
 </div>
 <ol class="legend">
-<li>Horizontal y Vertical reutilizan las cadenas ya enviadas del catálogo (<i>Centrar</i>, <i>Alinear en la parte inferior</i>); el diálogo no inventa nombres nuevos para ellas.</li>
+<li>Horizontal y Vertical usan las palabras del diálogo de Excel (<i>Centrar</i>, <i>Inferior</i>, <i>Superior</i>); donde el catálogo existente decía otra cosa (<i>Alinear en la parte inferior</i>) hay claves nuevas (<code>format.align.h_*</code>, <code>format.align.v_*</code>). El grupo se titula <i>Alineación del texto</i>, como en Excel.</li>
 <li><i>Girar texto hacia arriba/abajo</i> son los nombres de la cinta de Excel en español; <i>Ángulo ascendente/descendente</i> los de sus preajustes.</li>
 </ol>
 <table class="str"><tr><th>Clave</th><th>English</th><th>Español</th></tr>
@@ -96,10 +96,10 @@ table.str td{color:#d6d6d8}
 <tr><td>orientation.vertical_text / palette.rotate_vertical</td><td>Vertical Text</td><td>Texto vertical</td></tr>
 <tr><td>orientation.up / palette.rotate_up</td><td>Rotate Text Up</td><td>Girar texto hacia arriba</td></tr>
 <tr><td>orientation.down / palette.rotate_down</td><td>Rotate Text Down</td><td>Girar texto hacia abajo</td></tr>
-<tr><td>orientation.format_alignment</td><td>Format Cell Alignment&hellip;</td><td>Formato de alineación de celdas...</td></tr>
+<tr><td>orientation.format_alignment</td><td>Format Cell Alignment&hellip;</td><td>Formato de alineación de celdas…</td></tr>
 <tr><td>format.tab.alignment</td><td>Alignment</td><td>Alineación</td></tr>
-<tr><td>notice.invalid_degrees</td><td>Invalid degrees: enter a number from &minus;90 to 90.</td><td>Grados no válidos: escribe un número del -90 al 90.</td></tr>
+<tr><td>notice.invalid_degrees</td><td>Invalid degrees: enter a number from &minus;90 to 90.</td><td>Grados no válidos: escribe un número del &minus;90 al 90.</td></tr>
 <tr><td>notice.rotation_cancelled</td><td>Rotation cancelled. Nothing was changed.</td><td>Rotación cancelada. No se cambió nada.</td></tr>
-<tr><td>busy.rotating</td><td>Rotating text&hellip;</td><td>Girando el texto...</td></tr>
+<tr><td>busy.rotating</td><td>Rotating text&hellip;</td><td>Girando el texto…</td></tr>
 </table>
 </body></html>
