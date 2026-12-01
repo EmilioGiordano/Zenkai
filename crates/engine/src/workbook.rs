@@ -1068,7 +1068,7 @@ impl Workbook {
                         }
                         Ok(text)
                     })
-                    .collect::<Result<Vec<_>, _>>()
+                    .collect::<Result<Vec<_>, EngineError>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(SortedRows { texts, kept }))

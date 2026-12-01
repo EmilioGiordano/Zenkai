@@ -45,6 +45,7 @@ mod style_growth;
 mod table_headers;
 mod text_convert;
 mod text_split;
+mod text_to_columns;
 mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
@@ -77,6 +78,7 @@ pub use text_convert::{
 pub use text_split::{
     Breaks, Consecutive, Delimiter, MAX_PIECES, Qualifier, Spaces, Split, TooManyPieces, split_line,
 };
+pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use workbook::{
     Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,
 };

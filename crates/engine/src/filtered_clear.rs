@@ -63,7 +63,7 @@ fn is_spill(cell: &Cell) -> bool {
 
 // The style the first entry of each row gives its cells. A row marked as formatted gives its
 // style even when it is 0, and then its columns' styles never show (`Worksheet::get_style`).
-fn row_styles(ws: &Worksheet) -> HashMap<i32, Option<i32>> {
+pub(crate) fn row_styles(ws: &Worksheet) -> HashMap<i32, Option<i32>> {
     let mut styles = HashMap::new();
     for row in &ws.rows {
         styles

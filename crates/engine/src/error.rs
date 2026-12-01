@@ -54,6 +54,8 @@ pub enum EngineError {
     PaintTooManyCells,
     #[error("the fill would change more cells than can be filled at once")]
     FillTooManyCells,
+    #[error(transparent)]
+    TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
 }
 
 impl EngineError {
