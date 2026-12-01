@@ -345,6 +345,74 @@ impl Elements {
         }
     }
 
+    // The sqref lists of the sheet's numberStoredAsText entries, and the kept text of
+    // every other ignored-error rule; entries of other rules stay byte-identical.
+    pub(crate) fn ignored_error_parts(&self) -> (Vec<String>, Vec<String>) {
+        let Some(element) = self.all().find(|element| element.name == "ignoredErrors") else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(document) = roxmltree::Document::parse(&element.xml) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut numbers = Vec::new();
+        let mut others = Vec::new();
+        for child in document
+            .root_element()
+            .children()
+            .filter(|node| node.is_element())
+        {
+            if child.attribute("numberStoredAsText") == Some("1") {
+                if let Some(sqref) = child.attribute("sqref") {
+                    numbers.push(sqref.to_string());
+                }
+                continue;
+            }
+            match rebuild(child, MAX_ELEMENT_BYTES) {
+                Ok(xml) => others.push(xml),
+                Err(_) => {
+                    tracing::warn!("an ignored-error rule that cannot be rebuilt is not kept");
+                }
+            }
+        }
+        (numbers, others)
+    }
+
+    pub(crate) fn has_ignored_errors(&self) -> bool {
+        self.all().any(|element| element.name == "ignoredErrors")
+    }
+
+    // Replaces the sheet's numberStoredAsText entry with `sqref`, keeping the other
+    // rules; without it and without other rules the element goes.
+    pub(crate) fn set_number_text_ignores(&mut self, sqref: Option<&str>) {
+        let (_, others) = self.ignored_error_parts();
+        let mut body = String::new();
+        if let Some(sqref) = sqref.filter(|sqref| !sqref.is_empty()) {
+            body.push_str(&format!(
+                "<ignoredError sqref=\"{sqref}\" numberStoredAsText=\"1\"/>"
+            ));
+        }
+        for other in &others {
+            body.push_str(other);
+        }
+        self.standalone.retain(|element| element.name != "ignoredErrors");
+        let Some(xml) = (!body.is_empty()).then(|| format!("<ignoredErrors>{body}</ignoredErrors>"))
+        else {
+            return;
+        };
+        let order = CARRIED
+            .iter()
+            .position(|(name, _)| *name == "ignoredErrors")
+            .unwrap_or(0);
+        self.standalone.push(Element {
+            order,
+            name: "ignoredErrors",
+            place: Place::AfterBreaks,
+            digest: digest(&xml),
+            reach: ignored_errors_reach(&xml),
+            xml: xml.into(),
+        });
+    }
+
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
@@ -406,6 +474,23 @@ impl Elements {
 
 fn in_main(node: Node) -> bool {
     node.tag_name().namespace() == Some(MAIN)
+}
+
+fn ignored_errors_reach(xml: &str) -> Reach {
+    let mut reach = Reach::NONE;
+    let Ok(document) = roxmltree::Document::parse(xml) else {
+        return Reach::SHEET;
+    };
+    for child in document
+        .root_element()
+        .children()
+        .filter(|node| node.is_element())
+    {
+        if let Some(sqref) = child.attribute("sqref") {
+            reach = reach.including(sqref);
+        }
+    }
+    reach
 }
 
 // The names of the elements in the sheet's own extension list.
@@ -790,6 +875,41 @@ mod tests {
             r#"<formula1>" a "</formula1></dataValidation></dataValidations>"#
         );
         assert_eq!(at(&elements(validation), Place::BeforePrint), validation);
+    }
+
+    #[test]
+    fn ignored_number_text_round_trips_with_other_rules_kept() {
+        let mut kept = elements(concat!(
+            r#"<ignoredErrors><ignoredError sqref="A1 A2" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        ));
+        let (numbers, _) = kept.ignored_error_parts();
+        assert_eq!(numbers, vec!["A1 A2".to_string()]);
+        kept.set_number_text_ignores(Some("A1 A3"));
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            concat!(
+                r#"<ignoredErrors>"#,
+                r#"<ignoredError sqref="A1 A3" numberStoredAsText="1"/>"#,
+                r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+            )
+        );
+        kept.set_number_text_ignores(None);
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            r#"<ignoredErrors><ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        );
+    }
+
+    #[test]
+    fn an_emptied_ignored_errors_element_goes() {
+        let mut kept = elements(
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#,
+        );
+        assert!(kept.has_ignored_errors());
+        kept.set_number_text_ignores(None);
+        assert!(!kept.has_ignored_errors());
+        assert_eq!(at(&kept, Place::AfterBreaks), "");
     }
 
     #[test]

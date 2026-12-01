@@ -1,0 +1,234 @@
+// Issue 422, part 1: numbers stored as text are flagged, convert in one undo step,
+// and ignores persist in ignoredErrors or last only for the session.
+#![allow(clippy::unwrap_used)]
+
+use zenkai_engine::{Engine, Workbook};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+
+const SHEET: SheetId = SheetId(0);
+
+fn pos(row: i64, col: i64) -> CellPos {
+    CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
+}
+
+fn range(a1: &str) -> Range {
+    Range::parse_a1(a1).unwrap()
+}
+
+fn text_rows(rows: &[&[&str]]) -> Workbook {
+    let owned: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+        .collect();
+    Workbook::from_inputs_with_text(&owned, |_| true).unwrap()
+}
+
+fn flags(book: &Workbook, cells: &[&str]) -> Vec<bool> {
+    cells
+        .iter()
+        .map(|cell| {
+            let at = CellPos::parse_a1(cell).unwrap();
+            book.number_text_flag(SHEET, at)
+        })
+        .collect()
+}
+
+#[test]
+fn a_csv_column_of_text_numbers_is_flagged_and_sums_after_convert() {
+    let mut book = text_rows(&[
+        &["Item", "Qty"],
+        &["Apples", "49"],
+        &["Pears", "30"],
+        &["Plums", "12"],
+        &["Figs", "8"],
+        &["Limes", "21"],
+        &["Total", ""],
+    ]);
+    assert_eq!(
+        flags(&book, &["B2", "B3", "B4", "B5", "B6"]),
+        [true, true, true, true, true]
+    );
+    assert!(!book.number_text_flag(SHEET, pos(0, 1)));
+    let outcome = book.convert_number_text(SHEET, range("B2:B6")).unwrap();
+    assert_eq!(outcome.converted, 5);
+    assert_eq!(outcome.skipped(), 0);
+    book.set_number_format(SHEET, range("B7"), "General").unwrap();
+    book.set_input(SHEET, pos(6, 1), "=SUM(B2:B6)").unwrap();
+    assert_eq!(book.cell(SHEET, pos(6, 1)).number, Some(120.0));
+    assert_eq!(
+        flags(&book, &["B2", "B3", "B4", "B5", "B6"]),
+        [false, false, false, false, false]
+    );
+}
+
+#[test]
+fn the_criteria_table_flags_and_converts() {
+    let mut book = text_rows(&[
+        &["49", " 30 ", "1,234.50", "$1,200", "12%", "-5", "+5", "1E3"],
+        &[
+            "0049",
+            "12345678901234567",
+            "1.234",
+            "1,234",
+            "12 apples",
+            "2024-03-02",
+            "not-a-number",
+            "",
+        ],
+    ]);
+    assert_eq!(
+        flags(
+            &book,
+            &[
+                "A1", "B1", "C1", "D1", "E1", "F1", "G1", "H1", "A2", "B2", "C2",
+                "D2", "E2", "F2", "G2", "H2",
+            ],
+            ),
+        [
+            true, true, true, true, true, true, true, true, true, true, true,
+            true, false, false, false, false,
+        ]
+    );
+    let outcome = book.convert_number_text(SHEET, range("A1:H2")).unwrap();
+    assert_eq!(outcome.converted, 8);
+    assert_eq!(outcome.kept_zeros, 1);
+    assert_eq!(outcome.kept_long, 1);
+    assert_eq!(outcome.ambiguous, 2);
+}
+
+#[test]
+fn apostrophe_prefixed_text_is_flagged() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos(0, 0), "'12").unwrap();
+    assert!(book.number_text_flag(SHEET, pos(0, 0)));
+    book.convert_number_text(SHEET, range("A1")).unwrap();
+    assert_eq!(book.cell(SHEET, pos(0, 0)).number, Some(12.0));
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+}
+
+#[test]
+fn parenthesized_negatives_convert() {
+    let mut book = text_rows(&[&["(120)", "(8)"]]);
+    let outcome = book.convert_number_text(SHEET, range("A1:B1")).unwrap();
+    assert_eq!(outcome.converted, 2);
+    assert_eq!(book.cell(SHEET, pos(0, 0)).number, Some(-120.0));
+}
+
+#[test]
+fn convert_skips_merged_cells_and_counts_them() {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet
+        .merge_range(1, 1, 2, 2, "49", &rust_xlsxwriter::Format::new())
+        .unwrap();
+    sheet.write_string(3, 1, "30").unwrap();
+    let bytes = source.save_to_buffer().unwrap();
+    let mut book = Workbook::from_xlsx_bytes(&bytes, "merged").unwrap();
+    assert!(book.number_text_flag(SHEET, pos(1, 1)));
+    let outcome = book.convert_number_text(SHEET, range("B2:B4")).unwrap();
+    assert_eq!(outcome.merged, 1);
+    assert_eq!(outcome.converted, 1);
+    assert!(book.number_text_flag(SHEET, pos(1, 1)));
+    assert!(!book.number_text_flag(SHEET, pos(3, 1)));
+}
+
+#[test]
+fn convert_is_one_undo_step_that_restores_everything() {
+    let mut book = text_rows(&[&["49", "0049", "$1,200", "12%"]]);
+    let before: Vec<String> = ["A1", "B1", "C1", "D1"]
+        .iter()
+        .map(|cell| {
+            let at = CellPos::parse_a1(cell).unwrap();
+            format!("{at}|{}|{:?}", book.input(SHEET, at), book.cell(SHEET, at))
+        })
+        .collect();
+    book.convert_number_text(SHEET, range("A1:D1")).unwrap();
+    assert_eq!(book.cell(SHEET, pos(0, 0)).number, Some(49.0));
+    book.undo().unwrap();
+    let after: Vec<String> = ["A1", "B1", "C1", "D1"]
+        .iter()
+        .map(|cell| {
+            let at = CellPos::parse_a1(cell).unwrap();
+            format!("{at}|{}|{:?}", book.input(SHEET, at), book.cell(SHEET, at))
+        })
+        .collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn persistent_ignores_round_trip_through_xlsx() {
+    let mut book = text_rows(&[&["49", "30"]]);
+    assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], true), Ok(1));
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+    assert!(book.number_text_ignored(SHEET, pos(0, 0)));
+    assert!(book.number_text_flag(SHEET, pos(0, 1)));
+    let bytes = book.to_xlsx().unwrap();
+    let reopened = Workbook::from_xlsx_bytes(&bytes, "ignored").unwrap();
+    assert!(!reopened.number_text_flag(SHEET, pos(0, 0)));
+    assert!(reopened.number_text_flag(SHEET, pos(0, 1)));
+}
+
+#[test]
+fn ignore_is_one_undo_step() {
+    let mut book = text_rows(&[&["49", "30"]]);
+    book.ignore_number_text(SHEET, &[pos(0, 0), pos(0, 1)], true)
+        .unwrap();
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+    book.undo().unwrap();
+    assert!(book.number_text_flag(SHEET, pos(0, 0)));
+    assert!(book.number_text_flag(SHEET, pos(0, 1)));
+    book.redo().unwrap();
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+}
+
+#[test]
+fn session_ignores_are_not_saved() {
+    let mut book = text_rows(&[&["49", "30"]]);
+    assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], false), Ok(1));
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+    let bytes = book.to_xlsx().unwrap();
+    let reopened = Workbook::from_xlsx_bytes(&bytes, "session").unwrap();
+    assert!(reopened.number_text_flag(SHEET, pos(0, 0)));
+}
+
+#[test]
+fn editing_an_ignored_cell_reflags_it() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos(0, 0), "'49").unwrap();
+    book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap();
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+    book.set_input(SHEET, pos(0, 0), "'50").unwrap();
+    assert!(book.number_text_flag(SHEET, pos(0, 0)));
+    book.undo().unwrap();
+    assert_eq!(book.cell(SHEET, pos(0, 0)).number, None);
+    assert!(book.number_text_flag(SHEET, pos(0, 0)));
+}
+
+#[test]
+fn hidden_rows_convert_and_report_it() {
+    let hidden = Range::new(pos(1, 0), pos(1, 16383));
+    let mut book = text_rows(&[&["49"], &["30"]]);
+    book.set_rows_hidden(SHEET, hidden, true).unwrap();
+    let outcome = book.convert_number_text(SHEET, range("A1:A2")).unwrap();
+    assert_eq!(outcome.converted, 2);
+    assert!(outcome.hidden);
+    assert_eq!(book.cell(SHEET, pos(1, 0)).number, Some(30.0));
+}
+
+#[test]
+fn ignoring_a_non_flagged_cell_counts_nothing() {
+    let mut book = text_rows(&[&["apple"]]);
+    assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], true), Ok(0));
+}
+
+#[test]
+fn spanish_separators_flag_and_convert() {
+    use zenkai_engine::SPANISH;
+    let mut book = text_rows(&[&["1.234,50"]]);
+    assert!(!book.number_text_flag(SHEET, pos(0, 0)));
+    book.set_number_separators(SPANISH);
+    assert!(book.number_text_flag(SHEET, pos(0, 0)));
+    let outcome = book.convert_number_text(SHEET, range("A1")).unwrap();
+    assert_eq!(outcome.converted, 1);
+    assert_eq!(book.cell(SHEET, pos(0, 0)).number, Some(1234.5));
+}
