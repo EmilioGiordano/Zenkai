@@ -12,6 +12,53 @@ table.str{border-collapse:collapse;font-size:12px;max-width:1100px;margin-top:8p
 table.str th,table.str td{border:1px solid #3a3b3f;padding:4px 10px;text-align:left;vertical-align:top}
 table.str th{color:#a3a5ab;font-weight:500;background:#141416}
 table.str td{color:#d6d6d8}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--sel:#1d4ed8;--onsel:#ffffff;--needle:#e6b450;--tick:#a3a3a3;--err:#f87171;--warn:#facc15;--btn:#262626;--btnline:transparent;--prim:#fafafa;--onprim:#171717;--hover:#262626;--shadow:0 10px 15px -3px rgba(0,0,0,.5);--grid:#1b1b1b;--badge:#e6b450;--onbadge:#111}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--field:#737373;--line:#e5e5e5;--accent:#217346;--ring:#a3a3a3;--sel:#1d4ed8;--onsel:#ffffff;--needle:#8a6d1b;--tick:#595959;--err:#dc2626;--warn:#b98e08;--btn:#e5e5e5;--btnline:transparent;--prim:#171717;--onprim:#fafafa;--hover:#f5f5f5;--shadow:0 10px 15px -3px rgba(0,0,0,.1);--grid:#efefef;--badge:#8a6d1b;--onbadge:#fff}
+.t-hc{--bg:#000000;--bar:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--field:#ffffff;--line:#ffffff;--accent:#ffff00;--ring:#ffff00;--sel:#ffff00;--onsel:#000000;--needle:#ffff00;--tick:#ffffff;--err:#ff6b6b;--warn:#ffff00;--btn:#000000;--btnline:#ffffff;--prim:#ffff00;--onprim:#000000;--hover:#333333;--shadow:none;--grid:#999999;--badge:#ffff00;--onbadge:#000}
+
+.dlg{position:relative;width:560px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--text);font-size:13px}
+.tabs{display:flex;gap:4px;height:36px;border-bottom:1px solid var(--line);padding:0 16px}
+.tab{position:relative;display:flex;align-items:center;height:36px;padding:0 16px;font-size:14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;border-radius:4px 4px 0 0}
+.tab.on{color:var(--text);font-weight:500;border-bottom-color:var(--text)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.body{display:flex;flex-direction:column;gap:12px;padding:16px;position:relative}
+.grp{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.grp .t{font-size:12px;color:var(--muted);margin-bottom:2px}
+.row2{display:flex;gap:24px}
+.col2{display:flex;flex-direction:column;gap:8px;flex:1;min-width:0}
+.lbl{font-size:14px;line-height:20px}
+.dd{position:relative;height:32px;display:flex;align-items:center;padding:0 8px;border:1px solid var(--field);border-radius:6px;font-size:14px;gap:8px}
+.dd .v{flex:1}
+.chk{position:relative;display:flex;align-items:center;gap:8px;height:28px;font-size:14px;align-self:flex-start;padding:0 6px;margin:0 -6px;border-radius:4px}
+.cb{position:relative;width:16px;height:16px;flex:none;border-radius:4px;border:1px solid var(--field);display:flex;align-items:center;justify-content:center}
+.cb svg{width:12px;height:12px;stroke:var(--text);fill:none;stroke-width:2.2;stroke-linecap:round}
+.dash{font-weight:600}
+.fld{position:relative;height:32px;width:110px;display:flex;align-items:center;padding:0 4px 0 8px;border:1px solid var(--field);border-radius:6px;font-size:14px;gap:4px}
+.fld .v{flex:1}
+.fld.bad{border:2px solid var(--err);padding-left:7px}
+.spin{display:flex;flex-direction:column}
+.spin span{font-size:9px;line-height:1;padding:1px 5px;color:var(--muted)}
+.anchor{position:relative;width:120px;height:100px;flex:none}
+.dial{position:relative;width:120px;height:100px;border:1px solid var(--line);border-radius:8px;background:var(--bar);overflow:hidden}
+.dial .pivot{position:absolute;left:14px;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:var(--muted)}
+.dial .arm{position:absolute;left:17px;top:50%;width:0;height:0;transform-origin:0 0}
+.dial .needle{position:absolute;left:0;top:-1px;width:34px;height:2px;background:var(--needle)}
+.dial .txt{position:absolute;font-size:10px;line-height:12px;color:var(--text);white-space:nowrap}
+.dial .arm .txt{left:8px;top:-17px}
+.dial .tick{position:absolute;font-size:10px;line-height:12px;color:var(--tick)}
+.dim{opacity:.45}
+.hint{font-size:12px;color:var(--muted);line-height:1.5;min-height:18px}
+.alert{display:flex;gap:6px;align-items:flex-start;font-size:12px;line-height:16px;color:var(--err)}
+.alert svg{flex:none;margin-top:1px}
+.foot{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 16px}
+.btn{position:relative;height:32px;min-width:76px;padding:0 16px;border-radius:6px;background:var(--btn);color:var(--text);border:1px solid var(--btnline);font:inherit;font-size:14px;display:inline-flex;align-items:center;justify-content:center}
+.btn.primary{background:var(--prim);color:var(--onprim);font-weight:500}
+.btn.default{box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--text)}
+.num{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:9px;background:var(--badge);color:var(--onbadge);font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:7;line-height:1}
+.cb .num{left:-8px;top:-13px}
+.pop{position:absolute;top:34px;left:0;right:0;background:var(--bg);border:1px solid var(--field);border-radius:6px;z-index:5;font-size:14px}
+.pop div{padding:6px 8px}.pop .hot{background:var(--sel);color:var(--onsel)}
+.row{display:flex;flex-wrap:wrap;gap:18px;margin-top:12px;align-items:flex-start}.row figure{margin:0;width:560px;display:flex;flex-direction:column;gap:8px}.row .dlg{box-shadow:none}.cap2{font-size:12px;line-height:1.5;color:#a3a5ab}
 </style></head><body>
 <h1>Text rotation, xlsx attribute to screen to file</h1>
 <p class="sub">Open + save with no edits must leave the file equivalent in everything the app supports (AGENTS.md priority 1). Staging row: <code>tests/staging/rotation.xlsx</code> holds one cell per mapping row plus the kept cases; the test opens it, screenshots the grid, saves, and diffs the <code>alignment</code> records.</p>
@@ -33,4 +80,11 @@ table.str td{color:#d6d6d8}
 <li><b>Out-of-range reads never lose data.</b> 181..254 (outside the ECMA range, seen in files in the wild) draw flat and are kept byte-identical on save; changing the rotation replaces them. A value the group cannot draw is data, not an error: no notice.</li>
 <li><b>Undo.</b> Every row above is one undo step per apply, including the Wrap/Shrink side effect when the dialog changes them; F4 repeats the last <code>StyleChange::Rotation</code>.</li>
 </ol>
+<h2 style="font-size:13px;margin:22px 0 4px;color:#e4e4e6">Dialog state of a kept 181 to 254 value</h2>
+<p class="sub">Open the Alignment tab on such a cell (drawn flat in the grid): nothing in the group can show 200, so Degrees opens blank with no needle, like a mixed selection. Pressing OK without touching Orientation keeps 200 byte-identical. Touching Degrees, the dial or Vertical text, or pressing a preset, <b>replaces it silently</b>: it is data the app cannot draw, so no notice and no counts (To confirm 6 in the README keeps the alternative of warning first).</p>
+<div class="row">
+<figure class="t-dark"><div class="dlg" role="dialog" aria-label="Format Cells: Alignment" style=""><div class="tabs" role="tablist"><span class="tab" role="tab">Number</span><span class="tab on" role="tab">Alignment</span><span class="tab" role="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="anchor"><div class="dial" role="slider" aria-label="Orientation angle"><span class="tick" style="left:56px;top:3px">+90</span><span class="tick" style="right:6px;top:43px">0</span><span class="tick" style="left:56px;bottom:3px">&minus;90</span><div class="pivot"></div></div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld" role="spinbutton"><span class="v"></span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"></span><span>Vertical text</span></div></div></div></div></div></div><div class="cap2"><b>Dark.</b> A cell whose file holds <code>textRotation="200"</code>: Degrees blank, needle hidden, Vertical text unchecked.</div></figure>
+<figure class="t-light"><div class="dlg" role="dialog" aria-label="Format Cells: Alignment" style=""><div class="tabs" role="tablist"><span class="tab" role="tab">Number</span><span class="tab on" role="tab">Alignment</span><span class="tab" role="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="anchor"><div class="dial" role="slider" aria-label="Orientation angle"><span class="tick" style="left:56px;top:3px">+90</span><span class="tick" style="right:6px;top:43px">0</span><span class="tick" style="left:56px;bottom:3px">&minus;90</span><div class="pivot"></div></div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld" role="spinbutton"><span class="v"></span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"></span><span>Vertical text</span></div></div></div></div></div></div><div class="cap2"><b>Light.</b> A cell whose file holds <code>textRotation="200"</code>: Degrees blank, needle hidden, Vertical text unchecked.</div></figure>
+<figure class="t-hc"><div class="dlg" role="dialog" aria-label="Format Cells: Alignment" style=""><div class="tabs" role="tablist"><span class="tab" role="tab">Number</span><span class="tab on" role="tab">Alignment</span><span class="tab" role="tab">Font</span></div><div class="body"><div class="grp"><div class="t">Orientation</div><div class="row2"><div class="anchor"><div class="dial" role="slider" aria-label="Orientation angle"><span class="tick" style="left:56px;top:3px">+90</span><span class="tick" style="right:6px;top:43px">0</span><span class="tick" style="left:56px;bottom:3px">&minus;90</span><div class="pivot"></div></div></div><div class="col2"><span class="lbl">Degrees</span><div class="fld" role="spinbutton"><span class="v"></span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"></span><span>Vertical text</span></div></div></div></div></div></div><div class="cap2"><b>High Contrast.</b> A cell whose file holds <code>textRotation="200"</code>: Degrees blank, needle hidden, Vertical text unchecked.</div></figure>
+</div>
 </body></html>

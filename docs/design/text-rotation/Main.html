@@ -92,7 +92,7 @@ table.str td{color:#d6d6d8}
 <div class="cell" style="left:744px;top:72px;width:140px;height:96px"><span class="rot" style="transform:rotate(0deg)">Flat 0&deg;</span></div>
 <div class="ov" style="left:184px;top:72px;width:140px;height:96px;border:2px solid var(--accent)"></div>
 </div>
-<div class="menu" style="left:290px;top:40px" role="menu" aria-label="Orientation">
+<div class="menu" style="left:302px;top:40px" role="menu" aria-label="Orientation">
 <div class="mi hot"><span class="ck">&#10003;</span><span class="t">Angle Counterclockwise</span></div>
 <div class="mi"><span class="ck"></span><span class="t">Angle Clockwise</span></div>
 <div class="mi"><span class="ck"></span><span class="t">Vertical Text</span></div>
@@ -101,16 +101,15 @@ table.str td{color:#d6d6d8}
 <div class="msep"></div>
 <div class="mi"><span class="ck"></span><span class="t">Format Cell Alignment&hellip;</span></div>
 </div>
-<span class="num" style="left:304px;top:2px">1</span>
-<div class="tip" style="left:548px;top:40px">Orientation</div>
+<span class="num" style="left:320px;top:0">1</span>
 <div class="tabs"><span class="tab">Sheet1</span><span>Sheet2</span></div>
 <div class="status"><span>Ready</span><span></span></div>
 </div>
-<div class="win t-dark" style="height:120px;margin-top:18px"><div class="tb"><div class="btn" title="Shrink to fit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 5h18"/></svg></div><div class="btn sel" title="Orientation"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6"/><path d="m15 6 3 0 0 3"/><path d="M5 8v8h4"/></svg></div></div><div class="fb"><div class="name">B3</div><span class="fx">fx</span><span style="font-size:12px">Region (45&deg;, menu closed)</span></div><span class="num" style="left:96px;top:8px">5</span><div class="tip" style="left:120px;top:40px">Orientation, pressed: active cell is rotated, menu closed</div></div>
+<div class="win t-dark" style="height:120px;margin-top:18px"><div class="tb"><div class="btn" title="Shrink to fit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 5h18"/></svg></div><div class="btn sel" title="Orientation"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6"/><path d="m15 6 3 0 0 3"/><path d="M5 8v8h4"/></svg></div></div><div class="fb"><div class="name">B3</div><span class="fx">fx</span><span style="font-size:12px">Region (45&deg;, menu closed)</span></div><span class="num" style="left:60px;top:0">5</span><div class="tip" style="left:42px;top:40px">Orientation, pressed: active cell is rotated, menu closed</div></div>
 <ol class="legend">
-<li><b>Orientation button (1)</b> sits after Shrink to fit in the same alignment group, no extra separator. It is a menu button: <span class="k">Enter</span>, <span class="k">Space</span> or <span class="k">&darr;</span> opens the menu, like the Borders dropdown. Main click never applies anything by itself.</li>
+<li><b>Orientation button (1)</b> sits after Shrink to fit in the same alignment group, no extra separator. It is a menu button (the menu sits directly under it): <span class="k">Enter</span>, <span class="k">Space</span> or <span class="k">&darr;</span> opens the menu, like the Borders dropdown. Main click never applies anything by itself.</li>
 <li><b>Menu order and wording are Excel's</b>: Angle Counterclockwise, Angle Clockwise, Vertical Text, Rotate Text Up, Rotate Text Down, then Format Cell Alignment&hellip; (ellipsis character, as in Paste special&hellip;). The check mark follows the active cell: B3 is 45&deg;, so Angle Counterclockwise is checked.</li>
-<li><b>Grid, row 3 (96 px tall)</b>: A3 shows a long header at 45&deg; clipped to the cell (rotation never widens the column and never grows the row, as in Excel). B3 the active cell at 45&deg;. C3 at &minus;45&deg;, D3 rotated up 90&deg;, E3 stacked vertical text, F3 flat 0&deg; (rotation off). Orange badge and tooltip are annotations, not UI.</li>
+<li><b>Grid, row 3 (96 px tall)</b>: A3 shows a long header at 45&deg; clipped to the cell (rotation never widens the column and never grows the row, as in Excel). B3 the active cell at 45&deg;. C3 at &minus;45&deg;, D3 rotated up 90&deg;, E3 stacked vertical text, F3 flat 0&deg; (rotation off). The orange badges are annotations, not UI. The menu opens flush under its button (left edges at the same x), and no tooltip shows while it is open: the tooltip is drawn only on the closed button below.</li>
 <li><b>Status bar</b> stays <code>Ready</code>. Applying a preset writes nothing there; the grid changing is the feedback.</li>
 <li><b>Closed and pressed (5)</b>: with the menu closed and B3 still at 45&deg;, Orientation keeps the fill-only pressed look (no open highlight, no tooltip shortcut). The same closed/pressed state is drawn in Light.html and HighContrast.html.</li>
 </ol>
