@@ -700,12 +700,7 @@ mod tests {
         let rows: String = ["inf", "-inf", "NaN", "-5", "1e300", "409.5", "15"]
             .iter()
             .enumerate()
-            .map(|(index, ht)| {
-                format!(
-                    r#"<row r="{}" ht="{ht}" customHeight="1"/>"#,
-                    index + 1
-                )
-            })
+            .map(|(index, ht)| format!(r#"<row r="{}" ht="{ht}" customHeight="1"/>"#, index + 1))
             .collect();
         let cells = scan(&rows).unwrap();
         let heights: Vec<f64> = cells.rows.iter().map(|row| row.height).collect();
