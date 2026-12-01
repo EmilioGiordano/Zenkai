@@ -730,33 +730,34 @@ impl Workbook {
         style_sources: &[(CellPos, Range)],
         text_at: impl Fn(&Model, CellPos) -> Result<String, EngineError>,
     ) -> Result<(), EngineError> {
+        self.in_fill_group(sheet, rest, |book| {
+            book.fill_lines_in_group(sheet, lines, text_at)?;
+            book.write_number_formats(sheet, number_formats)?;
+            style_sources.iter().try_for_each(|(source, line)| {
+                book.model
+                    .write_within(sheet, *line, |model| {
+                        model.fill_style(
+                            (row_i32(source.row), col_i32(source.col)),
+                            &area(sheet, *line),
+                        )
+                    })
+                    .map_err(rejected)
+            })
+        })
+    }
+
+    // One undo step with `rest` selected, evaluated once at its end rather than per write.
+    pub(crate) fn in_fill_group(
+        &mut self,
+        sheet: SheetId,
+        rest: Range,
+        write: impl FnOnce(&mut Workbook) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
         self.model.edit_keeping_cells(|model| {
             select(model, sheet, rest)?;
             model.begin_edit_group().map_err(rejected)
         })?;
-        let filled = self
-            .fill_lines_in_group(sheet, lines, text_at)
-            .and_then(|()| {
-                number_formats.iter().try_for_each(|(line, code)| {
-                    self.model
-                        .write_within(sheet, *line, |model| {
-                            model.update_range_style(&area(sheet, *line), "num_fmt", code)
-                        })
-                        .map_err(rejected)
-                })
-            })
-            .and_then(|()| {
-                style_sources.iter().try_for_each(|(source, line)| {
-                    self.model
-                        .write_within(sheet, *line, |model| {
-                            model.fill_style(
-                                (row_i32(source.row), col_i32(source.col)),
-                                &area(sheet, *line),
-                            )
-                        })
-                        .map_err(rejected)
-                })
-            });
+        let filled = write(self);
         let ended = self
             .model
             .edit_keeping_cells(|model| model.end_edit_group())
@@ -765,6 +766,20 @@ impl Workbook {
         ended?;
         self.model
             .select_without_invalidation(|model| select(model, sheet, rest))
+    }
+
+    pub(crate) fn write_number_formats(
+        &mut self,
+        sheet: SheetId,
+        number_formats: &[(Range, String)],
+    ) -> Result<(), EngineError> {
+        number_formats.iter().try_for_each(|(line, code)| {
+            self.model
+                .write_within(sheet, *line, |model| {
+                    model.update_range_style(&area(sheet, *line), "num_fmt", code)
+                })
+                .map_err(rejected)
+        })
     }
 
     fn fill_lines_in_group(
