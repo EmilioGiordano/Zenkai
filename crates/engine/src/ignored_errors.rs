@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use zenkai_types::{CellPos, LineOp, Range, SheetId};
 
@@ -61,13 +61,20 @@ impl SheetIgnores {
     }
 }
 
-// A row or column move on a sheet that held ignores. Every undo and redo of the move
-// exchanges `other` with what the sheet holds. `model_depth` counts the move itself.
+// What a step of the model did to a sheet's ignores: forgot those of the cells it wrote, or
+// moved them with their rows or columns and left here those the other side of the step holds.
 #[derive(Clone, Debug)]
-struct LineMove {
+enum Done {
+    Forgot { file: RangeSet, session: RangeSet },
+    Moved(SheetIgnores),
+}
+
+// `from` is the model's depth before the step, so undoing down to it undoes this too.
+#[derive(Clone, Debug)]
+struct Change {
     id: u32,
-    other: SheetIgnores,
-    model_depth: usize,
+    from: usize,
+    done: Done,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,8 +82,8 @@ pub struct IgnoredNumbers {
     sheets: HashMap<u32, SheetIgnores>,
     undo: Vec<IgnoreOp>,
     redo: Vec<IgnoreOp>,
-    moves: Vec<LineMove>,
-    undone_moves: Vec<LineMove>,
+    done: Vec<Change>,
+    undone: Vec<Change>,
     transient_step: bool,
     model_depth: usize,
 }
@@ -134,7 +141,7 @@ impl IgnoredNumbers {
     pub fn sync(&mut self, model_depth: usize) {
         if model_depth != self.model_depth {
             self.redo.clear();
-            self.undone_moves.clear();
+            self.undone.clear();
             self.model_depth = model_depth;
         }
     }
@@ -165,7 +172,7 @@ impl IgnoredNumbers {
         *held = joined;
         self.sync(model_depth);
         self.redo.clear();
-        self.undone_moves.clear();
+        self.undone.clear();
         self.undo.push(IgnoreOp {
             sheet,
             id,
@@ -184,7 +191,7 @@ impl IgnoredNumbers {
         }
         let op = self.undo.pop()?;
         let sheet = self.sheets.entry(op.id).or_default();
-        sheet.set_mut(op.persistent).subtract(&op.ranges);
+        sheet.set_mut(op.persistent).take(&op.ranges);
         self.redo.push(op.clone());
         self.transient_step = !op.persistent;
         Some(op)
@@ -204,30 +211,48 @@ impl IgnoredNumbers {
         Some(op)
     }
 
+    // Forgets the ignores of `cells`, about to be written by the step after `model_depth`.
     // Whether the file's ignored errors changed.
-    pub fn edited(&mut self, id: u32, cells: &RangeSet) -> bool {
+    pub fn forget(&mut self, id: u32, cells: &RangeSet, model_depth: usize) -> bool {
         let Some(sheet) = self.sheets.get_mut(&id) else {
             return false;
         };
-        let changed = sheet.file.subtract(cells);
-        sheet.session.subtract(cells);
-        // A cleared ignore leaves no stale undo behind: an undo past it would pop a
-        // side step that changes nothing instead of the edit it should replay. Ignores
-        // older than the sheet's last move name cells where they were before it, and
-        // undoing that move gives them back.
-        let moved_at = self
-            .moves
-            .iter()
-            .rfind(|moved| moved.id == id)
-            .map_or(0, |moved| moved.model_depth);
-        for op in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            if op.id == id && op.model_depth >= moved_at {
-                op.ranges.subtract(cells);
-            }
-        }
-        self.undo.retain(|op| !op.ranges.is_empty());
-        self.redo.retain(|op| !op.ranges.is_empty());
+        let (file, session) = (sheet.file.take(cells), sheet.session.take(cells));
+        let changed = !file.is_empty();
+        self.push_forgotten(id, model_depth, file, session);
         changed
+    }
+
+    // As `forget`, for cells each written by its own step.
+    pub fn forget_each(&mut self, id: u32, cells: &[CellPos], model_depth: usize) -> bool {
+        let Some(sheet) = self.sheets.get_mut(&id) else {
+            return false;
+        };
+        let all = RangeSet::of(cells.iter().copied().map(Range::single));
+        let (file, session) = (sheet.file.take(&all), sheet.session.take(&all));
+        if file.is_empty() && session.is_empty() {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        for (index, pos) in cells.iter().enumerate() {
+            if !seen.insert(*pos) {
+                continue;
+            }
+            let held =
+                |set: &RangeSet| RangeSet::of(set.contains(*pos).then(|| Range::single(*pos)));
+            self.push_forgotten(id, model_depth + index, held(&file), held(&session));
+        }
+        !file.is_empty()
+    }
+
+    fn push_forgotten(&mut self, id: u32, from: usize, file: RangeSet, session: RangeSet) {
+        if !file.is_empty() || !session.is_empty() {
+            self.done.push(Change {
+                id,
+                from,
+                done: Done::Forgot { file, session },
+            });
+        }
     }
 
     // Whether the sheet held ignores to move. Called once the model holds the move.
@@ -237,38 +262,72 @@ impl IgnoredNumbers {
             return false;
         };
         let moved = sheet.shifted(op);
-        self.moves.push(LineMove {
+        self.done.push(Change {
             id,
-            other: std::mem::replace(sheet, moved),
-            model_depth,
+            from: model_depth.saturating_sub(1),
+            done: Done::Moved(std::mem::replace(sheet, moved)),
         });
         true
     }
 
-    // The model replayed the move; `model_depth` is the depth after the replay.
-    pub fn move_replayed(&mut self, step: HistoryStep, model_depth: usize) {
-        let Some(mut replayed) = self.take_move(step, model_depth) else {
-            return;
-        };
-        let sheet = self.sheets.entry(replayed.id).or_default();
-        std::mem::swap(sheet, &mut replayed.other);
+    // The model replayed a step; `model_depth` is its depth after it. Returns the sheets
+    // whose file ignores are to be written again; a move's come back with its elements.
+    pub fn replayed(&mut self, step: HistoryStep, model_depth: usize) -> Vec<u32> {
+        let mut rewritten = Vec::new();
+        while let Some(mut change) = self.next_change(step, model_depth) {
+            rewritten.extend(self.exchange(&mut change, step));
+            match step {
+                HistoryStep::Undo => self.undone.push(change),
+                HistoryStep::Redo => self.done.push(change),
+            }
+        }
+        rewritten.dedup();
+        rewritten
+    }
+
+    pub fn replay_failed(&mut self, step: HistoryStep, model_depth: usize) {
+        while self.next_change(step, model_depth).is_some() {}
+    }
+
+    // Gives back what was forgotten for a write that never became a step of the model.
+    // Called with no edit group open, when the depth says which those are.
+    pub fn settle(&mut self, model_depth: usize) -> Vec<u32> {
+        let mut rewritten = Vec::new();
+        while let Some(mut change) = self.next_change(HistoryStep::Undo, model_depth) {
+            rewritten.extend(self.exchange(&mut change, HistoryStep::Undo));
+        }
+        rewritten.dedup();
+        rewritten
+    }
+
+    fn next_change(&mut self, step: HistoryStep, model_depth: usize) -> Option<Change> {
         match step {
-            HistoryStep::Undo => self.undone_moves.push(replayed),
-            HistoryStep::Redo => self.moves.push(replayed),
+            HistoryStep::Undo => self.done.pop_if(|change| change.from >= model_depth),
+            HistoryStep::Redo => self.undone.pop_if(|change| change.from < model_depth),
         }
     }
 
-    pub fn move_replay_failed(&mut self, step: HistoryStep, model_depth: usize) {
-        self.take_move(step, model_depth);
-    }
-
-    // `None` for a move of a sheet that held no ignores.
-    fn take_move(&mut self, step: HistoryStep, model_depth: usize) -> Option<LineMove> {
-        let (moves, counted) = match step {
-            HistoryStep::Undo => (&mut self.moves, model_depth + 1),
-            HistoryStep::Redo => (&mut self.undone_moves, model_depth),
-        };
-        moves.pop_if(|moved| moved.model_depth == counted)
+    fn exchange(&mut self, change: &mut Change, step: HistoryStep) -> Option<u32> {
+        let sheet = self.sheets.entry(change.id).or_default();
+        match &mut change.done {
+            Done::Moved(other) => {
+                std::mem::swap(sheet, other);
+                None
+            }
+            Done::Forgot { file, session } => {
+                match step {
+                    HistoryStep::Undo => {
+                        sheet.file = sheet.file.joined(file);
+                        sheet.session = sheet.session.joined(session);
+                    }
+                    HistoryStep::Redo => {
+                        sheet.file.take(file);
+                        sheet.session.take(session);
+                    }
+                }
+                (!file.is_empty()).then_some(change.id)
+            }
+        }
     }
 
     pub fn clear_sheet(&mut self, id: u32) {
@@ -367,10 +426,10 @@ mod tests {
     fn edits_clear_only_the_cells_they_cover() {
         let mut ignored = IgnoredNumbers::default();
         ignore(&mut ignored, SheetId(0), 1, &["A1", "B2"], true, 0);
-        assert!(ignored.edited(1, &cells("A1")));
+        assert!(ignored.forget(1, &cells("A1"), 0));
         assert!(!ignored.is_ignored(1, pos("A1")));
         assert!(ignored.is_ignored(1, pos("B2")));
-        assert!(!ignored.edited(1, &cells("C3")));
+        assert!(!ignored.forget(1, &cells("C3"), 0));
     }
 
     #[test]
@@ -427,11 +486,11 @@ mod tests {
         assert!(ignored.is_ignored(1, pos("C4")));
         assert!(!ignored.is_ignored(1, pos("C3")));
         ignored.model_stepped(0);
-        ignored.move_replayed(HistoryStep::Undo, 0);
+        ignored.replayed(HistoryStep::Undo, 0);
         assert_eq!(ignored.sqref_for(1), "B1:B4 A3 A:A");
         assert!(ignored.is_ignored(1, pos("C3")));
         ignored.model_stepped(1);
-        ignored.move_replayed(HistoryStep::Redo, 1);
+        ignored.replayed(HistoryStep::Redo, 1);
         assert_eq!(ignored.sqref_for(1), "B1:B5 A4");
         assert!(ignored.is_ignored(1, pos("C4")));
         assert!(!ignored.lines_moved(2, insert_row(1), 2));
@@ -442,16 +501,52 @@ mod tests {
         let mut ignored = IgnoredNumbers::default();
         ignore(&mut ignored, SheetId(0), 1, &["A3"], true, 0);
         assert!(ignored.lines_moved(1, insert_row(0), 1));
-        assert!(!ignored.edited(1, &cells("A3")));
+        assert!(!ignored.forget(1, &cells("A3"), 1));
         assert!(ignored.is_ignored(1, pos("A4")));
         assert!(ignored.pop_undo(2).is_none());
         ignored.model_stepped(1);
         assert!(ignored.pop_undo(1).is_none());
         ignored.model_stepped(0);
-        ignored.move_replayed(HistoryStep::Undo, 0);
+        ignored.replayed(HistoryStep::Undo, 0);
         assert!(ignored.is_ignored(1, pos("A3")));
         assert!(ignored.pop_undo(0).is_some());
         assert_eq!(ignored.sqref_for(1), "");
+    }
+
+    #[test]
+    fn forgotten_ignores_come_back_with_the_step_that_wrote_their_cells() {
+        let mut ignored = IgnoredNumbers::default();
+        ignore(&mut ignored, SheetId(0), 1, &["A1", "A2", "B1"], true, 0);
+        ignore(&mut ignored, SheetId(0), 1, &["C1"], false, 0);
+        let written = [pos("A1"), pos("D1"), pos("C1"), pos("A1")];
+        assert!(ignored.forget_each(1, &written, 0));
+        assert!(ignored.forget(1, &cells("B1"), 4));
+        assert_eq!(ignored.sqref_for(1), "A2");
+        ignored.model_stepped(4);
+        assert_eq!(ignored.replayed(HistoryStep::Undo, 4), [1]);
+        assert_eq!(ignored.sqref_for(1), "B1 A2");
+        assert!(ignored.replayed(HistoryStep::Undo, 3).is_empty());
+        assert!(!ignored.is_ignored(1, pos("C1")));
+        assert!(ignored.replayed(HistoryStep::Undo, 2).is_empty());
+        assert!(ignored.is_ignored(1, pos("C1")));
+        ignored.replayed(HistoryStep::Undo, 1);
+        assert!(!ignored.is_ignored(1, pos("A1")));
+        ignored.replayed(HistoryStep::Undo, 0);
+        assert!(ignored.is_ignored(1, pos("A1")));
+        ignored.model_stepped(0);
+        ignored.replayed(HistoryStep::Redo, 1);
+        assert!(!ignored.is_ignored(1, pos("A1")));
+        assert!(ignored.is_ignored(1, pos("C1")));
+    }
+
+    #[test]
+    fn what_was_forgotten_for_a_write_that_never_happened_comes_back() {
+        let mut ignored = IgnoredNumbers::default();
+        ignore(&mut ignored, SheetId(0), 1, &["A1", "B1"], true, 0);
+        assert!(ignored.forget_each(1, &[pos("A1"), pos("B1")], 0));
+        assert_eq!(ignored.settle(1), [1]);
+        assert_eq!(ignored.sqref_for(1), "B1");
+        assert!(ignored.settle(1).is_empty());
     }
 
     #[test]
@@ -459,8 +554,8 @@ mod tests {
         let mut ignored = IgnoredNumbers::default();
         ignore(&mut ignored, SheetId(0), 1, &["A3"], true, 0);
         assert!(ignored.lines_moved(1, insert_row(0), 1));
-        ignored.move_replay_failed(HistoryStep::Undo, 0);
-        ignored.move_replayed(HistoryStep::Redo, 1);
+        ignored.replay_failed(HistoryStep::Undo, 0);
+        ignored.replayed(HistoryStep::Redo, 1);
         assert!(ignored.is_ignored(1, pos("A4")));
     }
 
@@ -472,7 +567,7 @@ mod tests {
         assert!(!ignored.is_ignored(1, pos("B1")));
         assert_eq!(ignored.sqref_for(1), "A1:A3 B2");
         let mut split = ignored;
-        assert!(split.edited(1, &cells("A2")));
+        assert!(split.forget(1, &cells("A2"), 0));
         assert!(!split.is_ignored(1, pos("A2")));
         assert!(split.is_ignored(1, pos("A1")));
         assert!(split.is_ignored(1, pos("A3")));
@@ -492,8 +587,8 @@ mod tests {
     fn an_edit_forgets_an_absolute_reference() {
         let mut ignored = IgnoredNumbers::from_parts([(1, vec!["$A$2 $B$1:$B$3".to_string()])]);
         assert!(ignored.is_ignored(1, pos("A2")));
-        assert!(ignored.edited(1, &cells("A2")));
-        assert!(ignored.edited(1, &cells("B2")));
+        assert!(ignored.forget(1, &cells("A2"), 0));
+        assert!(ignored.forget(1, &cells("B2"), 0));
         assert_eq!(ignored.sqref_for(1), "B1 B3");
     }
 

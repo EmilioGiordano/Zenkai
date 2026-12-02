@@ -777,12 +777,42 @@ impl Workbook {
         self.log_bookkeeping(sheet, range);
     }
 
-    fn forget_ignores(&mut self, sheet: SheetId, cells: &RangeSet) {
+    pub(crate) fn forget_ignores(&mut self, sheet: SheetId, cells: &RangeSet) {
         if let Some(id) = self.sheet_key(sheet)
-            && self.ignored.edited(id, cells)
+            && self.ignored.forget(id, cells, self.model.undo_depth())
         {
-            self.rebuild_ignored_xml(sheet);
+            self.write_ignored_xml(id);
         }
+    }
+
+    // Outside an edit group each cell is written by its own step.
+    fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+        if self.model.is_edit_group_open() {
+            let cells = RangeSet::of(cells.iter().copied().map(Range::single));
+            self.forget_ignores(sheet, &cells);
+        } else if let Some(id) = self.sheet_key(sheet)
+            && self.ignored.forget_each(id, cells, self.model.undo_depth())
+        {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    // Content is logged before it is written, so a write that failed has already forgotten
+    // the ignores of its cells.
+    fn settle_ignores(&mut self) {
+        if self.model.is_edit_group_open() {
+            return;
+        }
+        for id in self.ignored.settle(self.model.undo_depth()) {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
+        if written.is_err() {
+            self.settle_ignores();
+        }
+        written
     }
 
     // Records a change without re-flagging: the ignore and convert bookkeeping keep
@@ -1601,16 +1631,20 @@ impl Workbook {
     // replayed move would leave in the wrong place. Only the sheets that step moved
     // count; a failed replay may have stopped anywhere, so it counts every sheet.
     fn history_replayed(&mut self, moved: Option<Vec<u32>>, replayed: bool, step: HistoryStep) {
+        let depth = self.model.undo_depth();
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
-            let depth = self.model.undo_depth();
             if replayed {
                 self.carried.move_replayed(step);
-                self.ignored.move_replayed(step, depth);
-                self.rewrite_stale_ignored_xml();
             } else {
                 self.carried.move_replay_failed(step);
-                self.ignored.move_replay_failed(step, depth);
             }
+        }
+        if replayed {
+            for id in self.ignored.replayed(step, depth) {
+                self.write_ignored_xml(id);
+            }
+        } else {
+            self.ignored.replay_failed(step, depth);
         }
         let sheet_ids = match moved.filter(|_| replayed) {
             Some(ids) => ids,
@@ -1635,24 +1669,6 @@ impl Workbook {
             && self.ignored.lines_moved(id, op, self.model.undo_depth())
         {
             self.rebuild_ignored_xml(sheet);
-        }
-    }
-
-    // An undo of a move gives back the elements each sheet had, whose ignoredErrors may hold
-    // ignores that edits made since then cleared.
-    fn rewrite_stale_ignored_xml(&mut self) {
-        let worksheets = &self.model.get_model().workbook.worksheets;
-        let ids: Vec<u32> = worksheets.iter().map(|ws| ws.sheet_id).collect();
-        for id in ids {
-            let written = self
-                .carried
-                .get(id)
-                .map(|settings| settings.elements.ignored_error_parts().0)
-                .unwrap_or_default();
-            let written = IgnoredNumbers::from_parts([(id, written)]).sqref_for(id);
-            if written != self.ignored.sqref_for(id) {
-                self.write_ignored_xml(id);
-            }
         }
     }
 
@@ -1729,6 +1745,7 @@ impl Workbook {
             .model
             .edit_keeping_cells(|model| model.end_edit_group())
             .map_err(rejected);
+        self.settle_ignores();
         let value = edited?;
         ended?;
         Ok(value)
@@ -1999,9 +2016,10 @@ impl Engine for Workbook {
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
         self.log_content(sheet, Range::single(pos));
-        self.write_cell(sheet, pos, text, |model, row, col| {
+        let written = self.write_cell(sheet, pos, text, |model, row, col| {
             model.set_user_input(sheet.0, row, col, text)
-        })
+        });
+        self.settled(written)
     }
 
     // One engine paste, so a whole paste, import or fill is a single undo step.
@@ -2035,7 +2053,6 @@ impl Engine for Workbook {
                 .offset(i64::try_from(width).unwrap_or(i64::MAX) - 1),
         );
         let target = Range::new(origin, end);
-        self.log_content(sheet, target);
         let plan = {
             let sheet_data = &self
                 .model
@@ -2046,7 +2063,8 @@ impl Engine for Workbook {
                 .sheet_data;
             plan_inputs(sheet_data, origin, rows, width as usize)?
         };
-        self.model.write_within(sheet, target, |model| {
+        self.log_content(sheet, target);
+        let written = self.model.write_within(sheet, target, |model| {
             // Inside a caller's edit group the begin fails and the caller ends the group.
             let own_group = model.begin_edit_group().is_ok();
             let was_paused = model.is_evaluation_paused();
@@ -2081,7 +2099,8 @@ impl Engine for Workbook {
                 Ok(())
             };
             written.and(ended)
-        })
+        });
+        self.settled(written)
     }
 
     fn sort(
@@ -2471,7 +2490,8 @@ impl Engine for Workbook {
                 Range::new(corner(first_row, first_col), corner(last_row, last_col)),
             );
         }
-        self.model
+        let pasted = self
+            .model
             .paste_from_clipboard(source_sheet, source_range, &data, cut)
             .map_err(rejected)
             .inspect(|()| {
@@ -2483,7 +2503,8 @@ impl Engine for Workbook {
                 if cut {
                     self.model.record_unknown();
                 }
-            })
+            });
+        self.settled(pasted)
     }
 
     fn paste_special(
@@ -2495,7 +2516,9 @@ impl Engine for Workbook {
         orientation: Orientation,
         blanks: Blanks,
     ) -> Result<(), EngineError> {
-        paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks)
+        let pasted =
+            paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
+        self.settled(pasted)
     }
 
     fn math_losses(
@@ -2852,12 +2875,10 @@ impl Engine for Workbook {
         for (_, text) in inputs {
             check_input(text)?;
         }
-        self.forget_ignores(
-            sheet,
-            &RangeSet::of(inputs.iter().map(|(pos, _)| Range::single(*pos))),
-        );
-        for (pos, _) in inputs {
-            self.log_bookkeeping(sheet, Range::single(*pos));
+        let cells: Vec<CellPos> = inputs.iter().map(|(pos, _)| *pos).collect();
+        self.forget_scattered_ignores(sheet, &cells);
+        for pos in cells {
+            self.log_bookkeeping(sheet, Range::single(pos));
         }
         self.model.pause_evaluation();
         let written = inputs.iter().try_for_each(|(pos, text)| {
@@ -2867,7 +2888,7 @@ impl Engine for Workbook {
         });
         self.model.resume_evaluation();
         self.model.evaluate();
-        written
+        self.settled(written)
     }
 
     fn set_rows_hidden(
@@ -2910,6 +2931,7 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
+        self.settle_ignores();
         self.ignored.clear_transient_step();
         if let Some(op) = self.ignored.pop_undo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -2919,6 +2941,7 @@ impl Engine for Workbook {
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
+        self.settle_ignores();
         self.ignored.clear_transient_step();
         if let Some(op) = self.ignored.pop_redo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
@@ -3491,6 +3514,7 @@ impl Engine for Workbook {
         if flagged.is_empty() {
             return Ok(0);
         }
+        self.settle_ignores();
         self.ignored
             .add(sheet, id, &flagged, persistent, self.model.undo_depth())?;
         self.model.clear_redo();
@@ -4865,7 +4889,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_undone_after_a_move_leaves_the_saved_ignores_as_shown() {
+    fn an_edit_undone_after_a_move_leaves_the_saved_ignores_as_they_were() {
         let sheet = SheetId(0);
         let mut book = book_with_an_ignore_and_another_rule();
         let read = ignored_parts(&book);
@@ -4875,8 +4899,8 @@ mod tests {
             .unwrap();
         book.undo().unwrap();
         book.undo().unwrap();
-        assert!(book.number_text_flag(sheet, CellPos::parse_a1("A5").unwrap()));
-        assert_eq!(ignored_parts(&book), (Vec::new(), read.1));
+        assert!(book.number_text_ignored(sheet, CellPos::parse_a1("A5").unwrap()));
+        assert_eq!(ignored_parts(&book), read);
     }
 
     #[test]

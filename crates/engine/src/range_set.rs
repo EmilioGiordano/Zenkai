@@ -46,6 +46,9 @@ impl RangeSet {
     }
 
     pub fn joined(&self, other: &RangeSet) -> RangeSet {
+        if other.is_empty() {
+            return self.clone();
+        }
         RangeSet::of(self.iter().chain(other.iter()))
     }
 
@@ -61,19 +64,21 @@ impl RangeSet {
         RangeSet::of(self.iter().filter_map(|range| shifted(range, op)))
     }
 
-    // Whether any cell of `cuts` was held.
-    pub fn subtract(&mut self, cuts: &RangeSet) -> bool {
+    // Removes the cells of `cuts` and returns those that were held.
+    pub fn take(&mut self, cuts: &RangeSet) -> RangeSet {
         if !cuts.iter().any(|cut| self.meets(cut)) {
-            return false;
+            return RangeSet::default();
         }
         let mut kept = Vec::new();
+        let mut taken = Vec::new();
         for area in &self.ranges {
             let mut hits = Vec::new();
             collect_meeting(&cuts.ranges, &cuts.hulls, *area, &mut hits);
+            taken.extend(hits.iter().filter_map(|hit| area.intersection(hit)));
             subtract_sorted(*area, &hits, &mut kept);
         }
         *self = RangeSet::of(kept);
-        true
+        RangeSet::of(taken)
     }
 }
 
@@ -300,11 +305,11 @@ mod tests {
             RangeSet::of((0..100_000).map(|row| {
                 Range::single(CellPos::new(RowIdx::clamped(row * 2), ColIdx::clamped(0)))
             }));
-        assert!(column.subtract(&cuts));
+        assert_eq!(column.take(&cuts).len(), 100_000);
         assert_eq!(column.len(), 100_000);
         assert!(column.contains(CellPos::parse_a1("A2").unwrap()));
         assert!(!column.contains(CellPos::parse_a1("A3").unwrap()));
-        assert!(!column.subtract(&cuts));
+        assert!(column.take(&cuts).is_empty());
     }
 
     fn moved(text: &str, axis: LineAxis, change: LineChange, at: u32, count: u32) -> String {
@@ -375,8 +380,9 @@ mod tests {
                 );
             }
             let mut left = held_set.clone();
-            let changed = left.subtract(&cut_set);
-            prop_assert_eq!(changed, !held_cells.is_disjoint(&cut_cells));
+            let taken = left.take(&cut_set);
+            let expected: BTreeSet<_> = held_cells.intersection(&cut_cells).copied().collect();
+            prop_assert_eq!(cells_of(taken.iter()), expected);
             let expected: BTreeSet<_> = held_cells.difference(&cut_cells).copied().collect();
             prop_assert_eq!(cells_of(left.iter()), expected);
             let expected: BTreeSet<_> = held_cells.union(&cut_cells).copied().collect();

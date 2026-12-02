@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
+use crate::range_set::RangeSet;
 use crate::workbook::{
     Copied, Engine, MAX_FILL_CELLS, Workbook, col_i32, rejected, row_i32, select, tiled_extent,
 };
@@ -167,7 +168,10 @@ pub(crate) fn paste_special(
             })
         })
         .collect();
+    let written = written_cells(&source, &origins, target.start, (rows, cols), &tile);
     let mut paste_tiles = |book: &mut Workbook| {
+        // All at once: each tile on its own would index the sheet's ignores again.
+        book.forget_ignores(sheet, &written);
         origins.iter().try_for_each(|at| {
             if whole {
                 book.paste(sheet, *at, copied, false)
@@ -181,6 +185,47 @@ pub(crate) fn paste_special(
         [_] if blanks == Blanks::Paste => paste_tiles(book),
         _ => book.as_one_undo_step(paste_tiles),
     }
+}
+
+fn written_cells(
+    source: &Source,
+    origins: &[CellPos],
+    start: CellPos,
+    (rows, cols): (u32, u32),
+    tile: &Tile<'_>,
+) -> RangeSet {
+    if tile.content == PasteContent::Formats {
+        return RangeSet::default();
+    }
+    if !tile.skip_blanks {
+        let end = CellPos::new(
+            start.row.offset(i64::from(rows) - 1),
+            start.col.offset(i64::from(cols) - 1),
+        );
+        return RangeSet::of([Range::new(start, end)]);
+    }
+    let (first_row, first_col, ..) = source.range;
+    let offsets: Vec<(i32, i32)> = source
+        .cells
+        .iter()
+        .filter(|cell| !is_blank(&cell.fields))
+        .map(|cell| (cell.row - first_row, cell.col - first_col))
+        .map(|(row, col)| {
+            if tile.transposed {
+                (col, row)
+            } else {
+                (row, col)
+            }
+        })
+        .collect();
+    RangeSet::of(origins.iter().flat_map(|at| {
+        offsets.iter().map(|(row, col)| {
+            Range::single(CellPos::new(
+                at.row.offset(i64::from(*row)),
+                at.col.offset(i64::from(*col)),
+            ))
+        })
+    }))
 }
 
 impl Tile<'_> {
@@ -298,10 +343,11 @@ impl Tile<'_> {
             return Ok(());
         }
         book.check_paste_rows(sheet, target)?;
-        book.log_content(sheet, target);
         if self.skip_blanks {
+            book.log_bookkeeping(sheet, target);
             paste_cells_one_by_one(book, sheet, at, (first_row, first_col), &cells)?;
         } else {
+            book.log_content(sheet, target);
             let data: ClipboardData =
                 serde_json::from_value(Value::Object(cells)).map_err(rejected)?;
             select(&mut book.model, sheet, Range::single(at))?;

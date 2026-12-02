@@ -101,6 +101,7 @@ proptest! {
 #[derive(Clone, Debug)]
 enum Edit {
     Ignore(i64, i64),
+    Write(i64, i64, u32),
     InsertRows(i64, u32),
     DeleteRows(i64, u32),
     InsertColumns(i64, u16),
@@ -117,6 +118,8 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     let edit = prop_oneof![
         4 => (0i64..6, 0i64..5).prop_map(|(row, col)| Edit::Ignore(row, col)),
+        2 => (0i64..6, 0i64..5, 1000u32..1_000_000)
+            .prop_map(|(row, col, number)| Edit::Write(row, col, number)),
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::InsertRows(at, count)),
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::DeleteRows(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::InsertColumns(at, count)),
@@ -148,6 +151,13 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
                 .ignore_number_text(SHEET, &[pos(row, col)], true)
                 .unwrap()
                 > 0;
+        }
+        Edit::Write(row, col, number) => {
+            // Cells a move inserted have no Text format, so a number there is not text.
+            if book.input(SHEET, pos(row, col)).is_empty() {
+                return false;
+            }
+            book.set_input(SHEET, pos(row, col), &number.to_string())
         }
         Edit::InsertRows(at, count) => book.insert_rows(SHEET, RowIdx::clamped(at), count),
         Edit::DeleteRows(at, count) => book.delete_rows(SHEET, RowIdx::clamped(at), count),

@@ -660,3 +660,108 @@ fn a_single_cell_is_pasted_over_every_cell_of_a_selection() {
     book.undo().unwrap();
     assert_eq!(inputs(&book, &["D2", "D3", "D4"]), ["", "", ""]);
 }
+
+// Text numbers in D1:D3, ignored, and the copied values 7 and 9 around a blank in E1:E3.
+fn book_with_ignored_targets() -> Workbook {
+    let mut book = book_with(&[
+        ("D1", "'10"),
+        ("D2", "'20"),
+        ("D3", "'30"),
+        ("E1", "7"),
+        ("E3", "9"),
+    ]);
+    book.ignore_number_text(SHEET, &[pos("D1"), pos("D2"), pos("D3")], true)
+        .unwrap();
+    assert_ignored(&book, "D1:D3");
+    book
+}
+
+// In memory and in what a save writes.
+fn assert_ignored(book: &Workbook, sqref: &str) {
+    let id = book.sheet_key(SHEET).unwrap();
+    assert_eq!(book.ignored.sqref_for(id), sqref);
+    let written = book
+        .carried
+        .get(id)
+        .map(|settings| settings.elements.ignored_error_parts().0)
+        .unwrap_or_default();
+    assert_eq!(written.join(" "), sqref);
+}
+
+fn paste_blocks(book: &mut Workbook, source: &str, target: &str, blanks: Blanks) {
+    let copied = book.copy(SHEET, range(source)).unwrap();
+    book.paste_special(
+        SHEET,
+        range(target),
+        &copied,
+        PasteContent::All,
+        Orientation::AsCopied,
+        blanks,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_grouped_paste_over_ignored_cells_undoes_and_redoes_their_ignores() {
+    let mut book = book_with_ignored_targets();
+    book.as_one_undo_step(|book| {
+        paste_blocks(book, "E1", "D1", Blanks::Paste);
+        paste_blocks(book, "E3", "D3", Blanks::Paste);
+        Ok(())
+    })
+    .unwrap();
+    assert_ignored(&book, "D2");
+    book.undo().unwrap();
+    assert_eq!(shown(&book, &["D1", "D3"]), ["10", "30"]);
+    assert_ignored(&book, "D1:D3");
+    book.redo().unwrap();
+    assert_eq!(shown(&book, &["D1", "D3"]), ["7", "9"]);
+    assert_ignored(&book, "D2");
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_ignored(&book, "");
+    book.redo().unwrap();
+    assert_ignored(&book, "D1:D3");
+}
+
+#[test]
+fn a_cancelled_group_gives_back_the_ignores_and_their_history() {
+    let mut book = book_with_ignored_targets();
+    let cancelled = book.as_one_undo_step(|book| {
+        paste_blocks(book, "E1", "D1", Blanks::Paste);
+        Err::<(), EngineError>(EngineError::Cancelled)
+    });
+    assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+    assert_ignored(&book, "D2:D3");
+    book.undo().unwrap();
+    assert_eq!(shown(&book, &["D1"]), ["10"]);
+    assert_ignored(&book, "D1:D3");
+    book.undo().unwrap();
+    assert_ignored(&book, "");
+}
+
+#[test]
+fn a_group_that_fails_before_writing_forgets_no_ignore() {
+    let mut book = book_with_ignored_targets();
+    let failed = book.as_one_undo_step(|book| {
+        book.log_content(SHEET, range("D1:D3"));
+        Err::<(), EngineError>(EngineError::Cancelled)
+    });
+    assert!(failed.is_err());
+    assert_ignored(&book, "D1:D3");
+}
+
+#[test]
+fn skipping_blanks_keeps_the_ignores_of_the_cells_left_alone() {
+    let mut book = book_with_ignored_targets();
+    paste_blocks(&mut book, "E1:E3", "D1", Blanks::Skip);
+    assert_eq!(shown(&book, &["D1", "D2", "D3"]), ["7", "20", "9"]);
+    assert_ignored(&book, "D2");
+    book.undo().unwrap();
+    assert_ignored(&book, "D1:D3");
+    apply(&mut book, "E1:E3", "D1:D3", Operation::None, Blanks::Skip);
+    assert_eq!(shown(&book, &["D1", "D2", "D3"]), ["7", "20", "9"]);
+    assert_ignored(&book, "D2");
+    book.undo().unwrap();
+    assert_ignored(&book, "D1:D3");
+}

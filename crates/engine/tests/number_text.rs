@@ -267,6 +267,14 @@ fn replacing_ignored_cells_reflags_each_of_them() {
     assert_eq!(flags(&book, &["A1", "A2", "A3"]), [true, false, true]);
     let reopened = saved_and_reopened(&book);
     assert_eq!(flags(&reopened, &["A1", "A2", "A3"]), [true, false, true]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2", "A3"]), [true, false, false]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2", "A3"]), [false, false, false]);
+    book.redo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2", "A3"]), [true, false, false]);
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["A1", "A2", "A3"]), [true, false, false]);
 }
 
 #[test]
@@ -362,7 +370,31 @@ fn editing_an_ignored_cell_reflags_it() {
     assert!(book.number_text_flag(SHEET, pos(0, 0)));
     book.undo().unwrap();
     assert_eq!(book.cell(SHEET, pos(0, 0)).number, None);
+    assert!(book.number_text_ignored(SHEET, pos(0, 0)));
+    book.redo().unwrap();
     assert!(book.number_text_flag(SHEET, pos(0, 0)));
+}
+
+#[test]
+fn a_replace_that_stops_half_way_forgets_the_written_cells_only() {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_array_formula(0, 1, 1, 1, "{=A1:A2*2}").unwrap();
+    sheet.write_string(0, 3, "5").unwrap();
+    sheet.write_string(3, 0, "1").unwrap();
+    let bytes = source.save_to_buffer().unwrap();
+    let mut book = Workbook::from_xlsx_bytes(&bytes, "array").unwrap();
+    book.ignore_number_text(SHEET, &[pos(0, 3), pos(3, 0)], true)
+        .unwrap();
+    let inputs = [(0, 3, "'6"), (1, 1, "x"), (3, 0, "'2")]
+        .map(|(row, col, text)| (pos(row, col), text.to_string()));
+    assert!(book.set_scattered_inputs(SHEET, &inputs).is_err());
+    assert_eq!(flags(&book, &["D1", "A4"]), [true, false]);
+    book.undo().unwrap();
+    assert_eq!(book.input(SHEET, pos(0, 3)).trim_start_matches('\''), "5");
+    assert_eq!(flags(&book, &["D1", "A4"]), [false, false]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["D1", "A4"]), [true, true]);
 }
 
 #[test]
