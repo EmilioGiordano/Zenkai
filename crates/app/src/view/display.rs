@@ -25,6 +25,7 @@ impl Workspace {
             headings: on_screen.then_some(!hidden.headings),
             formula_bar: formula_bar_shown(cx),
             format_painter_active: self.format_painter.is_active(),
+            paste_special_running: self.paste_special_running(),
             filter: self.filter_commands(cx),
             converting: self
                 .conversion

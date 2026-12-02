@@ -24,6 +24,9 @@ mod model;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;
+mod paste_operation;
+#[cfg(test)]
+mod paste_operation_tests;
 mod paste_special;
 #[cfg(test)]
 mod paste_special_tests;
@@ -66,7 +69,8 @@ pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
 pub use number_text::{ENGLISH, SPANISH, Separators};
-pub use paste_special::{Orientation, PasteContent};
+pub use paste_operation::{Loss, MathPaste, MathPasted, NAMED_CELLS, Operand, Operation};
+pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
 pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
