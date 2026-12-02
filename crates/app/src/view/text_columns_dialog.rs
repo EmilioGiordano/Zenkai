@@ -12,15 +12,13 @@ use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::{
     Phase, Session, Step, Wizard, absolute, confirm_lines, date_orders, field_text, order_label,
 };
-use super::text_columns_widgets::{
-    MAX_SHOWN_COLUMNS, TEXT_CONTRAST, check_row, field_row, muted, radio_row,
-};
+use super::text_columns_widgets::{MAX_SHOWN_COLUMNS, TEXT_CONTRAST, check_row, field_row, muted};
 use super::{Workspace, activates_button};
 use crate::actions::{
     CloseTextToColumns, ConfirmTextToColumns, FocusNextControl, FocusPreviousControl,
-    TextToColumnsAdvanced, TextToColumnsAdvancedOk, TextToColumnsBack, TextToColumnsDelimited,
-    TextToColumnsFinish, TextToColumnsFixed, TextToColumnsFormatDate, TextToColumnsFormatGeneral,
-    TextToColumnsFormatSkip, TextToColumnsFormatText, TextToColumnsNext,
+    TextToColumnsAdvanced, TextToColumnsAdvancedOk, TextToColumnsBack, TextToColumnsFinish,
+    TextToColumnsFormatDate, TextToColumnsFormatGeneral, TextToColumnsFormatSkip,
+    TextToColumnsFormatText, TextToColumnsNext,
 };
 use crate::contrast::readable;
 use crate::dialog_focus;
@@ -216,48 +214,6 @@ impl Workspace {
                 (window, theme),
                 || Box::new(TextToColumnsFinish),
             ))
-            .into_any_element()
-    }
-
-    fn render_text_step_one(
-        &self,
-        wizard: &Wizard,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        v_flex()
-            .gap_2()
-            .child(div().text_sm().child(t!("ttc.step1.question")))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted(theme))
-                    .child(t!("ttc.step1.original_type")),
-            )
-            .child(
-                div()
-                    .id("ttc-original-type")
-                    .role(Role::RadioGroup)
-                    .aria_label(t!("ttc.step1.original_type"))
-                    .child(radio_row(
-                        "ttc-delimited",
-                        &wizard.choice_focus,
-                        wizard.delimited,
-                        (t!("ttc.step1.delimited"), t!("ttc.step1.delimited.desc")),
-                        (window, theme),
-                        || Box::new(TextToColumnsDelimited),
-                    ))
-                    .child(radio_row(
-                        "ttc-fixed",
-                        &wizard.tab_focus,
-                        !wizard.delimited,
-                        (t!("ttc.step1.fixed"), t!("ttc.step1.fixed.desc")),
-                        (window, theme),
-                        || Box::new(TextToColumnsFixed),
-                    )),
-            )
-            .child(self.render_text_preview(wizard, cx))
             .into_any_element()
     }
 }
