@@ -37,7 +37,7 @@ use crate::shown_cells::UNREADABLE_CELL;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
     DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
-    MAX_ROW_POINTS, Range, Rgb, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
+    MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
     SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
@@ -1594,17 +1594,13 @@ impl Workbook {
 
     fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
-        let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
-            Some(VerticalAlignment::Top) => VAlign::Top,
-            Some(VerticalAlignment::Center) => VAlign::Center,
-            Some(VerticalAlignment::Justify) => VAlign::Justify,
-            Some(VerticalAlignment::Distributed) => VAlign::Distributed,
-            _ => VAlign::Bottom,
-        };
+        let valign = v_align_of(style.alignment.as_ref());
+        let rotation = rotation_of(style.alignment.as_ref().and_then(|a| a.text_rotation));
         CellStyle {
             valign,
             wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
             shrink: style.alignment.as_ref().is_some_and(|a| a.shrink_to_fit),
+            rotation,
             bold: style.font.b,
             italic: style.font.i,
             underline: underline_of(style.font.u),
@@ -1638,13 +1634,47 @@ impl Workbook {
     }
 }
 
-fn h_align_of(alignment: Option<&Alignment>) -> HAlign {
+pub(crate) fn h_align_of(alignment: Option<&Alignment>) -> HAlign {
     match alignment.map(|a| &a.horizontal) {
         Some(HorizontalAlignment::Left) => HAlign::Left,
         Some(HorizontalAlignment::Center) => HAlign::Center,
         Some(HorizontalAlignment::CenterContinuous) => HAlign::CenterContinuous,
         Some(HorizontalAlignment::Right) => HAlign::Right,
         _ => HAlign::General,
+    }
+}
+
+pub(crate) fn v_align_of(alignment: Option<&Alignment>) -> VAlign {
+    match alignment.map(|a| &a.vertical) {
+        Some(VerticalAlignment::Top) => VAlign::Top,
+        Some(VerticalAlignment::Center) => VAlign::Center,
+        Some(VerticalAlignment::Justify) => VAlign::Justify,
+        Some(VerticalAlignment::Distributed) => VAlign::Distributed,
+        _ => VAlign::Bottom,
+    }
+}
+
+// The file's `textRotation` to the screen: 0 or absent is flat, 1..90 rise, 91..180
+// fall (90 minus the value), 255 is stacked; anything else draws flat but is kept.
+pub(crate) fn rotation_of(raw: Option<u16>) -> Rotation {
+    match raw {
+        None | Some(0) => Rotation::Off,
+        Some(255) => Rotation::Stacked,
+        Some(value @ 1..=90) => Rotation::Degrees(value as i16),
+        Some(value @ 91..=180) => Rotation::Degrees(90 - value as i16),
+        Some(kept) => Rotation::Kept(kept),
+    }
+}
+
+// The screen back to the file: flat writes nothing, negative angles write 90 minus
+// the angle, stacked writes 255, and a kept value writes itself back untouched.
+fn raw_rotation_of(rotation: Rotation) -> Option<u16> {
+    match rotation {
+        Rotation::Off => None,
+        Rotation::Degrees(angle) if angle >= 0 => Some(angle as u16),
+        Rotation::Degrees(angle) => Some((90 - angle) as u16),
+        Rotation::Stacked => Some(255),
+        Rotation::Kept(raw) => Some(raw),
     }
 }
 
@@ -2441,6 +2471,24 @@ impl Engine for Workbook {
             StyleChange::Strike(on) => ("font.strike", flag(on)),
             StyleChange::Wrap(on) => ("alignment.wrap_text", flag(on)),
             StyleChange::ShrinkToFit(on) => ("alignment.shrink_to_fit", flag(on)),
+            StyleChange::Rotation(rotation) => {
+                let raw = match rotation {
+                    Rotation::Degrees(angle) if !(-90..=90).contains(&angle) => {
+                        return Err(rejected(format!(
+                            "a text rotation is limited to -90 to 90 degrees, not {angle}"
+                        )));
+                    }
+                    _ => raw_rotation_of(rotation),
+                };
+                let value = raw.map_or_else(String::new, |raw| raw.to_string());
+                let target = self.formattable(sheet, range)?;
+                let applied =
+                    self.apply_style_path(sheet, target, "alignment.text_rotation", &value);
+                if applied.is_ok() {
+                    self.model.count_style_edit();
+                }
+                return applied;
+            }
             StyleChange::FontName(name) => ("font.name", name.as_str().to_string()),
             StyleChange::FontSize(size) => ("font.size", size.to_string()),
             StyleChange::Borders(preset) => {
@@ -4255,5 +4303,73 @@ mod tests {
         assert!(book.cell(sheet, at(0, 0)).style.bold);
         assert!(book.cell(sheet, at(50, 50)).style.bold);
         assert_nothing_queued(&mut book);
+    }
+
+    #[test]
+    fn file_rotation_maps_to_the_screen_and_back() {
+        assert_eq!(rotation_of(None), Rotation::Off);
+        assert_eq!(rotation_of(Some(0)), Rotation::Off);
+        assert_eq!(rotation_of(Some(45)), Rotation::Degrees(45));
+        assert_eq!(rotation_of(Some(90)), Rotation::Degrees(90));
+        assert_eq!(rotation_of(Some(135)), Rotation::Degrees(-45));
+        assert_eq!(rotation_of(Some(180)), Rotation::Degrees(-90));
+        assert_eq!(rotation_of(Some(255)), Rotation::Stacked);
+        assert_eq!(rotation_of(Some(200)), Rotation::Kept(200));
+        assert_eq!(raw_rotation_of(Rotation::Off), None);
+        assert_eq!(raw_rotation_of(Rotation::Degrees(45)), Some(45));
+        assert_eq!(raw_rotation_of(Rotation::Degrees(-45)), Some(135));
+        assert_eq!(raw_rotation_of(Rotation::Degrees(90)), Some(90));
+        assert_eq!(raw_rotation_of(Rotation::Degrees(-90)), Some(180));
+        assert_eq!(raw_rotation_of(Rotation::Stacked), Some(255));
+        assert_eq!(raw_rotation_of(Rotation::Kept(200)), Some(200));
+    }
+
+    #[test]
+    fn rotation_applies_saves_reopens_and_undoes() {
+        let sheet = SheetId(0);
+        let cell = CellPos::default();
+        let single = Range::single(cell);
+        let mut book = Workbook::new_empty().unwrap();
+        for rotation in [
+            Rotation::Degrees(45),
+            Rotation::Degrees(-45),
+            Rotation::Degrees(90),
+            Rotation::Degrees(-90),
+            Rotation::Stacked,
+        ] {
+            book.apply_style(sheet, single, StyleChange::Rotation(rotation))
+                .unwrap();
+            assert_eq!(book.cell(sheet, cell).style.rotation, rotation);
+            let reopened =
+                Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "rotation").unwrap();
+            assert_eq!(reopened.cell(sheet, cell).style.rotation, rotation);
+        }
+        book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Off))
+            .unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Off);
+        book.undo().unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Stacked);
+        book.redo().unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Off);
+        let rejected = book.apply_style(
+            sheet,
+            single,
+            StyleChange::Rotation(Rotation::Degrees(91)),
+        );
+        assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn a_kept_rotation_survives_save_without_edits() {
+        let sheet = SheetId(0);
+        let cell = CellPos::default();
+        let single = Range::single(cell);
+        let mut book = Workbook::new_empty().unwrap();
+        book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Kept(200)))
+            .unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Kept(200));
+        let reopened =
+            Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "kept").unwrap();
+        assert_eq!(reopened.cell(sheet, cell).style.rotation, Rotation::Kept(200));
     }
 }

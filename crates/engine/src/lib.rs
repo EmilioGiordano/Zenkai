@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod alignment;
 mod auto_filter;
 mod carried_moves;
 mod column_units;
