@@ -50,8 +50,13 @@ mod goal_seek_dialog;
 mod messages;
 mod notice_card;
 mod notices;
+mod paste_special_alert;
+mod paste_special_check;
 mod paste_special_dialog;
 mod paste_special_render;
+mod paste_special_run;
+mod paste_special_warning;
+mod paste_special_write;
 mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
@@ -272,6 +277,7 @@ pub struct Workspace {
     refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
     paste_special: Option<PasteSpecialDialog>,
+    paste_run: Option<paste_special_run::PasteRun>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
@@ -524,6 +530,7 @@ impl Workspace {
             refocus_grid: false,
             size_dialog: None,
             paste_special: None,
+            paste_run: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
             removal: None,
@@ -1614,6 +1621,7 @@ impl Workspace {
                 this.finish_rotation_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
+                    this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
@@ -1631,6 +1639,7 @@ impl Workspace {
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
+                    this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
@@ -1684,6 +1693,7 @@ impl Workspace {
                 }
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
+                this.finish_paste_special(id, cx);
                 this.finish_fill_down(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
@@ -3918,6 +3928,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
+            LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Rotating => t!("busy.rotating"),
             LongJob::Autosaving => t!("busy.autosaving"),
@@ -4336,6 +4347,7 @@ impl Render for Workspace {
             let focus = self.grid.focus_handle(cx);
             window.focus(&focus, cx);
         }
+        self.focus_pending_paste_alert(window, cx);
         if std::mem::take(&mut self.retitle) {
             window.set_window_title(&self.window_title());
         }
@@ -4364,6 +4376,9 @@ impl Render for Workspace {
                 }
                 if self.filter_job.is_some() {
                     context.add("Filtering");
+                }
+                if self.paste_special_running() {
+                    context.add("PastingSpecial");
                 }
                 if self.rotation_job.is_some() {
                     context.add("Rotating");
@@ -5161,6 +5176,7 @@ impl Render for Workspace {
             .children(self.render_unhide(window, cx))
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
+            .children(self.render_paste_warning(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_close_dialog(cx))

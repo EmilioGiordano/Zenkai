@@ -1,0 +1,662 @@
+use std::sync::atomic::AtomicBool;
+
+use proptest::prelude::*;
+use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, SheetId, StyleChange, ValueKind};
+
+use crate::error::EngineError;
+use crate::paste_operation::{Loss, MathPaste, MathPasted, Operand, Operation};
+use crate::paste_special::{Blanks, Orientation, PasteContent};
+use crate::workbook::{Engine, Workbook};
+
+const SHEET: SheetId = SheetId(0);
+
+fn pos(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn range(a1: &str) -> Range {
+    Range::parse_a1(a1).unwrap()
+}
+
+fn book_with(cells: &[(&str, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in cells {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    book
+}
+
+// The copied cells as the app reads them: the computed value, row by row.
+fn operands(book: &Workbook, source: &str) -> Vec<Vec<Operand>> {
+    let source = range(source);
+    (source.start.row.get()..=source.end.row.get())
+        .map(|row| {
+            (source.start.col.get()..=source.end.col.get())
+                .map(|col| {
+                    let at = CellPos::new(
+                        RowIdx::clamped(i64::from(row)),
+                        ColIdx::clamped(i64::from(col)),
+                    );
+                    let view = book.cell(SHEET, at);
+                    match (view.kind, view.number) {
+                        (ValueKind::Number, Some(number)) => Operand::Number(number),
+                        (ValueKind::Empty, _) => Operand::Blank,
+                        (ValueKind::Error, _) => Operand::Error(view.text),
+                        _ => Operand::Text(view.text),
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn math<'a>(
+    source: &'a [Vec<Operand>],
+    operation: Operation,
+    blanks: Blanks,
+    orientation: Orientation,
+) -> MathPaste<'a> {
+    MathPaste {
+        source,
+        orientation,
+        operation,
+        blanks,
+    }
+}
+
+fn no_cancel() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
+fn apply(
+    book: &mut Workbook,
+    source: &str,
+    target: &str,
+    operation: Operation,
+    blanks: Blanks,
+) -> MathPasted {
+    let source = operands(book, source);
+    let math = math(&source, operation, blanks, Orientation::AsCopied);
+    let losses = book
+        .math_losses(SHEET, range(target), &math, &no_cancel())
+        .unwrap();
+    book.paste_math(SHEET, range(target), &math, &losses, &no_cancel())
+        .unwrap()
+}
+
+fn losses_of(
+    book: &Workbook,
+    source: &str,
+    target: &str,
+    operation: Operation,
+    blanks: Blanks,
+) -> Vec<Loss> {
+    let source = operands(book, source);
+    let math = math(&source, operation, blanks, Orientation::AsCopied);
+    book.math_losses(SHEET, range(target), &math, &no_cancel())
+        .unwrap()
+}
+
+fn inputs(book: &Workbook, cells: &[&str]) -> Vec<String> {
+    cells
+        .iter()
+        .map(|cell| book.input(SHEET, pos(cell)))
+        .collect()
+}
+
+fn shown(book: &Workbook, cells: &[&str]) -> Vec<String> {
+    cells
+        .iter()
+        .map(|cell| book.cell(SHEET, pos(cell)).text)
+        .collect()
+}
+
+fn number(book: &Workbook, cell: &str) -> f64 {
+    book.cell(SHEET, pos(cell)).number.unwrap()
+}
+
+fn loss(result: &str, cells: &[&str]) -> Loss {
+    Loss {
+        result: result.to_string(),
+        count: cells.len() as u64,
+        first: cells.iter().take(4).map(|cell| pos(cell)).collect(),
+    }
+}
+
+fn prices() -> Workbook {
+    book_with(&[
+        ("B2", "1.1"),
+        ("D2", "49"),
+        ("D3", "19"),
+        ("D4", "7.5"),
+        ("D5", "3.2"),
+    ])
+}
+
+#[test]
+fn multiplying_a_column_by_a_copied_factor_matches_excel() {
+    let mut book = prices();
+    let pasted = apply(&mut book, "B2", "D2:D5", Operation::Multiply, Blanks::Paste);
+    assert_eq!(
+        pasted,
+        MathPasted::Written {
+            text_left: 0,
+            cells: 4
+        }
+    );
+    for (cell, price) in [("D2", 49.0), ("D3", 19.0), ("D4", 7.5), ("D5", 3.2)] {
+        assert_eq!(number(&book, cell), price * 1.1, "{cell}");
+    }
+}
+
+#[test]
+fn each_operation_applies_to_the_destination_value() {
+    for (operation, expected) in [
+        (Operation::Add, [59.0, 29.0]),
+        (Operation::Subtract, [39.0, 9.0]),
+        (Operation::Multiply, [490.0, 190.0]),
+        (Operation::Divide, [4.9, 1.9]),
+        (Operation::None, [10.0, 10.0]),
+    ] {
+        let mut book = book_with(&[("B2", "10"), ("D2", "49"), ("D3", "19")]);
+        apply(&mut book, "B2", "D2:D3", operation, Blanks::Paste);
+        assert_eq!(
+            [number(&book, "D2"), number(&book, "D3")],
+            expected,
+            "{operation:?}"
+        );
+    }
+}
+
+// Excel writes `=(C2*49)+10`; IronCalc stores the parsed formula and reads it back without
+// the parentheses its precedence does not need, a known parity gap with the same value.
+#[test]
+fn a_destination_formula_is_rewritten_and_keeps_following_its_inputs() {
+    for (operation, input, value) in [
+        (Operation::Add, "=C2*49+10", 598.0),
+        (Operation::Subtract, "=C2*49-10", 578.0),
+        (Operation::Multiply, "=C2*49*10", 5880.0),
+        (Operation::Divide, "=C2*49/10", 58.8),
+    ] {
+        let mut book = book_with(&[("B2", "10"), ("C2", "12"), ("D2", "=C2*49")]);
+        apply(&mut book, "B2", "D2", operation, Blanks::Paste);
+        assert_eq!(book.input(SHEET, pos("D2")), input);
+        assert_eq!(number(&book, "D2"), value);
+        book.set_input(SHEET, pos("C2"), "1").unwrap();
+        assert_ne!(number(&book, "D2"), value, "the formula was frozen");
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert_eq!(book.input(SHEET, pos("D2")), "=C2*49");
+    }
+}
+
+#[test]
+fn a_destination_formula_is_wrapped_before_the_operation_applies() {
+    for (operation, input, value) in [
+        (Operation::Multiply, "=(C2+49)*10", 610.0),
+        (Operation::Divide, "=(C2+49)/10", 6.1),
+    ] {
+        let mut book = book_with(&[("B2", "10"), ("C2", "12"), ("D2", "=C2+49")]);
+        apply(&mut book, "B2", "D2", operation, Blanks::Paste);
+        assert_eq!(book.input(SHEET, pos("D2")), input);
+        assert_eq!(number(&book, "D2"), value);
+    }
+}
+
+#[test]
+fn a_negative_operand_is_wrapped_in_a_formula() {
+    let mut book = book_with(&[("B2", "-4"), ("D2", "=C2*49")]);
+    apply(&mut book, "B2", "D2", Operation::Add, Blanks::Paste);
+    // Excel writes `=(C2*49)+(-4)`; IronCalc drops the parentheses it does not need.
+    assert_eq!(book.input(SHEET, pos("D2")), "=C2*49+-4");
+    assert_eq!(number(&book, "D2"), -4.0);
+}
+
+#[test]
+fn text_destinations_stay_and_are_counted_blanks_count_as_zero_and_errors_stay() {
+    let mut book = book_with(&[
+        ("B2", "10"),
+        ("D2", "Total"),
+        ("D3", "29"),
+        ("D4", "n/a"),
+        ("D6", "=1/0"),
+    ]);
+    let pasted = apply(&mut book, "B2", "D2:D6", Operation::Add, Blanks::Paste);
+    assert_eq!(
+        pasted,
+        MathPasted::Written {
+            text_left: 2,
+            cells: 3
+        }
+    );
+    assert_eq!(
+        shown(&book, &["D2", "D3", "D4", "D5", "D6"]),
+        ["Total", "39", "n/a", "10", "#DIV/0!"]
+    );
+    let mut book = book_with(&[("B2", "1.1")]);
+    apply(&mut book, "B2", "D2", Operation::Multiply, Blanks::Paste);
+    assert_eq!(shown(&book, &["D2"]), ["0"]);
+}
+
+#[test]
+fn an_error_constant_stays_and_a_formula_that_errors_is_rewritten_like_any_formula() {
+    let mut book = book_with(&[("B2", "10"), ("D2", "=NA()"), ("D3", "#N/A"), ("D4", "49")]);
+    let pasted = apply(&mut book, "B2", "D2:D4", Operation::Add, Blanks::Paste);
+    assert_eq!(
+        pasted,
+        MathPasted::Written {
+            text_left: 0,
+            cells: 2
+        }
+    );
+    // Excel writes `=(NA())+10`; IronCalc drops the parentheses it does not need.
+    assert_eq!(
+        inputs(&book, &["D2", "D3", "D4"]),
+        ["=NA()+10", "#N/A", "59"]
+    );
+    assert_eq!(shown(&book, &["D2", "D3", "D4"]), ["#N/A", "#N/A", "59"]);
+}
+
+#[test]
+fn a_blank_destination_that_becomes_an_error_is_a_loss() {
+    let book = book_with(&[("B2", "n/a"), ("D3", "49")]);
+    assert_eq!(
+        losses_of(&book, "B2", "D2:D3", Operation::Add, Blanks::Paste),
+        [loss("#VALUE!", &["D2", "D3"])]
+    );
+    let book = book_with(&[("B2", "=NA()"), ("D3", "49")]);
+    assert_eq!(
+        losses_of(&book, "B2", "D2:D3", Operation::Multiply, Blanks::Paste),
+        [loss("#N/A", &["D2", "D3"])]
+    );
+    let book = book_with(&[("B2", "2"), ("D2", "5")]);
+    assert_eq!(
+        losses_of(&book, "B2:B4", "D2:D4", Operation::Divide, Blanks::Paste),
+        [loss("#DIV/0!", &["D3", "D4"])]
+    );
+}
+
+#[test]
+fn a_text_source_turns_numeric_and_formula_destinations_into_value_errors() {
+    let mut book = book_with(&[
+        ("B2", "n/a"),
+        ("D2", "49"),
+        ("D3", "=C2*2"),
+        ("D4", "Total"),
+    ]);
+    let found = losses_of(&book, "B2", "D2:D4", Operation::Add, Blanks::Paste);
+    assert_eq!(found, [loss("#VALUE!", &["D2", "D3"])]);
+    apply(&mut book, "B2", "D2:D4", Operation::Add, Blanks::Paste);
+    assert_eq!(
+        shown(&book, &["D2", "D3", "D4"]),
+        ["#VALUE!", "#VALUE!", "Total"]
+    );
+}
+
+#[test]
+fn an_error_source_reaches_every_numeric_destination() {
+    let mut book = book_with(&[("B2", "=NA()"), ("D2", "49"), ("D3", "19")]);
+    let found = losses_of(&book, "B2", "D2:D3", Operation::Multiply, Blanks::Paste);
+    assert_eq!(found, [loss("#N/A", &["D2", "D3"])]);
+    apply(&mut book, "B2", "D2:D3", Operation::Multiply, Blanks::Paste);
+    assert_eq!(shown(&book, &["D2", "D3"]), ["#N/A", "#N/A"]);
+}
+
+#[test]
+fn dividing_by_zero_or_by_a_blank_is_a_loss_and_skipping_blanks_avoids_it() {
+    let book = book_with(&[("B2", "0"), ("D2", "49"), ("D3", "19")]);
+    assert_eq!(
+        losses_of(&book, "B2", "D2:D3", Operation::Divide, Blanks::Paste),
+        [loss("#DIV/0!", &["D2", "D3"])]
+    );
+    let mut book = book_with(&[("B2", "2"), ("D2", "49"), ("D3", "19"), ("D4", "7")]);
+    assert_eq!(
+        losses_of(&book, "B2:B4", "D2:D4", Operation::Divide, Blanks::Paste),
+        [loss("#DIV/0!", &["D3", "D4"])]
+    );
+    assert!(losses_of(&book, "B2:B4", "D2:D4", Operation::Divide, Blanks::Skip).is_empty());
+    apply(&mut book, "B2:B4", "D2:D4", Operation::Divide, Blanks::Skip);
+    assert_eq!(shown(&book, &["D2", "D3", "D4"]), ["24.5", "19", "7"]);
+}
+
+#[test]
+fn multiplying_by_a_blank_is_a_loss_only_for_what_held_a_value() {
+    let book = book_with(&[
+        ("B2", "1.1"),
+        ("D2", "49"),
+        ("D3", "19"),
+        ("D4", "0"),
+        ("D5", "=C2"),
+        ("D6", "text"),
+    ]);
+    let found = losses_of(&book, "B2:B6", "D2:D6", Operation::Multiply, Blanks::Paste);
+    assert_eq!(found, [loss("0", &["D3", "D5"])]);
+}
+
+#[test]
+fn adding_or_subtracting_a_blank_changes_nothing_and_loses_nothing() {
+    for operation in [Operation::Add, Operation::Subtract] {
+        let mut book = book_with(&[("B2", "5"), ("D2", "49"), ("D3", "19"), ("D4", "=C2")]);
+        let before = inputs(&book, &["D3", "D4"]);
+        assert!(losses_of(&book, "B2:B4", "D2:D4", operation, Blanks::Paste).is_empty());
+        apply(&mut book, "B2:B4", "D2:D4", operation, Blanks::Paste);
+        assert_eq!(inputs(&book, &["D3", "D4"]), before);
+    }
+}
+
+#[test]
+fn skip_blanks_leaves_the_target_where_the_source_is_blank_and_off_clears_it() {
+    let cells = [
+        ("B2", "1.1"),
+        ("B4", "2"),
+        ("D2", "49"),
+        ("D3", "19"),
+        ("D4", "7.5"),
+        ("D5", "3.2"),
+    ];
+    let mut book = book_with(&cells);
+    apply(&mut book, "B2:B5", "D2:D5", Operation::None, Blanks::Skip);
+    assert_eq!(
+        shown(&book, &["D2", "D3", "D4", "D5"]),
+        ["1.1", "19", "2", "3.2"]
+    );
+    let mut book = book_with(&cells);
+    apply(&mut book, "B2:B5", "D2:D5", Operation::None, Blanks::Paste);
+    assert_eq!(
+        shown(&book, &["D2", "D3", "D4", "D5"]),
+        ["1.1", "", "2", ""]
+    );
+    let mut book = book_with(&cells);
+    apply(
+        &mut book,
+        "B2:B5",
+        "D2:D5",
+        Operation::Multiply,
+        Blanks::Skip,
+    );
+    assert_eq!(number(&book, "D2"), 49.0 * 1.1);
+    assert_eq!(shown(&book, &["D3", "D5"]), ["19", "3.2"]);
+}
+
+#[test]
+fn a_multi_cell_source_repeats_over_a_selection_that_holds_it_whole_times() {
+    let mut book = book_with(&[
+        ("B2", "10"),
+        ("B3", "20"),
+        ("D2", "49"),
+        ("D3", "19"),
+        ("D4", "7.5"),
+        ("D5", "3.2"),
+    ]);
+    apply(&mut book, "B2:B3", "D2:D5", Operation::Add, Blanks::Paste);
+    assert_eq!(
+        shown(&book, &["D2", "D3", "D4", "D5"]),
+        ["59", "39", "17.5", "23.2"]
+    );
+}
+
+#[test]
+fn a_transposed_source_is_turned_over_before_it_operates() {
+    let mut book = book_with(&[("B2", "10"), ("B3", "-4"), ("D2", "49"), ("E2", "19")]);
+    let source = operands(&book, "B2:B3");
+    let math = math(
+        &source,
+        Operation::Add,
+        Blanks::Paste,
+        Orientation::Transposed,
+    );
+    book.paste_math(SHEET, range("D2:E2"), &math, &[], &no_cancel())
+        .unwrap();
+    assert_eq!(shown(&book, &["D2", "E2"]), ["59", "15"]);
+}
+
+#[test]
+fn the_write_refuses_losses_that_are_not_the_approved_ones_and_writes_nothing() {
+    let mut book = book_with(&[("B2", "0"), ("D2", "49"), ("D3", "19")]);
+    let source = operands(&book, "B2");
+    let math = math(
+        &source,
+        Operation::Divide,
+        Blanks::Paste,
+        Orientation::AsCopied,
+    );
+    let outcome = book
+        .paste_math(SHEET, range("D2:D3"), &math, &[], &no_cancel())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        MathPasted::Changed(vec![loss("#DIV/0!", &["D2", "D3"])])
+    );
+    assert_eq!(shown(&book, &["D2", "D3"]), ["49", "19"]);
+    let approved = [loss("#DIV/0!", &["D2", "D3"])];
+    book.paste_math(SHEET, range("D2:D3"), &math, &approved, &no_cancel())
+        .unwrap();
+    assert_eq!(shown(&book, &["D2", "D3"]), ["#DIV/0!", "#DIV/0!"]);
+    book.undo().unwrap();
+    assert_eq!(shown(&book, &["D2", "D3"]), ["49", "19"]);
+}
+
+#[test]
+fn a_loss_names_four_cells_and_counts_all_of_them() {
+    let targets: Vec<String> = (2..=8).map(|row| format!("D{row}")).collect();
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos("B2"), "0").unwrap();
+    for cell in &targets {
+        book.set_input(SHEET, pos(cell), "5").unwrap();
+    }
+    let found = losses_of(&book, "B2", "D2:D8", Operation::Divide, Blanks::Paste);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 7);
+    assert_eq!(found[0].first, [pos("D2"), pos("D3"), pos("D4"), pos("D5")]);
+}
+
+#[test]
+fn a_cancel_stops_before_anything_is_written() {
+    let mut book = prices();
+    let source = operands(&book, "B2");
+    let math = math(
+        &source,
+        Operation::Multiply,
+        Blanks::Paste,
+        Orientation::AsCopied,
+    );
+    let cancel = AtomicBool::new(true);
+    let outcome = book.paste_math(SHEET, range("D2:D5"), &math, &[], &cancel);
+    assert!(
+        matches!(outcome, Err(EngineError::Cancelled)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        shown(&book, &["D2", "D3", "D4", "D5"]),
+        ["49", "19", "7.5", "3.2"]
+    );
+}
+
+#[test]
+fn a_paste_over_too_many_cells_is_refused() {
+    let book = prices();
+    let source = operands(&book, "B2");
+    let math = math(
+        &source,
+        Operation::Multiply,
+        Blanks::Paste,
+        Orientation::AsCopied,
+    );
+    let outcome = book.math_losses(SHEET, range("A1:Z100000"), &math, &no_cancel());
+    assert!(matches!(outcome, Err(EngineError::FillTooManyCells)));
+}
+
+fn snapshot(book: &Workbook) -> Vec<(String, String, CellStyle)> {
+    (1..=8u32)
+        .flat_map(|row| (1..=8u16).map(move |col| (row, col)))
+        .map(|(row, col)| {
+            let at = CellPos::new(
+                RowIdx::clamped(i64::from(row - 1)),
+                ColIdx::clamped(i64::from(col - 1)),
+            );
+            let cell = book.cell(SHEET, at);
+            (book.input(SHEET, at), cell.text, cell.style)
+        })
+        .collect()
+}
+
+#[test]
+fn an_operation_is_one_undo_step_and_redo_brings_it_back() {
+    let mut book = book_with(&[("B2", "10"), ("D2", "49"), ("D3", "=C2*2"), ("D4", "txt")]);
+    let before = snapshot(&book);
+    apply(&mut book, "B2", "D2:D4", Operation::Add, Blanks::Paste);
+    let after = snapshot(&book);
+    assert_ne!(before, after);
+    book.undo().unwrap();
+    assert_eq!(snapshot(&book), before);
+    book.redo().unwrap();
+    assert_eq!(snapshot(&book), after);
+}
+
+#[test]
+fn values_with_skip_blanks_keep_the_formats_of_the_target() {
+    let mut book = book_with(&[("B2", "1"), ("D2", "49"), ("D3", "19")]);
+    book.apply_style(SHEET, range("D3"), StyleChange::Bold(true))
+        .unwrap();
+    apply(&mut book, "B2:B3", "D2:D3", Operation::None, Blanks::Skip);
+    assert!(book.cell(SHEET, pos("D3")).style.bold);
+    assert_eq!(shown(&book, &["D2", "D3"]), ["1", "19"]);
+}
+
+fn operand_text() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["", "0", "1.1", "-4", "10", "text", "=NA()", "=C5+1"])
+}
+
+fn target_text() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "", "0", "49", "7.5", "-3", "text", "=A1*2", "=1/0", "=NA()",
+    ])
+}
+
+proptest! {
+    #[test]
+    fn an_operation_followed_by_undo_leaves_the_sheet_as_it_was(
+        source in prop::collection::vec(operand_text(), 6),
+        target in prop::collection::vec(target_text(), 12),
+        operation in 0usize..5,
+        skip in any::<bool>(),
+        transposed in any::<bool>(),
+    ) {
+        let mut book = Workbook::new_empty().unwrap();
+        for (index, input) in source.iter().enumerate() {
+            let at = CellPos::new(
+                RowIdx::clamped(i64::try_from(index / 2).unwrap()),
+                ColIdx::clamped(i64::try_from(index % 2).unwrap()),
+            );
+            book.set_input(SHEET, at, input).unwrap();
+        }
+        for (index, input) in target.iter().enumerate() {
+            let at = CellPos::new(
+                RowIdx::clamped(i64::try_from(index / 4).unwrap()),
+                ColIdx::clamped(i64::try_from(index % 4).unwrap() + 4),
+            );
+            book.set_input(SHEET, at, input).unwrap();
+        }
+        let operation = [
+            Operation::None,
+            Operation::Add,
+            Operation::Subtract,
+            Operation::Multiply,
+            Operation::Divide,
+        ][operation];
+        let blanks = if skip { Blanks::Skip } else { Blanks::Paste };
+        let orientation = if transposed { Orientation::Transposed } else { Orientation::AsCopied };
+        let operands = operands(&book, "A1:B3");
+        let math = math(&operands, operation, blanks, orientation);
+        let target = if transposed { range("E1:G2") } else { range("E1:F3") };
+        let before = snapshot(&book);
+        let found = book.math_losses(SHEET, target, &math, &no_cancel()).unwrap();
+        let pasted = book.paste_math(SHEET, target, &math, &found, &no_cancel()).unwrap();
+        prop_assert!(matches!(pasted, MathPasted::Written { .. }), "{pasted:?}");
+        if snapshot(&book) != before {
+            book.undo().unwrap();
+            prop_assert_eq!(snapshot(&book), before);
+        }
+    }
+}
+
+#[test]
+fn skip_blanks_keeps_content_and_format_where_the_copy_is_empty_for_every_content_kind() {
+    for content in [
+        PasteContent::All,
+        PasteContent::Formulas,
+        PasteContent::Formats,
+    ] {
+        let mut book = book_with(&[("B2", "5"), ("B4", "6"), ("D2", "49"), ("D3", "19")]);
+        book.apply_style(SHEET, range("B2"), StyleChange::Italic(true))
+            .unwrap();
+        book.apply_style(SHEET, range("D3"), StyleChange::Bold(true))
+            .unwrap();
+        let copied = book.copy(SHEET, range("B2:B4")).unwrap();
+        book.paste_special(
+            SHEET,
+            range("D2"),
+            &copied,
+            content,
+            Orientation::AsCopied,
+            Blanks::Skip,
+        )
+        .unwrap();
+        let kept = book.cell(SHEET, pos("D3"));
+        assert!(kept.style.bold, "{content:?}");
+        if content != PasteContent::Formats {
+            assert_eq!(kept.text, "19", "{content:?}");
+            assert_eq!(book.cell(SHEET, pos("D2")).text, "5", "{content:?}");
+        }
+        let mut book2 = book_with(&[("B2", "5"), ("B4", "6"), ("D3", "19")]);
+        book2
+            .apply_style(SHEET, range("D3"), StyleChange::Bold(true))
+            .unwrap();
+        let copied = book2.copy(SHEET, range("B2:B4")).unwrap();
+        book2
+            .paste_special(
+                SHEET,
+                range("D2"),
+                &copied,
+                content,
+                Orientation::AsCopied,
+                Blanks::Paste,
+            )
+            .unwrap();
+        if content != PasteContent::Formats {
+            assert_eq!(book2.cell(SHEET, pos("D3")).text, "", "{content:?}");
+        }
+    }
+}
+
+#[test]
+fn a_single_cell_is_pasted_over_every_cell_of_a_selection() {
+    let mut book = book_with(&[("B2", "=A1+1")]);
+    book.apply_style(SHEET, range("B2"), StyleChange::Bold(true))
+        .unwrap();
+    let copied = book.copy(SHEET, range("B2")).unwrap();
+    for content in [
+        PasteContent::All,
+        PasteContent::Formulas,
+        PasteContent::Formats,
+    ] {
+        book.paste_special(
+            SHEET,
+            range("D2:D4"),
+            &copied,
+            content,
+            Orientation::AsCopied,
+            Blanks::Paste,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        inputs(&book, &["D2", "D3", "D4"]),
+        ["=C1+1", "=C2+1", "=C3+1"]
+    );
+    assert!(book.cell(SHEET, pos("D4")).style.bold);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(inputs(&book, &["D2", "D3", "D4"]), ["", "", ""]);
+}
