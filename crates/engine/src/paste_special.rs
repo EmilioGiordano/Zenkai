@@ -171,14 +171,36 @@ pub(crate) fn paste_special(
     let written = written_cells(&source, &origins, target.start, (rows, cols), &tile);
     let mut paste_tiles = |book: &mut Workbook| {
         // All at once: each tile on its own would index the sheet's ignores again.
+        let since = book.ignored.changes();
         book.forget_ignores(sheet, &written);
-        origins.iter().try_for_each(|at| {
-            if whole {
+        for (index, at) in origins.iter().enumerate() {
+            let pasted = if whole {
                 book.paste(sheet, *at, copied, false)
             } else {
                 tile.paste(book, sheet, *at)
+            };
+            if pasted.is_err() {
+                let block = |at: &CellPos| {
+                    Range::new(
+                        *at,
+                        CellPos::new(
+                            at.row.offset(i64::from(block_rows) - 1),
+                            at.col.offset(i64::from(block_cols) - 1),
+                        ),
+                    )
+                };
+                // Hidden rows refuse a tile before any of it is written.
+                let reached = match &pasted {
+                    Err(EngineError::FilteredPaste) => &origins[..index],
+                    _ => &origins[..=index],
+                };
+                let mut unwritten = written.clone();
+                unwritten.take(&RangeSet::of(reached.iter().map(block)));
+                book.give_back_ignores(sheet, &unwritten, since);
+                return pasted;
             }
-        })
+        }
+        Ok(())
     };
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     match origins.as_slice() {

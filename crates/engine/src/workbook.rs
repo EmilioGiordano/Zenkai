@@ -802,6 +802,15 @@ impl Workbook {
         self.forget_ignores(sheet, &shown);
     }
 
+    // For cells a command forgot and then stopped before writing.
+    pub(crate) fn give_back_ignores(&mut self, sheet: SheetId, cells: &RangeSet, since: usize) {
+        if let Some(id) = self.sheet_key(sheet)
+            && self.ignored.give_back(id, cells, since)
+        {
+            self.write_ignored_xml(id);
+        }
+    }
+
     // Outside an edit group each cell is written by its own step.
     fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
         if self.model.is_edit_group_open() {

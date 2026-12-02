@@ -249,6 +249,29 @@ impl IgnoredNumbers {
         changed
     }
 
+    pub fn changes(&self) -> usize {
+        self.done.len()
+    }
+
+    // Gives back the ignores of `cells` forgotten since there were `since` changes.
+    pub fn give_back(&mut self, id: u32, cells: &RangeSet, since: usize) -> bool {
+        let Some(sheet) = self.sheets.get_mut(&id) else {
+            return false;
+        };
+        let mut changed = false;
+        for change in self.done.iter_mut().skip(since) {
+            if change.id == id
+                && let Done::Forgot { file, session } = &mut change.done
+            {
+                let back = file.take(cells);
+                changed |= !back.is_empty();
+                sheet.file = sheet.file.joined(&back);
+                sheet.session = sheet.session.joined(&session.take(cells));
+            }
+        }
+        changed
+    }
+
     // As `forget`, for cells each written by its own step.
     pub fn forget_each(&mut self, id: u32, cells: &[CellPos], model_depth: usize) -> bool {
         let Some(sheet) = self.sheets.get_mut(&id) else {

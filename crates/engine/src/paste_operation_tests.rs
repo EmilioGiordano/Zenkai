@@ -752,6 +752,46 @@ fn a_group_that_fails_before_writing_forgets_no_ignore() {
 }
 
 #[test]
+fn a_tiled_paste_that_stops_gives_back_the_ignores_it_did_not_reach() {
+    let mut book = book_with(&[
+        ("A1", "Key"),
+        ("A2", "x"),
+        ("A3", "y"),
+        ("A4", "x"),
+        ("B1", "Number"),
+        ("B2", "'10"),
+        ("B3", "'20"),
+        ("B4", "'30"),
+        ("E1", "7"),
+    ]);
+    let cells = [pos("B2"), pos("B3"), pos("B4")];
+    book.ignore_number_text(SHEET, &cells, true).unwrap();
+    book.toggle_auto_filter(SHEET, range("A1:B4")).unwrap();
+    let only_x = zenkai_types::ShownValues {
+        values: vec!["x".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::clamped(0), Some(only_x))
+        .unwrap();
+    let copied = book.copy(SHEET, range("E1")).unwrap();
+    for blanks in [Blanks::Paste, Blanks::Skip] {
+        let pasted = book.paste_special(
+            SHEET,
+            range("B2:B4"),
+            &copied,
+            PasteContent::All,
+            Orientation::AsCopied,
+            blanks,
+        );
+        assert!(matches!(pasted, Err(EngineError::FilteredPaste)));
+        assert_eq!(shown(&book, &["B2", "B3", "B4"]), ["7", "20", "30"]);
+        assert_ignored(&book, "B3:B4");
+        book.undo().unwrap();
+        assert_ignored(&book, "B2:B4");
+    }
+}
+
+#[test]
 fn skipping_blanks_keeps_the_ignores_of_the_cells_left_alone() {
     let mut book = book_with_ignored_targets();
     paste_blocks(&mut book, "E1:E3", "D1", Blanks::Skip);
