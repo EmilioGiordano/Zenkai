@@ -471,6 +471,38 @@ fn an_identical_range_in_another_order_is_already_there() {
 }
 
 #[test]
+fn a_range_too_split_to_compare_is_an_error_only_for_the_same_rule() {
+    let mut book = column_a(&["1", "20"]);
+    add(&mut book, "A1:C1", HighlightRule::GreaterThan(text("10")));
+    // Taking column B out splits each of these strips in two, past the areas a range may be
+    // cut into.
+    let strips: Vec<String> = (0..16_384)
+        .map(|strip| format!("A{row}:C{row}", row = 2 * strip + 1))
+        .collect();
+    let sheet = SHEET.0;
+    book.model
+        .edit_keeping_cells(|model| {
+            model.set_conditional_formatting_range(sheet, 0, &strips.join(" "))
+        })
+        .unwrap();
+    let before = stored_rules(&book);
+    let same = book.add_highlight_rule(
+        SHEET,
+        &areas("B1:B32768"),
+        &HighlightRule::GreaterThan(text("10")),
+        Preset::LightRedFill,
+    );
+    assert!(same.is_err());
+    assert_eq!(stored_rules(&book), before);
+    let other = add(
+        &mut book,
+        "B1:B32768",
+        HighlightRule::GreaterThan(text("11")),
+    );
+    assert_eq!(other, RuleAdded::Added);
+}
+
+#[test]
 fn clearing_overlapping_areas_counts_the_disjoint_selection() {
     let mut book = column_a(&["1", "2"]);
     add(&mut book, "A1:A2", HighlightRule::GreaterThan(text("0")));

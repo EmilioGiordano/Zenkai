@@ -62,18 +62,13 @@ struct ClearPlan {
     outlook: ClearedRules,
 }
 
-fn same_range(first: &str, second: &str) -> bool {
+fn same_range(first: &str, second: &str) -> Result<bool, EngineError> {
     match (areas::parse_sqref(first), areas::parse_sqref(second)) {
         (Some(a), Some(b)) => {
-            areas::subtract(&a, &b)
-                .map(|left| left.is_empty())
-                .unwrap_or(false)
-                && areas::subtract(&b, &a)
-                    .map(|left| left.is_empty())
-                    .unwrap_or(false)
+            Ok(areas::subtract(&a, &b)?.is_empty() && areas::subtract(&b, &a)?.is_empty())
         }
-        (None, None) => first == second,
-        _ => false,
+        (None, None) => Ok(first == second),
+        _ => Ok(false),
     }
 }
 
@@ -343,16 +338,20 @@ impl Workbook {
     ) -> Result<bool, EngineError> {
         let worksheet = self.rules_sheet(sheet)?;
         let dxfs = &self.model.get_model().workbook.styles.dxfs;
-        Ok(worksheet.conditional_formatting.iter().any(|stored| {
-            shaped_format(&stored.cf_rule).is_some_and(|dxf_id| {
-                same_range(&stored.range, range)
-                    && stored.cf_rule == shape.with_format(dxf_id)
+        for stored in &worksheet.conditional_formatting {
+            let same_rule = shaped_format(&stored.cf_rule).is_some_and(|dxf_id| {
+                stored.cf_rule == shape.with_format(dxf_id)
                     && usize::try_from(dxf_id)
                         .ok()
                         .and_then(|id| dxfs.get(id))
                         .is_some_and(|dxf| dxf == format)
-            })
-        }))
+            });
+            // Comparing the ranges costs the areas of both, so it comes last.
+            if same_rule && same_range(&stored.range, range)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn style_with(
