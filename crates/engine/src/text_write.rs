@@ -10,6 +10,7 @@ use zenkai_types::{CellPos, Range, SheetId};
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::filtered_clear::row_styles;
+use crate::range_set::RangeSet;
 use crate::text_convert::{TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
@@ -90,7 +91,9 @@ impl Workbook {
         block: Range,
         writes: &[BlockWrite],
     ) -> Result<(), EngineError> {
-        self.log_content(sheet, block);
+        let written = RangeSet::of(writes.iter().map(BlockWrite::range));
+        self.forget_ignores(sheet, &written);
+        self.log_bookkeeping(sheet, block);
         self.as_one_undo_step(|book| {
             // The step evaluates once when it ends, not once per rectangle.
             book.model.pause_evaluation();
@@ -161,5 +164,76 @@ impl TargetFormats {
         } else {
             TargetFormat::Other
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+    use crate::workbook::Engine;
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    // Rows 1 and 3 split into two rectangles; B1, B2 and B3 hold numbers stored as text whose
+    // errors are ignored, the first and second in the file.
+    fn two_rectangles() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        for (at, text) in [
+            ("A1", "a	b"),
+            ("A3", "c	d"),
+            ("B1", "'5"),
+            ("B2", "'6"),
+            ("B3", "'7"),
+            ("D1", "=A1&B1"),
+        ] {
+            book.set_input(SHEET, pos(at), text).unwrap();
+        }
+        book.ignore_number_text(SHEET, &[pos("B1"), pos("B2")], true)
+            .unwrap();
+        book.ignore_number_text(SHEET, &[pos("B3")], false).unwrap();
+        book.set_input(SHEET, pos("E9"), "last edit").unwrap();
+        book
+    }
+
+    fn planned(book: &Workbook) -> (Range, Vec<BlockWrite>) {
+        let job = TextToColumns::new(Range::parse_a1("A1:A3").unwrap());
+        let cancel = AtomicBool::new(false);
+        let rows = book
+            .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
+            .unwrap();
+        let plan = book.checked_plan(SHEET, &job, &rows, &cancel).unwrap();
+        let writes = book
+            .block_writes(SHEET, &job, &rows, &plan, &cancel)
+            .unwrap();
+        assert_eq!(writes.len(), 2);
+        (plan.block, writes)
+    }
+
+    fn ignored(book: &Workbook) -> [bool; 3] {
+        ["B1", "B2", "B3"].map(|at| book.number_text_ignored(SHEET, pos(at)))
+    }
+
+    fn cells(book: &Workbook) -> Vec<String> {
+        book.filled_cells(SHEET)
+            .into_iter()
+            .map(|at| format!("{at}|{}|{:?}", book.input(SHEET, at), book.cell(SHEET, at)))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_written_rows_lose_their_ignored_errors() {
+        let mut book = two_rectangles();
+        let (block, writes) = planned(&book);
+        book.write_blocks(SHEET, block, &writes).unwrap();
+        assert_eq!(ignored(&book), [false, true, false]);
+        book.undo().unwrap();
+        assert_eq!(ignored(&book), [true, true, true]);
     }
 }

@@ -217,7 +217,7 @@ impl Workbook {
         })
     }
 
-    fn checked_plan(
+    pub(crate) fn checked_plan(
         &self,
         sheet: SheetId,
         job: &TextToColumns,
