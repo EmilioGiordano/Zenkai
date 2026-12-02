@@ -56,6 +56,7 @@ pub(super) struct Wizard {
     pub(super) destination_text: Entity<InputState>,
     pub(super) destination: CellPos,
     pub(super) destination_error: Option<String>,
+    pub(super) destination_valid: Option<String>,
     pub(super) marks: NumberMarks,
     pub(super) decimal_text: Entity<InputState>,
     pub(super) thousands_text: Entity<InputState>,

@@ -7,7 +7,7 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::size_dialog::{ButtonLook, dialog_button};
-use super::text_columns::{Wizard, absolute, field_text, order_label};
+use super::text_columns::{Wizard, order_label};
 use super::text_columns_widgets::{MAX_SHOWN_COLUMNS, TEXT_CONTRAST, field_row, muted};
 use crate::actions::TextToColumnsAdvanced;
 use crate::contrast::readable;
@@ -206,19 +206,7 @@ impl Workspace {
     }
 
     fn render_text_dest_valid(&self, wizard: &Wizard, cx: &Context<Self>) -> AnyElement {
-        let text = field_text(&wizard.destination_text, cx);
-        let valid = self
-            .documents
-            .active()
-            .and_then(|document| document.workbook())
-            .and_then(|workbook| {
-                let sheet = self.documents.active()?.sheet;
-                let pos = workbook
-                    .text_to_columns_destination(sheet, text.trim())
-                    .ok()?;
-                Some(absolute(pos))
-            });
-        match valid {
+        match &wizard.destination_valid {
             Some(dest) => div()
                 .text_xs()
                 .text_color(muted(cx.theme()))

@@ -33,6 +33,7 @@ impl Workspace {
         }
         let start = self.grid.read(cx).selection().range().start;
         let text = absolute(start);
+        wizard.destination_valid = Some(text.clone());
         wizard.destination_text.update(cx, |state, cx| {
             state.set_value(text, window, cx);
         });
@@ -102,6 +103,7 @@ impl Workspace {
             destination_text: input_state(&destination, window, cx),
             destination: source.start,
             destination_error: None,
+            destination_valid: None,
             marks: NumberMarks::default(),
             decimal_text: input_state(".", window, cx),
             thousands_text: input_state(",", window, cx),
@@ -188,6 +190,7 @@ impl Workspace {
             ));
         }
         self.text_columns = Session::Open(Box::new(wizard));
+        self.refresh_text_destination(cx);
         self.refresh_text_preview(cx);
         self.focus_text_wizard(window, cx);
         cx.notify();
@@ -280,6 +283,22 @@ impl Workspace {
         };
         wizard.destination_error = None;
         wizard.all_skipped = false;
+        self.refresh_text_destination(cx);
+    }
+
+    // The valid-address line is computed here, never while drawing.
+    fn refresh_text_destination(&mut self, cx: &mut Context<Self>) {
+        let Session::Open(wizard) = &mut self.text_columns else {
+            return;
+        };
+        let typed = field_text(&wizard.destination_text, cx);
+        wizard.destination_valid = self.documents.active().and_then(|document| {
+            let workbook = document.workbook()?;
+            let pos = workbook
+                .text_to_columns_destination(document.sheet, typed.trim())
+                .ok()?;
+            Some(absolute(pos))
+        });
         cx.notify();
     }
 
