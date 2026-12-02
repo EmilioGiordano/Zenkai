@@ -48,6 +48,7 @@ mod table_headers;
 mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
+mod watch;
 mod workbook;
 mod xlsx_read;
 
