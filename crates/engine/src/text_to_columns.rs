@@ -452,7 +452,10 @@ impl Workbook {
                 if let (None, Some((row, col, (width, height)))) = (found, array) {
                     found = Some(Range::new(
                         position(row, col),
-                        position(row + height - 1, col + width - 1),
+                        position(
+                            row.saturating_add(height).saturating_sub(1),
+                            col.saturating_add(width).saturating_sub(1),
+                        ),
                     ));
                 }
             });
