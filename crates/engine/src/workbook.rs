@@ -2081,7 +2081,7 @@ impl Workbook {
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
-    fn style_view(&self, style: &Style) -> CellStyle {
+    pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
         let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
             Some(VerticalAlignment::Top) => VAlign::Top,

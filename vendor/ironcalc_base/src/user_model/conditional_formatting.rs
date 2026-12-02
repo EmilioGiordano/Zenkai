@@ -28,6 +28,30 @@ impl<'a> UserModel<'a> {
             .get_dxf_for_conditional_formatting(sheet, index as usize)
     }
 
+    /// Translates a formula of a CF rule as typed into the internal form the stored rules
+    /// hold; see [`crate::Model::conditional_formatting_formula_to_internal`].
+    pub fn conditional_formatting_formula_to_internal(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+    ) -> Result<String, String> {
+        self.model
+            .conditional_formatting_formula_to_internal(sheet, formula)
+    }
+
+    /// Returns the cells inside `shown` that `rule` would format over `range`, without
+    /// storing it; see [`crate::Model::conditional_formatting_matches`].
+    pub fn conditional_formatting_matches(
+        &mut self,
+        sheet: u32,
+        range: &str,
+        rule: &CfRule,
+        shown: (i32, i32, i32, i32),
+    ) -> Result<Vec<(i32, i32)>, String> {
+        self.model
+            .conditional_formatting_matches(sheet, range, rule, shown)
+    }
+
     /// Adds a new CF rule to `sheet`.
     pub fn add_conditional_formatting(
         &mut self,
@@ -112,6 +136,39 @@ impl<'a> UserModel<'a> {
             old_priority: old.priority,
             new_range: new_range.to_string(),
             new_rule: Box::new(stored_rule),
+        }]);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
+    /// Sets the range the CF rule at `index` on `sheet` applies to, keeping its kind,
+    /// format and priority, as one undo step; see
+    /// [`crate::Model::set_conditional_formatting_range`].
+    pub fn set_conditional_formatting_range(
+        &mut self,
+        sheet: u32,
+        index: u32,
+        range: &str,
+    ) -> Result<(), String> {
+        let old = self
+            .model
+            .set_conditional_formatting_range(sheet, index as usize, range)?;
+        let new_rule = self
+            .model
+            .workbook
+            .worksheet(sheet)?
+            .conditional_formatting
+            .get(index as usize)
+            .map(|cf| cf.cf_rule.clone())
+            .ok_or_else(|| format!("Conditional formatting index {index} out of bounds"))?;
+        self.push_diff_list(vec![Diff::UpdateConditionalFormatting {
+            sheet,
+            index,
+            old_range: old.range,
+            old_rule: Box::new(old.cf_rule),
+            old_priority: old.priority,
+            new_range: range.to_string(),
+            new_rule: Box::new(new_rule),
         }]);
         self.evaluate_if_not_paused();
         Ok(())
