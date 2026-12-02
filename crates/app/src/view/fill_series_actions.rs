@@ -19,6 +19,16 @@ use crate::fill_series::{
     seed_text, stepped, stop_needed_message, warning_count,
 };
 
+const WARNING_STOPS: usize = 2;
+
+fn fill_stops(dialog: &Dialog) -> usize {
+    match dialog.kind {
+        Kind::AutoFill => 4,
+        Kind::Date => 7,
+        Kind::Linear | Kind::Growth => 6,
+    }
+}
+
 fn texts_of(dialog: &Dialog, cx: &App) -> (String, String) {
     (
         dialog.step.read(cx).value().to_string(),
