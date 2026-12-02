@@ -45,6 +45,7 @@ impl Workspace {
             .child(
                 div()
                     .id("ttc-delimiters")
+                    .key_context("TextColumnsDelimiters")
                     .role(Role::Group)
                     .aria_label(t!("ttc.delimiters"))
                     .child(check_row(
@@ -247,17 +248,7 @@ impl Workspace {
             .aria_label(t!("ttc.step2.ruler_help"))
             .font_family("monospace")
             .text_xs()
-            .pb(rem_px(2.0))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "left" => this.text_ruler_move(-1, cx),
-                    "right" => this.text_ruler_move(1, cx),
-                    "insert" | "space" => this.text_ruler_insert(cx),
-                    "delete" | "backspace" => this.text_ruler_remove(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }));
+            .pb(rem_px(2.0));
         for (index, c) in chars.iter().enumerate() {
             let at = index as u32;
             let is_break = wizard.breaks.contains(&at);

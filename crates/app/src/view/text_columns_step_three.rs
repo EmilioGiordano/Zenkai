@@ -52,15 +52,7 @@ impl Workspace {
             .key_context("TextColumnsColumns")
             .track_focus(&wizard.columns_focus)
             .role(Role::ListBox)
-            .aria_label(t!("ttc.step3.columns_name"))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "left" | "up" => this.text_step_column(-1, cx),
-                    "right" | "down" => this.text_step_column(1, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }));
+            .aria_label(t!("ttc.step3.columns_name"));
         for piece in 0..widest {
             let selected = wizard.selected_column == piece;
             let format = wizard.format(piece);

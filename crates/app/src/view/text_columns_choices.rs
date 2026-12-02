@@ -51,15 +51,33 @@ impl Workspace {
         if wizard.phase != Phase::Editing || wizard.delimited {
             return;
         }
-        let longest = wizard
-            .preview
-            .iter()
-            .filter(|row| row.is_text)
-            .map(|row| row.text.chars().count())
-            .max()
-            .unwrap_or(0);
+        let longest = wizard.longest_line();
         wizard.caret = (wizard.caret as i32 + delta).clamp(0, longest as i32) as usize;
         cx.notify();
+    }
+
+    pub(super) fn text_ruler_shift(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Session::Open(wizard) = &mut self.text_columns else {
+            return;
+        };
+        if wizard.phase != Phase::Editing || wizard.delimited {
+            return;
+        }
+        let Some(selected) = wizard.selected_break else {
+            return;
+        };
+        let Some(moved) = shifted_break(&wizard.breaks, selected, delta, wizard.longest_line())
+        else {
+            return;
+        };
+        wizard.breaks.retain(|kept| *kept != selected);
+        wizard.breaks.push(moved);
+        wizard.breaks.sort_unstable();
+        wizard.selected_break = Some(moved);
+        wizard.caret = moved as usize;
+        wizard.breaks_touched = true;
+        cx.notify();
+        self.refresh_text_preview(cx);
     }
 
     pub(super) fn text_ruler_insert(&mut self, cx: &mut Context<Self>) {
@@ -255,5 +273,28 @@ impl Workspace {
         wizard.trailing_minus = !wizard.trailing_minus;
         wizard.advanced_error = None;
         cx.notify();
+    }
+}
+
+fn shifted_break(breaks: &[u32], selected: u32, delta: i32, longest: usize) -> Option<u32> {
+    let moved = u32::try_from(i64::from(selected) + i64::from(delta)).ok()?;
+    (moved >= 1 && moved as usize <= longest && !breaks.contains(&moved)).then_some(moved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shifted_break;
+
+    #[test]
+    fn shift_arrows_move_the_selected_break_one_column() {
+        assert_eq!(shifted_break(&[3, 8], 3, 1, 12), Some(4));
+        assert_eq!(shifted_break(&[3, 8], 8, -1, 12), Some(7));
+    }
+
+    #[test]
+    fn a_break_stays_between_the_first_and_last_character_and_off_other_breaks() {
+        assert_eq!(shifted_break(&[1], 1, -1, 12), None);
+        assert_eq!(shifted_break(&[12], 12, 1, 12), None);
+        assert_eq!(shifted_break(&[3, 4], 3, 1, 12), None);
     }
 }

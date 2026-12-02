@@ -248,4 +248,75 @@ impl Workspace {
         }
         cx.notify();
     }
+
+    // Enter is always the default button, or the button that has the focus; in the Other and
+    // Destination fields it does nothing.
+    pub(super) fn text_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Session::Open(wizard) = &self.text_columns else {
+            return;
+        };
+        if wizard.other.focus_handle(cx).is_focused(window)
+            || wizard.destination_text.focus_handle(cx).is_focused(window)
+        {
+            return;
+        }
+        let on_cancel = wizard.cancel_focus.is_focused(window);
+        let on_back = wizard.back_focus.is_focused(window);
+        let on_advanced = wizard.advanced_focus.is_focused(window);
+        let on_finish = wizard.finish_focus.is_focused(window);
+        let step = wizard.step;
+        if on_cancel {
+            self.close_text_columns(window, cx);
+        } else if on_back {
+            self.text_back(window, cx);
+        } else if on_advanced {
+            self.set_text_advanced(true, window, cx);
+        } else if on_finish || step == Step::Three {
+            self.text_finish(window, cx);
+        } else {
+            self.text_next(window, cx);
+        }
+    }
+
+    // Arrows move the focus between the delimiter checkboxes and never change them.
+    pub(super) fn text_focus_delimiter(
+        &mut self,
+        delta: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Session::Open(wizard) = &self.text_columns else {
+            return;
+        };
+        let group = [
+            &wizard.tab_focus,
+            &wizard.semicolon_focus,
+            &wizard.comma_focus,
+            &wizard.space_focus,
+            &wizard.other_check_focus,
+        ];
+        let Some(current) = group.iter().position(|handle| handle.is_focused(window)) else {
+            cx.propagate();
+            return;
+        };
+        let target = group[neighbour(current, delta, group.len())].clone();
+        window.focus(&target, cx);
+    }
+}
+
+fn neighbour(current: usize, delta: i32, count: usize) -> usize {
+    (current as i32 + delta).clamp(0, count as i32 - 1) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neighbour;
+
+    #[test]
+    fn arrows_move_the_focus_one_checkbox_and_stop_at_the_ends() {
+        assert_eq!(neighbour(0, 1, 5), 1);
+        assert_eq!(neighbour(3, -1, 5), 2);
+        assert_eq!(neighbour(0, -1, 5), 0);
+        assert_eq!(neighbour(4, 1, 5), 4);
+    }
 }

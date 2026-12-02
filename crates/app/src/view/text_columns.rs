@@ -292,6 +292,15 @@ impl Wizard {
         examples
     }
 
+    pub(super) fn longest_line(&self) -> usize {
+        self.preview
+            .iter()
+            .filter(|row| row.is_text)
+            .map(|row| row.text.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn extra_columns(&self) -> bool {
         self.source.rows() > PREVIEW_ROWS as u32 && self.widest() > 0
     }

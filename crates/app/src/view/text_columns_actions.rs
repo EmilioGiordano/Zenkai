@@ -118,5 +118,26 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &TextToColumnsTrailing, _, cx| this.text_toggle_trailing(cx)),
         )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsDefault, window, cx| this.text_default(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsFocusPrevious, window, cx| {
+                this.text_focus_delimiter(-1, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &TextToColumnsFocusNext, window, cx| {
+            this.text_focus_delimiter(1, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsRulerShiftLeft, _, cx| {
+                this.text_ruler_shift(-1, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsRulerShiftRight, _, cx| {
+                this.text_ruler_shift(1, cx)
+            }),
+        )
     }
 }

@@ -66,24 +66,6 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_text_focus(false, window, cx)
             }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key.as_str() != "enter" {
-                    return;
-                }
-                let Session::Open(wizard) = &this.text_columns else {
-                    return;
-                };
-                if wizard.other.focus_handle(cx).is_focused(window)
-                    || wizard.destination_text.focus_handle(cx).is_focused(window)
-                {
-                    return;
-                }
-                match wizard.step {
-                    Step::One | Step::Two => this.text_next(window, cx),
-                    Step::Three => this.text_finish(window, cx),
-                }
-                cx.stop_propagation();
-            }))
             .child(
                 div()
                     .text_lg()
