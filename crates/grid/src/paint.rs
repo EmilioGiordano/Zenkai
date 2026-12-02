@@ -1797,6 +1797,7 @@ mod tests {
                 rotation,
                 ..CellStyle::default()
             },
+            number_as_text: false,
         };
         assert!(overflows_right(&text(Rotation::Off)));
         assert!(overflows_right(&text(Rotation::Kept(200))));
