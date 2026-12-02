@@ -81,6 +81,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|removal| Some(removal.document) == self.documents.active_id())
             || self.goal_seek_is_solving()
+            || self.paste_special_blocks_editing()
             || self.text_columns_is_running()
             || self
                 .text_splitting
