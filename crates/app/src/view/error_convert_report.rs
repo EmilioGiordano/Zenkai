@@ -13,7 +13,7 @@ pub(super) enum Settled {
 }
 
 impl Settled {
-    fn wrote_nothing(&self) -> bool {
+    pub(super) fn wrote_nothing(&self) -> bool {
         match self {
             Settled::Converted(outcome) => outcome.converted == 0 && outcome.skipped() == 0,
             Settled::Ignored(count) => *count == 0,
@@ -55,20 +55,22 @@ pub(super) fn conversion_report(outcome: &NumberTextOutcome) -> (Severity, Strin
         ));
     }
     if !kept.is_empty() {
-        text.push(' ');
-        text.push_str(&t!("error_checking.kept_as_text", list = kept.join(", ")));
+        append_sentence(
+            &mut text,
+            &t!("error_checking.kept_as_text", list = kept.join(", ")),
+        );
     }
     if outcome.merged > 0 {
-        text.push(' ');
-        text.push_str(t!("error_checking.kept_merged", count = outcome.merged));
+        append_sentence(
+            &mut text,
+            &t!("error_checking.kept_merged", count = outcome.merged),
+        );
     }
     if outcome.converted == 0 {
-        text.push(' ');
-        text.push_str(t!("error_checking.ignore_hint"));
+        append_sentence(&mut text, t!("error_checking.ignore_hint"));
     }
     if outcome.converted > 0 && outcome.hidden {
-        text.push(' ');
-        text.push_str(t!("error_checking.result_hidden"));
+        append_sentence(&mut text, t!("error_checking.result_hidden"));
     }
     let severity = if outcome.converted > 0 && outcome.skipped() == 0 {
         Severity::Info
@@ -76,6 +78,15 @@ pub(super) fn conversion_report(outcome: &NumberTextOutcome) -> (Severity, Strin
         Severity::Warning
     };
     (severity, text)
+}
+
+// The undo hint ends without a period when it closes the line, as the other notices do.
+fn append_sentence(text: &mut String, sentence: &str) {
+    if !text.ends_with('.') {
+        text.push('.');
+    }
+    text.push(' ');
+    text.push_str(sentence);
 }
 
 pub(super) fn ignore_report(count: usize) -> String {
