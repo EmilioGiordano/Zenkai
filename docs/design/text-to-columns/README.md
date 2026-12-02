@@ -7,7 +7,7 @@ follow Excel's Spanish UI.
 
 Files: `Entry.html` (palette Data group and context menu placement, whole-column
 start drawn on Steps 1, 2 and 3 with the step and range in the title, dark), `Step1.html` (Delimited or Fixed width with preview, Original
-data type heading, source cells that are not text with the preview note, dark),
+data type heading on both boards, cells that are not text marked (left as it is), dark),
 `Step2-delimited.html` (checkboxes, Other as two stops, consecutive delimiters,
 text qualifier, split lines, dark),
 `Step2-fixedwidth.html` (ruler, break lines with min/max, selected-line keyboard
@@ -23,8 +23,9 @@ three refusals found by Finish from Step 1 or 2, which move the wizard to Step 3
 Separators / Separadores group; OK stays enabled and refuses in place, dark),
 `Overwrite.html` (Finish-scan alertdialog over the inert wizard with Cancel focused:
 overwrite and formula, formulas alone, General losses alone from Step 1, all
-together, unparsed dates alone, text General turns into a date alone, cells that
-are not text, {range} for scattered cells; plural count templates; array-formula and
+together, unparsed dates alone, text General turns into a date alone, {range} for
+scattered cells, the wide-rows line once on an A1:A250 selection, the too-large
+Warning card; plural count templates; array-formula and
 merged refusals as Warning cards, never focused, over the live wizard, also from
 Step 1 and 2 where they move the wizard to Step 3, dark),
 `Refusals.html` (Warning cards in sentence case, status-bar Info, whole-row and
@@ -32,7 +33,8 @@ hidden-in-column boards, dark), `Busy.html` (top-centre busy pill with spinner a
 label only — no button, never focused; palette Cancel plus Esc — no modal;
 the static reduce-motion ring in Dark, Light and High Contrast),
 `Result.html` (before and after, result and no-data refusal as status bar text,
-row and column counts both plural, 1-column headline drawn, dark),
+row and column counts both plural, the cells that were not text counted in one and
+other forms, skipped columns packed before and after, dark),
 `Keyboard.html` (no Alt mnemonics anywhere; the Finish-scan alertdialog as 2 stops;
 Step 3 with focus on Destination after a refusal jump; Tab order with Step 1 stops,
 two-stop Other with the bare Other: checkbox, clear-unchecks, 6-stop fixed
@@ -100,10 +102,10 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   destinations on another sheet. The Destination field validates the address
   only (syntax and sheet), on blur or Finish, and shows no count; everything
   that needs a count (past XFD, overlap, rows, overwrite) comes from the Finish
-  scan (Destination.html, Overwrite.html). Skipped columns leave their
-  destination cells alone.
+  scan (Destination.html, Overwrite.html). Skipped columns are removed and the
+  kept pieces pack together from the destination, as Excel does (Result.html).
 - `Advanced…` opens its own modal dialog with OK and Cancel (Advanced.html),
-  like Excel. Tab order is Decimal, Thousands, Trailing minus, OK, Cancel; closing
+  like Excel. Tab order is Decimal, Thousands, Trailing minus, Cancel, OK; closing
   either way returns focus to the Advanced button. Separators default from the
   workbook locale; OK stays enabled and focusable on equal or empty
   separators — pressing it refuses in place with role=alert, announced once,
@@ -118,7 +120,8 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   together (Overwrite.html). Dropping data is data loss under AGENTS.md
   priority 1, and this outranks Excel parity here. Text and skipped columns
   never count; cells that already hold a date or a number are never counted as
-  becoming a date; rows past the first 100 are named when they hold more fields.
+  becoming a date; the wide-rows line is shown only on a selection past 100 rows that
+  holds more fields there.
   {range} in the overwrite line is the bounding range of the cells with data up to 3
   separate areas, and past 3 areas the first area plus "and N more". The
   head reads "There's already data here." only when cells are overwritten,
@@ -152,7 +155,7 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
 - Busy: pressing Finish runs the full-selection scan on a background thread
   (UI thread never blocks). If the scan finds an overwrite, array or merged
   conflict, an overwrite opens a real alertdialog (Cancel focused) over the inert
-  wizard, and Esc on it returns focus to the wizard; an array or merged conflict
+  wizard, and Esc or Cancel on it returns focus to Finish on every step, with one ring; an array or merged conflict
   is a Warning card as in notice_card.rs (never focused, no Cancel) with the wizard
   live behind and focus on Destination. When Finish was pressed from Step 1 or 2,
   a refused destination (array, merged, overlap, past XFD, past the last row) moves
@@ -204,6 +207,28 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   ADM, Signo menos final, the single … character, celda and celdas. The
   read-only refusal reuses notice.read_only_refused verbatim.
 
+## Decisions (round 9, the maintainer's, final)
+
+- Only text cells are split. Numbers, dates, booleans and errors in the source are left
+  exactly as they are, never split and never moved. The result Info line counts them: "N
+  cells were not text and were left as they are", one and other forms, EN and ES
+  (ttc.result.not_text.one/other). Splitting by the text a cell shows, and the 007 loss for a
+  number shown by its format, are gone everywhere.
+- Skipped columns are removed and the kept pieces pack together from the destination, as
+  Excel does (Result.html, before and after).
+- The wide-rows line shows only on a selection past 100 rows that holds more fields there. It
+  is drawn once, on the A1:A250 board of Overwrite.html.
+- Button order follows Excel: the wizard footer is Cancel, Back, Next, Finish; Advanced is
+  Cancel, OK. Tab stops are renumbered in Keyboard.html.
+- Large results are refused with a Warning card when the split would pass the engine's budget
+  (SPLIT_BUDGET_BYTES, refusal TooLarge in crates/engine/src/text_to_columns.rs), in the
+  wording style of dedupe.too_large (ttc.refuse.too_large, EN and ES). Nothing is written,
+  the wizard stays live with every choice kept and focus is on Finish.
+- After Cancel or Esc on the alertdialog, focus returns to Finish on every step, with one
+  ring. The inert wizard behind it draws that ring only, no default-button ring.
+- Spanish: Tipo de los datos originales; the palette command is Cancelar la división en
+  columnas.
+
 ## To confirm (in a real Excel before implementation)
 
 - The exact wording of the refusal messages. The boards use Zenkai-phrased
@@ -221,8 +246,17 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   selection).
 - That Excel turns text such as 1-2 or MAR1 into a date under General (from memory;
   the Finish scan counts it either way).
-- That Excel splits a number, date or logical cell by the text it shows, and leaves an
-  error cell as it is (the engine does the same today).
+- That Excel leaves a cell that is not text (number, date, logical, error) as it is. It is
+  the maintainer's decision for Zenkai; if Excel splits such cells by the text they show,
+  only this rule would differ.
+- That Excel packs the kept pieces together when a column is skipped: with piece 1 of
+  a;b;c skipped at $A$1, b lands in A1 and c in B1 (from memory).
+- That Excel orders the wizard buttons Cancel, Back, Next, Finish and Advanced Cancel, OK
+  (from memory of the Windows dialogs).
+- That Excel, with Fixed width picked and no break lines, writes each row unsplit when
+  Finish is pressed on Step 1 (from memory).
+- That Excel's Spanish step 1 heading reads Tipo de los datos originales (from memory).
+- That Excel refuses a very large result at all; the budget is Zenkai's, in the engine.
 
 ## Round 2 (this pass: every finding of the strict review, High to Low)
 
@@ -462,7 +496,7 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
 - {range} in the overwrite count is the bounding range of the cells (up to 3 areas),
   and past 3 areas the first area plus "and N more" (ttc.replace.range.more):
   Overwrite.html, Spanish.html.
-- Source cells that are not text split the text they show, as the engine does; an
+- (Superseded in Round 9: only text is split.) Source cells that are not text split the text they show, as the engine does; an
   error cell is left as it is and never counted: Step1.html, Overwrite.html.
 - ttc.busy.cancel_rollback is deleted and the static reduce-motion ring is drawn in
   three themes: Busy.html.
@@ -471,3 +505,30 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   notificación); the Finish-scan alertdialog has its own numbered stops board:
   Step1.html, Step2-delimited.html, Overwrite.html, Spanish.html, Light.html,
   HighContrast.html, Keyboard.html.
+
+## Round 9 (this pass: every finding of the round 8 strict review, drawn on boards)
+
+- High, non-text cells: only text is split; numbers, dates, logicals and errors are left
+  as they are, marked (left as it is) in the preview and counted in the result Info line,
+  one and other forms, EN and ES; the 007-by-format loss and "split by the text they show"
+  are gone: Step1.html, Overwrite.html (non-text alertdialog board removed), Result.html,
+  Spanish.html, Light.html, HighContrast.html.
+- Medium, skipped columns: before and after drawn, kept pieces pack from the destination,
+  listed under To confirm: Result.html, Step3.html, Overwrite.html.
+- Medium, wide-rows line: dropped from every A1:A5 board in every theme and language, drawn
+  once on an A1:A250 selection that holds more fields past row 100: Overwrite.html,
+  Spanish.html, Light.html, HighContrast.html.
+- Medium, button order: wizard footer Cancel, Back, Next, Finish and Advanced Cancel, OK in
+  EN, ES, Light and High Contrast, Tab stops renumbered: every board, Advanced.html,
+  Keyboard.html.
+- Medium, large results: Warning card in the style of dedupe.too_large, EN and ES, Light and
+  High Contrast, plus the pill and focus rule: Overwrite.html, Spanish.html, Light.html,
+  HighContrast.html, Busy.html.
+- Low, fixed-width result: the Text format keeps 042 and the dates as written: Result.html.
+- Low, one ring: Esc or Cancel on the alertdialog returns focus to Finish on every step and
+  the inert wizard draws that single ring: Overwrite.html, Spanish.html, Light.html,
+  HighContrast.html, Keyboard.html.
+- Low, Step 1 fixed width board has the Original data type heading and radiogroup, and the
+  assumptions that were undrawn are listed under To confirm: Step1.html, README.md.
+- Low, Spanish: Tipo de los datos originales and Cancelar la división en columnas:
+  Step1.html, Spanish.html, Busy.html.
