@@ -12,6 +12,8 @@ use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
 
 use crate::actions::*;
+use crate::condfmt::menus::{borders_rows, more_menu};
+use crate::condfmt::overflow::moved_controls;
 use crate::focus_ring::inset_focus_ring;
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
@@ -311,280 +313,498 @@ fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement 
         )
 }
 
+pub struct BarState<'a> {
+    pub style: &'a CellStyle,
+    pub filtered: bool,
+    pub side_panels_px: f32,
+}
+
+type Control = (&'static str, AnyElement, bool);
+
+fn add(items: &mut Vec<Control>, id: &'static str, element: AnyElement, is_gap: bool) {
+    items.push((id, element, is_gap));
+}
+
 pub fn render(
-    style: &CellStyle,
+    state: BarState<'_>,
     colors: &ColorPickers,
     painter: impl IntoElement,
-    filtered: bool,
     autosum_focus: &AutoSumFocus,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
+    let BarState {
+        style,
+        filtered,
+        side_panels_px,
+    } = state;
     let theme = cx.theme();
-    h_flex()
+    let scale = interface_scale::shown(cx);
+    let window_px = f32::from(window.viewport_size().width);
+    let moved = moved_controls(
+        scale.percent(),
+        window_px,
+        side_panels_px,
+        scale != InterfaceScale::default(),
+    );
+    let show = |id: &str| !moved.contains(&id);
+    // In toolbar order; a separator shows only with a shown control on both sides.
+    let mut items: Vec<Control> = Vec::new();
+    add(
+        &mut items,
+        "new",
+        tool(
+            cx,
+            "new",
+            IconName::FilePlus,
+            t!("toolbar.new"),
+            NewWorkbook,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "open",
+        tool(cx, "open", IconName::FolderOpen, t!("toolbar.open"), Open).into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "save",
+        tool(cx, "save", IconName::Save, t!("toolbar.save"), Save).into_any_element(),
+        false,
+    );
+    add(&mut items, "sep0", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "undo",
+        tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo).into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "redo",
+        tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo).into_any_element(),
+        false,
+    );
+    add(&mut items, "sep1", separator(cx).into_any_element(), true);
+    add(&mut items, "painter", painter.into_any_element(), false);
+    add(&mut items, "sep2", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "bold",
+        tool(cx, "bold", IconName::Bold, t!("toolbar.bold"), ToggleBold)
+            .selected(style.bold)
+            .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "italic",
+        tool(
+            cx,
+            "italic",
+            IconName::Italic,
+            t!("toolbar.italic"),
+            ToggleItalic,
+        )
+        .selected(style.italic)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "underline",
+        tool(
+            cx,
+            "underline",
+            IconName::Underline,
+            t!("toolbar.underline"),
+            ToggleUnderline,
+        )
+        .selected(style.underline != Underline::None)
+        .into_any_element(),
+        false,
+    );
+    add(&mut items, "sep3", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "font-color",
+        ColorPicker::new(&colors.font)
+            .icon(IconName::Baseline)
+            .accessibility_label(t!("toolbar.font_color"))
+            .small()
+            .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "fill-color",
+        ColorPicker::new(&colors.fill)
+            .icon(IconName::PaintBucket)
+            .accessibility_label(t!("toolbar.fill_color"))
+            .small()
+            .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "borders",
+        Button::new("borders")
+            .ghost()
+            .compact()
+            .icon(IconName::Grid2x2)
+            .accessibility_label(t!("toolbar.borders"))
+            .tooltip(t!("toolbar.borders"))
+            .dropdown_menu(|menu, _, _| borders_rows(menu))
+            .into_any_element(),
+        false,
+    );
+    add(&mut items, "sep4", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "align-left",
+        tool(
+            cx,
+            "align-left",
+            IconName::TextAlignStart,
+            t!("toolbar.align_left"),
+            AlignLeft,
+        )
+        .selected(style.align == HAlign::Left)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "align-center",
+        tool(
+            cx,
+            "align-center",
+            IconName::TextAlignCenter,
+            t!("toolbar.align_center"),
+            AlignCenter,
+        )
+        .selected(style.align == HAlign::Center)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "align-right",
+        tool(
+            cx,
+            "align-right",
+            IconName::TextAlignEnd,
+            t!("toolbar.align_right"),
+            AlignRight,
+        )
+        .selected(style.align == HAlign::Right)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "align-center-across-selection",
+        tool(
+            cx,
+            "align-center-across-selection",
+            IconName::UnfoldHorizontal,
+            t!("toolbar.align_center_across_selection"),
+            AlignCenterAcrossSelection,
+        )
+        .selected(style.align == HAlign::CenterContinuous)
+        .into_any_element(),
+        false,
+    );
+    add(&mut items, "sep5", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "align-top",
+        tool(
+            cx,
+            "align-top",
+            IconName::AlignVerticalJustifyStart,
+            t!("toolbar.align_top"),
+            AlignTop,
+        )
+        .selected(style.valign == VAlign::Top)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "align-middle",
+        tool(
+            cx,
+            "align-middle",
+            IconName::AlignVerticalJustifyCenter,
+            t!("toolbar.align_middle"),
+            AlignMiddle,
+        )
+        .selected(style.valign == VAlign::Center)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "align-bottom",
+        tool(
+            cx,
+            "align-bottom",
+            IconName::AlignVerticalJustifyEnd,
+            t!("toolbar.align_bottom"),
+            AlignBottom,
+        )
+        .selected(style.valign == VAlign::Bottom)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "wrap",
+        tool(
+            cx,
+            "wrap",
+            IconName::TextWrap,
+            t!("toolbar.wrap_text"),
+            ToggleWrapText,
+        )
+        .selected(style.wrap)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "shrink-to-fit",
+        tool(
+            cx,
+            "shrink-to-fit",
+            IconName::Shrink,
+            t!("toolbar.shrink_to_fit"),
+            ToggleShrinkToFit,
+        )
+        .selected(style.shrink)
+        .into_any_element(),
+        false,
+    );
+    add(&mut items, "sep6", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "general",
+        tool(
+            cx,
+            "general",
+            IconName::CaseSensitive,
+            t!("toolbar.format_general"),
+            FormatGeneral,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "increase",
+        tool(
+            cx,
+            "more-decimals",
+            IconName::DecimalsArrowRight,
+            t!("toolbar.increase_decimal"),
+            IncreaseDecimal,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "decrease",
+        tool(
+            cx,
+            "fewer-decimals",
+            IconName::DecimalsArrowLeft,
+            t!("toolbar.decrease_decimal"),
+            DecreaseDecimal,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "number",
+        tool(
+            cx,
+            "number",
+            IconName::Hash,
+            t!("toolbar.format_number"),
+            FormatNumber,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "currency",
+        tool(
+            cx,
+            "currency",
+            IconName::DollarSign,
+            t!("toolbar.format_currency"),
+            FormatCurrency,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "percent",
+        tool(
+            cx,
+            "percent",
+            IconName::Percent,
+            t!("toolbar.format_percent"),
+            FormatPercent,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "date",
+        tool(
+            cx,
+            "date",
+            IconName::Calendar,
+            t!("toolbar.format_date"),
+            FormatDate,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(&mut items, "sep7", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "filter",
+        tool(
+            cx,
+            "filter",
+            IconName::Funnel,
+            t!("toolbar.filter"),
+            ToggleAutoFilter,
+        )
+        .selected(filtered)
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "autosum",
+        autosum(autosum_focus, window, cx).into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "chart",
+        tool(
+            cx,
+            "chart",
+            IconName::ChartColumn,
+            t!("toolbar.chart"),
+            InsertChart,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(&mut items, "sep8", separator(cx).into_any_element(), true);
+    add(
+        &mut items,
+        "zoom-out",
+        tool(
+            cx,
+            "zoom-out",
+            IconName::ZoomOut,
+            t!("toolbar.zoom_out"),
+            ZoomOut,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "zoom-in",
+        tool(
+            cx,
+            "zoom-in",
+            IconName::ZoomIn,
+            t!("toolbar.zoom_in"),
+            ZoomIn,
+        )
+        .into_any_element(),
+        false,
+    );
+    add(
+        &mut items,
+        "theme",
+        tool(
+            cx,
+            "theme",
+            IconName::SunMoon,
+            t!("toolbar.theme"),
+            ToggleTheme,
+        )
+        .into_any_element(),
+        false,
+    );
+    let keep: Vec<bool> = items
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _, is_gap))| {
+            if *is_gap {
+                let left = items[..index]
+                    .iter()
+                    .any(|(left, _, gap)| !gap && show(left));
+                let right = items[index + 1..]
+                    .iter()
+                    .any(|(right, _, gap)| !gap && show(right));
+                left && right
+            } else {
+                show(id)
+            }
+        })
+        .collect();
+    let mut bar = h_flex()
         .h(rem_px(36.0))
         .px_2()
         .gap_0p5()
         .items_center()
         .bg(theme.title_bar)
         .border_b_1()
-        .border_color(theme.border)
-        .child(tool(
-            cx,
-            "new",
-            IconName::FilePlus,
-            t!("toolbar.new"),
-            NewWorkbook,
-        ))
-        .child(tool(
-            cx,
-            "open",
-            IconName::FolderOpen,
-            t!("toolbar.open"),
-            Open,
-        ))
-        .child(tool(cx, "save", IconName::Save, t!("toolbar.save"), Save))
-        .child(separator(cx))
-        .child(tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo))
-        .child(tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo))
-        .child(separator(cx))
-        .child(painter)
-        .child(separator(cx))
-        .child(
-            tool(cx, "bold", IconName::Bold, t!("toolbar.bold"), ToggleBold).selected(style.bold),
-        )
-        .child(
-            tool(
-                cx,
-                "italic",
-                IconName::Italic,
-                t!("toolbar.italic"),
-                ToggleItalic,
-            )
-            .selected(style.italic),
-        )
-        .child(
-            tool(
-                cx,
-                "underline",
-                IconName::Underline,
-                t!("toolbar.underline"),
-                ToggleUnderline,
-            )
-            .selected(style.underline != Underline::None),
-        )
-        .child(separator(cx))
-        .child(
-            ColorPicker::new(&colors.font)
-                .icon(IconName::Baseline)
-                .accessibility_label(t!("toolbar.font_color"))
-                .small(),
-        )
-        .child(
-            ColorPicker::new(&colors.fill)
-                .icon(IconName::PaintBucket)
-                .accessibility_label(t!("toolbar.fill_color"))
-                .small(),
-        )
-        .child(
-            Button::new("borders")
+        .border_color(theme.border);
+    for ((_, element, _), keep) in items.into_iter().zip(keep) {
+        if keep {
+            bar = bar.child(element);
+        }
+    }
+    bar = bar.child(div().flex_1());
+    if let Some(pill) = interface_size(cx) {
+        bar = bar.child(pill.into_any_element());
+    }
+    if !moved.is_empty() {
+        let kept = moved.clone();
+        let style = style.clone();
+        bar = bar.child(
+            Button::new("more")
                 .ghost()
                 .compact()
-                .icon(IconName::Grid2x2)
-                .accessibility_label(t!("toolbar.borders"))
-                .tooltip(t!("toolbar.borders"))
-                .dropdown_menu(|menu, _, _| {
-                    menu.menu(t!("toolbar.border_bottom"), Box::new(BorderBottom))
-                        .menu(t!("toolbar.borders_all"), Box::new(BordersAll))
-                        .menu(t!("toolbar.borders_outside"), Box::new(BordersOutside))
-                        .menu(t!("toolbar.borders_none"), Box::new(BordersNone))
+                .label("»")
+                .accessibility_label(t!("toolbar.more"))
+                .tooltip(t!("toolbar.more"))
+                .dropdown_menu(move |menu, window, cx| {
+                    more_menu(&kept, &style, filtered, menu, window, cx)
                 }),
-        )
-        .child(separator(cx))
-        .child(
-            tool(
-                cx,
-                "align-left",
-                IconName::TextAlignStart,
-                t!("toolbar.align_left"),
-                AlignLeft,
-            )
-            .selected(style.align == HAlign::Left),
-        )
-        .child(
-            tool(
-                cx,
-                "align-center",
-                IconName::TextAlignCenter,
-                t!("toolbar.align_center"),
-                AlignCenter,
-            )
-            .selected(style.align == HAlign::Center),
-        )
-        .child(
-            tool(
-                cx,
-                "align-right",
-                IconName::TextAlignEnd,
-                t!("toolbar.align_right"),
-                AlignRight,
-            )
-            .selected(style.align == HAlign::Right),
-        )
-        .child(
-            tool(
-                cx,
-                "align-center-across-selection",
-                IconName::UnfoldHorizontal,
-                t!("toolbar.align_center_across_selection"),
-                AlignCenterAcrossSelection,
-            )
-            .selected(style.align == HAlign::CenterContinuous),
-        )
-        .child(separator(cx))
-        .child(
-            tool(
-                cx,
-                "align-top",
-                IconName::AlignVerticalJustifyStart,
-                t!("toolbar.align_top"),
-                AlignTop,
-            )
-            .selected(style.valign == VAlign::Top),
-        )
-        .child(
-            tool(
-                cx,
-                "align-middle",
-                IconName::AlignVerticalJustifyCenter,
-                t!("toolbar.align_middle"),
-                AlignMiddle,
-            )
-            .selected(style.valign == VAlign::Center),
-        )
-        .child(
-            tool(
-                cx,
-                "align-bottom",
-                IconName::AlignVerticalJustifyEnd,
-                t!("toolbar.align_bottom"),
-                AlignBottom,
-            )
-            .selected(style.valign == VAlign::Bottom),
-        )
-        .child(
-            tool(
-                cx,
-                "wrap",
-                IconName::TextWrap,
-                t!("toolbar.wrap_text"),
-                ToggleWrapText,
-            )
-            .selected(style.wrap),
-        )
-        .child(
-            tool(
-                cx,
-                "shrink-to-fit",
-                IconName::Shrink,
-                t!("toolbar.shrink_to_fit"),
-                ToggleShrinkToFit,
-            )
-            .selected(style.shrink),
-        )
-        .child(separator(cx))
-        .child(tool(
-            cx,
-            "general",
-            IconName::CaseSensitive,
-            t!("toolbar.format_general"),
-            FormatGeneral,
-        ))
-        .child(tool(
-            cx,
-            "more-decimals",
-            IconName::DecimalsArrowRight,
-            t!("toolbar.increase_decimal"),
-            IncreaseDecimal,
-        ))
-        .child(tool(
-            cx,
-            "fewer-decimals",
-            IconName::DecimalsArrowLeft,
-            t!("toolbar.decrease_decimal"),
-            DecreaseDecimal,
-        ))
-        .child(tool(
-            cx,
-            "number",
-            IconName::Hash,
-            t!("toolbar.format_number"),
-            FormatNumber,
-        ))
-        .child(tool(
-            cx,
-            "currency",
-            IconName::DollarSign,
-            t!("toolbar.format_currency"),
-            FormatCurrency,
-        ))
-        .child(tool(
-            cx,
-            "percent",
-            IconName::Percent,
-            t!("toolbar.format_percent"),
-            FormatPercent,
-        ))
-        .child(tool(
-            cx,
-            "date",
-            IconName::Calendar,
-            t!("toolbar.format_date"),
-            FormatDate,
-        ))
-        .child(separator(cx))
-        .child(
-            tool(
-                cx,
-                "filter",
-                IconName::Funnel,
-                t!("toolbar.filter"),
-                ToggleAutoFilter,
-            )
-            .selected(filtered),
-        )
-        .child(autosum(autosum_focus, window, cx))
-        .child(tool(
-            cx,
-            "chart",
-            IconName::ChartColumn,
-            t!("toolbar.chart"),
-            InsertChart,
-        ))
-        .child(separator(cx))
-        .child(tool(
-            cx,
-            "zoom-out",
-            IconName::ZoomOut,
-            t!("toolbar.zoom_out"),
-            ZoomOut,
-        ))
-        .child(tool(
-            cx,
-            "zoom-in",
-            IconName::ZoomIn,
-            t!("toolbar.zoom_in"),
-            ZoomIn,
-        ))
-        .child(div().flex_1())
-        .children(interface_size(cx))
-        .child(tool(
-            cx,
-            "theme",
-            IconName::SunMoon,
-            t!("toolbar.theme"),
-            ToggleTheme,
-        ))
+        );
+    }
+    bar
 }
 
 #[cfg(test)]
