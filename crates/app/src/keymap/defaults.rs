@@ -243,6 +243,30 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
         bind("tab", FocusNextControl, Some("GoalSeekDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
+        bind("escape", CloseFillSeries, Some("FillSeriesDialog")),
+        bind("tab", FocusNextControl, Some("FillSeriesDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("FillSeriesDialog")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesDialog")),
+        bind("escape", CloseFillSeries, Some("FillSeriesWarning")),
+        bind("tab", FocusNextControl, Some("FillSeriesWarning")),
+        bind("shift-tab", FocusPreviousControl, Some("FillSeriesWarning")),
+        bind("up", FillSeriesAxisPrevious, Some("FillSeriesAxis")),
+        bind("down", FillSeriesAxisNext, Some("FillSeriesAxis")),
+        bind("left", FillSeriesAxisPrevious, Some("FillSeriesAxis")),
+        bind("right", FillSeriesAxisNext, Some("FillSeriesAxis")),
+        bind("up", FillSeriesKindPrevious, Some("FillSeriesKind")),
+        bind("down", FillSeriesKindNext, Some("FillSeriesKind")),
+        bind("left", FillSeriesKindPrevious, Some("FillSeriesKind")),
+        bind("right", FillSeriesKindNext, Some("FillSeriesKind")),
+        bind("up", FillSeriesUnitPrevious, Some("FillSeriesUnit")),
+        bind("down", FillSeriesUnitNext, Some("FillSeriesUnit")),
+        bind("left", FillSeriesUnitPrevious, Some("FillSeriesUnit")),
+        bind("right", FillSeriesUnitNext, Some("FillSeriesUnit")),
+        bind(
+            "escape",
+            CancelFillSeries,
+            Some("Workspace && FillingSeries"),
+        ),
         bind("escape", CloseGoalSeek, Some("GoalSeekStatus")),
         bind("tab", FocusNextControl, Some("GoalSeekStatus")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekStatus")),
@@ -1478,6 +1502,79 @@ mod tests {
             (
                 "GoalSeekSolving",
                 <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn fill_series_has_no_shortcut_and_every_step_of_its_dialog_is_reachable_from_the_keyboard() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults()
+                .iter()
+                .any(|binding| binding.action.name() == <FillSeries as Action>::name_for_type())
+        );
+        let cases: [(&str, &'static str, &[&str]); 10] = [
+            (
+                "FillSeriesDialog",
+                <CloseFillSeries as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "FillSeriesDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "FillSeriesDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "FillSeriesDialog",
+                <ApplyFillSeries as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "FillSeriesWarning",
+                <CloseFillSeries as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "FillSeriesWarning",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "FillSeriesWarning",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "FillSeriesAxis",
+                <FillSeriesAxisPrevious as Action>::name_for_type(),
+                &["up", "left"],
+            ),
+            (
+                "FillSeriesKind",
+                <FillSeriesKindNext as Action>::name_for_type(),
+                &["down", "right"],
+            ),
+            (
+                "Workspace && FillingSeries",
+                <CancelFillSeries as Action>::name_for_type(),
                 &["escape"],
             ),
         ];

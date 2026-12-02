@@ -19,6 +19,7 @@ pub enum Availability {
     Toggle(Toggle),
     FormatPainterActive,
     Filter(Applies),
+    CancelFill,
 }
 
 // The filter commands that only make sense in some states; the palette shows them disabled
@@ -64,6 +65,7 @@ pub struct Toggles {
     pub formula_bar: bool,
     pub format_painter_active: bool,
     pub filter: FilterCommands,
+    pub cancel_fill: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +96,7 @@ impl Toggles {
             Availability::Toggle(toggle) => self.row(toggle).enabled,
             Availability::FormatPainterActive => self.format_painter_active,
             Availability::Filter(applies) => self.filter.enabled(applies),
+            Availability::CancelFill => self.cancel_fill,
         }
     }
 }
@@ -124,6 +127,13 @@ fn item(label: &'static str, action: impl Action) -> Entry {
 fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> Entry {
     Entry {
         availability: Availability::Filter(applies),
+        ..item(label, action)
+    }
+}
+
+fn cancel_fill_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::CancelFill,
         ..item(label, action)
     }
 }
@@ -189,7 +199,9 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
                 .checked(row.checked)
                 .disabled(!enabled)
         }
-        Availability::FormatPainterActive | Availability::Filter(_) => command.disabled(!enabled),
+        Availability::FormatPainterActive | Availability::Filter(_) | Availability::CancelFill => {
+            command.disabled(!enabled)
+        }
         Availability::Always => command,
     };
     command.action(entry.action)
@@ -238,7 +250,9 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
                 item(t!("palette.fill_right"), FillRight),
+                item(t!("palette.fill_series"), FillSeries),
                 item(t!("palette.fill_down_to_data"), FillDownToData),
+                cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
                 item(t!("palette.sort_ascending"), SortAscending),
@@ -567,6 +581,7 @@ mod tests {
             open_list: false,
             cancel: false,
         },
+        cancel_fill: false,
     };
 
     #[test]
@@ -577,6 +592,7 @@ mod tests {
             formula_bar: false,
             format_painter_active: false,
             filter: FilterCommands::default(),
+            cancel_fill: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
         assert!(mixed.row(Toggle::Headings).checked);
@@ -645,6 +661,7 @@ mod tests {
             formula_bar: false,
             format_painter_active: false,
             filter: FilterCommands::default(),
+            cancel_fill: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
             let row = none.row(toggle);

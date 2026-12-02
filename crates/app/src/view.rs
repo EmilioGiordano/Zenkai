@@ -39,6 +39,9 @@ mod display;
 mod duplicate_actions;
 mod duplicate_removal;
 mod fill_handle;
+mod fill_series;
+mod fill_series_actions;
+mod fill_series_dialog;
 mod filters;
 mod format_cells;
 mod format_dialog_view;
@@ -276,6 +279,8 @@ pub struct Workspace {
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
     fill_status: fill_handle::FillStatus,
+    fill_series: fill_series::Session,
+    fill_series_requests: u64,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
     retitle: bool,
     generate: Option<generate::GenerateSession>,
@@ -527,6 +532,8 @@ impl Workspace {
             goal_seek_requests: 0,
             fill_run: None,
             fill_status: fill_handle::FillStatus::default(),
+            fill_series: fill_series::Session::default(),
+            fill_series_requests: 0,
             retitle: false,
             generate: None,
             colors,
@@ -1610,6 +1617,7 @@ impl Workspace {
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_fill_series(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1626,6 +1634,7 @@ impl Workspace {
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_fill_series(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1678,6 +1687,7 @@ impl Workspace {
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_fill_series(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -4338,6 +4348,7 @@ impl Render for Workspace {
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
+        let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -4356,6 +4367,9 @@ impl Render for Workspace {
                 }
                 if self.filter_job.is_some() {
                     context.add("Filtering");
+                }
+                if self.fill_series_running() {
+                    context.add("FillingSeries");
                 }
                 context
             })
@@ -5109,6 +5123,7 @@ impl Render for Workspace {
             .children(self.render_paste_special(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_goal_seek(window, cx))
+            .children(self.render_fill_series(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
