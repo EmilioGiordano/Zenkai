@@ -30,10 +30,10 @@ impl Workspace {
         if wizard.advanced_open {
             root = root.child(self.render_text_advanced(wizard, window, cx));
         }
-        if wizard.phase == Phase::Confirming {
-            if let Some(plan) = &wizard.plan {
-                root = root.child(self.render_text_confirm(wizard, plan, window, cx));
-            }
+        if wizard.phase == Phase::Confirming
+            && let Some(plan) = &wizard.plan
+        {
+            root = root.child(self.render_text_confirm(wizard, plan, window, cx));
         }
         Some(root.into_any_element())
     }

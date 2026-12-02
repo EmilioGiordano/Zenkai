@@ -218,10 +218,10 @@ impl Wizard {
             if self.space {
                 delimiters.push(Delimiter::Space);
             }
-            if self.other_on {
-                if let Some(first) = self.other_char {
-                    delimiters.push(Delimiter::Other(first));
-                }
+            if self.other_on
+                && let Some(first) = self.other_char
+            {
+                delimiters.push(Delimiter::Other(first));
             }
             Split::Delimited {
                 delimiters,
