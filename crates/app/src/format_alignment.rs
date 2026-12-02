@@ -185,6 +185,11 @@ impl AlignmentDraft {
         self.stacked_touched = true;
     }
 
+    // The Degrees text only matters while Vertical text is off: hidden, it is not read.
+    pub(crate) fn degrees_refused(&self, degrees: Option<i16>) -> bool {
+        self.degrees_touched && !self.stacked && degrees.is_none()
+    }
+
     pub(crate) fn changes(&self, degrees: Option<i16>) -> Vec<zenkai_types::StyleChange> {
         use zenkai_types::StyleChange;
         let mut changes = Vec::new();
@@ -329,5 +334,23 @@ mod tests {
                 .changes(None)
                 .contains(&zenkai_types::StyleChange::Rotation(Rotation::Off))
         );
+    }
+
+    #[test]
+    fn hidden_degrees_text_is_not_read_while_vertical_text_is_on() {
+        let mut draft = AlignmentDraft::open(None);
+        draft.degrees_touched = true;
+        assert!(draft.degrees_refused(None));
+        assert!(!draft.degrees_refused(Some(30)));
+        draft.toggle_stacked(None);
+        assert!(!draft.degrees_refused(None));
+        draft.toggle_stacked(None);
+        assert!(draft.degrees_refused(None));
+    }
+
+    #[test]
+    fn untouched_degrees_are_never_refused() {
+        let draft = AlignmentDraft::open(None);
+        assert!(!draft.degrees_refused(None));
     }
 }

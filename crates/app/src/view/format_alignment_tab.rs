@@ -503,14 +503,13 @@ impl Workspace {
             ))
     }
 
-    pub(super) fn step_align_list(&mut self, horizontal: bool, key: Move, cx: &mut Context<Self>) {
+    pub(super) fn step_align_list(&mut self, list: AlignList, key: Move, cx: &mut Context<Self>) {
         let Some(dialog) = self.format_dialog.as_mut() else {
             return;
         };
-        if horizontal {
-            dialog.align.draft.step_horizontal(key);
-        } else {
-            dialog.align.draft.step_vertical(key);
+        match list {
+            AlignList::Horizontal => dialog.align.draft.step_horizontal(key),
+            AlignList::Vertical => dialog.align.draft.step_vertical(key),
         }
         cx.notify();
     }

@@ -13,7 +13,7 @@ use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
 use crate::font_names::{self, SystemFonts};
-use crate::format_alignment::{AlignmentDraft, AlignmentPane, parse_degrees};
+use crate::format_alignment::{AlignList, AlignmentDraft, AlignmentPane, parse_degrees};
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::format_font::{ColorAt, ColorCard, FontPane, Move, stepped_row};
 use crate::line_size::Separator;
@@ -417,21 +417,7 @@ impl Workspace {
         } else if dialog.align.shrink_focus.is_focused(window) {
             dialog.align.draft.toggle_shrink();
         } else if dialog.align.vertical_text_focus.is_focused(window) {
-            let previous = parse_degrees(&dialog.align.degrees.read(cx).value());
-            dialog.align.draft.toggle_stacked(previous);
-            if !dialog.align.draft.stacked() {
-                let restored = dialog
-                    .align
-                    .draft
-                    .previous_degrees
-                    .map(|angle| angle.to_string())
-                    .unwrap_or_default();
-                dialog
-                    .align
-                    .degrees
-                    .update(cx, |state, cx| state.set_value(restored, window, cx));
-            }
-            dialog.align.degrees_refused = false;
+            Self::flip_vertical_text(dialog, window, cx);
         }
         cx.notify();
     }
@@ -569,8 +555,8 @@ impl Workspace {
             Focused::Style => self.step_font_style(key, cx),
             Focused::Name => self.step_font_name(key, window, cx),
             Focused::Size => self.step_dialog_font_size(key, window, cx),
-            Focused::HAlign => self.step_align_list(true, key, cx),
-            Focused::VAlign => self.step_align_list(false, key, cx),
+            Focused::HAlign => self.step_align_list(AlignList::Horizontal, key, cx),
+            Focused::VAlign => self.step_align_list(AlignList::Vertical, key, cx),
             Focused::Dial => self.step_dialog_degrees(key, window, cx),
             Focused::Elsewhere => {}
         }
@@ -656,9 +642,8 @@ impl Workspace {
     // typed text and a single inline alert announces it.
     fn validate_degrees(&mut self, cx: &mut Context<Self>) {
         if let Some(dialog) = self.format_dialog.as_mut() {
-            let touched = dialog.align.draft.degrees_touched;
             let text = dialog.align.degrees.read(cx).value().to_string();
-            dialog.align.degrees_refused = touched && parse_degrees(&text).is_none();
+            dialog.align.degrees_refused = dialog.align.draft.degrees_refused(parse_degrees(&text));
             cx.notify();
         }
     }
@@ -713,23 +698,28 @@ impl Workspace {
         }
     }
 
+    // Checking keeps the degrees shown for unchecking, which puts them back in the field.
+    fn flip_vertical_text(dialog: &mut FormatDialog, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = parse_degrees(&dialog.align.degrees.read(cx).value());
+        dialog.align.draft.toggle_stacked(previous);
+        if !dialog.align.draft.stacked() {
+            let restored = dialog
+                .align
+                .draft
+                .previous_degrees
+                .map(|angle| angle.to_string())
+                .unwrap_or_default();
+            dialog
+                .align
+                .degrees
+                .update(cx, |state, cx| state.set_value(restored, window, cx));
+        }
+        dialog.align.degrees_refused = false;
+    }
+
     pub(super) fn click_vertical_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.format_dialog.as_mut() {
-            let previous = parse_degrees(&dialog.align.degrees.read(cx).value());
-            dialog.align.draft.toggle_stacked(previous);
-            if !dialog.align.draft.stacked() {
-                let restored = dialog
-                    .align
-                    .draft
-                    .previous_degrees
-                    .map(|angle| angle.to_string())
-                    .unwrap_or_default();
-                dialog
-                    .align
-                    .degrees
-                    .update(cx, |state, cx| state.set_value(restored, window, cx));
-            }
-            dialog.align.degrees_refused = false;
+            Self::flip_vertical_text(dialog, window, cx);
             let focus = dialog.align.vertical_text_focus.clone();
             window.focus(&focus, cx);
             cx.notify();
@@ -851,7 +841,7 @@ impl Workspace {
         };
         let degrees_text = dialog.align.degrees.read(cx).value().to_string();
         let degrees = parse_degrees(&degrees_text);
-        if dialog.align.draft.degrees_touched && degrees.is_none() {
+        if dialog.align.draft.degrees_refused(degrees) {
             self.refuse_degrees(window, cx);
             return;
         }
@@ -925,7 +915,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, FontName, FontSize, Range, Rgb, SheetId, StyleChange, Underline};
+    use zenkai_types::{
+        CellPos, FontName, FontSize, Range, Rgb, Rotation, SheetId, StyleChange, Underline,
+    };
 
     use super::apply_format;
     use crate::font_draft::{FontDraft, FontStyle};
@@ -1094,5 +1086,26 @@ mod tests {
         apply(&mut book, "A1:A2", &draft, "Verdana", "");
         assert_eq!(book.cell(SHEET, at("A1")).style.num_fmt, "0.00%");
         assert_ne!(book.cell(SHEET, at("A2")).style.num_fmt, "0.00%");
+    }
+
+    #[test]
+    fn wrap_shrink_and_rotation_from_one_ok_are_one_undo_step() {
+        let mut book = two_fonts();
+        book.apply_style(SHEET, range("A1"), StyleChange::ShrinkToFit(true))
+            .unwrap();
+        let alignment = [
+            StyleChange::Wrap(true),
+            StyleChange::ShrinkToFit(false),
+            StyleChange::Rotation(Rotation::Degrees(45)),
+        ];
+        apply_format(&mut book, SHEET, range("A1"), None, &[], &alignment).unwrap();
+        let after = book.cell(SHEET, at("A1")).style;
+        assert!(after.wrap && !after.shrink);
+        assert_eq!(after.rotation, Rotation::Degrees(45));
+
+        book.undo().unwrap();
+        let before = book.cell(SHEET, at("A1")).style;
+        assert!(!before.wrap && before.shrink);
+        assert_eq!(before.rotation, Rotation::Off);
     }
 }
