@@ -694,6 +694,7 @@ impl Workspace {
     }
 
     fn refresh_cells(&mut self, cx: &mut Context<Self>) {
+        self.update_condfmt_preview(cx);
         self.fetch_cells(CellsRefresh::Merge, cx);
     }
 
@@ -3031,7 +3032,7 @@ impl Workspace {
         let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if sheet == document.sheet || !document.is_shown(sheet) {
+        if sheet == document.sheet || !document.is_shown(sheet) || self.condfmt_sheet_locked() {
             return;
         }
         document.sheet = sheet;
@@ -3928,6 +3929,7 @@ impl Workspace {
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::CondFmt => t!("busy.condfmt"),
+            LongJob::ClearingRules => t!("busy.clearing_condfmt"),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
@@ -5020,6 +5022,10 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &zenkai_grid::Cancel, window, cx| {
+                if this.condfmt_is_busy() {
+                    this.cancel_condfmt(window, cx);
+                    return;
+                }
                 if this.notices.card().is_none() && !this.escape_cancelled_open {
                     this.escape_cancelled_open = this.cancel_open(window, cx);
                     if this.escape_cancelled_open {

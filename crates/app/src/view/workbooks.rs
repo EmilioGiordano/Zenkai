@@ -384,6 +384,7 @@ impl Workspace {
         self.size_dialog = None;
         self.paste_special = None;
         self.duplicates = Duplicates::Idle;
+        self.close_condfmt_dialog();
         self.reset_goal_seek(cx);
         self.chart = None;
         self.rename = None;

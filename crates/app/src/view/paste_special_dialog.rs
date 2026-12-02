@@ -47,6 +47,7 @@ impl Workspace {
             || self.tab_color.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, Duplicates::Idle)
+            || self.condfmt_sheet_locked()
     }
 
     // Excel's Ctrl+Alt+V: what to paste of the cells copied here, and whether to turn them over.

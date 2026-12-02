@@ -88,6 +88,7 @@ impl Workspace {
             || self.tab_color.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, Duplicates::Idle)
+            || self.condfmt_sheet_locked()
             || self.user_is_editing(cx)
         {
             return;

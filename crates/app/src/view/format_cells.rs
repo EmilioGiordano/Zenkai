@@ -70,7 +70,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.size_dialog.is_some() {
+        if self.size_dialog.is_some() || self.condfmt_sheet_locked() {
             return;
         }
         // The dialog is modal: the key again only brings it to the front, edits kept.

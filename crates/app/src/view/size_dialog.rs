@@ -68,7 +68,10 @@ impl Workspace {
             Some(_) => self.close_size_dialog(window, cx),
             None => {}
         }
-        if self.format_dialog.is_some() || self.paste_special.is_some() || self.user_is_editing(cx)
+        if self.format_dialog.is_some()
+            || self.paste_special.is_some()
+            || self.condfmt_sheet_locked()
+            || self.user_is_editing(cx)
         {
             return;
         }
