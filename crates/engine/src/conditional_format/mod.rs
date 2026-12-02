@@ -1,7 +1,5 @@
-// Home > Conditional Formatting: the Highlight Cells Rules added over a selection, their
-// live preview, and Clear Rules from Selected Cells. Each change is one undo step.
-
 mod areas;
+mod kinds;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -13,11 +11,12 @@ use crate::error::EngineError;
 use crate::model::position;
 use crate::workbook::{Workbook, col_i32, rejected, row_i32};
 
+pub use kinds::OtherRule;
+use kinds::other_kind;
 pub use rules::{
-    HighlightRule, MAX_VALUE_CHARS, OtherRule, Preset, Repeats, ValueField, ValueProblem,
-    ValueRefused,
+    HighlightRule, MAX_VALUE_CHARS, Preset, Repeats, ValueField, ValueProblem, ValueRefused,
 };
-use rules::{RuleShape, other_kind, shaped_format};
+use rules::{RuleShape, shaped_format};
 
 // A preview reads the shown cells one by one; this is a screen of 512 by 512 cells, far
 // more than any window shows.
@@ -63,6 +62,21 @@ struct ClearPlan {
     outlook: ClearedRules,
 }
 
+fn same_range(first: &str, second: &str) -> bool {
+    match (areas::parse_sqref(first), areas::parse_sqref(second)) {
+        (Some(a), Some(b)) => {
+            areas::subtract(&a, &b)
+                .map(|left| left.is_empty())
+                .unwrap_or(false)
+                && areas::subtract(&b, &a)
+                    .map(|left| left.is_empty())
+                    .unwrap_or(false)
+        }
+        (None, None) => first == second,
+        _ => false,
+    }
+}
+
 fn refusal_error(refusal: ValueRefused) -> EngineError {
     rejected(match refusal.problem {
         ValueProblem::Empty => "type a value for the rule".to_string(),
@@ -76,15 +90,15 @@ fn refusal_error(refusal: ValueRefused) -> EngineError {
 }
 
 impl Workbook {
-    // `None` when the dialog's values make a rule; otherwise which field is wrong and why.
     pub fn highlight_rule_refusal(
         &mut self,
         sheet: SheetId,
         selection: &[Range],
         rule: &HighlightRule,
-    ) -> Option<ValueRefused> {
-        self.stored_shape(sheet, rule, areas::anchor(selection))
-            .err()
+    ) -> Result<Option<ValueRefused>, EngineError> {
+        self.rules_sheet(sheet)?;
+        let areas = areas::disjoint(selection)?;
+        Ok(self.stored_shape(sheet, rule, areas::anchor(&areas)).err())
     }
 
     pub fn add_highlight_rule(
@@ -113,9 +127,6 @@ impl Workbook {
         Ok(RuleAdded::Added)
     }
 
-    // The cells of `shown` the rule would format and how each would look, the rule drawn
-    // over every other one as the newest rule is. Nothing is stored. Duplicate Values
-    // reads the selection inside the used range; every other rule only the shown cells.
     pub fn preview_highlight_rule(
         &mut self,
         sheet: SheetId,
@@ -180,9 +191,6 @@ impl Workbook {
         Ok(RulePreview::Cells(cells))
     }
 
-    // How the grid draws the cell: its own style with what its conditional formats give
-    // over it, or its own style alone where no rule formats it. Format Cells and the
-    // toolbar read the cell's own style from `cell`.
     pub fn shown_style(&self, sheet: SheetId, pos: CellPos) -> Result<CellStyle, EngineError> {
         self.rules_sheet(sheet)?;
         let extended = self
@@ -192,8 +200,6 @@ impl Workbook {
         Ok(self.style_view(&extended.style))
     }
 
-    // What `clear_rules` would do, read without changing anything, so the app can ask
-    // first when `others` is not empty.
     pub fn clear_rules_outlook(
         &self,
         sheet: SheetId,
@@ -202,8 +208,6 @@ impl Workbook {
         Ok(self.clear_plan(sheet, selection)?.outlook)
     }
 
-    // Removes the rules lying inside the selection and trims the others to the cells
-    // outside it, as one undo step; a selection no rule reaches changes nothing.
     pub fn clear_rules(
         &mut self,
         sheet: SheetId,
@@ -244,12 +248,13 @@ impl Workbook {
     }
 
     fn clear_plan(&self, sheet: SheetId, selection: &[Range]) -> Result<ClearPlan, EngineError> {
-        if selection.len() > areas::MAX_AREAS {
-            return Err(rejected(format!(
-                "clear the rules of at most {} areas at once",
-                areas::MAX_AREAS
-            )));
+        if selection.is_empty() {
+            return Ok(ClearPlan {
+                changes: Vec::new(),
+                outlook: ClearedRules::default(),
+            });
         }
+        let disjointed = areas::disjoint_for_clear(selection)?;
         let worksheet = self.rules_sheet(sheet)?;
         let dxfs = &self.model.get_model().workbook.styles.dxfs;
         let mut changes = Vec::new();
@@ -259,10 +264,10 @@ impl Workbook {
             let Some(areas) = areas::parse_sqref(&rule.range) else {
                 continue;
             };
-            if !areas::touches(&areas, selection) {
+            if !areas::touches(&areas, &disjointed) {
                 continue;
             }
-            let left = areas::subtract(&areas, selection)?;
+            let left = areas::subtract(&areas, &disjointed)?;
             if left.is_empty() {
                 outlook.removed += 1;
                 changes.push(RuleChange::Remove(index));
@@ -281,8 +286,6 @@ impl Workbook {
         Ok(ClearPlan { changes, outlook })
     }
 
-    // The rule with its formulas in the form IronCalc stores, so it compares with the
-    // stored rules and evaluates as they do.
     fn stored_shape(
         &mut self,
         sheet: SheetId,
@@ -318,7 +321,7 @@ impl Workbook {
         let dxfs = &self.model.get_model().workbook.styles.dxfs;
         Ok(worksheet.conditional_formatting.iter().any(|stored| {
             shaped_format(&stored.cf_rule).is_some_and(|dxf_id| {
-                stored.range == range
+                same_range(&stored.range, range)
                     && stored.cf_rule == shape.with_format(dxf_id)
                     && usize::try_from(dxf_id)
                         .ok()

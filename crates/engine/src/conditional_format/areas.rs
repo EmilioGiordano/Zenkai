@@ -1,5 +1,3 @@
-// The areas a rule applies to, read from and written as an xlsx `sqref`.
-
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
 
 use crate::error::EngineError;
@@ -144,6 +142,20 @@ pub(crate) fn disjoint(selection: &[Range]) -> Result<Vec<Range>, EngineError> {
     Ok(areas)
 }
 
+// Clear counts the areas left after making them disjoint, so overlapping selections that
+// collapse to at most 64 areas still clear instead of refusing on their raw count.
+pub(crate) fn disjoint_for_clear(selection: &[Range]) -> Result<Vec<Range>, EngineError> {
+    let mut areas: Vec<Range> = Vec::new();
+    for area in selection {
+        let added = subtract(&[*area], &areas)?;
+        areas.extend(added);
+        if areas.len() > MAX_AREAS {
+            return Err(too_many_areas());
+        }
+    }
+    Ok(areas)
+}
+
 fn too_many_areas() -> EngineError {
     rejected(format!(
         "a rule applies to at most {MAX_AREAS} areas; select fewer"
@@ -231,6 +243,13 @@ mod tests {
         assert!(disjoint(&selection).is_err());
         assert!(disjoint(&selection[..MAX_AREAS]).is_ok());
         assert!(disjoint(&[]).is_err());
+    }
+
+    #[test]
+    fn clearing_counts_areas_after_making_them_disjoint() {
+        let repeated = vec![range("A1:A2"); MAX_AREAS + 1];
+        assert!(disjoint(&repeated).is_err());
+        assert_eq!(disjoint_for_clear(&repeated).unwrap(), vec![range("A1:A2")]);
     }
 
     fn small_range() -> impl Strategy<Value = Range> {
