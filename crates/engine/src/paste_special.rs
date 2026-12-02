@@ -219,7 +219,7 @@ fn written_cells(
         })
         .collect();
     RangeSet::of(origins.iter().flat_map(|at| {
-        offsets.iter().map(|(row, col)| {
+        offsets.iter().map(move |(row, col)| {
             Range::single(CellPos::new(
                 at.row.offset(i64::from(*row)),
                 at.col.offset(i64::from(*col)),
