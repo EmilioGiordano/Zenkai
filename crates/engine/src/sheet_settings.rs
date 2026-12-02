@@ -489,6 +489,14 @@ impl Carried {
         self.sheets.get(&sheet_id)
     }
 
+    pub(crate) fn set_number_text_ignores(&mut self, sheet_id: u32, sqref: Option<&str>) {
+        self.sheets
+            .entry(sheet_id)
+            .or_default()
+            .elements
+            .set_number_text_ignores(sqref);
+    }
+
     // What a save writes for the sheet; empty settings write nothing. The sizes the sheet
     // sets in the model are part of it.
     pub(crate) fn written(

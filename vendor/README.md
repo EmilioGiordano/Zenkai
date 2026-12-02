@@ -943,6 +943,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   selection (`src/conditional_formatting.rs`,
   `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
   `src/test/conditional_formatting/range.rs`.
+- `UserModel::undo_depth` returns how many steps undo can take and `UserModel::clear_redo`
+  forgets those redo could take, so a caller that keeps a change outside the history can
+  order it among the steps and end the redo side as an edit would
+  (`src/user_model/common.rs`). Stands on its own. Tests:
+  `undo_after_a_persistent_ignore_and_an_edit_goes_in_strict_order` and
+  `an_ignore_after_an_undone_edit_leaves_nothing_to_redo` in
+  `crates/engine/tests/number_text.rs`.
 
 Zenkai-only, not for upstream:
 

@@ -94,6 +94,8 @@ pub struct GridCell {
     pub text: SharedString,
     pub kind: ValueKind,
     pub style: CellStyle,
+    // A number stored as text, read from the visible-range cache: never the engine.
+    pub number_as_text: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -492,6 +494,12 @@ impl Grid {
         shown_contains(&self.shown_rows, &self.shown_cols, pos)
     }
 
+    // Whether the visible-range cache flags `pos` as a number stored as text.
+    // Render and menus read this; the engine is never queried per frame.
+    pub fn number_as_text_at(&self, pos: CellPos) -> bool {
+        self.cells.get(&pos).is_some_and(|cell| cell.number_as_text)
+    }
+
     pub fn cached_ranges(&self) -> Vec<Range> {
         let margin = if self.scroll_drag.is_some() {
             0
@@ -678,7 +686,12 @@ impl Grid {
     // Bottom-left corner of the active cell relative to the grid, or `None` when it is
     // scrolled out of view.
     pub fn active_cell_corner(&self) -> Option<Point<Pixels>> {
-        let pos = self.selection.active;
+        self.cell_corner(self.selection.active)
+    }
+
+    // Bottom-left corner of `pos` relative to the grid, or `None` when it is scrolled
+    // out of view.
+    pub fn cell_corner(&self, pos: CellPos) -> Option<Point<Pixels>> {
         let (frozen_w, frozen_h) = self.frozen_size();
         let x = if pos.col.get() < self.frozen_cols {
             (0..=pos.col.get())
@@ -2535,6 +2548,7 @@ pub fn typed_preview(existing: Option<&GridCell>, text: &SharedString) -> Option
         text: text.clone(),
         kind,
         style: existing.map(|cell| cell.style.clone()).unwrap_or_default(),
+        number_as_text: false,
     })
 }
 
@@ -2870,6 +2884,7 @@ mod tests {
             text: "Cliente 2301".into(),
             kind: ValueKind::Text,
             style: CellStyle::default(),
+            number_as_text: false,
         };
         existing.style.bold = true;
         let preview = typed_preview(Some(&existing), &"a".into()).unwrap();
