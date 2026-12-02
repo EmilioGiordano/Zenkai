@@ -13,10 +13,7 @@ use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::model::{for_each_within, position, walk_within};
 use crate::rectangles::covering_rectangles;
-use crate::text_convert::{
-    ColumnFormat, Converted, NumberMarks, general_becomes_date, general_number_reworded,
-    leading_zero_loss, many_digits,
-};
+use crate::text_convert::{ColumnFormat, NumberMarks};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled, within_budget};
 use crate::text_split::Split;
 use crate::text_write::BlockWrite;
@@ -290,7 +287,7 @@ impl Workbook {
         let overwrite_areas = areas.len() as u64;
         let overwrite_first = areas.first().copied();
         let overwrite_bound = bounding_of(&areas);
-        let counts = self.general_counts(job, rows, &kept, cancel)?;
+        let losses = self.losses(job, rows, &kept, cancel)?;
         let wide_rows = source.rows() > 100 && rows.widest > rows.preview_widest;
         Ok(SplitPlan {
             source,
@@ -303,65 +300,13 @@ impl Workbook {
             overwrite_first,
             formulas,
             not_text: rows.not_text,
-            general_zeros: counts.0,
-            general_digits: counts.1,
-            general_changed: counts.2,
-            general_dates: counts.3,
-            date_unparsed: counts.4,
+            general_zeros: losses.zeros,
+            general_digits: losses.digits,
+            general_changed: losses.changed,
+            general_dates: losses.dates,
+            date_unparsed: losses.unparsed,
             wide_rows,
         })
-    }
-
-    fn general_counts(
-        &self,
-        job: &TextToColumns,
-        rows: &SourceRows,
-        kept: &[usize],
-        cancel: &AtomicBool,
-    ) -> Result<(u64, u64, u64, u64, u64), EngineError> {
-        let spaces = job.split.spaces();
-        let mut zeros = 0;
-        let mut digits = 0;
-        let mut changed = 0;
-        let mut dates = 0;
-        let mut unparsed = 0;
-        for row in &rows.rows {
-            unless_cancelled(cancel)?;
-            for piece in kept {
-                let format = job.format(*piece);
-                if format == ColumnFormat::Skip {
-                    continue;
-                }
-                let text = row.pieces.get(*piece).map_or("", String::as_str);
-                if text.is_empty() {
-                    continue;
-                }
-                match format {
-                    ColumnFormat::General => {
-                        if leading_zero_loss(text, job.marks) {
-                            zeros += 1;
-                        }
-                        if many_digits(text, job.marks) {
-                            digits += 1;
-                        }
-                        if general_becomes_date(text, job.marks) {
-                            dates += 1;
-                        } else if general_number_reworded(text, job.marks) {
-                            changed += 1;
-                        }
-                    }
-                    ColumnFormat::Date(_) => {
-                        if crate::text_convert::convert(text, format, job.marks, spaces)
-                            .is_some_and(|converted| matches!(converted, Converted::Text(_)))
-                        {
-                            unparsed += 1;
-                        }
-                    }
-                    ColumnFormat::Text | ColumnFormat::Skip => {}
-                }
-            }
-        }
-        Ok((zeros, digits, changed, dates, unparsed))
     }
 
     // An array formula, or a cell it spills into, among `areas`: as Remove Duplicates does, the

@@ -3,7 +3,7 @@
 use zenkai_types::MAX_COLS;
 
 // A sheet has no column for a piece past this many, so a line is never cut further.
-pub const MAX_PIECES: usize = MAX_COLS as usize;
+pub(crate) const MAX_PIECES: usize = MAX_COLS as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delimiter {
@@ -108,9 +108,9 @@ impl Split {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the text splits into more pieces than a sheet has columns")]
-pub struct TooManyPieces;
+pub(crate) struct TooManyPieces;
 
-pub fn split_line(line: &str, split: &Split) -> Result<Vec<String>, TooManyPieces> {
+pub(crate) fn split_line(line: &str, split: &Split) -> Result<Vec<String>, TooManyPieces> {
     match split {
         Split::Delimited {
             delimiters,

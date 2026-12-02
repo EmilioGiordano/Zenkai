@@ -50,6 +50,7 @@ mod streamed_write;
 mod style_growth;
 mod table_headers;
 mod text_convert;
+mod text_losses;
 mod text_numbers;
 mod text_preview;
 mod text_source;
@@ -90,14 +91,11 @@ pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
 pub use text_convert::{
-    ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TargetFormat, TrailingMinus,
-    cell_input, convert, general_changes,
+    ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TrailingMinus, convert,
 };
-pub use text_numbers::CalendarDate;
+pub use text_losses::general_changes;
 pub use text_preview::PreviewRow;
-pub use text_split::{
-    Breaks, Consecutive, Delimiter, MAX_PIECES, Qualifier, Spaces, Split, TooManyPieces, split_line,
-};
+pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use workbook::{
     Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,

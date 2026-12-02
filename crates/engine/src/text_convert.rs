@@ -112,7 +112,7 @@ pub enum Converted {
 // Whether the cell a piece lands in is formatted as Text, where the engine keeps any input
 // exactly as given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetFormat {
+pub(crate) enum TargetFormat {
     Text,
     Other,
 }
@@ -147,7 +147,7 @@ pub fn convert(
 // The input that gives a cell the converted piece. A Text cell keeps any input as text, so it
 // is given the piece as written; elsewhere an apostrophe keeps text from being read as
 // something else, and is not kept.
-pub fn cell_input(
+pub(crate) fn cell_input(
     piece: &str,
     format: ColumnFormat,
     marks: NumberMarks,
@@ -170,125 +170,9 @@ pub fn cell_input(
     Some(input)
 }
 
-pub(crate) fn leading_zero_loss(piece: &str, marks: NumberMarks) -> bool {
-    if read_number(piece, marks).is_none() {
-        return false;
-    }
-    let text = piece.trim_matches([' ', '\u{a0}']);
-    let rest = text
-        .strip_prefix('-')
-        .or_else(|| text.strip_prefix('+'))
-        .unwrap_or(text);
-    let rest = rest.trim_start();
-    let rest = rest
-        .strip_prefix(['$', '€'])
-        .map(|body| body.trim_start())
-        .unwrap_or(rest);
-    let mut chars = rest.chars();
-    match chars.next() {
-        Some('0') => matches!(chars.next(), Some(next) if next.is_ascii_digit()),
-        _ => false,
-    }
-}
-
-pub(crate) fn many_digits(piece: &str, marks: NumberMarks) -> bool {
-    if read_number(piece, marks).is_none() {
-        return false;
-    }
-    piece.chars().filter(|c| c.is_ascii_digit()).count() > 15
-}
-
-fn month_prefix_len(upper: &str) -> Option<usize> {
-    for month in [
-        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV", "DEC",
-    ] {
-        if upper.starts_with(month) {
-            return Some(month.len());
-        }
-    }
-    None
-}
-
-// Whether step 3 names `piece` as an example General would change: a dropped leading
-// zero, digits past 15, a rewritten number or text General turns into a date.
-pub fn general_changes(piece: &str, marks: NumberMarks) -> bool {
-    leading_zero_loss(piece, marks)
-        || many_digits(piece, marks)
-        || general_number_reworded(piece, marks)
-        || general_becomes_date(piece, marks)
-}
-
-pub(crate) fn general_becomes_date(piece: &str, marks: NumberMarks) -> bool {
-    if read_number(piece, marks).is_some() {
-        return false;
-    }
-    if piece.starts_with(['=', '+', '\'']) {
-        return false;
-    }
-    if piece.starts_with('-') && read_number(piece, marks).is_none() {
-        let body = piece[1..].trim_start();
-        if body.is_empty() || !body.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return false;
-        }
-    }
-    let numeric =
-        |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | ' ' | '%' | '$' | '€' | 'e' | 'E');
-    if piece.chars().all(numeric) {
-        return false;
-    }
-    let trimmed = piece.trim_matches([' ', '\u{a0}']);
-    if trimmed.is_empty() {
-        return false;
-    }
-    if !trimmed.chars().any(|c| c.is_ascii_digit()) {
-        return false;
-    }
-    if trimmed.contains(['/', '-', '.', ' ']) {
-        return true;
-    }
-    let upper = trimmed.to_ascii_uppercase();
-    if let Some(len) = month_prefix_len(&upper) {
-        return upper[len..].chars().any(|c| c.is_ascii_digit());
-    }
-    for order in [
-        ImportDateOrder::Dmy,
-        ImportDateOrder::Mdy,
-        ImportDateOrder::Ymd,
-        ImportDateOrder::Myd,
-        ImportDateOrder::Dym,
-        ImportDateOrder::Ydm,
-    ] {
-        if crate::text_numbers::read_date(trimmed, order).is_some() {
-            return true;
-        }
-    }
-    false
-}
-
-pub(crate) fn general_number_reworded(piece: &str, marks: NumberMarks) -> bool {
-    let Some(number) = read_number(piece, marks) else {
-        return false;
-    };
-    if leading_zero_loss(piece, marks) || many_digits(piece, marks) {
-        return false;
-    }
-    let trimmed = piece.trim_matches([' ', '\u{a0}']);
-    if !number.eq_ignore_ascii_case(trimmed) {
-        return true;
-    }
-    if trimmed.contains(['e', 'E']) {
-        return true;
-    }
-    trimmed.rfind(marks.decimal()).is_some_and(|dot| {
-        let fraction = &trimmed[dot + marks.decimal().len_utf8()..];
-        let digits = fraction.trim_end_matches(|c: char| !c.is_ascii_digit());
-        digits.ends_with('0')
-    })
-}
-
 // Excel's General: numbers become numbers (leading zeros and grouping go), whatever the
 // workbook reads as a date, a time, a logical or an error becomes one, the rest stays text.
-fn general(piece: &str, marks: NumberMarks) -> Converted {
+pub(crate) fn general(piece: &str, marks: NumberMarks) -> Converted {
     if let Some(number) = read_number(piece, marks) {
         return Converted::Number(number);
     }
@@ -348,16 +232,6 @@ mod tests {
             convert("abc", ColumnFormat::General, ENGLISH, Spaces::Kept),
             Some(Converted::Typed("abc".to_string()))
         );
-    }
-
-    #[test]
-    fn step_three_names_every_value_general_would_change() {
-        for piece in ["007", "12345678901234567890", "1.10", "1E5", "1-2", "MAR1"] {
-            assert!(general_changes(piece, ENGLISH), "{piece}");
-        }
-        for piece in ["abc", "42", "", "12:30"] {
-            assert!(!general_changes(piece, ENGLISH), "{piece}");
-        }
     }
 
     #[test]
@@ -503,33 +377,6 @@ mod tests {
         assert_eq!(input("31/31/2026", dmy), "'31/31/2026");
         assert_eq!(input("soon", dmy), "'soon");
     }
-
-    #[test]
-    fn finish_scan_counts_each_general_loss_separately() {
-        assert!(leading_zero_loss("007", ENGLISH));
-        assert!(leading_zero_loss("042", ENGLISH));
-        assert!(!leading_zero_loss("0.5", ENGLISH));
-        assert!(!leading_zero_loss("42", ENGLISH));
-        assert!(many_digits("4111111111111111", ENGLISH));
-        assert!(!many_digits("007", ENGLISH));
-        assert!(general_becomes_date("1-2", ENGLISH));
-        assert!(general_becomes_date("MAR1", ENGLISH));
-        assert!(general_becomes_date("2024-03-02", ENGLISH));
-        assert!(!general_becomes_date("AB12", ENGLISH));
-        assert!(!general_becomes_date("007", ENGLISH));
-        assert!(general_number_reworded("1E5", ENGLISH));
-        assert!(general_number_reworded("1,234", ENGLISH));
-        assert!(general_number_reworded("1.10", ENGLISH));
-        assert!(!general_number_reworded("42", ENGLISH));
-        assert!(!general_number_reworded("007", ENGLISH));
-    }
-}
-
-#[cfg(test)]
-mod no_panic {
-    use proptest::prelude::*;
-
-    use super::*;
 
     fn format() -> impl Strategy<Value = ColumnFormat> {
         prop_oneof![

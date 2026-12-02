@@ -1,5 +1,6 @@
 // The numbers and dates of Text to Columns pieces, read as Excel's import reads them.
 
+use crate::date_system::DateSystem;
 use crate::text_convert::{ImportDateOrder, NumberMarks, TrailingMinus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,8 +31,10 @@ pub struct CalendarDate {
 
 impl CalendarDate {
     fn new(year: u32, month: u32, day: u32) -> Option<CalendarDate> {
-        let leap =
-            (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+        // Excel treats 1900 as a leap year; kept for date serial compatibility.
+        let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100))
+            || year.is_multiple_of(400)
+            || year == 1900;
         let days = match month {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             4 | 6 | 9 | 11 => 30,
@@ -44,6 +47,13 @@ impl CalendarDate {
             month,
             day,
         })
+    }
+
+    pub(crate) fn fits(self, days: DateSystem) -> bool {
+        match days {
+            DateSystem::Date1900 => true,
+            DateSystem::Date1904 => self.year >= 1904,
+        }
     }
 
     // The engine reads a four-digit year first as an ISO date, in the workbook's date system.
@@ -217,6 +227,53 @@ pub(crate) fn read_date(text: &str, order: ImportDateOrder) -> Option<CalendarDa
     CalendarDate::new(date.0, date.1, date.2)
 }
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+// The dates the engine's own reading of typed input accepts, which it does not export; the
+// property test `general_counts_the_dates_the_engine_writes` holds them together.
+pub(crate) fn read_typed_date(text: &str) -> Option<CalendarDate> {
+    let separator = ['/', '-', '.'].into_iter().find(|c| text.contains(*c))?;
+    let parts: Vec<&str> = text.split(separator).collect();
+    let [first, second, third] = parts[..] else {
+        return None;
+    };
+    let numeric = |part: &str| part.chars().all(char::is_numeric);
+    let (year, month, day) = match first.len() {
+        4 if numeric(second) && numeric(third) => (first, second, third),
+        4 => return None,
+        _ => (third, first, second),
+    };
+    if day.len() > 2 || !matches!(year.len(), 2 | 4) {
+        return None;
+    }
+    let month = match month.len() {
+        0..=2 => month.parse().ok()?,
+        _ => {
+            let named = |name: &&str| *name == month || name[..3] == *month;
+            (1..).zip(MONTHS).find(|(_, name)| named(name))?.0
+        }
+    };
+    let year = match year.parse().ok()? {
+        year if year < 30 => 2000 + year,
+        year if year < 100 => 1900 + year,
+        year => year,
+    };
+    CalendarDate::new(year, month, day.parse().ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +345,7 @@ mod tests {
             assert_eq!(date(order, text), None, "{text}");
         }
         assert_eq!(date(Dmy, "29/2/2024").as_deref(), Some("2024-02-29"));
+        assert_eq!(date(Dmy, "29/2/1900").as_deref(), Some("1900-02-29"));
+        assert_eq!(date(Dmy, "30/2/1900"), None);
     }
 }
