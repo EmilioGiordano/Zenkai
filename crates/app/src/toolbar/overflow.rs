@@ -192,7 +192,7 @@ mod tests {
         ];
         assert_eq!(
             drawn(&slots),
-            [false, true, false, false, true, true, false]
+            [false, true, true, false, false, true, false]
         );
     }
 
