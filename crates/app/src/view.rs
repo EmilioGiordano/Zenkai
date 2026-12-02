@@ -69,6 +69,7 @@ mod text_columns_choices;
 mod text_columns_dialog;
 mod text_columns_finish;
 mod text_columns_open;
+mod text_columns_preview;
 mod text_columns_report;
 mod text_columns_split;
 mod text_columns_steps;
