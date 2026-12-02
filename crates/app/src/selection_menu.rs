@@ -70,6 +70,7 @@ pub fn entries(target: MenuTarget) -> Vec<Entry> {
         Entry::Separator,
         item(t!("menu.remove_duplicates"), actions::RemoveDuplicates),
         item(t!("menu.text_to_columns"), actions::TextToColumns),
+        Entry::Separator,
         item(t!("menu.generate_data"), actions::GenerateData),
         Entry::Separator,
         item(t!("menu.insert_chart"), actions::InsertChart),
@@ -137,6 +138,8 @@ mod tests {
                 "Sort Z to A",
                 "-",
                 "Remove duplicates…",
+                "Text to columns…",
+                "-",
                 "Generate data…",
                 "-",
                 "Insert chart",
@@ -209,12 +212,13 @@ mod tests {
                 .position(|label| *label == "Remove duplicates…")
                 .unwrap();
             assert_eq!(
-                labels[at - 2..at + 5],
+                labels[at - 2..at + 7],
                 [
                     "Sort Z to A",
                     "-",
                     "Remove duplicates…",
                     "Text to columns…",
+                    "-",
                     "Generate data…",
                     "-",
                     "Insert chart"
