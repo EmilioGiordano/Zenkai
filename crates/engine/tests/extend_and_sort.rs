@@ -111,7 +111,20 @@ fn extend_repeats_plain_text_with_different_prefixes() {
 }
 
 #[test]
-fn extend_to_a_target_that_is_not_past_the_source_changes_nothing() {
+fn extend_to_a_target_inside_the_source_changes_nothing() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_inputs(SHEET, pos(1, 1), &rows(&[&["1", "2"]]))
+        .unwrap();
+    let source = Range::new(pos(1, 1), pos(1, 2));
+    for target in [source, Range::single(pos(1, 1))] {
+        book.extend(SHEET, source, target, FillMode::Auto).unwrap();
+    }
+    assert_eq!(row_inputs(&book, 0, 3), ["", "", ""]);
+    assert_eq!(row_inputs(&book, 1, 4), ["", "1", "2", ""]);
+}
+
+#[test]
+fn extend_to_a_target_above_the_source_fills_up() {
     let mut book = Workbook::new_empty().unwrap();
     book.set_inputs(SHEET, pos(1, 1), &rows(&[&["1", "2"]]))
         .unwrap();
@@ -119,10 +132,27 @@ fn extend_to_a_target_that_is_not_past_the_source_changes_nothing() {
     book.extend(
         SHEET,
         source,
-        Range::new(pos(0, 0), pos(1, 2)),
+        Range::new(pos(0, 1), pos(1, 2)),
         FillMode::Auto,
     )
     .unwrap();
+    assert_eq!(row_inputs(&book, 0, 3), ["", "1", "2"]);
+}
+
+#[test]
+fn extend_to_a_target_left_of_the_source_fills_left() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_inputs(SHEET, pos(1, 1), &rows(&[&["1", "2"]]))
+        .unwrap();
+    let source = Range::new(pos(1, 1), pos(1, 2));
+    book.extend(
+        SHEET,
+        source,
+        Range::new(pos(1, 0), pos(1, 2)),
+        FillMode::Auto,
+    )
+    .unwrap();
+    assert_eq!(row_inputs(&book, 1, 3), ["0", "1", "2"]);
     assert_eq!(row_inputs(&book, 0, 3), ["", "", ""]);
 }
 
