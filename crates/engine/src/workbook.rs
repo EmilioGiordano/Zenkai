@@ -1923,6 +1923,20 @@ impl Workbook {
         Ok(self.warmed(profile))
     }
 
+    pub fn undo_depth(&self) -> usize {
+        self.model.undo_depth()
+    }
+
+    // A cancelled command takes back the step it made, if it made one past `depth`.
+    pub fn take_back_past(&mut self, depth: usize) -> Result<(), EngineError> {
+        if self.model.undo_depth() > depth {
+            self.undo()?;
+            // The edit emptied the redo side, so this only drops the step just taken back.
+            self.model.clear_redo();
+        }
+        Ok(())
+    }
+
     // `edit` must not fill, extend or move rows or columns: a fill opens its own undo step
     // and the carried row data counts one move per step. Inside a step that is open, the
     // edits join it.

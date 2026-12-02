@@ -42,11 +42,12 @@ fn apply_rotation(
     if cancelled() {
         return Ok(Ended::Skipped);
     }
+    let depth = wb.undo_depth();
     wb.apply_style(sheet, range, change)?;
     if !cancelled() {
         return Ok(Ended::Applied);
     }
-    Ok(match wb.undo() {
+    Ok(match wb.take_back_past(depth) {
         Ok(()) => Ended::Undone,
         Err(error) => {
             tracing::warn!(%error, "a canceled rotation could not be taken back");
@@ -349,6 +350,12 @@ mod tests {
         .unwrap();
         assert_eq!(ended, Ended::Undone);
         assert_eq!(rotation_of_b2(&book), Rotation::Off);
+        book.redo().unwrap();
+        assert_eq!(
+            rotation_of_b2(&book),
+            Rotation::Off,
+            "a cancelled rotation cannot be redone"
+        );
         book.undo().unwrap();
         assert_eq!(
             book.input(SHEET, at("B2")),
