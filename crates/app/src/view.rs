@@ -42,6 +42,7 @@ mod fill_handle;
 mod filters;
 mod format_alignment_tab;
 mod format_cells;
+mod format_dial;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;

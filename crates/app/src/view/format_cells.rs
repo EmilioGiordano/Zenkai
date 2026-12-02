@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::PoisonError;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -233,6 +234,8 @@ impl Workspace {
             wrap_focus: cx.focus_handle().tab_stop(true),
             shrink_focus: cx.focus_handle().tab_stop(true),
             dial_focus: cx.focus_handle().tab_stop(true),
+            dial_bounds: Rc::default(),
+            dial_dragging: false,
             vertical_text_focus: cx.focus_handle().tab_stop(true),
         };
         self.format_tab = opening.tab;
@@ -672,8 +675,20 @@ impl Workspace {
             .or(dialog.align.draft.previous_degrees)
             .unwrap_or(0);
         let next = current.saturating_add(delta).clamp(-90, 90);
+        self.set_dialog_degrees(next, window, cx);
+    }
+
+    pub(super) fn set_dialog_degrees(
+        &mut self,
+        degrees: i16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
         dialog.align.degrees.update(cx, |state, cx| {
-            state.set_value(next.to_string(), window, cx)
+            state.set_value(degrees.to_string(), window, cx)
         });
         dialog.align.draft.degrees_touched = true;
         dialog.align.degrees_refused = false;

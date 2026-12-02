@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use zenkai_types::{AlignmentSummary, HAlign, Rotation, Uniform, VAlign};
@@ -14,6 +17,44 @@ pub(crate) fn parse_degrees(text: &str) -> Option<i16> {
     }
     let rounded = value.round();
     ((-90.0..=90.0).contains(&rounded)).then_some(rounded as i16)
+}
+
+pub(crate) const H_OPTIONS: [HAlign; 5] = [
+    HAlign::General,
+    HAlign::Left,
+    HAlign::Center,
+    HAlign::Right,
+    HAlign::CenterContinuous,
+];
+pub(crate) const V_OPTIONS: [VAlign; 3] = [VAlign::Top, VAlign::Center, VAlign::Bottom];
+
+// The dial pivots on the left: 0 points right, +90 straight up, -90 straight down. Pointing
+// left of the pivot clamps to the nearest end, since the dial only spans a half turn.
+pub(crate) fn degrees_at(pivot: (f32, f32), point: (f32, f32)) -> i16 {
+    let angle = (pivot.1 - point.1)
+        .atan2(point.0 - pivot.0)
+        .to_degrees()
+        .round();
+    angle.clamp(-90.0, 90.0) as i16
+}
+
+pub(crate) fn polar(pivot: (f32, f32), radius: f32, degrees: f32) -> (f32, f32) {
+    let radians = degrees.to_radians();
+    (
+        pivot.0 + radius * radians.cos(),
+        pivot.1 - radius * radians.sin(),
+    )
+}
+
+// The `--needle` token of the mockups: amber on dark, olive on light, yellow in high contrast.
+pub(crate) fn needle_rgb(dark: bool, high_contrast: bool) -> u32 {
+    if high_contrast {
+        0xFF_FF_00
+    } else if dark {
+        0xE6_B4_50
+    } else {
+        0x8A_6D_1B
+    }
 }
 
 // What the Alignment tab opens with and what the user touched since. Only touched
@@ -122,28 +163,20 @@ impl AlignmentDraft {
     }
 
     pub(crate) fn step_horizontal(&mut self, key: Move) {
-        const OPTIONS: [HAlign; 5] = [
-            HAlign::General,
-            HAlign::Left,
-            HAlign::Center,
-            HAlign::Right,
-            HAlign::CenterContinuous,
-        ];
         let current = self
             .horizontal
-            .and_then(|align| OPTIONS.iter().position(|option| *option == align));
-        if let Some(next) = stepped_option(current, OPTIONS.len(), key) {
-            self.pick_horizontal(OPTIONS[next]);
+            .and_then(|align| H_OPTIONS.iter().position(|option| *option == align));
+        if let Some(next) = stepped_option(current, H_OPTIONS.len(), key) {
+            self.pick_horizontal(H_OPTIONS[next]);
         }
     }
 
     pub(crate) fn step_vertical(&mut self, key: Move) {
-        const OPTIONS: [VAlign; 3] = [VAlign::Top, VAlign::Center, VAlign::Bottom];
         let current = self
             .vertical
-            .and_then(|align| OPTIONS.iter().position(|option| *option == align));
-        if let Some(next) = stepped_option(current, OPTIONS.len(), key) {
-            self.pick_vertical(OPTIONS[next]);
+            .and_then(|align| V_OPTIONS.iter().position(|option| *option == align));
+        if let Some(next) = stepped_option(current, V_OPTIONS.len(), key) {
+            self.pick_vertical(V_OPTIONS[next]);
         }
     }
 
@@ -259,6 +292,8 @@ pub(crate) struct AlignmentPane {
     pub(crate) wrap_focus: FocusHandle,
     pub(crate) shrink_focus: FocusHandle,
     pub(crate) dial_focus: FocusHandle,
+    pub(crate) dial_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) dial_dragging: bool,
     pub(crate) vertical_text_focus: FocusHandle,
 }
 
@@ -266,7 +301,7 @@ pub(crate) struct AlignmentPane {
 mod tests {
     use zenkai_types::{AlignmentSummary, Rotation, Uniform};
 
-    use super::{AlignmentDraft, parse_degrees};
+    use super::{AlignmentDraft, degrees_at, needle_rgb, parse_degrees, polar};
     use crate::font_draft::Check;
 
     #[test]
@@ -352,5 +387,36 @@ mod tests {
     fn untouched_degrees_are_never_refused() {
         let draft = AlignmentDraft::open(None);
         assert!(!draft.degrees_refused(None));
+    }
+
+    #[test]
+    fn the_dial_reads_the_mouse_as_degrees_about_its_pivot() {
+        let pivot = (30.0, 50.0);
+        assert_eq!(degrees_at(pivot, (60.0, 50.0)), 0);
+        assert_eq!(degrees_at(pivot, (30.0, 20.0)), 90);
+        assert_eq!(degrees_at(pivot, (30.0, 80.0)), -90);
+        assert_eq!(degrees_at(pivot, (60.0, 20.0)), 45);
+        assert_eq!(degrees_at(pivot, (60.0, 80.0)), -45);
+        assert_eq!(degrees_at(pivot, (0.0, 20.0)), 90);
+        assert_eq!(degrees_at(pivot, (0.0, 80.0)), -90);
+    }
+
+    #[test]
+    fn the_needle_sits_where_the_mouse_reads_it() {
+        let pivot = (30.0, 50.0);
+        for angle in [-90, -45, 0, 30, 90] {
+            let tip = polar(pivot, 34.0, f32::from(angle));
+            assert_eq!(degrees_at(pivot, tip), angle);
+        }
+        let (x, y) = polar(pivot, 10.0, 90.0);
+        assert!((x - 30.0).abs() < 1e-3 && (y - 40.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_needle_token_differs_by_theme_and_is_yellow_in_high_contrast() {
+        assert_eq!(needle_rgb(true, false), 0xE6_B4_50);
+        assert_eq!(needle_rgb(false, false), 0x8A_6D_1B);
+        assert_eq!(needle_rgb(true, true), 0xFF_FF_00);
+        assert_eq!(needle_rgb(false, true), 0xFF_FF_00);
     }
 }

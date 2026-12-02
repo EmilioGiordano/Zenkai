@@ -523,6 +523,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("down", FormatListDown, Some("FormatDial")),
         bind("pageup", FormatListPageUp, Some("FormatDial")),
         bind("pagedown", FormatListPageDown, Some("FormatDial")),
+        bind("left", FormatListLeft, Some("FormatDial")),
+        bind("right", FormatListRight, Some("FormatDial")),
         bind("up", FormatListUp, Some("FormatAlignList")),
         bind("down", FormatListDown, Some("FormatAlignList")),
         bind("pageup", FormatListPageUp, Some("FormatAlignList")),
@@ -951,6 +953,14 @@ mod tests {
         assert_eq!(
             bound_to("pagedown", "FormatDial"),
             Some(<FormatListPageDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("left", "FormatDial"),
+            Some(<FormatListLeft as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "FormatDial"),
+            Some(<FormatListRight as Action>::name_for_type())
         );
     }
 

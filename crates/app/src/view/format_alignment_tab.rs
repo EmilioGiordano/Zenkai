@@ -1,5 +1,3 @@
-use std::f32::consts::PI;
-
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,18 +11,12 @@ use super::format_font_tab::{CheckRow, ClickCheck};
 use crate::contrast::readable;
 use crate::focus_ring::focus_ring;
 use crate::font_draft::Check;
-use crate::format_alignment::{AlignList, parse_degrees};
+use crate::format_alignment::{AlignList, H_OPTIONS, V_OPTIONS};
 use crate::format_dialog::FormatDialog;
 use crate::format_font::Move;
 use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 32.0;
-const DIAL_WIDTH: f32 = 120.0;
-const DIAL_HEIGHT: f32 = 100.0;
-const PIVOT_X: f32 = 30.0;
-const PIVOT_Y: f32 = 50.0;
-const NEEDLE_RADIUS: f32 = 34.0;
-const SAMPLE_RADIUS: f32 = 50.0;
 const DANGER_CONTRAST: f32 = 3.0;
 
 struct Dropdown<'a> {
@@ -152,46 +144,25 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let pane = &dialog.align;
         match list {
             AlignList::Horizontal => {
-                let options = [
-                    HAlign::General,
-                    HAlign::Left,
-                    HAlign::Center,
-                    HAlign::Right,
-                    HAlign::CenterContinuous,
-                ];
-                let rows = options
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, align)| {
-                        let theme = cx.theme();
-                        self.list_row(
-                            ("format-halign-row", index),
-                            h_align_label(align).to_string(),
-                            dialog.align.draft.horizontal() == Some(align),
-                            false,
-                            theme,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.choose_horizontal(align, window, cx),
-                        ))
-                    })
-                    .collect::<Vec<_>>();
-                let value = dialog
-                    .align
-                    .draft
-                    .horizontal()
-                    .map(h_align_label)
-                    .unwrap_or_default()
-                    .to_string();
+                let chosen = pane.draft.horizontal();
+                let rows = self.option_rows(
+                    "format-halign-row",
+                    &H_OPTIONS,
+                    h_align_label,
+                    chosen,
+                    Workspace::choose_horizontal,
+                    cx,
+                );
                 self.dropdown_button(
                     Dropdown {
                         id: "format-halign",
                         label: t!("format.align.horizontal"),
-                        value,
-                        list: AlignList::Horizontal,
-                        focus: &dialog.align.horizontal_focus,
+                        value: chosen.map(h_align_label).unwrap_or_default().to_string(),
+                        list,
+                        focus: &pane.horizontal_focus,
                         toggle: Workspace::toggle_horizontal_list,
                         rows,
                     },
@@ -200,38 +171,22 @@ impl Workspace {
                 )
             }
             AlignList::Vertical => {
-                let options = [VAlign::Top, VAlign::Center, VAlign::Bottom];
-                let rows = options
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, align)| {
-                        let theme = cx.theme();
-                        self.list_row(
-                            ("format-valign-row", index),
-                            v_align_label(align).to_string(),
-                            dialog.align.draft.vertical() == Some(align),
-                            false,
-                            theme,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.choose_vertical(align, window, cx),
-                        ))
-                    })
-                    .collect::<Vec<_>>();
-                let value = dialog
-                    .align
-                    .draft
-                    .vertical()
-                    .map(v_align_label)
-                    .unwrap_or_default()
-                    .to_string();
+                let chosen = pane.draft.vertical();
+                let rows = self.option_rows(
+                    "format-valign-row",
+                    &V_OPTIONS,
+                    v_align_label,
+                    chosen,
+                    Workspace::choose_vertical,
+                    cx,
+                );
                 self.dropdown_button(
                     Dropdown {
                         id: "format-valign",
                         label: t!("format.align.vertical"),
-                        value,
-                        list: AlignList::Vertical,
-                        focus: &dialog.align.vertical_focus,
+                        value: chosen.map(v_align_label).unwrap_or_default().to_string(),
+                        list,
+                        focus: &pane.vertical_focus,
                         toggle: Workspace::toggle_vertical_list,
                         rows,
                     },
@@ -240,6 +195,32 @@ impl Workspace {
                 )
             }
         }
+    }
+
+    fn option_rows<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        options: &[T],
+        label: fn(T) -> &'static str,
+        chosen: Option<T>,
+        choose: fn(&mut Workspace, T, &mut Window, &mut Context<Workspace>),
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        options
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, option)| {
+                self.list_row(
+                    (id, index),
+                    label(option).to_string(),
+                    chosen == Some(option),
+                    false,
+                    cx.theme(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| choose(this, option, window, cx)))
+            })
+            .collect()
     }
 
     fn dropdown_button(
@@ -322,105 +303,6 @@ impl Workspace {
                     .py_1()
                     .children(rows)
             }))
-    }
-
-    fn dial(&self, dialog: &FormatDialog, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let secondary = secondary_text(theme);
-        let stacked = dialog.align.draft.stacked();
-        let degrees = if stacked {
-            None
-        } else {
-            parse_degrees(&dialog.align.degrees.read(cx).value())
-        };
-        let label = match degrees {
-            Some(angle) => format!("{}: {angle}°", t!("format.align.dial")),
-            None => t!("format.align.dial").to_string(),
-        };
-        let focused = !stacked && dialog.align.dial_focus.is_focused(window);
-        let mut face = div()
-            .id("format-dial")
-            .key_context("FormatDial")
-            .role(Role::Slider)
-            .aria_label(label)
-            .relative()
-            .w(rem_px(DIAL_WIDTH))
-            .h(rem_px(DIAL_HEIGHT))
-            .flex_none()
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .bg(theme.background)
-            .when(focused, |dial| dial.shadow(focus_ring(theme)));
-        if !stacked {
-            face = face.track_focus(&dialog.align.dial_focus);
-        }
-        face.child(
-            div()
-                .absolute()
-                .top(px(2.0))
-                .left(px(50.0))
-                .text_xs()
-                .text_color(secondary)
-                .child("+90"),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(42.0))
-                .right(px(6.0))
-                .text_xs()
-                .text_color(secondary)
-                .child("0"),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(2.0))
-                .left(px(50.0))
-                .text_xs()
-                .text_color(secondary)
-                .child("−90"),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(PIVOT_X - 4.0))
-                .top(px(PIVOT_Y - 4.0))
-                .size(px(8.0))
-                .rounded_md()
-                .bg(secondary),
-        )
-        .children(degrees.into_iter().flat_map(|angle| {
-            let radians = f32::from(angle) * PI / 180.0;
-            let dot = div()
-                .absolute()
-                .left(px(PIVOT_X + NEEDLE_RADIUS * radians.cos() - 5.0))
-                .top(px(PIVOT_Y - NEEDLE_RADIUS * radians.sin() - 5.0))
-                .size(px(10.0))
-                .rounded_md()
-                .bg(theme.primary);
-            let sample = div()
-                .absolute()
-                .left(px(
-                    (PIVOT_X + SAMPLE_RADIUS * radians.cos()).clamp(2.0, DIAL_WIDTH - 36.0)
-                ))
-                .top(px(
-                    (PIVOT_Y - SAMPLE_RADIUS * radians.sin()).clamp(2.0, DIAL_HEIGHT - 14.0)
-                ))
-                .text_sm()
-                .child(t!("format.align.dial_sample"));
-            [dot, sample]
-        }))
-        .children(stacked.then(|| {
-            div()
-                .absolute()
-                .left(px(44.0))
-                .top(px(40.0))
-                .text_sm()
-                .text_color(secondary)
-                .child(t!("format.align.dial_sample"))
-        }))
     }
 
     fn degrees_column(
