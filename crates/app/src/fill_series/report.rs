@@ -1,6 +1,6 @@
 use zenkai_engine::{SeriesIn, SeriesReach, SeriesRefusal};
 use zenkai_i18n::{number, t};
-use zenkai_types::{CellPos, Range};
+use zenkai_types::CellPos;
 
 use super::state::{FieldError, FocusTarget, Kind, StopError};
 

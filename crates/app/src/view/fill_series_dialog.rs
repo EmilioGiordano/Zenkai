@@ -11,7 +11,7 @@ use crate::actions::{
     ApplyFillSeries, CloseFillSeries, ConfirmFillSeries, FocusNextControl, FocusPreviousControl,
 };
 use crate::contrast::readable;
-use crate::fill_series::{FocusTarget, Kind, warning_body, warning_undo};
+use crate::fill_series::{FocusTarget, Kind};
 use crate::interface_scale::rem_px;
 
 const DIALOG_WIDTH: f32 = 468.0;
@@ -320,7 +320,7 @@ impl Workspace {
                 div()
                     .text_sm()
                     .line_height(rem_px(20.0))
-                    .child(warning_body()),
+                    .child(t!("series.c_body")),
             )
             .child(
                 div()
@@ -332,7 +332,7 @@ impl Workspace {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(warning_undo()),
+                    .child(t!("series.c_undo")),
             )
             .child(
                 h_flex()
