@@ -719,26 +719,41 @@ impl Workbook {
             .any(|&style| style_is_beyond_text_format(styles, style))
     }
 
-    // The texts of every line that cannot share its source formula, built before a fill
-    // opens its undo step, so a cancel seen by `watch` leaves nothing written.
+    // Whether each line shares its source formula is settled here and every other line's
+    // texts are built, all before a fill opens its undo step, so a cancel seen by `watch`
+    // leaves nothing written.
     fn prepare_lines(
         &self,
+        sheet: SheetId,
         lines: Vec<(Option<CellPos>, Range)>,
         text_at: &TextAt,
         watch: &mut Watch,
     ) -> Result<Vec<PreparedLine>, EngineError> {
-        let model = self.model.get_model();
         let prepared = lines
             .into_iter()
             .map(|(source, line)| {
-                let rows = match source {
-                    Some(_) => {
-                        watch.tick(line.cell_count())?;
-                        None
-                    }
-                    None => Some(line_rows(model, line, text_at, || watch.tick(1))?),
+                let shared = match source {
+                    Some(source) => self
+                        .model
+                        .can_fill_formula(
+                            (row_i32(source.row), col_i32(source.col)),
+                            &area(sheet, line),
+                        )
+                        .map_err(rejected)?
+                        .then_some(source),
+                    None => None,
                 };
-                Ok(PreparedLine { source, line, rows })
+                match shared {
+                    Some(source) => {
+                        watch.tick(line.cell_count())?;
+                        Ok(PreparedLine::Shared { source, line })
+                    }
+                    None => {
+                        let model = self.model.get_model();
+                        let rows = line_rows(model, line, text_at, || watch.tick(1))?;
+                        Ok(PreparedLine::Texts { line, rows })
+                    }
+                }
             })
             .collect::<Result<Vec<_>, EngineError>>()?;
         watch.flush()?;
@@ -747,7 +762,7 @@ impl Workbook {
 
     // Fills each line of `rest` as one undo step. A line whose source holds a plain formula
     // is filled by sharing it, so no text is built or parsed per cell; any other line gets
-    // the texts `prepare_lines` built from `text_at`.
+    // the texts `prepare_lines` built.
     fn fill_lines(
         &mut self,
         sheet: SheetId,
@@ -755,10 +770,9 @@ impl Workbook {
         lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
         style_sources: &[(CellPos, Range)],
-        text_at: &TextAt,
     ) -> Result<(), EngineError> {
         self.in_fill_group(sheet, rest, |book| {
-            book.fill_lines_in_group(sheet, lines, text_at)?;
+            book.fill_lines_in_group(sheet, lines)?;
             book.write_number_formats(sheet, number_formats)?;
             style_sources.iter().try_for_each(|(source, line)| {
                 book.model
@@ -917,9 +931,9 @@ impl Workbook {
                 )
                 .map_err(rejected)
         };
-        let prepared = self.prepare_lines(lines_to_fill, text_at, watch)?;
+        let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
         self.log_content(sheet, rest);
-        self.fill_lines(sheet, rest, prepared, &number_formats, &[], text_at)
+        self.fill_lines(sheet, rest, prepared, &number_formats, &[])
             .inspect(|()| {
                 if styled {
                     self.model.count_copy_edit();
@@ -945,31 +959,29 @@ impl Workbook {
         &mut self,
         sheet: SheetId,
         lines: Vec<PreparedLine>,
-        text_at: &TextAt,
     ) -> Result<(), EngineError> {
-        for PreparedLine { source, line, rows } in lines {
-            if let Some(rows) = rows {
-                self.set_inputs(sheet, line.start, &rows)?;
-                continue;
-            }
-            if let Some(source) = source {
-                let shared = self
-                    .model
-                    .write_within(sheet, line, |model| {
-                        model.fill_formula(
-                            (row_i32(source.row), col_i32(source.col)),
-                            &area(sheet, line),
-                        )
-                    })
-                    .map_err(rejected)?;
-                if shared {
-                    continue;
+        for prepared in lines {
+            match prepared {
+                PreparedLine::Texts { line, rows } => self.set_inputs(sheet, line.start, &rows)?,
+                PreparedLine::Shared { source, line } => {
+                    let shared = self
+                        .model
+                        .write_within(sheet, line, |model| {
+                            model.fill_formula(
+                                (row_i32(source.row), col_i32(source.col)),
+                                &area(sheet, line),
+                            )
+                        })
+                        .map_err(rejected)?;
+                    // `prepare_lines` asked before the group opened; the lines do not
+                    // overlap and the group pauses evaluation, so no spill can appear since.
+                    if !shared {
+                        return Err(rejected(format!(
+                            "the formula of {source} could not be shared over {line}"
+                        )));
+                    }
                 }
             }
-            // The source formula could not be shared, so its texts are built here, after
-            // the point where a cancel is still possible.
-            let rows = line_rows(self.model.get_model(), line, text_at, || Ok(()))?;
-            self.set_inputs(sheet, line.start, &rows)?;
         }
         Ok(())
     }
@@ -2327,8 +2339,9 @@ impl Engine for Workbook {
                 )
                 .map_err(rejected)
         };
-        let prepared = self.prepare_lines(lines, text_at, &mut Watch::cancel_only(&never))?;
-        self.fill_lines(sheet, rest, prepared, &[], &style_sources, text_at)
+        let prepared =
+            self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
+        self.fill_lines(sheet, rest, prepared, &[], &style_sources)
             .inspect(|()| {
                 if styled {
                     self.model.count_copy_edit();
@@ -3399,12 +3412,9 @@ impl Trend {
 // The text a fill writes at a cell, given the model as it was before the fill.
 type TextAt<'a> = dyn Fn(&Model, CellPos) -> Result<String, EngineError> + 'a;
 
-// A line of a fill with its texts built before the fill's undo step opens; a line that
-// can share its source formula has none unless the sharing is refused.
-struct PreparedLine {
-    source: Option<CellPos>,
-    line: Range,
-    rows: Option<Vec<Vec<String>>>,
+enum PreparedLine {
+    Shared { source: CellPos, line: Range },
+    Texts { line: Range, rows: Vec<Vec<String>> },
 }
 
 // The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
@@ -3701,6 +3711,9 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
         });
     Carried::new(ids.into_iter().zip(read).collect())
 }
+
+#[cfg(test)]
+mod fill_prepare_tests;
 
 #[cfg(test)]
 mod tests {
