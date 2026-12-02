@@ -55,6 +55,9 @@ mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
 mod remove_duplicates_warning;
+mod text_columns;
+mod text_columns_actions;
+mod text_columns_dialog;
 mod save_flow;
 mod settings_gate;
 mod sheet_commands;
@@ -266,12 +269,15 @@ pub struct Workspace {
     tab_color: Option<TabColorCard>,
     unhide: Option<UnhideDialog>,
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
-    refocus_grid: bool,
+    pub(super) refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
     paste_special: Option<PasteSpecialDialog>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
+    text_columns: text_columns::Session,
+    text_columns_requests: u64,
+    text_splitting: Option<text_columns::Splitting>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
@@ -522,6 +528,9 @@ impl Workspace {
             paste_special: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
+            text_columns: text_columns::Session::default(),
+            text_columns_requests: 0,
+            text_splitting: None,
             removal: None,
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
@@ -1357,6 +1366,7 @@ impl Workspace {
                 self.visible_mark.clear();
                 self.refresh_stats(cx);
                 self.follow_review(cx);
+                self.pick_text_destination(window, cx);
             }
             GridEvent::ViewportChanged => self.schedule_cell_refresh(window, cx),
             GridEvent::EditChanged => {
@@ -1610,6 +1620,7 @@ impl Workspace {
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_text_split(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1626,6 +1637,7 @@ impl Workspace {
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_text_split(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1677,6 +1689,7 @@ impl Workspace {
                 }
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
+                this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
@@ -3022,6 +3035,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
+        self.text_columns = text_columns::Session::Idle;
         self.reset_goal_seek(cx);
         self.reset_grid(window, cx);
     }
@@ -3909,6 +3923,7 @@ impl Workspace {
         let shown_job = self.job_pill.shown(Instant::now());
         let long_job = shown_job.map(|job| match job {
             LongJob::Saving => t!("busy.saving"),
+            LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::Filtering => t!("busy.filtering"),
@@ -4337,6 +4352,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_text_columns_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
@@ -5108,6 +5124,7 @@ impl Render for Workspace {
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
             .children(self.render_duplicates(window, cx))
+            .children(self.render_text_columns(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())

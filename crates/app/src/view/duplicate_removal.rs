@@ -81,6 +81,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(|removal| Some(removal.document) == self.documents.active_id())
             || self.goal_seek_is_solving()
+            || self.text_columns_is_running()
+            || self
+                .text_splitting
+                .as_ref()
+                .is_some_and(|splitting| Some(splitting.document) == self.documents.active_id())
     }
 
     // Called when a batch of `id` ends: the removal reports once its own batch has.

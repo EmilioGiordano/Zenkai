@@ -97,6 +97,7 @@ impl Workspace {
             || self.unhide.is_some()
             || self.tab_color.is_some()
             || self.generate.is_some()
+            || !matches!(self.text_columns, super::text_columns::Session::Idle)
             || self.user_is_editing(cx)
         {
             return;

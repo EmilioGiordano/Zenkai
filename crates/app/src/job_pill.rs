@@ -9,14 +9,16 @@ pub enum LongJob {
     Calculating,
     Filtering,
     RemovingDuplicates,
+    SplittingColumns,
     Saving,
 }
 
-const JOBS: [LongJob; 5] = [
+const JOBS: [LongJob; 6] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
     LongJob::RemovingDuplicates,
+    LongJob::SplittingColumns,
     LongJob::Saving,
 ];
 
@@ -28,7 +30,7 @@ struct Running {
 
 #[derive(Default)]
 pub struct JobPill {
-    running: [Running; 5],
+    running: [Running; 6],
 }
 
 impl JobPill {
