@@ -192,12 +192,36 @@ impl Workbook {
     }
 
     pub fn shown_style(&self, sheet: SheetId, pos: CellPos) -> Result<CellStyle, EngineError> {
+        if let Some(shown) = self.rule_style(sheet, pos)? {
+            return Ok(shown);
+        }
+        let own = self
+            .model
+            .get_cell_style(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
+        Ok(self.style_view(&own))
+    }
+
+    // `None` for a cell no rule formats, which shows its own style: no style is read for it.
+    pub fn rule_style(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+    ) -> Result<Option<CellStyle>, EngineError> {
         self.rules_sheet(sheet)?;
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        if !self
+            .model
+            .get_model()
+            .is_conditionally_formatted(sheet.0, row, col)
+        {
+            return Ok(None);
+        }
         let extended = self
             .model
-            .get_extended_cell_style(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .get_extended_cell_style(sheet.0, row, col)
             .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
-        Ok(self.style_view(&extended.style))
+        Ok(Some(self.style_view(&extended.style)))
     }
 
     pub fn clear_rules_outlook(
