@@ -258,16 +258,24 @@ fn a_cell_formatted_as_text_keeps_the_piece_as_written() {
 
 #[test]
 fn an_input_refused_in_a_later_rectangle_leaves_every_rectangle_unwritten() {
-    let long = format!("'a,b,={}", "x".repeat(10_000));
-    let mut book = book_with(&[("A1", &long), ("C1", "kept")]);
-    book.set_number_format(SHEET, range("C1"), "@").unwrap();
+    // Only a cell formatted as Text takes the piece unquoted, which the formula limits refuse.
+    let long = format!("'a,={}", "x".repeat(10_000));
+    let mut book = book_with(&[("A1", "x,y"), ("A3", &long), ("B1", "old"), ("B3", "kept")]);
+    book.set_number_format(SHEET, range("B3"), "@").unwrap();
+    book.set_input(SHEET, pos("E9"), "last edit").unwrap();
     let before = every_cell(&book);
-    let mut job = job("A1", comma_split());
-    job.formats = vec![ColumnFormat::General, ColumnFormat::Skip];
+    let job = job("A1:A3", comma_split());
+    let planned = plan(&book, &job).unwrap();
+    assert_eq!((planned.rows, planned.block), (2, range("A1:B3")));
     assert!(matches!(
         run(&mut book, &job),
         Err(EngineError::Rejected(_))
     ));
+    assert_eq!(every_cell(&book), before);
+    book.undo().unwrap();
+    assert_eq!(text(&book, "E9"), "");
+    assert_eq!(text(&book, "B1"), "old");
+    book.redo().unwrap();
     assert_eq!(every_cell(&book), before);
 }
 
