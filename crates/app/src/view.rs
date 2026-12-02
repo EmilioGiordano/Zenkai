@@ -73,6 +73,7 @@ mod text_columns_preview;
 mod text_columns_report;
 mod text_columns_split;
 mod text_columns_step_one;
+mod text_columns_step_two;
 mod text_columns_steps;
 mod text_columns_widgets;
 mod text_save;
