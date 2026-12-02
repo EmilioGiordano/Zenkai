@@ -12,6 +12,7 @@ mod grid;
 mod layout;
 mod paint;
 mod paint_failure;
+mod rotated_text;
 mod scrollbar;
 mod suggestion_placement;
 

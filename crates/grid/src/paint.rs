@@ -13,6 +13,7 @@ use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as B
 use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
+use crate::rotated_text::{self, Face};
 
 const CELL_PADDING: f32 = 4.0;
 const SHRINK_PADDING: f32 = 6.0;
@@ -782,14 +783,14 @@ fn paint_stacked_text(
 }
 
 // Angled text never spills into neighbours and never shows `####`: a rotated number
-// draws clipped like any rotated text. GPUI has no rotated text primitive, so until
-// one lands the glyphs paint upright, centred and clipped to the cell, with shrink
-// applied to the unrotated fit first; the data and save paths are already exact.
+// draws clipped like any rotated text. The line turns about its own centre, which sits at
+// the centre of the cell, with shrink applied to the unrotated fit first.
 fn paint_angled_text(
     frame: &Frame,
     cell: &GridCell,
     bounds: Bounds<Pixels>,
     metrics: &TextMetrics,
+    degrees: i16,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -797,21 +798,23 @@ fn paint_angled_text(
         return;
     };
     let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
-    let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
-    let y = bounds.origin.y + (bounds.size.height - shrunk.line_height) / 2.0;
+    let face = Face {
+        family: &frame.font,
+        font_size: shrunk.font_size,
+        line_height: shrunk.line_height,
+        color: shrunk.color,
+        bold: cell.style.bold,
+        italic: cell.style.italic,
+        underline: cell.style.underline != Underline::None,
+        strike: cell.style.strike,
+    };
     let clip = Bounds::new(
         bounds.origin,
         size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
     );
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-        if let Err(error) = line.paint(
-            point(x, y),
-            shrunk.line_height,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        ) && PaintFailure::CellText.first_occurrence()
+        if let Err(error) = rotated_text::paint(&line, &face, bounds.center(), degrees, window, cx)
+            && PaintFailure::CellText.first_occurrence()
         {
             tracing::warn!(%error, "failed to paint rotated cell text");
         }
@@ -831,8 +834,8 @@ fn paint_cell_text(
         paint_stacked_text(frame, cell, bounds, &metrics, window, cx);
         return;
     }
-    if angled_degrees(cell).is_some() {
-        paint_angled_text(frame, cell, bounds, &metrics, window, cx);
+    if let Some(degrees) = angled_degrees(cell) {
+        paint_angled_text(frame, cell, bounds, &metrics, degrees, window, cx);
         return;
     }
     if cell.style.wrap && cell.kind == ValueKind::Text {
