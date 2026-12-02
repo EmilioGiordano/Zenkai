@@ -725,6 +725,62 @@ fn test_whitespace_between_column_elements_does_not_count_against_the_bound() {
     assert_eq!(model.worksheets[0].cols.len(), 16_384);
 }
 
+fn sheet_with_only_cells(cells: &str) -> Vec<u8> {
+    example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+        let end = text.find("</sheetData>").unwrap();
+        format!("{}{cells}{}", &text[..start], &text[end..])
+    })
+}
+
+#[test]
+fn test_array_formula_covering_the_whole_sheet_is_refused() {
+    let edited = sheet_with_only_cells(
+        r#"<row r="1"><c r="A1"><f t="array" ref="A1:XFD1048576">1</f></c></row>"#,
+    );
+    let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+    assert!(error.to_string().contains("cells"), "{error}");
+}
+
+#[test]
+fn test_array_formula_of_exactly_one_million_cells_is_accepted() {
+    let edited = sheet_with_only_cells(
+        r#"<row r="1"><c r="A1"><f t="array" ref="A1:A1000000">1</f></c></row>"#,
+    );
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    assert!(matches!(
+        workbook.worksheets[0].cell(1, 1),
+        Some(ironcalc_base::types::Cell::ArrayFormula(_))
+    ));
+}
+
+#[test]
+fn test_array_formulas_claiming_more_than_four_million_cells_are_refused() {
+    let edited = sheet_with_only_cells(concat!(
+        r#"<row r="1">"#,
+        r#"<c r="A1"><f t="array" ref="A1:A750001">1</f></c>"#,
+        r#"<c r="B1"><f t="array" ref="B1:B750001">2</f></c>"#,
+        r#"<c r="C1"><f t="array" ref="C1:C750001">3</f></c>"#,
+        r#"<c r="D1"><f t="array" ref="D1:D750001">4</f></c>"#,
+        r#"<c r="E1"><f t="array" ref="E1:E1000000">5</f></c>"#,
+        r#"</row>"#,
+    ));
+    let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+    assert!(error.to_string().contains("cells"), "{error}");
+}
+
+#[test]
+fn test_backwards_array_formula_range_is_refused() {
+    for cells in [
+        r#"<row r="5"><c r="A5"><f t="array" ref="A5:A1">1</f></c></row>"#,
+        r#"<row r="1"><c r="B1"><f t="array" ref="B1:A1">1</f></c></row>"#,
+    ] {
+        let error =
+            load_from_xlsx_bytes(&sheet_with_only_cells(cells), "home", "en", "UTC").unwrap_err();
+        assert!(error.to_string().contains("runs backwards"), "{error}");
+    }
+}
+
 #[test]
 fn test_styles_without_cell_style_formats() {
     let edited = example_with_part_edited("xl/styles.xml", |text| {
@@ -980,6 +1036,57 @@ fn test_font_sizes_outside_excels_range_read_as_its_nearest_end() {
     let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
     let sizes: Vec<f64> = workbook.styles.fonts.iter().map(|font| font.sz).collect();
     assert_eq!(sizes, [409.0, 11.0, 11.0, 11.0, 409.0, 1.0]);
+}
+
+#[test]
+fn test_row_heights_outside_excels_range_are_bounded() {
+    let heights = ["inf", "-inf", "NaN", "-5", "1e300", "409.5", "15"];
+    let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let end = text.find("</sheetData>").unwrap();
+        let mut inserted = String::new();
+        for (index, ht) in heights.iter().enumerate() {
+            let row = 1_048_570 + index as i32;
+            inserted.push_str(&format!("<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"));
+        }
+        format!("{}{}{}", &text[..end], inserted, &text[end..])
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let rows = &workbook.worksheets[0].rows;
+    let height_of = |r: i32| rows.iter().find(|row| row.r == r).map(|row| row.height);
+    let read: Vec<Option<f64>> = (0..7).map(|index| height_of(1_048_570 + index)).collect();
+    assert_eq!(
+        read,
+        vec![
+            Some(14.5),
+            Some(14.5),
+            Some(14.5),
+            Some(14.5),
+            Some(409.5),
+            Some(409.5),
+            Some(15.0)
+        ]
+    );
+}
+
+#[test]
+fn a_zero_height_hidden_row_stays_hidden() {
+    let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let end = text.find("</sheetData>").unwrap();
+        format!(
+            "{}{}{}",
+            &text[..end],
+            r#"<row r="1048576" ht="0" hidden="1"/>"#,
+            &text[end..]
+        )
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let row = workbook.worksheets[0]
+        .rows
+        .iter()
+        .find(|row| row.r == 1_048_576)
+        .unwrap();
+    assert_eq!(row.height, 0.0);
+    assert!(row.hidden);
 }
 
 #[test]
