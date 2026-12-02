@@ -139,8 +139,8 @@ Two findings of the round changed the picture beyond the review: the real bar ne
   line above the buttons and the grid changes at OK.
 - Strictness as Excel: Greater Than and Less Than are strict, Between includes both ends,
   Equal To and Text That Contains ignore case, duplicates ignore case, blank cells are neither
-  duplicate nor unique. Between with the first value above the second is allowed, matches
-  nothing, and says so once.
+  duplicate nor unique. Between with the first value above the second is allowed and matches
+  the values between the two, as the engine reads a cellIs between rule from a file Excel wrote.
 - Whole column as Excel: text is greater than any number, so Greater Than highlights text
   headers; a blank counts as 0, so Less Than highlights every empty cell of the column.
 - Rule priority: the rule added last goes on top; overlapping rules both apply and the higher
@@ -183,6 +183,8 @@ Two findings of the round changed the picture beyond the review: the real bar ne
 - Whether Clear Rules from Selected Cells in Excel trims a rule's range (drawn) rather than
   deleting the whole rule.
 - The 100,000 used-cell threshold for background work.
+- That Between with the first value above the second (`=5` and `=3`) formats 3, 4 and 5, as
+  the engine does, and not nothing.
 - The Spanish wording in the subjunctive (`que sean MAYORES QUE`, `que sean MENORES QUE`, `que
   estén ENTRE`, `que sean IGUALES A`, `que contengan el texto`) against a Spanish Excel.
 - Rules of other Excel types (begins with, ends with, a date occurring, blanks, errors) are
