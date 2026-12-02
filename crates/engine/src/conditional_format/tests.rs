@@ -658,4 +658,37 @@ proptest! {
         book.redo().unwrap();
         prop_assert_eq!(sheet_state(&book), after);
     }
+
+    // The selection reaches past the cells with values, so Duplicate Values previews over
+    // its selection cut to the used range while the stored rule reads the whole of it.
+    #[test]
+    fn a_preview_finds_the_cells_the_stored_rule_formats(
+        values in prop::collection::vec(
+            prop::sample::select(vec!["", "1", "3", "b", "B", "=1/0", "TRUE"]),
+            12,
+        ),
+        rule in highlight_rule(),
+        target in selection(),
+    ) {
+        let rows: Vec<Vec<String>> = values
+            .chunks(3)
+            .map(|row| row.iter().map(|v| v.to_string()).collect())
+            .collect();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        let shown = Range::new(CellPos::default(), pos("E8"));
+        let preview = book
+            .preview_highlight_rule(SHEET, &target, &rule, Preset::LightRedFill, shown)
+            .unwrap();
+        let RulePreview::Cells(cells) = preview else {
+            return Err(TestCaseError::fail("the preview was skipped"));
+        };
+        let previewed: Vec<CellPos> = cells.into_iter().map(|(at, _)| at).collect();
+        book.add_highlight_rule(SHEET, &target, &rule, Preset::LightRedFill).unwrap();
+        let formatted: Vec<CellPos> = shown
+            .positions()
+            .filter(|at| book.shown_style(SHEET, *at).unwrap().fill == LIGHT_RED)
+            .collect();
+        prop_assert_eq!(previewed, formatted);
+    }
 }
