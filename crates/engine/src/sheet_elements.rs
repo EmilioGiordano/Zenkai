@@ -353,16 +353,21 @@ impl Elements {
         let Some(element) = self.all().find(|element| element.name == "ignoredErrors") else {
             return (Vec::new(), Vec::new());
         };
-        let Ok(document) = roxmltree::Document::parse(&element.xml) else {
+        // The kept text was rebuilt without namespace declarations; without them `rebuild`
+        // takes every rule for a foreign element and drops it.
+        let declared = format!(
+            r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{}</worksheet>"#,
+            element.xml
+        );
+        let Ok(document) = roxmltree::Document::parse(&declared) else {
+            return (Vec::new(), Vec::new());
+        };
+        let Some(ignored) = document.root_element().children().find(Node::is_element) else {
             return (Vec::new(), Vec::new());
         };
         let mut numbers = Vec::new();
         let mut others = Vec::new();
-        for child in document
-            .root_element()
-            .children()
-            .filter(|node| node.is_element())
-        {
+        for child in ignored.children().filter(|node| node.is_element()) {
             if child.attribute("numberStoredAsText") == Some("1") {
                 if let Some(sqref) = child.attribute("sqref") {
                     numbers.push(sqref.to_string());
