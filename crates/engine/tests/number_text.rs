@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use zenkai_engine::{Engine, FillMode, HeaderRow, Workbook, open_xlsx};
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -497,6 +497,54 @@ fn clearing_whole_columns_gives_the_ignores_back_with_the_contents() {
         book.undo().unwrap();
     }
     assert!(book.number_text_ignored(SHEET, pos(0, 0)));
+}
+
+#[test]
+fn a_command_over_filtered_rows_keeps_the_ignores_of_those_it_skips() {
+    let commands: [(&str, fn(&mut Workbook), [bool; 3]); 4] = [
+        (
+            "clear",
+            |book| book.clear(SHEET, range("B2:B4")).unwrap(),
+            [false, true, false],
+        ),
+        (
+            "clear all",
+            |book| book.clear_all(SHEET, range("B2:B4")).unwrap(),
+            [false, true, false],
+        ),
+        (
+            "fill",
+            |book| book.fill(SHEET, range("B2:B4"), true).unwrap(),
+            [true, true, false],
+        ),
+        (
+            "extend",
+            |book| {
+                book.extend(SHEET, range("B2:B2"), range("B2:B4"), FillMode::Copy)
+                    .unwrap();
+            },
+            [true, true, false],
+        ),
+    ];
+    for (name, command, left) in commands {
+        let mut book = text_rows(&[&["Key", "Number"], &["x", "10"], &["y", "20"], &["x", "30"]]);
+        let cells = [pos(1, 1), pos(2, 1), pos(3, 1)];
+        let ignored = |book: &Workbook| cells.map(|at| book.number_text_ignored(SHEET, at));
+        book.ignore_number_text(SHEET, &cells, true).unwrap();
+        book.toggle_auto_filter(SHEET, range("A1:B4")).unwrap();
+        let shown = ShownValues {
+            values: vec!["x".to_string()],
+            blanks: false,
+        };
+        book.set_column_filter(SHEET, ColIdx::clamped(0), Some(shown))
+            .unwrap();
+        command(&mut book);
+        assert_eq!(ignored(&book), left, "{name}");
+        book.undo().unwrap();
+        assert_eq!(ignored(&book), [true; 3], "{name}");
+        book.redo().unwrap();
+        assert_eq!(ignored(&book), left, "{name}");
+    }
 }
 
 #[test]

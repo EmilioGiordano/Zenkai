@@ -786,6 +786,22 @@ impl Workbook {
         }
     }
 
+    // The rows of `range` a filter hides keep what they hold, their ignores too.
+    fn forget_shown_ignores(&mut self, sheet: SheetId, range: Range, skipped: &HashSet<u32>) {
+        let shown = if skipped.is_empty() {
+            RangeSet::of([range])
+        } else {
+            let runs = crate::auto_filter::rows_around(range, skipped);
+            RangeSet::of(runs.into_iter().map(|(first, last)| {
+                Range::new(
+                    CellPos::new(first, range.start.col),
+                    CellPos::new(last, range.end.col),
+                )
+            }))
+        };
+        self.forget_ignores(sheet, &shown);
+    }
+
     // Outside an edit group each cell is written by its own step.
     fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
         if self.model.is_edit_group_open() {
@@ -1184,7 +1200,8 @@ impl Workbook {
                 .map_err(rejected)
         };
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
-        self.log_content(sheet, rest);
+        self.log_bookkeeping(sheet, rest);
+        self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &[]);
         self.settled(filled).inspect(|()| {
             if styled {
@@ -2614,7 +2631,8 @@ impl Engine for Workbook {
                 })
                 .collect()
         };
-        let lines = crate::auto_filter::lines_around(lines, &self.skipped_rows(sheet, rest)?);
+        let skipped = self.skipped_rows(sheet, rest)?;
+        let lines = crate::auto_filter::lines_around(lines, &skipped);
         let style_sources: Vec<(CellPos, Range)> = lines
             .iter()
             .filter_map(|(source, line)| source.map(|source| (source, *line)))
@@ -2654,7 +2672,8 @@ impl Engine for Workbook {
         };
         let prepared =
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
-        self.log_content(sheet, rest);
+        self.log_bookkeeping(sheet, rest);
+        self.forget_shown_ignores(sheet, rest, &skipped);
         let filled = self.fill_lines(sheet, rest, prepared, &[], &style_sources);
         self.settled(filled).inspect(|()| {
             if styled {
@@ -2699,7 +2718,7 @@ impl Engine for Workbook {
         };
         // As `clear`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, used)?;
-        self.forget_ignores(sheet, &RangeSet::of([used]));
+        self.forget_shown_ignores(sheet, used, &skipped);
         let cleared = if skipped.is_empty() {
             self.model
                 .range_clear_all(&area(sheet, used))
@@ -2738,7 +2757,7 @@ impl Engine for Workbook {
             .into_iter()
             .map(|rectangle| area(sheet, rectangle))
             .collect();
-        self.forget_ignores(sheet, &RangeSet::of([range]));
+        self.forget_shown_ignores(sheet, range, &skipped);
         let cleared = self
             .model
             .edit_keeping_cells(|model| {
