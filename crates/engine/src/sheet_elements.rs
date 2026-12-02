@@ -433,7 +433,16 @@ impl Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
             },
-            Remains::Nothing => Elements::default(),
+            // Zenkai keeps ignoredErrors in step with the model, so a whole save writes it too.
+            Remains::Nothing => Elements {
+                linked: Linked::Dropped,
+                standalone: self
+                    .standalone
+                    .iter()
+                    .filter(|element| element.name == "ignoredErrors")
+                    .cloned()
+                    .collect(),
+            },
         }
     }
 
@@ -975,6 +984,20 @@ mod tests {
         kept.set_number_text_ignores(None);
         assert!(!kept.has_ignored_errors());
         assert_eq!(at(&kept, Place::AfterBreaks), "");
+    }
+
+    #[test]
+    fn a_whole_save_writes_the_ignored_errors_alone() {
+        let ignored =
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#;
+        let sheet = elements(&format!(r#"<sortState ref="A1:B2"/>{ignored}"#));
+        assert_eq!(written(&sheet.left_in(Remains::Nothing)), ignored);
+        let mut fresh = Elements::default();
+        fresh.set_number_text_ignores(Some("B2"));
+        assert_eq!(
+            written(&fresh.left_in(Remains::Nothing)),
+            r#"<ignoredErrors><ignoredError sqref="B2" numberStoredAsText="1"/></ignoredErrors>"#
+        );
     }
 
     #[test]
