@@ -10,15 +10,17 @@ pub enum LongJob {
     Filtering,
     RemovingDuplicates,
     CondFmt,
+    ClearingRules,
     Saving,
 }
 
-const JOBS: [LongJob; 6] = [
+const JOBS: [LongJob; 7] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
     LongJob::RemovingDuplicates,
     LongJob::CondFmt,
+    LongJob::ClearingRules,
     LongJob::Saving,
 ];
 
@@ -30,7 +32,7 @@ struct Running {
 
 #[derive(Default)]
 pub struct JobPill {
-    running: [Running; 5],
+    running: [Running; JOBS.len()],
 }
 
 impl JobPill {
@@ -128,6 +130,20 @@ mod tests {
         pill.end(LongJob::Saving);
         pill.end(LongJob::RemovingDuplicates);
         assert_eq!(pill.shown(later), Some(LongJob::Calculating));
+    }
+
+    #[test]
+    fn every_job_has_a_slot_so_saving_never_runs_past_the_array() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        for job in JOBS {
+            pill.start(job, start);
+        }
+        for job in JOBS.into_iter().rev() {
+            assert_eq!(pill.shown(after(start, 400)), Some(job));
+            pill.end(job);
+        }
+        assert_eq!(pill.shown(after(start, 400)), None);
     }
 
     #[test]
