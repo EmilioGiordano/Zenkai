@@ -14,7 +14,7 @@ use crate::range_set::RangeSet;
 use crate::text_convert::{TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Workbook, col_i32, paste_run, row_i32};
+use crate::workbook::{Engine, Workbook, col_i32, paste_run, row_i32};
 
 pub(crate) struct BlockWrite {
     origin: CellPos,
@@ -90,19 +90,30 @@ impl Workbook {
         sheet: SheetId,
         block: Range,
         writes: &[BlockWrite],
+        mut cancelled: impl FnMut() -> bool,
     ) -> Result<(), EngineError> {
         let written = RangeSet::of(writes.iter().map(BlockWrite::range));
         self.forget_ignores(sheet, &written);
         self.log_bookkeeping(sheet, block);
-        self.as_one_undo_step(|book| {
+        let depth = self.model.undo_depth();
+        let result = self.as_one_undo_step(|book| {
             // The step evaluates once when it ends, not once per rectangle.
             book.model.pause_evaluation();
             book.model.write_within(sheet, block, |model| {
-                writes
-                    .iter()
-                    .try_for_each(|write| paste_run(model, sheet, write.origin, &write.rows))
+                writes.iter().try_for_each(|write| {
+                    if cancelled() {
+                        return Err(EngineError::Cancelled);
+                    }
+                    paste_run(model, sheet, write.origin, &write.rows)
+                })
             })
-        })
+        });
+        if result.is_err() && self.model.undo_depth() > depth {
+            self.undo()?;
+            // Any edit empties the redo side, so this only drops the step just taken back.
+            self.model.clear_redo();
+        }
+        result
     }
 }
 
@@ -173,7 +184,6 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
-    use crate::workbook::Engine;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -231,9 +241,57 @@ mod tests {
     fn only_the_written_rows_lose_their_ignored_errors() {
         let mut book = two_rectangles();
         let (block, writes) = planned(&book);
-        book.write_blocks(SHEET, block, &writes).unwrap();
+        book.write_blocks(SHEET, block, &writes, || false).unwrap();
         assert_eq!(ignored(&book), [false, true, false]);
         book.undo().unwrap();
         assert_eq!(ignored(&book), [true, true, true]);
+    }
+
+    #[test]
+    fn a_cancel_after_the_first_rectangle_takes_the_write_back_whole() {
+        let mut book = two_rectangles();
+        let (block, writes) = planned(&book);
+        let before = cells(&book);
+        let depth = book.model.undo_depth();
+        let id = book.sheet_key(SHEET).unwrap();
+        let in_file = book.ignored.sqref_for(id);
+        let mut polls = 0;
+        let cancelled = book.write_blocks(SHEET, block, &writes, || {
+            polls += 1;
+            polls == 2
+        });
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_eq!(polls, 2);
+        let unchanged = |book: &Workbook| {
+            assert_eq!(cells(book), before);
+            assert_eq!(book.model.undo_depth(), depth);
+            assert!(!book.model.can_redo());
+            assert_eq!(ignored(book), [true, true, true]);
+            assert_eq!(book.ignored.sqref_for(id), in_file);
+            assert!(!book.model.is_evaluation_paused());
+            assert!(!book.model.is_edit_group_open());
+        };
+        unchanged(&book);
+        book.redo().unwrap();
+        unchanged(&book);
+        book.undo().unwrap();
+        assert_eq!(book.input(SHEET, pos("E9")), "");
+        assert_eq!(book.input(SHEET, pos("A1")), "a	b");
+        book.redo().unwrap();
+        unchanged(&book);
+    }
+
+    #[test]
+    fn a_cancel_before_the_first_rectangle_leaves_the_history_alone() {
+        let mut book = two_rectangles();
+        book.undo().unwrap();
+        let (block, writes) = planned(&book);
+        let before = cells(&book);
+        let cancelled = book.write_blocks(SHEET, block, &writes, || true);
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_eq!(cells(&book), before);
+        assert_eq!(ignored(&book), [true, true, true]);
+        book.redo().unwrap();
+        assert_eq!(book.input(SHEET, pos("E9")), "last edit");
     }
 }

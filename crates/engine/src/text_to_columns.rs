@@ -198,8 +198,8 @@ impl Workbook {
     }
 
     // Plans again on the sheet as it is now, then writes, as one undo step. A cancel is
-    // honoured until the write starts, leaving the sheet untouched; the write is one engine
-    // paste per rectangle and runs to its end.
+    // honoured between rectangles too, each one engine paste, and leaves the sheet untouched
+    // and no step to undo or redo.
     pub fn text_to_columns(
         &mut self,
         sheet: SheetId,
@@ -210,7 +210,9 @@ impl Workbook {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
         let plan = self.checked_plan(sheet, job, &rows, cancel)?;
         let writes = self.block_writes(sheet, job, &rows, &plan, cancel)?;
-        self.write_blocks(sheet, plan.block, &writes)?;
+        self.write_blocks(sheet, plan.block, &writes, || {
+            cancel.load(Ordering::Relaxed)
+        })?;
         Ok(SplitDone {
             plan,
             changed: writes.iter().map(BlockWrite::range).collect(),
