@@ -378,6 +378,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The answers are the ones the scan gave, as styles are only appended while a fill runs.
   Depends on the `fill_formula` patch above (`src/model.rs` `UnitsStyles`,
   `apply_formula_units`). Tests: `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::can_fill_formula` says, changing nothing, whether `fill_formula` would fill an
+  area by sharing, so a caller can build the texts of an area it has to fill as text before
+  it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch
+  above. Test: `can_fill_formula_answers_as_fill_formula_does_and_changes_nothing` in
+  `src/test/user_model/test_fill_formula.rs`.
 - The full evaluation lists the cells holding a formula instead of every cell, so a
   workbook of millions of values no longer builds a 12-byte index of each one first
   (`src/model.rs`, `get_formula_cells`). Stands on its own. Tests:

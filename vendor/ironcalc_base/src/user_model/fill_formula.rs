@@ -77,6 +77,11 @@ fn is_stored_unchanged_at(node: &Node, row: i32, column: i32) -> bool {
     }
 }
 
+// An array or a spill in the area is left to the text path.
+fn blocks_sharing(cell: Option<&Cell>) -> bool {
+    matches!(cell, Some(Cell::ArrayFormula(_)) | Some(Cell::SpillCell(_)))
+}
+
 impl Model<'_> {
     // The formula index of the cell at `source` when every cell of `target` can hold it as is.
     fn shareable_formula(&self, sheet: u32, source: (i32, i32), target: &Area) -> Option<i32> {
@@ -130,13 +135,23 @@ impl UserModel<'_> {
         Ok(true)
     }
 
-    // The cells of `target` as they were, or None when they cannot be filled by sharing.
-    pub(super) fn write_filled_formula(
-        &mut self,
-        source: (i32, i32),
-        target: &Area,
-    ) -> Result<Option<Vec<Option<Cell>>>, String> {
-        let sheet = target.sheet;
+    /// Returns whether [UserModel::fill_formula] would fill `target` by sharing the formula
+    /// at `source`, without changing anything, so a caller can build the texts of an area
+    /// that has to be filled as text before it starts writing.
+    pub fn can_fill_formula(&self, source: (i32, i32), target: &Area) -> Result<bool, String> {
+        if self.shareable_index(source, target).is_none() {
+            return Ok(false);
+        }
+        let worksheet = self.model.workbook.worksheet(target.sheet)?;
+        let blocked = (target.row..target.row + target.height).any(|row| {
+            (target.column..target.column + target.width)
+                .any(|column| blocks_sharing(worksheet.cell(row, column)))
+        });
+        Ok(!blocked)
+    }
+
+    // The formula index every cell of `target` would get, before its cells are looked at.
+    fn shareable_index(&self, source: (i32, i32), target: &Area) -> Option<i32> {
         let fits = target.width > 0
             && target.height > 0
             && target.row >= 1
@@ -144,14 +159,24 @@ impl UserModel<'_> {
             && target.row.saturating_add(target.height - 1) <= LAST_ROW
             && target.column.saturating_add(target.width - 1) <= LAST_COLUMN;
         if !fits {
-            return Ok(None);
+            return None;
         }
         let source_inside = (target.row..target.row + target.height).contains(&source.0)
             && (target.column..target.column + target.width).contains(&source.1);
         if source_inside {
-            return Ok(None);
+            return None;
         }
-        let Some(formula_index) = self.model.shareable_formula(sheet, source, target) else {
+        self.model.shareable_formula(target.sheet, source, target)
+    }
+
+    // The cells of `target` as they were, or None when they cannot be filled by sharing.
+    pub(super) fn write_filled_formula(
+        &mut self,
+        source: (i32, i32),
+        target: &Area,
+    ) -> Result<Option<Vec<Option<Cell>>>, String> {
+        let sheet = target.sheet;
+        let Some(formula_index) = self.shareable_index(source, target) else {
             return Ok(None);
         };
         let worksheet = self.model.workbook.worksheet(sheet)?;
@@ -159,7 +184,7 @@ impl UserModel<'_> {
         for row in target.row..target.row + target.height {
             for column in target.column..target.column + target.width {
                 let old = worksheet.cell(row, column);
-                if matches!(old, Some(Cell::ArrayFormula(_)) | Some(Cell::SpillCell(_))) {
+                if blocks_sharing(old) {
                     return Ok(None);
                 }
                 old_values.push(old.cloned());

@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use zenkai_types::{ColIdx, Range, SheetId};
 
+use crate::series::SeriesRefusal;
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("could not read {path}: {source}")]
@@ -56,6 +58,8 @@ pub enum EngineError {
     FillTooManyCells,
     #[error(transparent)]
     TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
+    #[error("{0}")]
+    Series(SeriesRefusal),
 }
 
 impl EngineError {
