@@ -44,6 +44,10 @@ impl Workspace {
             .role(Role::RadioGroup)
             .aria_label(t!("ttc.format"))
             .gap_1()
+            .rounded_sm()
+            .when(wizard.format_focus.is_focused(window), |group| {
+                group.shadow(focus_ring(theme))
+            })
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let at = match event.keystroke.key.as_str() {
                     "up" | "left" => current.checked_sub(1),
@@ -110,42 +114,38 @@ impl Workspace {
                     .text_sm()
                     .role(Role::ListBoxOption)
                     .aria_selected(is_selected)
-                    .when(is_selected, |row| row.aria_active_descendant())
+                    .when(is_selected, |row| {
+                        row.aria_active_descendant()
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
                     .when(!date_enabled, |row| row.opacity(0.45))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let order = *candidate;
                         this.text_set_order(order, cx)
                     }))
-                    .child(order_label(*candidate).to_string()),
+                    .child(format!(
+                        "{} {}",
+                        if is_selected { '\u{2713}' } else { '\u{a0}' },
+                        order_label(*candidate)
+                    )),
             );
         }
         if date_enabled {
             date_row = date_row.child(
                 div()
                     .id("ttc-date-order-wrap")
+                    .key_context("TextColumnsDateOrder")
                     .track_focus(&wizard.date_order_focus)
                     .rounded_sm()
                     .when(wizard.date_order_focus.is_focused(window), |wrapper| {
                         wrapper.shadow(focus_ring(theme))
                     })
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        match event.keystroke.key.as_str() {
-                            "up" | "left" => {
-                                this.text_step_order(-1, cx);
-                            }
-                            "down" | "right" => {
-                                this.text_step_order(1, cx);
-                            }
-                            _ => return,
-                        }
-                        cx.stop_propagation();
-                    }))
                     .child(order_list),
             );
         } else {
             date_row = date_row.child(order_list);
         }
-        let examples = wizard.general_examples();
+        let examples = &wizard.examples;
         v_flex()
             .gap_1()
             .child(

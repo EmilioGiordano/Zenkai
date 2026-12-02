@@ -54,12 +54,14 @@ impl Workspace {
             .child(field_row(
                 t!("ttc.adv.decimal"),
                 &wizard.decimal_text,
+                false,
                 window,
                 cx,
             ))
             .child(field_row(
                 t!("ttc.adv.thousands"),
                 &wizard.thousands_text,
+                false,
                 window,
                 cx,
             ))

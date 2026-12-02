@@ -297,6 +297,14 @@ pub fn defaults() -> Vec<Binding> {
         bind("up", TextToColumnsPrevColumn, Some("TextColumnsColumns")),
         bind("right", TextToColumnsNextColumn, Some("TextColumnsColumns")),
         bind("down", TextToColumnsNextColumn, Some("TextColumnsColumns")),
+        bind("left", TextToColumnsOrderPrev, Some("TextColumnsDateOrder")),
+        bind("up", TextToColumnsOrderPrev, Some("TextColumnsDateOrder")),
+        bind(
+            "right",
+            TextToColumnsOrderNext,
+            Some("TextColumnsDateOrder"),
+        ),
+        bind("down", TextToColumnsOrderNext, Some("TextColumnsDateOrder")),
         bind(
             "left",
             TextToColumnsFocusPrevious,
@@ -1388,7 +1396,7 @@ mod tests {
                 .map(|binding| binding.chord.as_str().to_string())
                 .collect()
         };
-        let cases: [(&str, &'static str, &[&str]); 12] = [
+        let cases: [(&str, &'static str, &[&str]); 14] = [
             (
                 "TextColumnsWizard",
                 <TextToColumnsDefault as Action>::name_for_type(),
@@ -1442,6 +1450,16 @@ mod tests {
             (
                 "TextColumnsDelimiters",
                 <TextToColumnsFocusNext as Action>::name_for_type(),
+                &["right", "down"],
+            ),
+            (
+                "TextColumnsDateOrder",
+                <TextToColumnsOrderPrev as Action>::name_for_type(),
+                &["left", "up"],
+            ),
+            (
+                "TextColumnsDateOrder",
+                <TextToColumnsOrderNext as Action>::name_for_type(),
                 &["right", "down"],
             ),
             (

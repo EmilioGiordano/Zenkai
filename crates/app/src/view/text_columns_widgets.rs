@@ -27,6 +27,7 @@ pub(super) fn muted(theme: &Theme) -> Hsla {
 pub(super) fn field_row(
     label: &'static str,
     input: &Entity<InputState>,
+    disabled: bool,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
@@ -55,6 +56,7 @@ pub(super) fn field_row(
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false)
+                        .disabled(disabled)
                         .aria_label(label),
                 ),
         )

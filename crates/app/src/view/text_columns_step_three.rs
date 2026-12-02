@@ -7,8 +7,8 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::size_dialog::{ButtonLook, dialog_button};
-use super::text_columns::{Wizard, order_label};
-use super::text_columns_widgets::{MAX_SHOWN_COLUMNS, TEXT_CONTRAST, field_row, muted};
+use super::text_columns::{Phase, Wizard, order_label};
+use super::text_columns_widgets::{TEXT_CONTRAST, field_row, muted};
 use crate::actions::TextToColumnsAdvanced;
 use crate::contrast::readable;
 use crate::focus_ring::focus_ring;
@@ -46,14 +46,14 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let widest = wizard.widest().clamp(1, MAX_SHOWN_COLUMNS);
+        let shown = wizard.shown_columns().max(1);
         let mut list = v_flex()
             .id("ttc-columns")
             .key_context("TextColumnsColumns")
             .track_focus(&wizard.columns_focus)
             .role(Role::ListBox)
             .aria_label(t!("ttc.step3.columns_name"));
-        for piece in 0..widest {
+        for piece in 0..shown {
             let selected = wizard.selected_column == piece;
             let format = wizard.format(piece);
             let header: AnyElement = match format {
@@ -72,7 +72,7 @@ impl Workspace {
             };
             let dimmed = format == ColumnFormat::Skip;
             let mut values = h_flex().gap_2();
-            for row in wizard.preview.iter() {
+            for row in wizard.preview.rows.iter() {
                 let piece_text = row.pieces.get(piece).map(String::as_str).unwrap_or("");
                 let stays_text = match wizard.format(piece) {
                     ColumnFormat::Date(order) => matches!(
@@ -106,15 +106,21 @@ impl Workspace {
                     .border_color(theme.border)
                     .role(Role::ListBoxOption)
                     .aria_selected(selected)
-                    .when(selected, |row| row.aria_active_descendant())
+                    .when(selected, |row| {
+                        row.aria_active_descendant()
+                            .border_2()
+                            .border_color(theme.primary)
+                    })
                     .when(focused, |row| row.shadow(focus_ring(theme)))
                     .when(dimmed, |row| row.opacity(0.6))
                     .on_click(cx.listener(move |this, _, _, cx| this.text_select_column(piece, cx)))
                     .child(
-                        div()
+                        h_flex()
+                            .gap_1()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted(theme))
+                            .when(selected, |heading| heading.child("\u{25b8}"))
                             .child(header),
                     )
                     .child(values),
@@ -159,6 +165,7 @@ impl Workspace {
             .child(field_row(
                 t!("ttc.destination"),
                 &wizard.destination_text,
+                wizard.phase != Phase::Editing,
                 window,
                 cx,
             ))

@@ -138,7 +138,9 @@ impl Workspace {
                     })
                     .when(!back_enabled, |wrapper| wrapper.opacity(0.45))
                     .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(TextToColumnsBack), cx)
+                        if back_enabled {
+                            window.dispatch_action(Box::new(TextToColumnsBack), cx)
+                        }
                     })
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
                         if back_enabled && activates_button(event) {
@@ -165,7 +167,9 @@ impl Workspace {
                     })
                     .when(next_dimmed, |wrapper| wrapper.opacity(0.45))
                     .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(TextToColumnsNext), cx)
+                        if !next_dimmed {
+                            window.dispatch_action(Box::new(TextToColumnsNext), cx)
+                        }
                     })
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
                         if !next_dimmed && activates_button(event) {
