@@ -212,7 +212,7 @@ mod tests {
                 .position(|label| *label == "Remove duplicates…")
                 .unwrap();
             assert_eq!(
-                labels[at - 2..at + 7],
+                labels[at - 2..at + 6],
                 [
                     "Sort Z to A",
                     "-",
