@@ -1308,6 +1308,14 @@ impl Grid {
         }
     }
 
+    // The cell under a window position, for a caller that takes the click itself.
+    pub fn cell_at(&self, position: Point<Pixels>) -> Option<CellPos> {
+        match self.hit(position) {
+            Hit::Cell(pos) if self.bounds.contains(&position) => Some(pos),
+            Hit::Cell(_) | Hit::Corner | Hit::RowHeader(_) | Hit::ColHeader(_) => None,
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,

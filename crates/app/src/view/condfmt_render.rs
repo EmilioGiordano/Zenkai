@@ -355,7 +355,12 @@ impl Workspace {
                         || Box::new(ApplyCondFmt),
                     )),
             );
-        dialog_overlay(panel)
+        dialog_overlay(panel).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.point_condfmt_at(event.position, window, cx)
+            }),
+        )
     }
 
     fn render_condfmt_alert(

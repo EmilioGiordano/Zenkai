@@ -8,6 +8,7 @@ use zenkai_types::{CellPos, CellStyle, Range, WorkbookId};
 
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
+use crate::condfmt::reference::{absolute, with_clicked_cell};
 use crate::condfmt::{RuleKind, build_rule};
 use crate::document::EditMark;
 
@@ -96,10 +97,6 @@ fn engine_refusal_text(error: &EngineError) -> Option<String> {
         }
         _ => None,
     }
-}
-
-fn absolute(active: CellPos) -> String {
-    format!("=${}${}", active.col, active.row)
 }
 
 fn field_state(
@@ -245,6 +242,32 @@ impl Workspace {
             state.focus(window, cx);
             state.select_all(window, cx);
         });
+    }
+
+    pub(super) fn point_condfmt_at(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pos) = self.grid.read(cx).cell_at(position) else {
+            return;
+        };
+        let CondFmt::Dialog(dialog) = &self.condfmt else {
+            return;
+        };
+        let into = match dialog.kind {
+            RuleKind::Between if dialog.second.focus_handle(cx).is_focused(window) => {
+                &dialog.second
+            }
+            _ => &dialog.first,
+        };
+        let Some(text) = with_clicked_cell(&into.read(cx).value(), pos) else {
+            return;
+        };
+        into.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.condfmt_changed(cx);
+        cx.notify();
     }
 
     fn condfmt_changed(&mut self, cx: &mut Context<Self>) {
