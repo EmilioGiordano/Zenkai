@@ -417,7 +417,7 @@ impl Workspace {
         } else if dialog.align.shrink_focus.is_focused(window) {
             dialog.align.draft.toggle_shrink();
         } else if dialog.align.vertical_text_focus.is_focused(window) {
-            let previous = parse_degrees(&dialog.align.degrees.read(cx).value().to_string());
+            let previous = parse_degrees(&dialog.align.degrees.read(cx).value());
             dialog.align.draft.toggle_stacked(previous);
             if !dialog.align.draft.stacked() {
                 let restored = dialog
@@ -715,7 +715,7 @@ impl Workspace {
 
     pub(super) fn click_vertical_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.format_dialog.as_mut() {
-            let previous = parse_degrees(&dialog.align.degrees.read(cx).value().to_string());
+            let previous = parse_degrees(&dialog.align.degrees.read(cx).value());
             dialog.align.draft.toggle_stacked(previous);
             if !dialog.align.draft.stacked() {
                 let restored = dialog

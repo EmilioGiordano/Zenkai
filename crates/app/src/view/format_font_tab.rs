@@ -21,6 +21,14 @@ use crate::tab_colors::{Swatch, glyph_color, hex};
 
 pub(super) type ClickCheck = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
+pub(super) struct CheckRow<'a> {
+    pub id: &'static str,
+    pub text: &'static str,
+    pub check: Check,
+    pub focus: &'a FocusHandle,
+    pub click: ClickCheck,
+}
+
 const FONT_COLUMN: f32 = 240.0;
 const STYLE_COLUMN: f32 = 136.0;
 const SIZE_COLUMN: f32 = 88.0;
@@ -106,20 +114,24 @@ impl Workspace {
                     .child(
                         v_flex()
                             .child(self.render_check(
-                                "format-underline",
-                                t!("format.font.underline"),
-                                pane.draft.underline_check(),
-                                &pane.underline_focus,
-                                Workspace::click_underline,
+                                CheckRow {
+                                    id: "format-underline",
+                                    text: t!("format.font.underline"),
+                                    check: pane.draft.underline_check(),
+                                    focus: &pane.underline_focus,
+                                    click: Workspace::click_underline,
+                                },
                                 window,
                                 cx,
                             ))
                             .child(self.render_check(
-                                "format-strikethrough",
-                                t!("format.font.strikethrough"),
-                                pane.draft.strike_check(),
-                                &pane.strike_focus,
-                                Workspace::click_strikethrough,
+                                CheckRow {
+                                    id: "format-strikethrough",
+                                    text: t!("format.font.strikethrough"),
+                                    check: pane.draft.strike_check(),
+                                    focus: &pane.strike_focus,
+                                    click: Workspace::click_strikethrough,
+                                },
                                 window,
                                 cx,
                             )),
@@ -457,14 +469,17 @@ impl Workspace {
 
     pub(super) fn render_check(
         &self,
-        id: &'static str,
-        text: &'static str,
-        check: Check,
-        focus: &FocusHandle,
-        click: ClickCheck,
+        row: CheckRow,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let CheckRow {
+            id,
+            text,
+            check,
+            focus,
+            click,
+        } = row;
         let theme = cx.theme();
         let focused = focus.is_focused(window);
         let toggled = match check {

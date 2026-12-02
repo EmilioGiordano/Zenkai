@@ -9,7 +9,7 @@ use zenkai_types::{HAlign, VAlign};
 
 use super::Workspace;
 use super::format_dialog_view::secondary_text;
-use super::format_font_tab::ClickCheck;
+use super::format_font_tab::{CheckRow, ClickCheck};
 use crate::contrast::readable;
 use crate::focus_ring::focus_ring;
 use crate::font_draft::Check;
@@ -26,6 +26,16 @@ const PIVOT_Y: f32 = 50.0;
 const NEEDLE_RADIUS: f32 = 34.0;
 const SAMPLE_RADIUS: f32 = 50.0;
 const DANGER_CONTRAST: f32 = 3.0;
+
+struct Dropdown<'a> {
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    list: AlignList,
+    focus: &'a FocusHandle,
+    toggle: ClickCheck,
+    rows: Vec<Stateful<Div>>,
+}
 
 fn h_align_label(align: HAlign) -> &'static str {
     match align {
@@ -93,20 +103,24 @@ impl Workspace {
                         h_flex()
                             .gap_3()
                             .child(self.render_check(
-                                "format-align-wrap",
-                                t!("format.align.wrap"),
-                                draft.wrap_check(),
-                                &pane.wrap_focus,
-                                Workspace::click_align_wrap,
+                                CheckRow {
+                                    id: "format-align-wrap",
+                                    text: t!("format.align.wrap"),
+                                    check: draft.wrap_check(),
+                                    focus: &pane.wrap_focus,
+                                    click: Workspace::click_align_wrap,
+                                },
                                 window,
                                 cx,
                             ))
                             .child(self.render_check(
-                                "format-align-shrink",
-                                t!("format.align.shrink"),
-                                draft.shrink_check(),
-                                &pane.shrink_focus,
-                                Workspace::click_align_shrink,
+                                CheckRow {
+                                    id: "format-align-shrink",
+                                    text: t!("format.align.shrink"),
+                                    check: draft.shrink_check(),
+                                    focus: &pane.shrink_focus,
+                                    click: Workspace::click_align_shrink,
+                                },
                                 window,
                                 cx,
                             )),
@@ -172,13 +186,15 @@ impl Workspace {
                     .unwrap_or_default()
                     .to_string();
                 self.dropdown_button(
-                    "format-halign",
-                    t!("format.align.horizontal"),
-                    value,
-                    AlignList::Horizontal,
-                    &dialog.align.horizontal_focus,
-                    Workspace::toggle_horizontal_list,
-                    rows,
+                    Dropdown {
+                        id: "format-halign",
+                        label: t!("format.align.horizontal"),
+                        value,
+                        list: AlignList::Horizontal,
+                        focus: &dialog.align.horizontal_focus,
+                        toggle: Workspace::toggle_horizontal_list,
+                        rows,
+                    },
                     window,
                     cx,
                 )
@@ -210,13 +226,15 @@ impl Workspace {
                     .unwrap_or_default()
                     .to_string();
                 self.dropdown_button(
-                    "format-valign",
-                    t!("format.align.vertical"),
-                    value,
-                    AlignList::Vertical,
-                    &dialog.align.vertical_focus,
-                    Workspace::toggle_vertical_list,
-                    rows,
+                    Dropdown {
+                        id: "format-valign",
+                        label: t!("format.align.vertical"),
+                        value,
+                        list: AlignList::Vertical,
+                        focus: &dialog.align.vertical_focus,
+                        toggle: Workspace::toggle_vertical_list,
+                        rows,
+                    },
                     window,
                     cx,
                 )
@@ -226,16 +244,19 @@ impl Workspace {
 
     fn dropdown_button(
         &self,
-        id: &'static str,
-        label: &'static str,
-        value: String,
-        list: AlignList,
-        focus: &FocusHandle,
-        toggle: ClickCheck,
-        rows: Vec<Stateful<Div>>,
+        dropdown: Dropdown,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let Dropdown {
+            id,
+            label,
+            value,
+            list,
+            focus,
+            toggle,
+            rows,
+        } = dropdown;
         let theme = cx.theme();
         let secondary = secondary_text(theme);
         let focused = focus.is_focused(window);
@@ -310,7 +331,7 @@ impl Workspace {
         let degrees = if stacked {
             None
         } else {
-            parse_degrees(&dialog.align.degrees.read(cx).value().to_string())
+            parse_degrees(&dialog.align.degrees.read(cx).value())
         };
         let label = match degrees {
             Some(angle) => format!("{}: {angle}°", t!("format.align.dial")),
@@ -470,11 +491,13 @@ impl Workspace {
                     )
             }))
             .child(self.render_check(
-                "format-vertical-text",
-                t!("format.align.vertical_text"),
-                pane.draft.vertical_check(),
-                &pane.vertical_text_focus,
-                Workspace::click_vertical_text,
+                CheckRow {
+                    id: "format-vertical-text",
+                    text: t!("format.align.vertical_text"),
+                    check: pane.draft.vertical_check(),
+                    focus: &pane.vertical_text_focus,
+                    click: Workspace::click_vertical_text,
+                },
                 window,
                 cx,
             ))
