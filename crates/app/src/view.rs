@@ -41,6 +41,7 @@ mod duplicate_removal;
 mod fill_handle;
 mod fill_series;
 mod fill_series_actions;
+mod fill_series_controls;
 mod fill_series_dialog;
 mod fill_series_run;
 mod filters;
