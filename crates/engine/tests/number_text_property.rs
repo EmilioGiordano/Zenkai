@@ -26,6 +26,8 @@ fn text_strategy() -> impl Strategy<Value = String> {
         Just("0.5".to_string()),
         Just("$1,200".to_string()),
         Just("12%".to_string()),
+        Just("12.5 €".to_string()),
+        Just("$12%".to_string()),
         Just("1E3".to_string()),
         Just("-5".to_string()),
         Just("+5".to_string()),
@@ -39,6 +41,23 @@ fn text_strategy() -> impl Strategy<Value = String> {
         Just("2024-03-02".to_string()),
         Just("".to_string()),
     ]
+}
+
+fn converted_value(text: &str) -> Option<f64> {
+    match text {
+        "49" => Some(49.0),
+        " 30 " => Some(30.0),
+        "0.5" => Some(0.5),
+        "$1,200" => Some(1200.0),
+        "12%" => Some(0.12),
+        "12.5 €" => Some(12.5),
+        "1E3" => Some(1000.0),
+        "-5" => Some(-5.0),
+        "+5" => Some(5.0),
+        "(120)" => Some(-120.0),
+        "1,234.50" => Some(1234.5),
+        _ => None,
+    }
 }
 
 proptest! {
@@ -60,10 +79,12 @@ proptest! {
             .count() as u64;
         let end = pos(rows.len() as i64 - 1, 3);
         let outcome = book.convert_number_text(SHEET, Range::new(pos(0, 0), end)).unwrap();
-        eprintln!(
-            "cells={} flagged={} converted={} kept={}",
-            rows.len() * 4, converted, outcome.converted, outcome.skipped(),
-        );
+        for (row, texts) in rows.iter().enumerate() {
+            for (col, text) in texts.iter().enumerate() {
+                let at = pos(row as i64, col as i64);
+                prop_assert_eq!(book.cell(SHEET, at).number, converted_value(text), "{}", text);
+            }
+        }
         prop_assert_eq!(outcome.merged, 0);
         prop_assert_eq!(
             outcome.converted + outcome.kept_zeros + outcome.kept_long + outcome.ambiguous,
