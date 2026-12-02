@@ -60,6 +60,35 @@ struct Paste<'a> {
     approved: &'a [Loss],
 }
 
+// One area of a write. `math` holds the copied values as they were before the first area was
+// written: an area may cover the copied cells, and Excel uses the copied values for all of them.
+struct Run<'a> {
+    target: Range,
+    choice: Choice,
+    math: Option<&'a MathPaste<'a>>,
+    approved: &'a [Loss],
+}
+
+fn losses_over(
+    workbook: &Workbook,
+    sheet: SheetId,
+    targets: &[Range],
+    math: &MathPaste<'_>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Loss>, EngineError> {
+    let mut found = Vec::new();
+    if math.operation == Operation::None {
+        return Ok(found);
+    }
+    for target in targets {
+        merge_losses(
+            &mut found,
+            workbook.math_losses(sheet, *target, math, cancel)?,
+        );
+    }
+    Ok(found)
+}
+
 // The losses of several areas as one list, the way one area would report them.
 fn merge_losses(into: &mut Vec<Loss>, more: Vec<Loss>) {
     for loss in more {
@@ -196,9 +225,10 @@ impl InternalClip {
         Ok(Some(target))
     }
 
-    fn needs_math(&self, target: Range, choice: Choice) -> bool {
+    fn needs_math(&self, targets: &[Range], choice: Choice) -> bool {
         let (rows, cols) = self.pasted_size(choice.orientation);
-        let tiled = target.cell_count() > u64::from(rows) * u64::from(cols);
+        let block = u64::from(rows) * u64::from(cols);
+        let tiled = targets.iter().map(Range::cell_count).sum::<u64>() > block;
         choice.operation != Operation::None
             || (choice.content == Content::Values && (choice.blanks == Blanks::Skip || tiled))
     }
@@ -212,19 +242,12 @@ impl InternalClip {
         choice: Choice,
         cancel: &AtomicBool,
     ) -> Result<Vec<Loss>, EngineError> {
-        let mut found = Vec::new();
         if choice.operation == Operation::None {
-            return Ok(found);
+            return Ok(Vec::new());
         }
         let operands = clipboard::operands(workbook, self.sheet, &self.shape);
         let math = self.math_of(&operands, choice);
-        for target in targets {
-            merge_losses(
-                &mut found,
-                workbook.math_losses(sheet, *target, &math, cancel)?,
-            );
-        }
-        Ok(found)
+        losses_over(workbook, sheet, targets, &math, cancel)
     }
 
     fn math_of<'a>(
@@ -275,10 +298,27 @@ impl InternalClip {
             choice,
             approved,
         } = paste;
+        let operands = self
+            .needs_math(targets, choice)
+            .then(|| clipboard::operands(workbook, self.sheet, &self.shape));
+        let math = operands
+            .as_deref()
+            .map(|operands| self.math_of(operands, choice));
+        let math = math.as_ref();
         if let [only] = targets {
-            return self.write_area(workbook, sheet, *only, choice, approved, cancel);
+            let run = Run {
+                target: *only,
+                choice,
+                math,
+                approved,
+            };
+            return self.write_area(workbook, sheet, run, cancel);
         }
-        let found = self.losses(workbook, sheet, targets, choice, cancel)?;
+        let losses = |workbook: &Workbook, targets: &[Range]| match math {
+            Some(math) => losses_over(workbook, sheet, targets, math, cancel),
+            None => Ok(Vec::new()),
+        };
+        let found = losses(workbook, targets)?;
         if found != approved {
             return Ok(Written::Changed(found));
         }
@@ -286,11 +326,17 @@ impl InternalClip {
         let written = workbook.as_one_undo_step(|workbook| {
             let (mut text_left, mut wrote) = (0, false);
             for (index, target) in targets.iter().enumerate() {
-                let own = self.losses(workbook, sheet, &[*target], choice, cancel)?;
+                let own = losses(workbook, &[*target])?;
+                let run = Run {
+                    target: *target,
+                    choice,
+                    math,
+                    approved: &own,
+                };
                 if let Written::Done {
                     text_left: left,
                     wrote: written,
-                } = self.write_area(workbook, sheet, *target, choice, &own, cancel)?
+                } = self.write_area(workbook, sheet, run, cancel)?
                 {
                     text_left += left;
                     wrote |= written;
@@ -313,29 +359,31 @@ impl InternalClip {
         &self,
         workbook: &mut Workbook,
         sheet: SheetId,
-        target: Range,
-        choice: Choice,
-        approved: &[Loss],
+        run: Run<'_>,
         cancel: &AtomicBool,
     ) -> Result<Written, EngineError> {
-        if !self.needs_math(target, choice) {
+        let Run {
+            target,
+            choice,
+            math,
+            approved,
+        } = run;
+        let Some(math) = math else {
             self.paste_special(workbook, sheet, target, choice)?;
             return Ok(Written::Done {
                 text_left: 0,
                 wrote: true,
             });
-        }
-        let operands = clipboard::operands(workbook, self.sheet, &self.shape);
-        let math = self.math_of(&operands, choice);
+        };
         let formats = choice.content == Content::All;
         if formats {
-            let found = workbook.math_losses(sheet, target, &math, cancel)?;
+            let found = workbook.math_losses(sheet, target, math, cancel)?;
             if found != approved {
                 return Ok(Written::Changed(found));
             }
         }
         let write = |workbook: &mut Workbook| -> Result<MathPasted, EngineError> {
-            let pasted = workbook.paste_math(sheet, target, &math, approved, cancel)?;
+            let pasted = workbook.paste_math(sheet, target, math, approved, cancel)?;
             if formats && matches!(pasted, MathPasted::Written { .. }) {
                 self.paste_blocks(workbook, sheet, target, PasteContent::Formats, choice)?;
             }
