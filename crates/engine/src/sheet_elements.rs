@@ -76,7 +76,8 @@ pub enum Relationships {
 }
 
 // Which inserted or deleted rows and columns leave an element right; Zenkai cannot shift
-// the ranges it names, as Excel would.
+// the ranges it names, as Excel would, except the numbers stored as text that
+// ignoredErrors holds, which are written again after each move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Reach {
     // The last row and column its ranges name.
@@ -260,6 +261,12 @@ impl Elements {
                 return Elements::over(budget);
             }
             let points = points_into_relationships(node);
+            // No schema gives ignoredErrors a relationship. Zenkai writes the element on its
+            // own, so one tied to the relationships part would be written beside it.
+            if points && name == "ignoredErrors" {
+                tracing::warn!("ignored errors with a relationship are not kept");
+                continue;
+            }
             // Excel writes part of some elements, such as list validations naming another
             // sheet, into the sheet's extension list, which is not kept: keeping the rest
             // would hide the loss.
@@ -288,8 +295,11 @@ impl Elements {
                 name,
                 place,
                 digest: digest(&xml),
+                reach: match name {
+                    "ignoredErrors" => ignored_errors_reach(&xml),
+                    _ => reach(node),
+                },
                 xml: xml.into(),
-                reach: reach(node),
             };
             match (&mut linked, points) {
                 (Some(linked), true) => linked.push(element),
@@ -345,6 +355,87 @@ impl Elements {
         }
     }
 
+    // The sqref lists of the sheet's numberStoredAsText entries, and the kept text of
+    // every other ignored-error rule; entries of other rules stay byte-identical.
+    // A rule that mixes numberStoredAsText with other flags keeps those flags: only
+    // the number part moves into the numbers entry.
+    pub(crate) fn ignored_error_parts(&self) -> (Vec<String>, Vec<String>) {
+        let Some(element) = self.all().find(|element| element.name == "ignoredErrors") else {
+            return (Vec::new(), Vec::new());
+        };
+        // The kept text was rebuilt without namespace declarations; without them `rebuild`
+        // takes every rule for a foreign element and drops it.
+        let declared = format!(
+            r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{}</worksheet>"#,
+            element.xml
+        );
+        let Ok(document) = roxmltree::Document::parse(&declared) else {
+            return (Vec::new(), Vec::new());
+        };
+        let Some(ignored) = document.root_element().children().find(Node::is_element) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut numbers = Vec::new();
+        let mut others = Vec::new();
+        for child in ignored.children().filter(|node| node.is_element()) {
+            if child.attribute("numberStoredAsText") == Some("1") {
+                if let Some(sqref) = child.attribute("sqref") {
+                    numbers.push(sqref.to_string());
+                }
+                if let Some(xml) = without_number_flag(child) {
+                    others.push(xml);
+                }
+                continue;
+            }
+            match rebuild(child, MAX_ELEMENT_BYTES) {
+                Ok(xml) => others.push(xml),
+                Err(_) => {
+                    tracing::warn!("an ignored-error rule that cannot be rebuilt is not kept");
+                }
+            }
+        }
+        (numbers, others)
+    }
+
+    // Replaces the sheet's numberStoredAsText entry with `sqref`, keeping the other
+    // rules; without it and without other rules the element goes.
+    pub(crate) fn set_number_text_ignores(&mut self, sqref: Option<&str>) {
+        let (_, others) = self.ignored_error_parts();
+        let mut body = String::new();
+        if let Some(sqref) = sqref.filter(|sqref| !sqref.is_empty()) {
+            let mut entry = String::from("<ignoredError sqref=\"");
+            match push_escaped(&mut entry, sqref, attribute_entity, MAX_ELEMENT_BYTES) {
+                Ok(()) => {
+                    entry.push_str("\" numberStoredAsText=\"1\"/>");
+                    body.push_str(&entry);
+                }
+                Err(_) => tracing::warn!("ignored numbers too large to write are not kept"),
+            }
+        }
+        for other in &others {
+            body.push_str(other);
+        }
+        self.standalone
+            .retain(|element| element.name != "ignoredErrors");
+        let Some(xml) =
+            (!body.is_empty()).then(|| format!("<ignoredErrors>{body}</ignoredErrors>"))
+        else {
+            return;
+        };
+        let order = CARRIED
+            .iter()
+            .position(|(name, _)| *name == "ignoredErrors")
+            .unwrap_or(0);
+        self.standalone.push(Element {
+            order,
+            name: "ignoredErrors",
+            place: Place::AfterBreaks,
+            digest: digest(&xml),
+            reach: ignored_errors_reach(&xml),
+            xml: xml.into(),
+        });
+    }
+
     // What a save may write into a file that holds `remains` of the sheet.
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
@@ -353,7 +444,16 @@ impl Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
             },
-            Remains::Nothing => Elements::default(),
+            // Zenkai keeps ignoredErrors in step with the model, so a whole save writes it too.
+            Remains::Nothing => Elements {
+                linked: Linked::Dropped,
+                standalone: self
+                    .standalone
+                    .iter()
+                    .filter(|element| element.name == "ignoredErrors")
+                    .cloned()
+                    .collect(),
+            },
         }
     }
 
@@ -376,8 +476,11 @@ impl Elements {
 
     // Rows or columns from `from` (1-based) on were inserted or deleted on this sheet. The
     // parts the relationships point at (drawing anchors, table ranges, pivot locations,
-    // comment cells) name rows and columns Zenkai cannot shift, so they all go.
+    // comment cells) name rows and columns Zenkai cannot shift, so they all go. The ignored
+    // numbers go too, out of what an undo brings back: `IgnoredNumbers` moves them, both ways,
+    // and the caller writes them again.
     pub fn moved(&mut self, axis: Axis, from: u32) -> Option<Elements> {
+        self.set_number_text_ignores(None);
         let changed = self.linked != Linked::Dropped
             || self
                 .standalone
@@ -406,6 +509,31 @@ impl Elements {
 
 fn in_main(node: Node) -> bool {
     node.tag_name().namespace() == Some(MAIN)
+}
+
+fn ignored_errors_reach(xml: &str) -> Reach {
+    let mut reach = Reach::NONE;
+    let Ok(document) = roxmltree::Document::parse(xml) else {
+        return Reach::SHEET;
+    };
+    for child in document
+        .root_element()
+        .children()
+        .filter(|node| node.is_element() && !is_number_rule(*node))
+    {
+        if let Some(sqref) = child.attribute("sqref") {
+            reach = reach.including(sqref);
+        }
+    }
+    reach
+}
+
+fn is_number_rule(rule: Node) -> bool {
+    rule.attribute("numberStoredAsText") == Some("1")
+        && !has_content(rule)
+        && rule.attributes().all(|held| {
+            held.namespace().is_none() && matches!(held.name(), "sqref" | "numberStoredAsText")
+        })
 }
 
 // The names of the elements in the sheet's own extension list.
@@ -544,6 +672,34 @@ fn has_content(node: Node) -> bool {
 enum Visit<'a, 'input> {
     Open(Node<'a, 'input>),
     Close(Node<'a, 'input>),
+}
+
+// A mixed ignored-error rule with numberStoredAsText removed: a rule with no other
+// flag says nothing, so it goes; anything rebuild cannot express stays whole.
+fn without_number_flag(node: Node) -> Option<String> {
+    if has_content(node) || node.attributes().any(|held| held.namespace().is_some()) {
+        return rebuild(node, MAX_ELEMENT_BYTES).ok();
+    }
+    let mut xml = String::from("<ignoredError");
+    let mut kept = false;
+    for held in node.attributes() {
+        if held.name() == "numberStoredAsText" {
+            continue;
+        }
+        xml.push(' ');
+        xml.push_str(held.name());
+        xml.push_str("=\"");
+        if push_escaped(&mut xml, held.value(), attribute_entity, MAX_ELEMENT_BYTES).is_err() {
+            return None;
+        }
+        xml.push('"');
+        kept = kept || held.name() != "sqref";
+    }
+    if !kept {
+        return None;
+    }
+    xml.push_str("/>");
+    Some(xml)
 }
 
 // Walks the tree with its own stack instead of recursion, however deep the file nests it,
@@ -790,6 +946,126 @@ mod tests {
             r#"<formula1>" a "</formula1></dataValidation></dataValidations>"#
         );
         assert_eq!(at(&elements(validation), Place::BeforePrint), validation);
+    }
+
+    #[test]
+    fn ignored_number_text_round_trips_with_other_rules_kept() {
+        let mut kept = elements(concat!(
+            r#"<ignoredErrors><ignoredError sqref="A1 A2" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        ));
+        let (numbers, _) = kept.ignored_error_parts();
+        assert_eq!(numbers, vec!["A1 A2".to_string()]);
+        kept.set_number_text_ignores(Some("A1 A3"));
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            concat!(
+                r#"<ignoredErrors>"#,
+                r#"<ignoredError sqref="A1 A3" numberStoredAsText="1"/>"#,
+                r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+            )
+        );
+        kept.set_number_text_ignores(None);
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            r#"<ignoredErrors><ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        );
+    }
+
+    #[test]
+    fn a_combined_rule_keeps_its_other_attributes() {
+        let mut kept = elements(concat!(
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1" evaluatedFormula="1"/>"#,
+            r#"</ignoredErrors>"#
+        ));
+        let (numbers, others) = kept.ignored_error_parts();
+        assert_eq!(numbers, vec!["A1".to_string()]);
+        assert_eq!(others.len(), 1);
+        assert!(others[0].contains("evaluatedFormula=\"1\""));
+        assert!(!others[0].contains("numberStoredAsText"));
+        kept.set_number_text_ignores(Some("A1"));
+        let xml = at(&kept, Place::AfterBreaks);
+        assert!(
+            xml.contains(r#"sqref="A1" numberStoredAsText="1""#),
+            "{xml}"
+        );
+        assert!(xml.contains("evaluatedFormula=\"1\""), "{xml}");
+        kept.set_number_text_ignores(None);
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            format!("<ignoredErrors>{}</ignoredErrors>", others[0])
+        );
+    }
+
+    #[test]
+    fn an_emptied_ignored_errors_element_goes() {
+        let mut kept = elements(
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#,
+        );
+        kept.set_number_text_ignores(None);
+        assert_eq!(at(&kept, Place::AfterBreaks), "");
+    }
+
+    #[test]
+    fn a_carried_sqref_is_escaped_when_written() {
+        let mut kept = Elements::default();
+        kept.set_number_text_ignores(Some("A1 \"/><x&"));
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            concat!(
+                r#"<ignoredErrors><ignoredError sqref="A1 &quot;/&gt;&lt;x&amp;" "#,
+                r#"numberStoredAsText="1"/></ignoredErrors>"#
+            )
+        );
+        let (numbers, _) = kept.ignored_error_parts();
+        assert_eq!(numbers, vec!["A1 \"/><x&".to_string()]);
+    }
+
+    #[test]
+    fn ignored_errors_with_a_relationship_are_written_once() {
+        let drawing = r#"<drawing r:id="rId1"/>"#;
+        let mut kept = elements(&format!(
+            "{}{drawing}",
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1" r:id="rId9"/></ignoredErrors>"#
+        ));
+        assert_eq!(at(&kept, Place::AfterBreaks), drawing);
+        kept.set_number_text_ignores(Some("B2"));
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            format!(
+                r#"<ignoredErrors><ignoredError sqref="B2" numberStoredAsText="1"/></ignoredErrors>{drawing}"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_move_keeps_the_ignored_rules_it_leaves_right() {
+        let mut kept = elements(concat!(
+            r#"<ignoredErrors><ignoredError sqref="A9" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        ));
+        let rule =
+            r#"<ignoredErrors><ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#;
+        kept.moved(Axis::Rows, 3);
+        assert_eq!(at(&kept, Place::AfterBreaks), rule);
+        kept.set_number_text_ignores(Some("A9"));
+        let before = kept.moved(Axis::Rows, 2).unwrap();
+        assert_eq!(at(&before, Place::AfterBreaks), rule);
+        assert_eq!(at(&kept, Place::AfterBreaks), "");
+    }
+
+    #[test]
+    fn a_whole_save_writes_the_ignored_errors_alone() {
+        let ignored =
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#;
+        let sheet = elements(&format!(r#"<sortState ref="A1:B2"/>{ignored}"#));
+        assert_eq!(written(&sheet.left_in(Remains::Nothing)), ignored);
+        let mut fresh = Elements::default();
+        fresh.set_number_text_ignores(Some("B2"));
+        assert_eq!(
+            written(&fresh.left_in(Remains::Nothing)),
+            r#"<ignoredErrors><ignoredError sqref="B2" numberStoredAsText="1"/></ignoredErrors>"#
+        );
     }
 
     #[test]

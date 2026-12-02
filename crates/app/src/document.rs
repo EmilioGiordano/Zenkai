@@ -7,7 +7,8 @@ use zenkai_i18n::t;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
-    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Stamp, Unsupported, Workbook,
+    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Separators, Stamp,
+    Unsupported, Workbook,
 };
 use zenkai_grid::{GridCell, ViewState};
 use zenkai_types::{
@@ -186,10 +187,12 @@ impl Document {
         id: WorkbookId,
         space: SpaceId,
         untitled: u32,
-        workbook: Workbook,
+        mut workbook: Workbook,
         path: Option<PathBuf>,
         unsupported: Vec<Unsupported>,
     ) -> Document {
+        // Error flags follow the interface language; a restart applies a new one.
+        workbook.set_number_separators(Separators::of(zenkai_i18n::active().language()));
         let sheets = workbook.sheets();
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
@@ -303,6 +306,16 @@ impl Document {
         }
         self.queue(edit);
         self.dirty = true;
+        Ok(())
+    }
+
+    // A session-only ignore changes no file content, so it marks nothing modified
+    // and leaves no recovery trace beyond the workbook itself.
+    pub fn queue_transient(&mut self, edit: Edit) -> Result<(), ReadOnlyRefusal> {
+        if self.read_only {
+            return Err(ReadOnlyRefusal);
+        }
+        self.pending.push(edit);
         Ok(())
     }
 
@@ -838,16 +851,19 @@ fn read_cell_noting(
     let formula = formulas
         .then(|| workbook.input(sheet, pos))
         .filter(|input| input.starts_with('='));
+    let number_as_text = formula.is_none() && workbook.number_text_flag(sheet, pos);
     Some(match formula {
         Some(formula) => GridCell {
             text: formula.into(),
             kind: zenkai_types::ValueKind::Text,
             style: shown,
+            number_as_text: false,
         },
         None => GridCell {
             text: view.text.into(),
             kind: view.kind,
             style: shown,
+            number_as_text,
         },
     })
 }
@@ -1313,6 +1329,17 @@ mod tests {
         assert_eq!(document.queue_user_edit(noop()), Ok(()));
         assert!(document.dirty);
         assert!(document.take_batch().is_some());
+    }
+
+    #[test]
+    fn a_transient_edit_queues_without_marking_the_document() {
+        let mut document = document();
+        assert_eq!(document.queue_transient(noop()), Ok(()));
+        assert!(!document.dirty);
+        assert_eq!(document.edit_count(), 0);
+        assert!(document.has_pending());
+        document.read_only = true;
+        assert_eq!(document.queue_transient(noop()), Err(ReadOnlyRefusal));
     }
 
     #[test]

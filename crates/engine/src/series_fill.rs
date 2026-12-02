@@ -10,6 +10,7 @@ use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 use crate::error::EngineError;
 use crate::fill::FillMode;
 use crate::inputs_plan::array_split_by;
+use crate::range_set::RangeSet;
 use crate::series::{SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 use crate::watch::Watch;
 use crate::workbook::{Engine, Workbook};
@@ -183,14 +184,17 @@ impl Workbook {
             Work::Values { lines, columns } => {
                 let blocks = blocks::built(lines, *columns, written, plan.cells, &mut watch)?;
                 let formats = blocks::number_formats(lines, written, plan.cells);
-                self.log_content(sheet, written);
+                self.log_bookkeeping(sheet, written);
+                let runs = lines.iter().flat_map(|line| line.runs.iter().copied());
+                self.forget_ignores(sheet, &RangeSet::of(runs));
                 // Formats go first: a cell formatted as text would keep a number as text.
-                self.in_fill_group(sheet, written, |book| {
+                let filled = self.in_fill_group(sheet, written, |book| {
                     book.write_number_formats(sheet, &formats)?;
                     blocks
                         .iter()
                         .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
-                })?;
+                });
+                self.settled(filled)?;
             }
         }
         Ok(plan)

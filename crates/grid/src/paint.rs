@@ -36,6 +36,7 @@ pub struct Colors {
     selection: Hsla,
     error: Hsla,
     red_text: Option<Hsla>,
+    error_flag: Hsla,
     frozen: Hsla,
     frozen_alone: Hsla,
     button: ButtonColors,
@@ -153,6 +154,13 @@ impl Colors {
             selection: accent.opacity(if high_contrast { 0.3 } else { 0.14 }),
             error: theme.danger,
             red_text: red_text_lift(theme.mode.is_dark(), high_contrast),
+            // The green corner triangle: the selection green in both themes, and
+            // the one new token of the High Contrast palette.
+            error_flag: if high_contrast {
+                rgb(0x00_FF_00).into()
+            } else {
+                accent
+            },
             frozen: frozen_divider(theme.muted_foreground, true),
             frozen_alone: frozen_divider(theme.muted_foreground, false),
             button: ButtonColors {
@@ -206,6 +214,30 @@ pub struct Frame {
 const FILL_HANDLE: f32 = 7.0;
 pub const PENDING_COLOR: u32 = 0xD9_A0_3F;
 const REVIEW_STRIPE: f32 = 3.0;
+const ERROR_TRIANGLE: f32 = 7.0;
+
+fn paint_error_triangle(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Hsla,
+) {
+    let mut builder = gpui_kit::PathBuilder::fill();
+    builder.move_to(point(origin.x + px(x), origin.y + px(y)));
+    builder.line_to(point(origin.x + px(x + size), origin.y + px(y)));
+    builder.line_to(point(origin.x + px(x), origin.y + px(y + size)));
+    builder.close();
+    match builder.build() {
+        Ok(path) => window.paint_path(path, color),
+        Err(error) => {
+            if PaintFailure::ErrorTriangle.first_occurrence() {
+                tracing::warn!(%error, "failed to build the error triangle path");
+            }
+        }
+    }
+}
 const MAX_WRAPPED_CHARS: usize = 2_000;
 
 // Excel's reference colours while editing a formula, in order of appearance.
@@ -357,6 +389,13 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                     let amber: Hsla = rgb(PENDING_COLOR).into();
                     window.paint_quad(fill(rect(origin, *x, *y, *w, *h), amber.opacity(0.18)));
                     window.paint_quad(fill(rect(origin, *x, *y, REVIEW_STRIPE * z, *h), amber));
+                }
+                if frame
+                    .cells
+                    .get(&pos)
+                    .is_some_and(|cell| cell.number_as_text)
+                {
+                    paint_error_triangle(window, origin, *x, *y, ERROR_TRIANGLE * z, c.error_flag);
                 }
             }
         }
@@ -1424,6 +1463,7 @@ mod tests {
                     align: HAlign::CenterContinuous,
                     ..CellStyle::default()
                 },
+                number_as_text: false,
             },
         };
         let columns = Columns {
