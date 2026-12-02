@@ -14,7 +14,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   qualifier) or by fixed widths, each piece General, Text, a date in one of six orders, or
   skipped, with Excel's decimal, thousands and trailing minus options. It counts the cells
   it would overwrite and the formulas it would turn into values over the whole selection,
-  writes static values as one undo step and can be cancelled before it writes; the dialog
+  writes static values as one undo step and can be cancelled with nothing written; the dialog
   follows ([#413](https://github.com/EmilioGiordano/Zenkai/issues/413)).
 - Numbers stored as text show a green triangle, and Alt+Shift+F10 or the cell's error button
   offers Convert to Number and Ignore Error, also in the palette. Conversion keeps as text
