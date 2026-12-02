@@ -57,6 +57,7 @@ mod tests {
             text: text.to_string().into(),
             kind: ValueKind::Text,
             style: CellStyle::default(),
+            number_as_text: false,
         }
     }
 
