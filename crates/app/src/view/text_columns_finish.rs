@@ -146,8 +146,7 @@ impl Workspace {
         }
         let sheet = origin.sheet;
         let label = t!("busy.checking_selection");
-        let label_text = label.to_string();
-        let show_label = label_text.clone();
+        let show_label = label.to_string();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHOW_AFTER).await;
             let update = this.update(cx, |this, cx| {
