@@ -258,6 +258,33 @@ fn a_book_that_hibernated_undoes_its_moved_ignores() {
 }
 
 #[test]
+fn a_deleted_sheet_comes_back_with_its_ignores_and_leaves_none_to_the_next() {
+    let mut book = text_rows(&[&["1"]]);
+    let second = book.add_sheet().unwrap();
+    book.set_input(second, pos(0, 0), "'5").unwrap();
+    book.set_input(second, pos(1, 0), "'6").unwrap();
+    book.ignore_number_text(second, &[pos(0, 0)], true).unwrap();
+    book.ignore_number_text(second, &[pos(1, 0)], false)
+        .unwrap();
+    let ignored =
+        |book: &Workbook| [pos(0, 0), pos(1, 0)].map(|at| book.number_text_ignored(second, at));
+    book.delete_sheet(second).unwrap();
+    book.undo().unwrap();
+    assert_eq!(ignored(&book), [true, true]);
+    assert_eq!(ignored(&saved_and_reopened(&book)), [true, false]);
+    book.redo().unwrap();
+    assert_eq!(book.add_sheet().unwrap(), second);
+    book.set_input(second, pos(0, 0), "'7").unwrap();
+    assert_eq!(ignored(&book), [false, false]);
+    assert_eq!(ignored(&saved_and_reopened(&book)), [false, false]);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(ignored(&book), [true, true]);
+    assert_eq!(ignored(&saved_and_reopened(&book)), [true, false]);
+}
+
+#[test]
 fn replacing_ignored_cells_reflags_each_of_them() {
     let mut book = text_rows(&[&["1"], &["2"], &["3"]]);
     book.ignore_number_text(SHEET, &[pos(0, 0), pos(1, 0), pos(2, 0)], true)

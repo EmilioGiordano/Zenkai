@@ -3644,9 +3644,12 @@ impl Engine for Workbook {
             ));
         }
         let id = self.sheet_key(sheet);
+        let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
-        if let Some(id) = id {
-            self.ignored.clear_sheet(id);
+        if let Some(id) = id
+            && self.ignored.delete_sheet(id, depth)
+        {
+            self.write_ignored_xml(id);
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.

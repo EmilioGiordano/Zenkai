@@ -88,11 +88,12 @@ fn moved_tokens(tokens: &str, op: LineOp) -> (String, String) {
 }
 
 // What a step of the model did to a sheet's ignores: forgot those of the cells it wrote, or
-// moved them with their rows or columns.
+// moved them with their rows or columns, or deleted the sheet with those it held.
 #[derive(Clone, Debug)]
 enum Done {
     Forgot { file: RangeSet, session: RangeSet },
     Moved { op: LineOp, left: LeftOut },
+    Deleted(SheetIgnores),
 }
 
 // `from` is the model's depth before the step, so undoing down to it undoes this too.
@@ -343,6 +344,10 @@ impl IgnoredNumbers {
                 *left = sheet.move_lines(op, left);
                 Some(change.id)
             }
+            Done::Deleted(held) => {
+                std::mem::swap(sheet, held);
+                Some(change.id)
+            }
             Done::Forgot { file, session } => {
                 match step {
                     HistoryStep::Undo => {
@@ -359,8 +364,18 @@ impl IgnoredNumbers {
         }
     }
 
-    pub fn clear_sheet(&mut self, id: u32) {
-        self.sheets.remove(&id);
+    // The step after `model_depth` deletes the sheet, whose id the next sheet added may take.
+    // Whether it held ignores.
+    pub fn delete_sheet(&mut self, id: u32, model_depth: usize) -> bool {
+        let Some(held) = self.sheets.remove(&id).filter(|sheet| !sheet.is_empty()) else {
+            return false;
+        };
+        self.done.push(Change {
+            id,
+            from: model_depth,
+            done: Done::Deleted(held),
+        });
+        true
     }
 
     pub fn model_stepped(&mut self, model_depth: usize) {
@@ -554,7 +569,7 @@ mod tests {
             .iter()
             .filter_map(|change| match &change.done {
                 Done::Moved { left, .. } => Some(left.carried.as_str()),
-                Done::Forgot { .. } => None,
+                Done::Forgot { .. } | Done::Deleted(_) => None,
             })
             .collect();
         assert_eq!(kept, ["", "", "", "", "", "", "", "", "C13"]);
