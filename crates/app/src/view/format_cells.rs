@@ -802,11 +802,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let on_strip = self.focused_in_format(window, cx) == Focused::Strip;
-        let Some(tab) = self
-            .format_dialog
-            .as_ref()
-            .map(|dialog| dialog.tab.step(forward))
-        else {
+        let Some(tab) = self.format_dialog.as_ref().map(|dialog| {
+            if on_strip {
+                dialog.tab.step_within(forward)
+            } else {
+                dialog.tab.step(forward)
+            }
+        }) else {
             return;
         };
         self.set_format_tab(tab, on_strip, window, cx);

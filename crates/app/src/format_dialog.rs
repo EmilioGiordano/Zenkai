@@ -44,6 +44,20 @@ impl FormatTab {
             at.checked_sub(1).unwrap_or(last)
         }]
     }
+
+    // The arrow keys on the tab strip stop at the ends; Ctrl+Tab wraps through `step`.
+    pub(crate) fn step_within(self, forward: bool) -> FormatTab {
+        let at = FormatTab::ALL
+            .iter()
+            .position(|tab| *tab == self)
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1).min(FormatTab::ALL.len() - 1)
+        } else {
+            at.saturating_sub(1)
+        };
+        FormatTab::ALL[next]
+    }
 }
 
 pub(crate) struct FormatDialog {
@@ -162,4 +176,21 @@ pub(crate) fn number_body(
 
 pub(crate) fn current_category(dialog: &FormatDialog, cx: &App) -> FormatCategory {
     FormatCategory::of(&dialog.code.read(cx).value())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FormatTab;
+
+    #[test]
+    fn the_arrows_on_the_tab_strip_stop_at_the_ends_and_ctrl_tab_wraps() {
+        let all = FormatTab::ALL;
+        let (first, last) = (all[0], all[all.len() - 1]);
+        assert_eq!(first.step_within(false), first);
+        assert_eq!(last.step_within(true), last);
+        assert_eq!(first.step_within(true), all[1]);
+        assert_eq!(last.step_within(false), all[all.len() - 2]);
+        assert_eq!(first.step(false), last);
+        assert_eq!(last.step(true), first);
+    }
 }
