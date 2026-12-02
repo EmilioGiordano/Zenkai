@@ -2,7 +2,7 @@
 // and ignores persist in ignoredErrors or last only for the session.
 #![allow(clippy::unwrap_used)]
 
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Workbook, open_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
@@ -21,6 +21,15 @@ fn text_rows(rows: &[&[&str]]) -> Workbook {
         .map(|row| row.iter().map(|cell| cell.to_string()).collect())
         .collect();
     Workbook::from_inputs_with_text(&owned, |_| true).unwrap()
+}
+
+// Through the app's open path: `from_xlsx_bytes` reads no sheet elements, ignoredErrors
+// among them.
+fn saved_and_reopened(book: &Workbook) -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+    open_xlsx(&path).unwrap().workbook
 }
 
 fn flags(book: &Workbook, cells: &[&str]) -> Vec<bool> {
@@ -175,8 +184,7 @@ fn persistent_ignores_round_trip_through_xlsx() {
     assert!(!book.number_text_flag(SHEET, pos(0, 0)));
     assert!(book.number_text_ignored(SHEET, pos(0, 0)));
     assert!(book.number_text_flag(SHEET, pos(0, 1)));
-    let bytes = book.to_xlsx().unwrap();
-    let reopened = Workbook::from_xlsx_bytes(&bytes, "ignored").unwrap();
+    let reopened = saved_and_reopened(&book);
     assert!(!reopened.number_text_flag(SHEET, pos(0, 0)));
     assert!(reopened.number_text_flag(SHEET, pos(0, 1)));
 }
@@ -260,8 +268,7 @@ fn session_ignores_are_not_saved() {
         1
     );
     assert!(!book.number_text_flag(SHEET, pos(0, 0)));
-    let bytes = book.to_xlsx().unwrap();
-    let reopened = Workbook::from_xlsx_bytes(&bytes, "session").unwrap();
+    let reopened = saved_and_reopened(&book);
     assert!(reopened.number_text_flag(SHEET, pos(0, 0)));
 }
 
