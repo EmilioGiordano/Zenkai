@@ -80,7 +80,7 @@ fn single_cell(text: &str, place: &Place) -> Result<CellPos, Reference> {
 }
 
 // A decimal mark of the other language would turn 1.000 into one or a thousand by guess.
-fn number_of(text: &str, separator: Separator) -> Option<f64> {
+pub(crate) fn number_of(text: &str, separator: Separator) -> Option<f64> {
     let native = separator.symbol();
     let foreign = if native == '.' { ',' } else { '.' };
     let text = text.trim();

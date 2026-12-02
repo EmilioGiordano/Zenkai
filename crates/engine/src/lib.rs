@@ -74,7 +74,8 @@ pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
 pub use workbook::{
-    Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,
+    Copied, Engine, SheetChangeCause, Workbook, format_preview, is_date_format, tiled_extent,
+    tiled_range,
 };
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
