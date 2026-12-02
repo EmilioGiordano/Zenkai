@@ -261,6 +261,12 @@ impl Elements {
                 return Elements::over(budget);
             }
             let points = points_into_relationships(node);
+            // No schema gives ignoredErrors a relationship. Zenkai writes the element on its
+            // own, so one tied to the relationships part would be written beside it.
+            if points && name == "ignoredErrors" {
+                tracing::warn!("ignored errors with a relationship are not kept");
+                continue;
+            }
             // Excel writes part of some elements, such as list validations naming another
             // sheet, into the sheet's extension list, which is not kept: keeping the rest
             // would hide the loss.
@@ -1010,6 +1016,23 @@ mod tests {
         );
         let (numbers, _) = kept.ignored_error_parts();
         assert_eq!(numbers, vec!["A1 \"/><x&".to_string()]);
+    }
+
+    #[test]
+    fn ignored_errors_with_a_relationship_are_written_once() {
+        let drawing = r#"<drawing r:id="rId1"/>"#;
+        let mut kept = elements(&format!(
+            "{}{drawing}",
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1" r:id="rId9"/></ignoredErrors>"#
+        ));
+        assert_eq!(at(&kept, Place::AfterBreaks), drawing);
+        kept.set_number_text_ignores(Some("B2"));
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            format!(
+                r#"<ignoredErrors><ignoredError sqref="B2" numberStoredAsText="1"/></ignoredErrors>{drawing}"#
+            )
+        );
     }
 
     #[test]
