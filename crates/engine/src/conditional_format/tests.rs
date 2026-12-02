@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
-use zenkai_types::{CellPos, Range, Rgb, SheetId};
+use ironcalc::base::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
+use ironcalc::base::types::Color;
+use proptest::prelude::*;
+use zenkai_types::{CellPos, ColIdx, Range, Rgb, RowIdx, SheetId};
 
 use super::*;
 use crate::workbook::Engine;
@@ -286,4 +289,155 @@ fn values_that_make_no_rule_are_refused_by_field() {
             .is_err()
     );
     assert_eq!(stored_rules(&book), before);
+}
+
+fn color_scale() -> CfRuleInput {
+    let threshold = |cfvo, hex: &str| ColorScaleThreshold {
+        cfvo,
+        color: Color::Rgb(hex.to_string()),
+    };
+    CfRuleInput::ColorScale {
+        thresholds: vec![
+            threshold(Cfvo::Min, "#FF0000"),
+            threshold(Cfvo::Max, "#00FF00"),
+        ],
+    }
+}
+
+#[test]
+fn clearing_removes_rules_inside_and_trims_rules_reaching_out() {
+    let mut book = column_a(&["1", "2", "3", "4"]);
+    add(&mut book, "A1:A2", HighlightRule::GreaterThan(text("0")));
+    add(&mut book, "A1:A4", HighlightRule::LessThan(text("9")));
+    add(&mut book, "C1:C4", HighlightRule::LessThan(text("9")));
+    book.model
+        .add_conditional_formatting(0, "A2:B2", color_scale())
+        .unwrap();
+    let before = stored_rules(&book);
+    let selection = areas("A1:A2 B2");
+
+    let outlook = book.clear_rules_outlook(SHEET, &selection).unwrap();
+    assert_eq!(
+        outlook,
+        ClearedRules {
+            removed: 2,
+            trimmed: 1,
+            others: vec![(OtherRule::ColorScale, 1)],
+        }
+    );
+    assert_eq!(stored_rules(&book), before, "the outlook changes nothing");
+
+    assert_eq!(book.clear_rules(SHEET, &selection).unwrap(), outlook);
+    let sheet = &book.model.get_model().workbook.worksheets[0];
+    let ranges: Vec<&str> = sheet
+        .conditional_formatting
+        .iter()
+        .map(|rule| rule.range.as_str())
+        .collect();
+    assert_eq!(ranges, ["A3:A4", "C1:C4"]);
+    assert!(!filled(&book, "A1") && filled(&book, "A3") && filled(&book, "C1"));
+
+    book.undo().unwrap();
+    assert_eq!(stored_rules(&book), before);
+    assert!(filled(&book, "A1"));
+}
+
+#[test]
+fn clearing_where_no_rule_reaches_changes_nothing() {
+    let mut book = column_a(&["1"]);
+    add(&mut book, "A1", HighlightRule::GreaterThan(text("0")));
+    let cleared = book.clear_rules(SHEET, &areas("B1:B9")).unwrap();
+    assert_eq!(cleared, ClearedRules::default());
+    // Nothing to clear records no undo step: the step that undoes is still the add.
+    book.undo().unwrap();
+    assert!(!filled(&book, "A1"));
+}
+
+#[test]
+fn clearing_part_of_a_whole_column_rule_keeps_the_rest() {
+    let mut book = column_a(&["1", "2", "3"]);
+    add(&mut book, "A:A", HighlightRule::LessThan(text("9")));
+    let cleared = book.clear_rules(SHEET, &areas("A2:A3")).unwrap();
+    assert_eq!((cleared.removed, cleared.trimmed), (0, 1));
+    assert!(filled(&book, "A1") && !filled(&book, "A2") && filled(&book, "A4"));
+    let cleared = book.clear_rules(SHEET, &areas("A:A")).unwrap();
+    assert_eq!((cleared.removed, cleared.trimmed), (1, 0));
+    assert!(!filled(&book, "A1") && !filled(&book, "A4"));
+}
+
+fn highlight_rule() -> impl Strategy<Value = HighlightRule> {
+    let value =
+        prop::sample::select(vec!["0", "3", "-2", "b", "=$A$1", "TRUE"]).prop_map(str::to_string);
+    prop_oneof![
+        value.clone().prop_map(HighlightRule::GreaterThan),
+        value.clone().prop_map(HighlightRule::LessThan),
+        (value.clone(), value.clone()).prop_map(|(a, b)| HighlightRule::Between(a, b)),
+        value.clone().prop_map(HighlightRule::EqualTo),
+        value.prop_map(HighlightRule::TextContains),
+        Just(HighlightRule::Duplicates(Repeats::Duplicate)),
+        Just(HighlightRule::Duplicates(Repeats::Unique)),
+    ]
+}
+
+fn selection() -> impl Strategy<Value = Vec<Range>> {
+    let area = (0u32..6, 0u16..4, 0u32..6, 0u16..4).prop_map(|(a, b, c, d)| {
+        Range::new(
+            CellPos::new(RowIdx::new(a).unwrap(), ColIdx::new(b).unwrap()),
+            CellPos::new(RowIdx::new(c).unwrap(), ColIdx::new(d).unwrap()),
+        )
+    });
+    prop::collection::vec(area, 1..3)
+}
+
+// The rules of the sheet and how every cell of the corner is drawn.
+fn sheet_state(book: &Workbook) -> (String, Vec<CellStyle>) {
+    let shown = Range::new(CellPos::default(), pos("E8"));
+    let styles = shown
+        .positions()
+        .map(|at| book.shown_style(SHEET, at))
+        .collect();
+    (stored_rules(book), styles)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    #[test]
+    fn adding_or_clearing_then_undoing_restores_the_sheet_exactly(
+        values in prop::collection::vec(
+            prop::sample::select(vec!["", "1", "3", "b", "B", "=1/0", "TRUE"]),
+            12,
+        ),
+        earlier in prop::collection::vec((highlight_rule(), selection()), 0..3),
+        rule in highlight_rule(),
+        preset in prop::sample::select(Preset::ALL.to_vec()),
+        target in selection(),
+        clear in any::<bool>(),
+    ) {
+        let rows: Vec<Vec<String>> = values
+            .chunks(3)
+            .map(|row| row.iter().map(|v| v.to_string()).collect())
+            .collect();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        for (rule, areas) in &earlier {
+            book.add_highlight_rule(SHEET, areas, rule, Preset::RedText).unwrap();
+        }
+        let before = sheet_state(&book);
+        let changed = if clear {
+            let cleared = book.clear_rules(SHEET, &target).unwrap();
+            cleared.removed + cleared.trimmed > 0
+        } else {
+            book.add_highlight_rule(SHEET, &target, &rule, preset).unwrap() == RuleAdded::Added
+        };
+        let after = sheet_state(&book);
+        if !changed {
+            prop_assert_eq!(&after, &before);
+            return Ok(());
+        }
+        book.undo().unwrap();
+        prop_assert_eq!(sheet_state(&book), before);
+        book.redo().unwrap();
+        prop_assert_eq!(sheet_state(&book), after);
+    }
 }

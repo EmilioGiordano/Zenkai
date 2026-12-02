@@ -1,5 +1,5 @@
-// Home > Conditional Formatting: the Highlight Cells Rules added over a selection, each as
-// one undo step, and their live preview.
+// Home > Conditional Formatting: the Highlight Cells Rules added over a selection, their
+// live preview, and Clear Rules from Selected Cells. Each change is one undo step.
 
 mod areas;
 mod rules;
@@ -17,7 +17,7 @@ pub use rules::{
     HighlightRule, MAX_VALUE_CHARS, OtherRule, Preset, Repeats, ValueField, ValueProblem,
     ValueRefused,
 };
-use rules::{RuleShape, shaped_format};
+use rules::{RuleShape, other_kind, shaped_format};
 
 // A preview reads the shown cells one by one; this is a screen of 512 by 512 cells, far
 // more than any window shows.
@@ -29,6 +29,27 @@ pub enum RuleAdded {
     // A rule of the same kind, values, preset and range is already on the sheet; adding it
     // again would only pile up rules.
     AlreadyThere,
+}
+
+// The rules of a sheet that reach the selected cells: `removed` lie wholly inside the
+// selection, `trimmed` keep the cells outside it. `others` counts, by kind, the rules among
+// them a Highlight Cells Rule with a preset cannot make again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClearedRules {
+    pub removed: usize,
+    pub trimmed: usize,
+    pub others: Vec<(OtherRule, usize)>,
+}
+
+enum RuleChange {
+    Remove(u32),
+    Trim(u32, String),
+}
+
+struct ClearPlan {
+    // In the order of the rules on the sheet.
+    changes: Vec<RuleChange>,
+    outlook: ClearedRules,
 }
 
 fn refusal_error(refusal: ValueRefused) -> EngineError {
@@ -135,12 +156,93 @@ impl Workbook {
             .unwrap_or_default()
     }
 
+    // What `clear_rules` would do, read without changing anything, so the app can ask
+    // first when `others` is not empty.
+    pub fn clear_rules_outlook(
+        &self,
+        sheet: SheetId,
+        selection: &[Range],
+    ) -> Result<ClearedRules, EngineError> {
+        Ok(self.clear_plan(sheet, selection)?.outlook)
+    }
+
+    // Removes the rules lying inside the selection and trims the others to the cells
+    // outside it, as one undo step; a selection no rule reaches changes nothing.
+    pub fn clear_rules(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+    ) -> Result<ClearedRules, EngineError> {
+        let plan = self.clear_plan(sheet, selection)?;
+        if plan.changes.is_empty() {
+            return Ok(plan.outlook);
+        }
+        // From the last rule back, so a removal never moves a rule still to change.
+        self.as_one_undo_step(|book| {
+            book.model
+                .edit_keeping_cells(|model| {
+                    plan.changes
+                        .iter()
+                        .rev()
+                        .try_for_each(|change| match change {
+                            RuleChange::Remove(index) => {
+                                model.delete_conditional_formatting(sheet.0, *index)
+                            }
+                            RuleChange::Trim(index, range) => {
+                                model.set_conditional_formatting_range(sheet.0, *index, range)
+                            }
+                        })
+                })
+                .map_err(rejected)
+        })?;
+        self.model.count_style_edit();
+        Ok(plan.outlook)
+    }
+
     fn rules_sheet(&self, sheet: SheetId) -> Result<&Worksheet, EngineError> {
         self.model
             .get_model()
             .workbook
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))
+    }
+
+    fn clear_plan(&self, sheet: SheetId, selection: &[Range]) -> Result<ClearPlan, EngineError> {
+        if selection.len() > areas::MAX_AREAS {
+            return Err(rejected(format!(
+                "clear the rules of at most {} areas at once",
+                areas::MAX_AREAS
+            )));
+        }
+        let worksheet = self.rules_sheet(sheet)?;
+        let dxfs = &self.model.get_model().workbook.styles.dxfs;
+        let mut changes = Vec::new();
+        let mut outlook = ClearedRules::default();
+        for (index, rule) in (0u32..).zip(&worksheet.conditional_formatting) {
+            // A rule whose range Zenkai cannot read is left as it is.
+            let Some(areas) = areas::parse_sqref(&rule.range) else {
+                continue;
+            };
+            if !areas::touches(&areas, selection) {
+                continue;
+            }
+            let left = areas::subtract(&areas, selection)?;
+            if left.is_empty() {
+                outlook.removed += 1;
+                changes.push(RuleChange::Remove(index));
+            } else {
+                outlook.trimmed += 1;
+                changes.push(RuleChange::Trim(index, areas::sqref(&left)));
+            }
+            if let Some(kind) = other_kind(&rule.cf_rule, dxfs) {
+                match outlook.others.iter_mut().find(|(other, _)| *other == kind) {
+                    Some((_, count)) => *count += 1,
+                    None => outlook.others.push((kind, 1)),
+                }
+            }
+        }
+        outlook.others.sort_unstable();
+        Ok(ClearPlan { changes, outlook })
     }
 
     // The rule with its formulas in the form IronCalc stores, so it compares with the
