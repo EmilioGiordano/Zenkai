@@ -246,7 +246,6 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CloseFillSeries, Some("FillSeriesDialog")),
         bind("tab", FocusNextControl, Some("FillSeriesDialog")),
         bind("shift-tab", FocusPreviousControl, Some("FillSeriesDialog")),
-        bind("enter", ApplyFillSeries, Some("FillSeriesDialog")),
         bind("escape", CloseFillSeries, Some("FillSeriesWarning")),
         bind("tab", FocusNextControl, Some("FillSeriesWarning")),
         bind("shift-tab", FocusPreviousControl, Some("FillSeriesWarning")),
@@ -254,14 +253,17 @@ pub fn defaults() -> Vec<Binding> {
         bind("down", FillSeriesAxisNext, Some("FillSeriesAxis")),
         bind("left", FillSeriesAxisPrevious, Some("FillSeriesAxis")),
         bind("right", FillSeriesAxisNext, Some("FillSeriesAxis")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesAxis")),
         bind("up", FillSeriesKindPrevious, Some("FillSeriesKind")),
         bind("down", FillSeriesKindNext, Some("FillSeriesKind")),
         bind("left", FillSeriesKindPrevious, Some("FillSeriesKind")),
         bind("right", FillSeriesKindNext, Some("FillSeriesKind")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesKind")),
         bind("up", FillSeriesUnitPrevious, Some("FillSeriesUnit")),
         bind("down", FillSeriesUnitNext, Some("FillSeriesUnit")),
         bind("left", FillSeriesUnitPrevious, Some("FillSeriesUnit")),
         bind("right", FillSeriesUnitNext, Some("FillSeriesUnit")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesUnit")),
         bind(
             "escape",
             CancelFillSeries,
@@ -1526,7 +1528,7 @@ mod tests {
                 .iter()
                 .any(|binding| binding.action.name() == <FillSeries as Action>::name_for_type())
         );
-        let cases: [(&str, &'static str, &[&str]); 10] = [
+        let cases: [(&str, &'static str, &[&str]); 11] = [
             (
                 "FillSeriesDialog",
                 <CloseFillSeries as Action>::name_for_type(),
@@ -1543,7 +1545,12 @@ mod tests {
                 &["shift-tab"],
             ),
             (
-                "FillSeriesDialog",
+                "FillSeriesAxis",
+                <ApplyFillSeries as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "FillSeriesUnit",
                 <ApplyFillSeries as Action>::name_for_type(),
                 &["enter"],
             ),
