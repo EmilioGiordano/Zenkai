@@ -223,25 +223,27 @@ fn a_destination_elsewhere_leaves_the_source_untouched() {
 }
 
 #[test]
-fn rows_without_source_text_and_skipped_columns_leave_their_cells_alone() {
+fn rows_without_source_text_and_cells_past_the_packed_pieces_are_left_alone() {
     let mut book = book_with(&[
         ("A1", "a,b,c"),
         ("A3", "d,e,f"),
-        ("B1", "kept"),
+        ("B1", "replaced"),
         ("B2", "beside a blank"),
+        ("C1", "past the packed pieces"),
     ]);
     let mut job = job("A1:A3", comma_split());
     job.formats = vec![ColumnFormat::General, ColumnFormat::Skip];
     let done = run(&mut book, &job).unwrap();
-    assert_eq!(done.plan.overwritten, 0);
-    assert_eq!(
-        done.changed,
-        [range("A1"), range("C1"), range("A3"), range("C3")]
-    );
-    assert_eq!(text(&book, "B1"), "kept");
+    assert_eq!(done.plan.overwritten, 1);
+    assert_eq!(done.plan.overwrite_first, Some(range("B1")));
+    assert_eq!(done.changed, [range("A1:B1"), range("A3:B3")]);
+    assert_eq!(text(&book, "A1"), "a");
+    assert_eq!(text(&book, "B1"), "c");
     assert_eq!(text(&book, "B2"), "beside a blank");
-    assert_eq!(text(&book, "C1"), "c");
-    assert_eq!(text(&book, "B3"), "");
+    assert_eq!(text(&book, "C1"), "past the packed pieces");
+    assert_eq!(text(&book, "A3"), "d");
+    assert_eq!(text(&book, "B3"), "f");
+    assert_eq!(text(&book, "C3"), "");
 }
 
 #[test]
