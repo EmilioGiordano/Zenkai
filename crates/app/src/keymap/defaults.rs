@@ -240,6 +240,19 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmDuplicateWarning,
             Some("RemoveDuplicatesChoices"),
         ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsWizard")),
+        bind("tab", FocusNextControl, Some("TextColumnsWizard")),
+        bind("shift-tab", FocusPreviousControl, Some("TextColumnsWizard")),
+        bind("escape", CloseTextToColumns, Some("TextColumnsAdvanced")),
+        bind("tab", FocusNextControl, Some("TextColumnsAdvanced")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("TextColumnsAdvanced"),
+        ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsConfirm")),
+        bind("tab", FocusNextControl, Some("TextColumnsConfirm")),
+        bind("shift-tab", FocusPreviousControl, Some("TextColumnsConfirm")),
         bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
         bind("tab", FocusNextControl, Some("GoalSeekDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
@@ -1245,6 +1258,52 @@ mod tests {
             ] {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
+        }
+    }
+
+    #[test]
+    fn text_to_columns_has_no_shortcut_and_its_dialogs_have_escape_and_tab() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults().iter().any(|binding| {
+                binding.action.name() == <TextToColumns as Action>::name_for_type()
+                    || binding.action.name() == <CancelTextToColumns as Action>::name_for_type()
+            })
+        );
+        for context in [
+            "TextColumnsWizard",
+            "TextColumnsAdvanced",
+            "TextColumnsConfirm",
+        ] {
+            assert_eq!(
+                chords(context, <CloseTextToColumns as Action>::name_for_type()),
+                ["escape"],
+                "CloseTextToColumns in {context}"
+            );
+            assert_eq!(
+                chords(
+                    context,
+                    <FocusNextControl as Action>::name_for_type()
+                ),
+                ["tab"],
+                "FocusNextControl in {context}"
+            );
+            assert_eq!(
+                chords(
+                    context,
+                    <FocusPreviousControl as Action>::name_for_type()
+                ),
+                ["shift-tab"],
+                "FocusPreviousControl in {context}"
+            );
         }
     }
 
