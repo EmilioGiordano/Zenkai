@@ -64,6 +64,7 @@ mod tab_color;
 mod text_actions;
 mod text_columns;
 mod text_columns_actions;
+mod text_columns_checks;
 mod text_columns_dialog;
 mod text_save;
 mod text_watch;

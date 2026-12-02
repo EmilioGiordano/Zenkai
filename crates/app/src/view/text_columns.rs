@@ -4,17 +4,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use zenkai_engine::{
-    Breaks, ColumnFormat, Consecutive, Delimiter, Engine, EngineError, ImportDateOrder,
-    NumberMarks, PreviewRow, Qualifier, Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns,
-    TrailingMinus,
+    Breaks, ColumnFormat, Consecutive, Delimiter, EngineError, ImportDateOrder, NumberMarks,
+    PreviewRow, Qualifier, Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns, TrailingMinus,
 };
-use zenkai_grid::Selection;
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range, WorkbookId};
 
 use super::remove_duplicates::Origin;
+use super::text_columns_checks::{Source, check_selection};
 use super::{Severity, Workspace};
-use crate::document::{self, Document, SharedWorkbook};
+use crate::document::{self, SharedWorkbook};
 use crate::job_pill::{LongJob, SHOW_AFTER};
 
 pub(super) const PREVIEW_ROWS: usize = 100;
@@ -461,79 +460,6 @@ pub(super) fn result_text(plan: &SplitPlan) -> String {
     } else {
         format!("{done}. {undo}")
     }
-}
-
-struct Source {
-    range: Range,
-    whole_column: bool,
-    origin: Origin,
-}
-
-struct Refusal {
-    severity: Severity,
-    text: String,
-}
-
-fn refuse(severity: Severity, text: impl Into<String>) -> Refusal {
-    Refusal {
-        severity,
-        text: text.into(),
-    }
-}
-
-fn check_selection(document: &Document, selection: Selection) -> Result<Source, Refusal> {
-    if document.read_only {
-        return Err(refuse(Severity::Warning, t!("notice.read_only_refused")));
-    }
-    let Some(workbook) = document.workbook().filter(|_| !document.has_pending()) else {
-        return Err(refuse(Severity::Warning, t!("notice.still_calculating")));
-    };
-    let chosen = selection.range();
-    if chosen.cols() != 1 {
-        let text = if chosen.cols() == MAX_COLS {
-            t!("ttc.refuse.whole_row")
-        } else {
-            t!("ttc.refuse.multi_column")
-        };
-        return Err(refuse(Severity::Warning, text));
-    }
-    let sheet = document.sheet;
-    let Some(range) = chosen.clip_to(workbook.used_end(sheet)) else {
-        return Err(refuse(Severity::Info, t!("ttc.refuse.empty")));
-    };
-    let whole_column = chosen.rows() == MAX_ROWS;
-    if workbook.filled_cells_within(sheet, range, 1).is_empty() {
-        return Err(refuse(Severity::Info, t!("ttc.refuse.empty")));
-    }
-    if let Some(merged) = workbook
-        .merged(sheet)
-        .into_iter()
-        .find(|merged| merged.intersects(&range))
-    {
-        return Err(refuse(
-            Severity::Warning,
-            t!("ttc.refuse.merged", range = merged.to_string()),
-        ));
-    }
-    match workbook.text_to_columns_filtered(sheet, range) {
-        Ok(false) => {}
-        Ok(true) if whole_column => {
-            return Err(refuse(
-                Severity::Warning,
-                t!(
-                    "ttc.refuse.hidden_in_column",
-                    col = range.start.col.letters(),
-                    range = range.to_string()
-                ),
-            ));
-        }
-        _ => return Err(refuse(Severity::Warning, t!("ttc.refuse.filtered"))),
-    }
-    Ok(Source {
-        range,
-        whole_column,
-        origin: Origin::of(document, selection),
-    })
 }
 
 impl Workspace {
