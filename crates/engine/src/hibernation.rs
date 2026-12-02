@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use ironcalc::base::UserModel;
 
@@ -38,7 +39,7 @@ pub struct Kept {
     carried: Carried,
     saved: SavedSlot,
     opened: Vec<Unsupported>,
-    ignored: IgnoredNumbers,
+    ignored: Arc<IgnoredNumbers>,
 }
 
 impl Workbook {
@@ -68,7 +69,7 @@ impl Workbook {
             carried: self.carried.clone(),
             saved: self.saved.clone(),
             opened: self.opened.clone(),
-            ignored: self.ignored.clone(),
+            ignored: Arc::clone(&self.ignored),
         })
     }
 
@@ -97,7 +98,7 @@ impl Workbook {
                 kept.saved.clone(),
                 kept.opened.clone(),
             );
-            workbook.ignored = kept.ignored.clone();
+            workbook.ignored = Arc::clone(&kept.ignored);
             Ok(workbook)
         })
     }
@@ -381,6 +382,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let error = read_dump(&dir.path().join("none.zkh"), MAX_DUMP_BYTES).unwrap_err();
         assert!(matches!(error, EngineError::Read { .. }), "{error}");
+    }
+
+    #[test]
+    fn the_ignored_errors_are_never_copied_to_rest_or_to_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.zkh");
+        let book = Workbook::new_empty().unwrap();
+        let kept = book.hibernate(&path).unwrap();
+        assert!(Arc::ptr_eq(&book.ignored, &kept.ignored));
+        let woken = Workbook::wake(&path, &kept).unwrap();
+        assert!(Arc::ptr_eq(&woken.ignored, &kept.ignored));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -413,7 +414,8 @@ pub struct Workbook {
     pub(crate) opened: Vec<Unsupported>,
     // Whether the last edit that changed the sheet list was a command or an undo.
     pub(crate) last_sheet_change: SheetChangeCause,
-    pub(crate) ignored: IgnoredNumbers,
+    // Shared with what a hibernated workbook keeps, so resting copies nothing.
+    pub(crate) ignored: Arc<IgnoredNumbers>,
     pub(crate) number_separators: Separators,
 }
 
@@ -780,7 +782,7 @@ impl Workbook {
 
     pub(crate) fn forget_ignores(&mut self, sheet: SheetId, cells: &RangeSet) {
         if let Some(id) = self.sheet_key(sheet)
-            && self.ignored.forget(id, cells, self.model.undo_depth())
+            && Arc::make_mut(&mut self.ignored).forget(id, cells, self.model.undo_depth())
         {
             self.write_ignored_xml(id);
         }
@@ -805,7 +807,7 @@ impl Workbook {
     // For cells a command forgot and then stopped before writing.
     pub(crate) fn give_back_ignores(&mut self, sheet: SheetId, cells: &RangeSet, since: usize) {
         if let Some(id) = self.sheet_key(sheet)
-            && self.ignored.give_back(id, cells, since)
+            && Arc::make_mut(&mut self.ignored).give_back(id, cells, since)
         {
             self.write_ignored_xml(id);
         }
@@ -817,7 +819,7 @@ impl Workbook {
             let cells = RangeSet::of(cells.iter().copied().map(Range::single));
             self.forget_ignores(sheet, &cells);
         } else if let Some(id) = self.sheet_key(sheet)
-            && self.ignored.forget_each(id, cells, self.model.undo_depth())
+            && Arc::make_mut(&mut self.ignored).forget_each(id, cells, self.model.undo_depth())
         {
             self.write_ignored_xml(id);
         }
@@ -827,7 +829,7 @@ impl Workbook {
         if self.model.is_edit_group_open() {
             return;
         }
-        for id in self.ignored.settle(self.model.undo_depth()) {
+        for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
             self.write_ignored_xml(id);
         }
     }
@@ -1556,7 +1558,7 @@ impl Workbook {
             saved: SavedSlot::default(),
             opened: Vec::new(),
             last_sheet_change: SheetChangeCause::Command,
-            ignored: IgnoredNumbers::default(),
+            ignored: Arc::default(),
             number_separators: ENGLISH,
         })
     }
@@ -1568,7 +1570,7 @@ impl Workbook {
     // Whether the latest undo or redo popped a session-only ignore; the app uses it
     // to leave a document whose file did not change unmarked.
     pub fn take_transient_undo_step(&mut self) -> bool {
-        self.ignored.take_transient_step()
+        Arc::make_mut(&mut self.ignored).take_transient_step()
     }
 
     // Columns where `is_text` holds get Excel's Text format `@` as their column style, so cells
@@ -1838,11 +1840,11 @@ impl Workbook {
             }
         }
         if replayed {
-            for id in self.ignored.replayed(step, depth) {
+            for id in Arc::make_mut(&mut self.ignored).replayed(step, depth) {
                 self.write_ignored_xml(id);
             }
         } else {
-            self.ignored.replay_failed(step, depth);
+            Arc::make_mut(&mut self.ignored).replay_failed(step, depth);
         }
         let sheet_ids = match moved.filter(|_| replayed) {
             Some(ids) => ids,
@@ -1864,7 +1866,7 @@ impl Workbook {
     // were.
     fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet)
-            && self.ignored.lines_moved(id, op, self.model.undo_depth())
+            && Arc::make_mut(&mut self.ignored).lines_moved(id, op, self.model.undo_depth())
         {
             self.rebuild_ignored_xml(sheet);
         }
@@ -1992,7 +1994,7 @@ impl Workbook {
         let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
         let result = self.model.step(step, run).map_err(rejected);
-        self.ignored.model_stepped(self.model.undo_depth());
+        Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
@@ -2984,8 +2986,8 @@ impl Engine for Workbook {
 
     fn undo(&mut self) -> Result<(), EngineError> {
         self.settle_ignores();
-        self.ignored.clear_transient_step();
-        if let Some(op) = self.ignored.pop_undo(self.model.undo_depth()) {
+        Arc::make_mut(&mut self.ignored).clear_transient_step();
+        if let Some(op) = Arc::make_mut(&mut self.ignored).pop_undo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
             return Ok(());
         }
@@ -2994,8 +2996,8 @@ impl Engine for Workbook {
 
     fn redo(&mut self) -> Result<(), EngineError> {
         self.settle_ignores();
-        self.ignored.clear_transient_step();
-        if let Some(op) = self.ignored.pop_redo(self.model.undo_depth()) {
+        Arc::make_mut(&mut self.ignored).clear_transient_step();
+        if let Some(op) = Arc::make_mut(&mut self.ignored).pop_redo(self.model.undo_depth()) {
             self.ignore_replayed(&op);
             return Ok(());
         }
@@ -3568,8 +3570,13 @@ impl Engine for Workbook {
             return Ok(0);
         }
         self.settle_ignores();
-        self.ignored
-            .add(sheet, id, &flagged, persistent, self.model.undo_depth())?;
+        Arc::make_mut(&mut self.ignored).add(
+            sheet,
+            id,
+            &flagged,
+            persistent,
+            self.model.undo_depth(),
+        )?;
         self.model.clear_redo();
         if persistent {
             self.log_bookkeeping(sheet, bounding_range(flagged.iter().copied()));
@@ -3680,7 +3687,7 @@ impl Engine for Workbook {
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
         if let Some(id) = id
-            && self.ignored.delete_sheet(id, depth)
+            && Arc::make_mut(&mut self.ignored).delete_sheet(id, depth)
         {
             self.write_ignored_xml(id);
         }
@@ -4194,7 +4201,7 @@ fn warmed(
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Workbook {
-    let ignored = ignored_from_carried(&model, &carried);
+    let ignored = Arc::new(ignored_from_carried(&model, &carried));
     let workbook = Workbook {
         model: CachedModel::new(model),
         carried,
@@ -4926,7 +4933,7 @@ mod tests {
         let id = book.sheet_key(sheet).unwrap();
         book.carried =
             crate::sheet_settings::Carried::new(std::collections::HashMap::from([(id, settings)]));
-        book.ignored = ignored_from_carried(&book.model, &book.carried);
+        book.ignored = Arc::new(ignored_from_carried(&book.model, &book.carried));
         book
     }
 
@@ -5023,7 +5030,7 @@ mod tests {
             .get(id)
             .map(|kept| kept.elements.ignored_error_parts())
             .unwrap();
-        book.ignored = IgnoredNumbers::from_parts([(id, numbers)]);
+        book.ignored = Arc::new(IgnoredNumbers::from_parts([(id, numbers)]));
         assert!(book.number_text_ignored(sheet, a1));
         assert!(book.number_text_ignored(sheet, b2));
         book.set_input(sheet, a1, "50").unwrap();
