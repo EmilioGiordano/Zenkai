@@ -4258,14 +4258,6 @@ fn format_number(n: f64) -> String {
 }
 
 impl Workspace {
-    fn toolbar_sidebar_px(&self, window: &Window) -> f32 {
-        if self.sidebar.visible {
-            self.panel_width(Panel::Sidebar, window)
-        } else {
-            0.0
-        }
-    }
-
     fn render_workbook(
         &self,
         busy: Option<SharedString>,
@@ -4277,7 +4269,12 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .child(toolbar::render(
-                &self.active_style,
+                toolbar::BarState {
+                    style: &self.active_style,
+                    filtered: self.filter_view().is_some(),
+                    side_panels_px: self
+                        .toolbar_side_panels_px(crate::interface_scale::shown(cx).factor(), window),
+                },
                 &self.colors,
                 toolbar::format_painter_button(
                     self.format_painter_button(cx),
@@ -4286,9 +4283,7 @@ impl Workspace {
                     }),
                     cx,
                 ),
-                self.filter_view().is_some(),
                 &self.autosum_focus,
-                self.toolbar_sidebar_px(window),
                 window,
                 cx,
             ))

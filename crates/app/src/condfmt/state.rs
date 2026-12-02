@@ -11,28 +11,6 @@ pub enum RuleKind {
     Duplicates,
 }
 
-impl RuleKind {
-    pub const ALL: [RuleKind; 6] = [
-        RuleKind::GreaterThan,
-        RuleKind::LessThan,
-        RuleKind::Between,
-        RuleKind::EqualTo,
-        RuleKind::TextContains,
-        RuleKind::Duplicates,
-    ];
-
-    pub fn palette_label(self) -> &'static str {
-        match self {
-            RuleKind::GreaterThan => t!("palette.cond_greater"),
-            RuleKind::LessThan => t!("palette.cond_less"),
-            RuleKind::Between => t!("palette.cond_between"),
-            RuleKind::EqualTo => t!("palette.cond_equal"),
-            RuleKind::TextContains => t!("palette.cond_text"),
-            RuleKind::Duplicates => t!("palette.cond_duplicates"),
-        }
-    }
-}
-
 pub fn rule_menu_label(kind: RuleKind) -> &'static str {
     match kind {
         RuleKind::GreaterThan => t!("toolbar.cond_greater"),
@@ -106,8 +84,7 @@ mod tests {
     }
 
     #[test]
-    fn all_six_kinds_are_listed_once() {
-        assert_eq!(RuleKind::ALL.len(), 6);
+    fn the_six_presets_are_listed_once() {
         assert_eq!(Preset::ALL.len(), 6);
     }
 }

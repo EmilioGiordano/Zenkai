@@ -61,7 +61,7 @@ fn fixed_controls() -> Vec<Fixed> {
         button("align-left"),
         button("align-center"),
         button("align-right"),
-        button("align-center-across"),
+        button("align-center-across-selection"),
         Fixed {
             id: "sep5",
             rem: SEPARATOR_REM,
@@ -71,7 +71,7 @@ fn fixed_controls() -> Vec<Fixed> {
         button("align-middle"),
         button("align-bottom"),
         button("wrap"),
-        button("shrink"),
+        button("shrink-to-fit"),
         Fixed {
             id: "sep6",
             rem: SEPARATOR_REM,
@@ -162,8 +162,8 @@ pub fn moved_controls(
         for index in 0..staying {
             add(index);
         }
-        for index in staying..fixed.len() {
-            if pinned(fixed[index].id) {
+        for (index, item) in fixed.iter().enumerate().skip(staying) {
+            if pinned(item.id) {
                 add(index);
             }
         }

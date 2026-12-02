@@ -12,7 +12,7 @@ use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
 
 use crate::actions::*;
-use crate::condfmt::menus::{condfmt_menu, more_menu};
+use crate::condfmt::menus::{borders_rows, condfmt_menu, more_menu};
 use crate::condfmt::overflow::moved_controls;
 use crate::focus_ring::inset_focus_ring;
 use crate::interface_scale::{self, rem_px};
@@ -313,7 +313,7 @@ fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement 
         )
 }
 
-fn condfmt_button(cx: &App) -> Button {
+fn condfmt_button() -> impl IntoElement {
     Button::new("condfmt")
         .ghost()
         .compact()
@@ -323,34 +323,43 @@ fn condfmt_button(cx: &App) -> Button {
         .dropdown_menu(|menu, window, cx| condfmt_menu(menu, window, cx))
 }
 
+pub struct BarState<'a> {
+    pub style: &'a CellStyle,
+    pub filtered: bool,
+    pub side_panels_px: f32,
+}
+
+type Control = (&'static str, AnyElement, bool);
+
+fn add(items: &mut Vec<Control>, id: &'static str, element: AnyElement, is_gap: bool) {
+    items.push((id, element, is_gap));
+}
+
 pub fn render(
-    style: &CellStyle,
+    state: BarState<'_>,
     colors: &ColorPickers,
     painter: impl IntoElement,
-    filtered: bool,
     autosum_focus: &AutoSumFocus,
-    sidebar_px: f32,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
+    let BarState {
+        style,
+        filtered,
+        side_panels_px,
+    } = state;
     let theme = cx.theme();
     let scale = interface_scale::shown(cx);
     let window_px = f32::from(window.viewport_size().width);
     let moved = moved_controls(
         scale.percent(),
         window_px,
-        sidebar_px,
+        side_panels_px,
         scale != InterfaceScale::default(),
     );
     let show = |id: &str| !moved.contains(&id);
     // In toolbar order; a separator shows only with a shown control on both sides.
-    let mut items: Vec<(&str, AnyElement, bool)> = Vec::new();
-    let mut add = |items: &mut Vec<(&str, AnyElement, bool)>,
-                   id: &'static str,
-                   element: AnyElement,
-                   is_gap: bool| {
-        items.push((id, element, is_gap));
-    };
+    let mut items: Vec<Control> = Vec::new();
     add(
         &mut items,
         "new",
@@ -458,12 +467,7 @@ pub fn render(
             .icon(IconName::Grid2x2)
             .accessibility_label(t!("toolbar.borders"))
             .tooltip(t!("toolbar.borders"))
-            .dropdown_menu(|menu, _, _| {
-                menu.menu(t!("toolbar.border_bottom"), Box::new(BorderBottom))
-                    .menu(t!("toolbar.borders_all"), Box::new(BordersAll))
-                    .menu(t!("toolbar.borders_outside"), Box::new(BordersOutside))
-                    .menu(t!("toolbar.borders_none"), Box::new(BordersNone))
-            })
+            .dropdown_menu(|menu, _, _| borders_rows(menu))
             .into_any_element(),
         false,
     );
@@ -691,7 +695,7 @@ pub fn render(
     add(
         &mut items,
         "condfmt",
-        condfmt_button(cx).into_any_element(),
+        condfmt_button().into_any_element(),
         false,
     );
     add(
@@ -803,6 +807,7 @@ pub fn render(
     }
     if !moved.is_empty() {
         let kept = moved.clone();
+        let style = style.clone();
         bar = bar.child(
             Button::new("more")
                 .ghost()
@@ -811,7 +816,7 @@ pub fn render(
                 .accessibility_label(t!("toolbar.more"))
                 .tooltip(t!("toolbar.more"))
                 .dropdown_menu(move |menu, window, cx| {
-                    more_menu(&kept, filtered, menu, window, cx)
+                    more_menu(&kept, &style, filtered, menu, window, cx)
                 }),
         );
     }

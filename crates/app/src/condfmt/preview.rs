@@ -12,13 +12,9 @@ impl StylePreview {
     pub fn apply(&self, cells: &mut HashMap<CellPos, GridCell>) {
         for (pos, style) in &self.cells {
             if let Some(cell) = cells.get_mut(pos) {
-                cell.style = *style;
+                cell.style = style.clone();
             }
         }
-    }
-
-    pub fn contains(&self, pos: CellPos) -> bool {
-        self.cells.iter().any(|(at, _)| *at == pos)
     }
 }
 
@@ -40,8 +36,10 @@ mod tests {
         let a1 = CellPos::parse_a1("A1").unwrap();
         let b2 = CellPos::parse_a1("B2").unwrap();
         let mut cells = HashMap::from([(a1, cell()), (b2, cell())]);
-        let mut styled = CellStyle::default();
-        styled.border_top = true;
+        let styled = CellStyle {
+            border_top: true,
+            ..CellStyle::default()
+        };
         StylePreview {
             cells: vec![(a1, styled)],
         }
@@ -55,8 +53,10 @@ mod tests {
         let a1 = CellPos::parse_a1("A1").unwrap();
         let z9 = CellPos::parse_a1("Z9").unwrap();
         let mut cells = HashMap::from([(a1, cell())]);
-        let mut styled = CellStyle::default();
-        styled.border_top = true;
+        let styled = CellStyle {
+            border_top: true,
+            ..CellStyle::default()
+        };
         StylePreview {
             cells: vec![(z9, styled)],
         }
