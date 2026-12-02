@@ -196,7 +196,90 @@ fn rows_a_filter_hides_are_neither_written_nor_counted_as_replaced() {
 fn a_cancel_is_seen_by_the_end_of_even_a_small_plan() {
     let book = book_with(&[("A1", "1"), ("A2", "2")]);
     let cancel = AtomicBool::new(true);
-    let small = request("A1:A5", SeriesIn::Columns, SeriesType::Linear, None);
-    let planned = book.plan_series(SHEET, small, &cancel);
-    assert!(matches!(planned, Err(EngineError::Cancelled)));
+    for kind in [SeriesType::Linear, SeriesType::AutoFill] {
+        let small = request("A1:A5", SeriesIn::Columns, kind, None);
+        let planned = book.plan_series(SHEET, small, &cancel);
+        assert!(matches!(planned, Err(EngineError::Cancelled)), "{kind:?}");
+    }
+}
+
+#[test]
+fn autofill_continues_from_the_cells_every_column_starts_with() {
+    let book = book_with(&[
+        ("A1", "1"),
+        ("A2", "2"),
+        ("A3", "3"),
+        ("B1", "5"),
+        ("B2", "6"),
+    ]);
+    let planned = plan(
+        &book,
+        request("A1:B6", SeriesIn::Columns, SeriesType::AutoFill, None),
+    )
+    .unwrap();
+    assert_eq!(counts(&planned), (8, 1, Some(range("A3:B6"))));
+    assert_eq!(reach(&planned), (2, pos("B6"), false));
+}
+
+#[test]
+fn autofill_from_a_column_with_one_filled_cell_continues_every_column_from_one() {
+    let book = book_with(&[("A1", "1"), ("A2", "2"), ("B1", "5")]);
+    let planned = plan(
+        &book,
+        request("A1:B4", SeriesIn::Columns, SeriesType::AutoFill, None),
+    )
+    .unwrap();
+    assert_eq!(counts(&planned), (6, 1, Some(range("A2:B4"))));
+}
+
+#[test]
+fn autofill_along_rows_continues_right_of_the_filled_cells() {
+    let book = book_with(&[("A1", "1"), ("B1", "2"), ("A2", "10"), ("B2", "20")]);
+    let planned = plan(
+        &book,
+        request("A1:E2", SeriesIn::Rows, SeriesType::AutoFill, None),
+    )
+    .unwrap();
+    assert_eq!(counts(&planned), (6, 0, Some(range("C1:E2"))));
+    assert_eq!(reach(&planned), (2, pos("E2"), false));
+}
+
+#[test]
+fn autofill_over_cells_that_are_all_filled_plans_nothing() {
+    let book = book_with(&[("A1", "1"), ("A2", "2"), ("A3", "3")]);
+    let planned = plan(
+        &book,
+        request("A1:A3", SeriesIn::Columns, SeriesType::AutoFill, None),
+    )
+    .unwrap();
+    assert_eq!(counts(&planned), (0, 0, None));
+    assert!(planned.reach().is_none());
+}
+
+#[test]
+fn autofill_skips_the_rows_a_filter_hides() {
+    let mut book = filtered(["1", "2", "3", "9", "5", "6"]);
+    book.clear(SHEET, range("B3:B4")).unwrap();
+    let planned = plan(
+        &book,
+        request("B2:B7", SeriesIn::Columns, SeriesType::AutoFill, None),
+    )
+    .unwrap();
+    assert_eq!(counts(&planned), (2, 1, Some(range("B4:B5"))));
+}
+
+#[test]
+fn autofill_plans_a_million_cells_and_refuses_one_more() {
+    let book = book_with(&[("A1", "1")]);
+    let at_cap = plan(
+        &book,
+        request("A1:A1000001", SeriesIn::Columns, SeriesType::AutoFill, None),
+    )
+    .unwrap();
+    assert_eq!(at_cap.cells(), 1_000_000);
+    let past_cap = request("A1:A1000002", SeriesIn::Columns, SeriesType::AutoFill, None);
+    assert_eq!(refusal(&book, past_cap), SeriesRefusal::TooManyCells);
+    let two_columns = book_with(&[("A1", "1"), ("B1", "1")]);
+    let wide = request("A1:B600000", SeriesIn::Columns, SeriesType::AutoFill, None);
+    assert_eq!(refusal(&two_columns, wide), SeriesRefusal::TooManyCells);
 }
