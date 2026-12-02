@@ -4635,30 +4635,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FormatCellsFont, window, cx| {
                 this.open_format_dialog(Some(FormatTab::Font), window, cx)
             }))
-            .on_action(cx.listener(|this, _: &DialogHAlignGeneral, _, cx| {
-                this.pick_dialog_h_align(HAlign::General, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogHAlignLeft, _, cx| {
-                this.pick_dialog_h_align(HAlign::Left, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogHAlignCenter, _, cx| {
-                this.pick_dialog_h_align(HAlign::Center, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogHAlignRight, _, cx| {
-                this.pick_dialog_h_align(HAlign::Right, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogHAlignAcross, _, cx| {
-                this.pick_dialog_h_align(HAlign::CenterContinuous, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogVAlignTop, _, cx| {
-                this.pick_dialog_v_align(VAlign::Top, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogVAlignCenter, _, cx| {
-                this.pick_dialog_v_align(VAlign::Center, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DialogVAlignBottom, _, cx| {
-                this.pick_dialog_v_align(VAlign::Bottom, cx)
-            }))
             .on_action(
                 cx.listener(|this, _: &GenerateData, window, cx| this.open_generate(window, cx)),
             )
