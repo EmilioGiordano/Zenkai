@@ -558,6 +558,28 @@ fn a_filter_hiding_rows_is_found_before_the_wizard_opens() {
 }
 
 #[test]
+fn the_preview_reads_only_the_first_rows_in_order() {
+    let mut book = Workbook::new_empty().unwrap();
+    for row in (0..300).rev() {
+        if row != 1 {
+            let at = CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0));
+            book.set_input(SHEET, at, &format!("r{row}")).unwrap();
+        }
+    }
+    let shown = |source: &str, max_rows| -> Vec<String> {
+        book.text_to_columns_preview(SHEET, &job(source, comma_split()), max_rows)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    };
+    assert_eq!(shown("A1:A300", 4), ["r0", "r2", "r3"]);
+    assert_eq!(shown("A1:A1048576", 100).len(), 99);
+    assert_eq!(shown("A299:A300", 100), ["r298", "r299"]);
+    assert!(shown("A1:A300", 0).is_empty());
+}
+
+#[test]
 fn the_preview_marks_cells_that_are_left_as_they_are() {
     let book = book_with(&[("A1", "'a;b"), ("A2", "42"), ("A3", "'c"), ("A5", "'d;e;f")]);
     let split = Split::Delimited {

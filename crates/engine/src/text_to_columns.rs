@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use ironcalc::base::types::{Cell, CellType};
+use ironcalc::base::types::Cell;
 use zenkai_types::{CellPos, GoToTarget, MAX_COLS, MAX_ROWS, Range, SheetId, parse_go_to};
 
 use crate::auto_filter::worksheet;
@@ -18,9 +18,9 @@ use crate::text_convert::{
     leading_zero_loss, many_digits,
 };
 use crate::text_source::{SourceRows, offset_of, unless_cancelled, within_budget};
-use crate::text_split::{Split, split_line};
+use crate::text_split::Split;
 use crate::text_write::BlockWrite;
-use crate::workbook::{Engine, Workbook, col_i32, rejected, row_i32};
+use crate::workbook::{Engine, Workbook, col_i32, row_i32};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SplitRefusal {
@@ -119,15 +119,6 @@ pub struct SplitDone {
     pub changed: Vec<Range>,
 }
 
-// One previewed source row: the text it shows, whether it is a text cell that splits,
-// and the pieces the wizard's current split cuts it into.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreviewRow {
-    pub text: String,
-    pub is_text: bool,
-    pub pieces: Vec<String>,
-}
-
 // Kept pieces, packed from the destination, as original piece indices.
 pub(crate) fn kept_pieces(job: &TextToColumns, widest: usize) -> Vec<usize> {
     (0..widest)
@@ -193,68 +184,6 @@ impl Workbook {
             }
         }
         Ok(range.start)
-    }
-
-    // The first `max_rows` non-blank source rows, split with the wizard's current split,
-    // for the step previews. Cells that hold a number, date, boolean or error keep
-    // `is_text` false so the preview marks them left as they are; blank cells are skipped.
-    pub fn text_to_columns_preview(
-        &self,
-        sheet: SheetId,
-        job: &TextToColumns,
-        max_rows: usize,
-    ) -> Result<Vec<PreviewRow>, EngineError> {
-        if job.source.cols() != 1 {
-            return Err(SplitRefusal::SeveralColumns.into());
-        }
-        let source = job
-            .source
-            .clip_to(self.used_end(sheet))
-            .ok_or(SplitRefusal::Nothing)?;
-        let mut cells: Vec<(i32, CellType)> = Vec::new();
-        let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
-        for_each_within(sheet_data, source, |row, _, cell| {
-            if !matches!(cell, Cell::EmptyCell { .. }) {
-                cells.push((row, cell.get_type()));
-            }
-        });
-        cells.sort_unstable_by_key(|(row, _)| *row);
-        cells.truncate(max_rows);
-        let mut rows = Vec::with_capacity(cells.len());
-        for (row, kind) in cells {
-            let pos = position(row, col_i32(source.start.col));
-            let text = self
-                .formatted_text(sheet, pos)
-                .ok_or_else(|| rejected(format!("cell {pos} could not be read")))?;
-            if text.is_empty() {
-                continue;
-            }
-            let is_text = kind == CellType::Text;
-            let pieces = if is_text {
-                split_line(&text, &job.split).map_err(|_| SplitRefusal::PastLastColumn)?
-            } else {
-                Vec::new()
-            };
-            rows.push(PreviewRow {
-                text,
-                is_text,
-                pieces,
-            });
-        }
-        Ok(rows)
-    }
-
-    // Whether a filter hides rows in the selection, or rows were hidden by hand: the
-    // wizard refuses before it opens, so every row converts.
-    pub fn text_to_columns_filtered(
-        &self,
-        sheet: SheetId,
-        source: Range,
-    ) -> Result<bool, EngineError> {
-        let Some(source) = source.clip_to(self.used_end(sheet)) else {
-            return Ok(false);
-        };
-        Ok(!self.skipped_rows(sheet, source)?.is_empty())
     }
 
     // Reads the whole selection without writing anything, for the warning shown before
