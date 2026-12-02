@@ -1,5 +1,5 @@
-// Text to Columns, writing: the inputs of every written rectangle, worked out and checked
-// before the first one is written.
+// Text to Columns, writing: the inputs of every written rectangle, worked out before the
+// first one is written.
 
 use std::sync::atomic::AtomicBool;
 
@@ -13,7 +13,7 @@ use crate::filtered_clear::row_styles;
 use crate::text_convert::{TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Engine, Workbook, check_input, col_i32, row_i32};
+use crate::workbook::{Workbook, col_i32, paste_run, row_i32};
 
 pub(crate) struct BlockWrite {
     origin: CellPos,
@@ -82,32 +82,24 @@ impl Workbook {
         Ok(writes)
     }
 
-    // Every input is checked before the first rectangle is written, and a rectangle the
-    // engine still refuses takes back those written before it, so a failure leaves the sheet
-    // as it was.
+    // No input is a formula: text that starts like one is quoted or lands in a Text cell, so
+    // the formula limits do not apply. The plan refused whatever the engine would refuse here.
     pub(crate) fn write_blocks(
         &mut self,
         sheet: SheetId,
+        block: Range,
         writes: &[BlockWrite],
     ) -> Result<(), EngineError> {
-        writes
-            .iter()
-            .flat_map(|write| write.rows.iter().flatten())
-            .try_for_each(|input| check_input(input))?;
-        let mut written = 0;
-        let result = self.as_one_undo_step(|book| {
+        self.log_content(sheet, block);
+        self.as_one_undo_step(|book| {
             // The step evaluates once when it ends, not once per rectangle.
             book.model.pause_evaluation();
-            writes.iter().try_for_each(|write| {
-                book.set_inputs(sheet, write.origin, &write.rows)?;
-                written += 1;
-                Ok(())
+            book.model.write_within(sheet, block, |model| {
+                writes
+                    .iter()
+                    .try_for_each(|write| paste_run(model, sheet, write.origin, &write.rows))
             })
-        });
-        if result.is_err() && written > 0 {
-            self.undo()?;
-        }
-        result
+        })
     }
 }
 

@@ -284,7 +284,7 @@ impl Workbook {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
         let plan = self.checked_plan(sheet, job, &rows, cancel)?;
         let writes = self.block_writes(sheet, job, &rows, &plan, cancel)?;
-        self.write_blocks(sheet, &writes)?;
+        self.write_blocks(sheet, plan.block, &writes)?;
         Ok(SplitDone {
             plan,
             changed: writes.iter().map(BlockWrite::range).collect(),

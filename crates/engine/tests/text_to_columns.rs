@@ -9,7 +9,7 @@ use zenkai_engine::{
     Breaks, ColumnFormat, Consecutive, Delimiter, Engine, EngineError, ImportDateOrder, Qualifier,
     Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns, Workbook,
 };
-use zenkai_types::{CellPos, Range, SheetId, ShownValues, ValueKind};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -257,25 +257,57 @@ fn a_cell_formatted_as_text_keeps_the_piece_as_written() {
 }
 
 #[test]
-fn an_input_refused_in_a_later_rectangle_leaves_every_rectangle_unwritten() {
-    // Only a cell formatted as Text takes the piece unquoted, which the formula limits refuse.
-    let long = format!("'a,={}", "x".repeat(10_000));
-    let mut book = book_with(&[("A1", "x,y"), ("A3", &long), ("B1", "old"), ("B3", "kept")]);
-    book.set_number_format(SHEET, range("B3"), "@").unwrap();
-    book.set_input(SHEET, pos("E9"), "last edit").unwrap();
+fn a_piece_past_the_formula_limits_is_plain_text_in_a_text_cell() {
+    let long = format!("={}", "x".repeat(10_000));
+    let mut book = book_with(&[("A1", &format!("'a,{long}")), ("B1", "old")]);
+    book.set_number_format(SHEET, range("B1"), "@").unwrap();
     let before = every_cell(&book);
-    let job = job("A1:A3", comma_split());
-    let planned = plan(&book, &job).unwrap();
-    assert_eq!((planned.rows, planned.block), (2, range("A1:B3")));
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    let after = every_cell(&book);
+    assert_eq!(text(&book, "B1"), long);
+    assert_eq!(book.cell(SHEET, pos("B1")).kind, ValueKind::Text);
+    book.undo().unwrap();
+    assert_eq!(every_cell(&book), before);
+    book.redo().unwrap();
+    assert_eq!(every_cell(&book), after);
+}
+
+#[test]
+fn a_refusal_in_a_later_rectangle_leaves_every_rectangle_and_the_history_alone() {
+    let mut book = book_with(&[("A1", "x,y"), ("A3", "v,w"), ("B1", "old")]);
+    book.set_input(SHEET, pos("B3"), "=SEQUENCE(2)").unwrap();
+    book.set_input(SHEET, pos("E9"), "undone").unwrap();
+    book.set_input(SHEET, pos("E9"), "redone").unwrap();
+    book.undo().unwrap();
+    let before = every_cell(&book);
     assert!(matches!(
-        run(&mut book, &job),
-        Err(EngineError::Rejected(_))
+        run(&mut book, &job("A1:A3", comma_split())),
+        Err(EngineError::TextToColumns(SplitRefusal::Array(_)))
     ));
     assert_eq!(every_cell(&book), before);
+    book.redo().unwrap();
+    assert_eq!(text(&book, "E9"), "redone");
+    book.undo().unwrap();
     book.undo().unwrap();
     assert_eq!(text(&book, "E9"), "");
     assert_eq!(text(&book, "B1"), "old");
-    book.redo().unwrap();
+}
+
+#[test]
+fn alternating_rows_are_one_undo_step_and_leave_the_rows_between_alone() {
+    let mut book = Workbook::new_empty().unwrap();
+    for row in 0..40 {
+        let written = if row % 2 == 0 { "p,q" } else { "7" };
+        let at = CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0));
+        book.set_input(SHEET, at, written).unwrap();
+    }
+    let before = every_cell(&book);
+    let done = run(&mut book, &job("A1:A40", comma_split())).unwrap();
+    assert_eq!(done.changed.len(), 20);
+    assert_eq!(text(&book, "B39"), "q");
+    assert_eq!(text(&book, "B40"), "");
+    assert_eq!(number(&book, "A40"), Some(7.0));
+    book.undo().unwrap();
     assert_eq!(every_cell(&book), before);
 }
 

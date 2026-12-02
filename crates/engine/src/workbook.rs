@@ -371,7 +371,7 @@ pub(crate) fn select(
 
 // Typed, pasted and imported text reaches the engine parser without going through
 // the file preflight, so formulas get the same limits here.
-pub(crate) fn check_input(text: &str) -> Result<(), EngineError> {
+fn check_input(text: &str) -> Result<(), EngineError> {
     // The engine, like Excel, turns "+1+2" and "-1+2" into formulas too.
     if text.starts_with(['=', '+', '-']) {
         zenkai_xlsx_reader::limits::check_formula_text(text).map_err(EngineError::Rejected)?;
@@ -569,7 +569,7 @@ pub(crate) fn col_i32(col: ColIdx) -> i32 {
 // whose width differs from the first, so a block of rows of mixed lengths is pasted as
 // one run per length, never padded: padding a wide row's block makes the work follow the
 // area, not the fields in it.
-fn paste_run(
+pub(crate) fn paste_run(
     model: &mut UserModel<'static>,
     sheet: SheetId,
     origin: CellPos,
