@@ -1,20 +1,25 @@
-// Excel's Convert Text to Columns on one column of a sheet: every source row's shown text is
-// split and converted, then written as static values into the block from the destination
-// rightwards, as one undo step. Rows whose source cell shows nothing are left alone.
+// Excel's Convert Text to Columns on one column of a sheet: only text cells are split and
+// converted, then written as static values into the block from the destination rightwards,
+// packed when columns are skipped, as one undo step. Rows whose source cell shows nothing
+// are left alone, as are numbers, dates, booleans and errors.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{Cell, CellType};
 use zenkai_types::{CellPos, GoToTarget, MAX_COLS, MAX_ROWS, Range, SheetId, parse_go_to};
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::model::{for_each_within, position};
-use crate::text_convert::{ColumnFormat, NumberMarks};
+use crate::rectangles::covering_rectangles;
+use crate::text_convert::{
+    ColumnFormat, Converted, NumberMarks, general_becomes_date, general_number_reworded,
+    leading_zero_loss, many_digits,
+};
 use crate::text_source::{SourceRows, offset_of, within_budget};
-use crate::text_split::Split;
+use crate::text_split::{Split, split_line};
 use crate::text_write::BlockWrite;
-use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, Workbook, col_i32, rejected, row_i32};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SplitRefusal {
@@ -78,16 +83,32 @@ impl TextToColumns {
 pub struct SplitPlan {
     // The selection, cut at the end of the sheet's used range.
     pub source: Range,
-    // Source rows that show text and are converted.
+    // Source rows that hold text and are converted.
     pub rows: u32,
-    // Pieces of the row that splits into the most.
+    // Kept columns written, packed from the destination.
     pub widest: u16,
-    // From the destination, as many rows as the source and `widest` columns.
+    // From the destination, as many rows as the source and `widest` packed columns.
     pub block: Range,
     // Cells with contents, other than the source's own, that the conversion replaces or empties.
     pub overwritten: u64,
+    // How the overwritten cells group, for the warning: their count, bounding range and first.
+    pub overwrite_areas: u64,
+    pub overwrite_bound: Option<Range>,
+    pub overwrite_first: Option<Range>,
     // Source formulas that become the values they show.
     pub formulas: u64,
+    // Source cells that hold a number, date, boolean or error and are left as they are.
+    // Blank cells are never counted.
+    pub not_text: u64,
+    // Values General would change, each counted separately for the warning.
+    pub general_zeros: u64,
+    pub general_digits: u64,
+    pub general_changed: u64,
+    pub general_dates: u64,
+    // Date pieces that do not fit their order and stay text.
+    pub date_unparsed: u64,
+    // The selection runs past row 100 of the preview and holds more fields there.
+    pub wide_rows: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +116,15 @@ pub struct SplitDone {
     pub plan: SplitPlan,
     // The rectangles written, which skipped columns and rows left alone separate.
     pub changed: Vec<Range>,
+}
+
+// One previewed source row: the text it shows, whether it is a text cell that splits,
+// and the pieces the wizard's current split cuts it into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewRow {
+    pub text: String,
+    pub is_text: bool,
+    pub pieces: Vec<String>,
 }
 
 // Neighbouring pieces that are written, as (first piece, count).
@@ -107,6 +137,33 @@ pub(crate) fn column_runs(job: &TextToColumns, widest: usize) -> Vec<(usize, usi
         }
     }
     runs
+}
+
+// Kept pieces, packed from the destination, as original piece indices.
+pub(crate) fn kept_pieces(job: &TextToColumns, widest: usize) -> Vec<usize> {
+    (0..widest)
+        .filter(|piece| job.format(*piece) != ColumnFormat::Skip)
+        .collect()
+}
+
+fn bounding_of(areas: &[Range]) -> Option<Range> {
+    let mut bound: Option<Range> = None;
+    for area in areas {
+        bound = Some(match bound {
+            None => *area,
+            Some(current) => Range::new(
+                CellPos::new(
+                    current.start.row.min(area.start.row),
+                    current.start.col.min(area.start.col),
+                ),
+                CellPos::new(
+                    current.end.row.max(area.end.row),
+                    current.end.col.max(area.end.col),
+                ),
+            ),
+        });
+    }
+    bound
 }
 
 impl Workbook {
@@ -136,6 +193,68 @@ impl Workbook {
             }
         }
         Ok(range.start)
+    }
+
+    // The first `max_rows` non-blank source rows, split with the wizard's current split,
+    // for the step previews. Cells that hold a number, date, boolean or error keep
+    // `is_text` false so the preview marks them left as they are; blank cells are skipped.
+    pub fn text_to_columns_preview(
+        &self,
+        sheet: SheetId,
+        job: &TextToColumns,
+        max_rows: usize,
+    ) -> Result<Vec<PreviewRow>, EngineError> {
+        if job.source.cols() != 1 {
+            return Err(SplitRefusal::SeveralColumns.into());
+        }
+        let source = job
+            .source
+            .clip_to(self.used_end(sheet))
+            .ok_or(SplitRefusal::Nothing)?;
+        let mut cells: Vec<(i32, CellType)> = Vec::new();
+        let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
+        for_each_within(sheet_data, source, |row, _, cell| {
+            if !matches!(cell, Cell::EmptyCell { .. }) {
+                cells.push((row, cell.get_type()));
+            }
+        });
+        cells.sort_unstable_by_key(|(row, _)| *row);
+        cells.truncate(max_rows);
+        let mut rows = Vec::with_capacity(cells.len());
+        for (row, kind) in cells {
+            let pos = position(row, col_i32(source.start.col));
+            let text = self
+                .formatted_text(sheet, pos)
+                .ok_or_else(|| rejected(format!("cell {pos} could not be read")))?;
+            if text.is_empty() {
+                continue;
+            }
+            let is_text = kind == CellType::Text;
+            let pieces = if is_text {
+                split_line(&text, &job.split).map_err(|_| SplitRefusal::PastLastColumn)?
+            } else {
+                Vec::new()
+            };
+            rows.push(PreviewRow {
+                text,
+                is_text,
+                pieces,
+            });
+        }
+        Ok(rows)
+    }
+
+    // Whether a filter hides rows in the selection, or rows were hidden by hand: the
+    // wizard refuses before it opens, so every row converts.
+    pub fn text_to_columns_filtered(
+        &self,
+        sheet: SheetId,
+        source: Range,
+    ) -> Result<bool, EngineError> {
+        let Some(source) = source.clip_to(self.used_end(sheet)) else {
+            return Ok(false);
+        };
+        Ok(!self.skipped_rows(sheet, source)?.is_empty())
     }
 
     // Reads the whole selection without writing anything, for the warning shown before
@@ -183,7 +302,12 @@ impl Workbook {
     ) -> Result<SplitPlan, EngineError> {
         let source = rows.source;
         let destination = job.destination;
-        let widest = u16::try_from(rows.widest).map_err(|_| SplitRefusal::PastLastColumn)?;
+        let kept = kept_pieces(job, rows.widest);
+        if kept.is_empty() {
+            return Err(SplitRefusal::EverySkipped.into());
+        }
+        let packed = kept.len();
+        let widest = u16::try_from(packed).map_err(|_| SplitRefusal::PastLastColumn)?;
         if u32::from(destination.col.get()) + u32::from(widest) > u32::from(MAX_COLS) {
             return Err(SplitRefusal::PastLastColumn.into());
         }
@@ -197,22 +321,21 @@ impl Workbook {
                 destination.col.offset(i64::from(widest) - 1),
             ),
         );
-        let runs = column_runs(job, rows.widest);
-        if runs.is_empty() {
-            return Err(SplitRefusal::EverySkipped.into());
+        let mut written: Vec<Range> = Vec::new();
+        for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
+            let row_offset = offset_of(row_run[0].row, rows.source.start.row);
+            let origin = CellPos::new(
+                block.start.row.offset(row_offset),
+                block.start.col,
+            );
+            written.push(Range::new(
+                origin,
+                CellPos::new(
+                    origin.row.offset(row_run.len() as i64 - 1),
+                    origin.col.offset(packed as i64 - 1),
+                ),
+            ));
         }
-        let written: Vec<Range> = runs
-            .iter()
-            .map(|(first, count)| {
-                Range::new(
-                    CellPos::new(block.start.row, block.start.col.offset(*first as i64)),
-                    CellPos::new(
-                        block.end.row,
-                        block.start.col.offset((*first + *count) as i64 - 1),
-                    ),
-                )
-            })
-            .collect();
         let in_place = destination == source.start;
         if !in_place && written.iter().any(|area| area.intersects(&source)) {
             return Err(SplitRefusal::Overlap.into());
@@ -232,25 +355,91 @@ impl Workbook {
         {
             return Err(SplitRefusal::Filtered.into());
         }
-        let written_columns: usize = runs.iter().map(|(_, count)| count).sum();
-        let cells = (rows.rows.len() as u64).saturating_mul(written_columns as u64);
+        let cells = (rows.rows.len() as u64).saturating_mul(packed as u64);
         if !within_budget(cells, rows.text_bytes) {
             return Err(SplitRefusal::TooLarge.into());
         }
-        let converts_source = in_place && job.format(0) != ColumnFormat::Skip;
-        let formulas = if converts_source {
+        let formulas = if in_place {
             rows.rows.iter().filter(|row| row.formula).count() as u64
         } else {
             0
         };
+        let (overwritten, cells_hit) = self.overwritten_cells(sheet, job, rows, block, &kept)?;
+        let areas = covering_rectangles(cells_hit);
+        let overwrite_areas = areas.len() as u64;
+        let overwrite_first = areas.first().copied();
+        let overwrite_bound = bounding_of(&areas);
+        let counts = self.general_counts(job, rows, &kept);
+        let wide_rows =
+            source.rows() > 100 && rows.widest > rows.preview_widest;
         Ok(SplitPlan {
             source,
             rows: u32::try_from(rows.rows.len()).unwrap_or(u32::MAX),
             widest,
             block,
-            overwritten: self.overwritten(sheet, job, rows, block, converts_source)?,
+            overwritten,
+            overwrite_areas,
+            overwrite_bound,
+            overwrite_first,
             formulas,
+            not_text: rows.not_text,
+            general_zeros: counts.0,
+            general_digits: counts.1,
+            general_changed: counts.2,
+            general_dates: counts.3,
+            date_unparsed: counts.4,
+            wide_rows,
         })
+    }
+
+    fn general_counts(
+        &self,
+        job: &TextToColumns,
+        rows: &SourceRows,
+        kept: &[usize],
+    ) -> (u64, u64, u64, u64, u64) {
+        let spaces = job.split.spaces();
+        let mut zeros = 0;
+        let mut digits = 0;
+        let mut changed = 0;
+        let mut dates = 0;
+        let mut unparsed = 0;
+        for row in &rows.rows {
+            for piece in kept {
+                let format = job.format(*piece);
+                if format == ColumnFormat::Skip {
+                    continue;
+                }
+                let text = row.pieces.get(*piece).map_or("", String::as_str);
+                if text.is_empty() {
+                    continue;
+                }
+                match format {
+                    ColumnFormat::General => {
+                        if leading_zero_loss(text, job.marks) {
+                            zeros += 1;
+                        }
+                        if many_digits(text, job.marks) {
+                            digits += 1;
+                        }
+                        if general_becomes_date(text, job.marks) {
+                            dates += 1;
+                        } else if general_number_reworded(text, job.marks) {
+                            changed += 1;
+                        }
+                    }
+                    ColumnFormat::Date(_) => {
+                        if crate::text_convert::convert(text, format, job.marks, spaces)
+                            .is_some_and(|converted| matches!(converted, Converted::Text(_)))
+                        {
+                            unparsed += 1;
+                        }
+                    }
+                    ColumnFormat::Text | ColumnFormat::Skip => {}
+                }
+            }
+        }
+        (zeros, digits, changed, dates, unparsed)
     }
 
     // An array formula, or a cell it spills into, among `areas`: as Remove Duplicates does, the
@@ -280,14 +469,14 @@ impl Workbook {
         Ok(found)
     }
 
-    fn overwritten(
+    fn overwritten_cells(
         &self,
         sheet: SheetId,
         job: &TextToColumns,
         rows: &SourceRows,
         block: Range,
-        converts_source: bool,
-    ) -> Result<u64, EngineError> {
+        kept: &[usize],
+    ) -> Result<(u64, Vec<CellPos>), EngineError> {
         let source_start = rows.source.start.row;
         let mut written_rows = vec![false; rows.source.rows() as usize];
         for row in &rows.rows {
@@ -295,22 +484,27 @@ impl Workbook {
                 written_rows[offset] = true;
             }
         }
+        let in_place = job.destination == rows.source.start;
         let first_row = row_i32(block.start.row);
         let first_col = col_i32(block.start.col);
-        let mut count = 0;
+        let mut cells_hit = Vec::new();
         let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         for_each_within(sheet_data, block, |row, col, cell| {
-            let (row_offset, piece) = ((row - first_row) as usize, (col - first_col) as usize);
-            let replaces_source = converts_source && piece == 0;
+            let row_offset = (row - first_row) as usize;
+            let packed = (col - first_col) as usize;
+            if packed >= kept.len() {
+                return;
+            }
+            let replaces_source = in_place && packed == 0;
             if written_rows.get(row_offset).copied().unwrap_or(false)
-                && job.format(piece) != ColumnFormat::Skip
                 && !replaces_source
                 && !matches!(cell, Cell::EmptyCell { .. })
             {
-                count += 1;
+                cells_hit.push(position(row, col));
             }
         });
-        Ok(count)
+        let count = cells_hit.len() as u64;
+        Ok((count, cells_hit))
     }
 }
 
@@ -330,5 +524,19 @@ mod tests {
         ];
         assert_eq!(column_runs(&job, 7), [(0, 1), (2, 2), (5, 2)]);
         assert_eq!(column_runs(&job, 2), [(0, 1)]);
+    }
+
+    #[test]
+    fn skipped_columns_pack_from_the_destination() {
+        let mut job = TextToColumns::new(Range::single(CellPos::default()));
+        job.formats = vec![
+            ColumnFormat::Skip,
+            ColumnFormat::General,
+            ColumnFormat::Skip,
+            ColumnFormat::Text,
+        ];
+        assert_eq!(kept_pieces(&job, 3), vec![1, 2]);
+        assert_eq!(kept_pieces(&job, 4), vec![1, 3]);
+        assert!(kept_pieces(&job, 1).is_empty());
     }
 }

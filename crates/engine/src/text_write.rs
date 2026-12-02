@@ -10,8 +10,8 @@ use crate::error::EngineError;
 use crate::filtered_clear::row_styles;
 use crate::text_convert::{TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of};
-use crate::text_to_columns::{SplitPlan, TextToColumns, column_runs};
-use crate::workbook::{Engine, Workbook, check_input, col_i32, row_i32};
+use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
+use crate::workbook::{Engine, Workbook, check_input, row_i32};
 
 pub(crate) struct BlockWrite {
     origin: CellPos,
@@ -44,35 +44,34 @@ impl Workbook {
         let ws = worksheet(self.model.get_model(), sheet)?;
         let targets = TargetFormats::of(self, ws, plan.block);
         let spaces = job.split.spaces();
-        let runs = column_runs(job, rows.widest);
+        let kept = kept_pieces(job, rows.widest);
         let mut writes = Vec::new();
         for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
             let row_offset = offset_of(row_run[0].row, rows.source.start.row);
-            for (first, count) in &runs {
-                let origin = CellPos::new(
-                    plan.block.start.row.offset(row_offset),
-                    plan.block.start.col.offset(*first as i64),
-                );
-                let inputs = row_run
-                    .iter()
-                    .enumerate()
-                    .map(|(index, source_row)| {
-                        let row = origin.row.offset(index as i64);
-                        (*first..*first + *count)
-                            .filter_map(|piece| {
-                                let text = source_row.pieces.get(piece).map_or("", String::as_str);
-                                let col = plan.block.start.col.offset(piece as i64);
-                                let target = targets.at(ws, CellPos::new(row, col));
-                                cell_input(text, job.format(piece), job.marks, spaces, target)
-                            })
-                            .collect()
-                    })
-                    .collect();
-                writes.push(BlockWrite {
-                    origin,
-                    rows: inputs,
-                });
-            }
+            let origin = CellPos::new(
+                plan.block.start.row.offset(row_offset),
+                plan.block.start.col,
+            );
+            let inputs = row_run
+                .iter()
+                .enumerate()
+                .map(|(index, source_row)| {
+                    let row = origin.row.offset(index as i64);
+                    kept.iter()
+                        .enumerate()
+                        .filter_map(|(packed, piece)| {
+                            let text = source_row.pieces.get(*piece).map_or("", String::as_str);
+                            let col = plan.block.start.col.offset(packed as i64);
+                            let target = targets.at(ws, CellPos::new(row, col));
+                            cell_input(text, job.format(*piece), job.marks, spaces, target)
+                        })
+                        .collect()
+                })
+                .collect();
+            writes.push(BlockWrite {
+                origin,
+                rows: inputs,
+            });
         }
         Ok(writes)
     }

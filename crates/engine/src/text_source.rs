@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use ironcalc::base::types::Cell;
+use ironcalc::base::types::{Cell, CellType};
 use zenkai_types::{Range, RowIdx, SheetId};
 
 use crate::auto_filter::worksheet;
@@ -39,6 +39,8 @@ pub(crate) struct SourceRows {
     pub(crate) rows: Vec<SourceRow>,
     pub(crate) widest: usize,
     pub(crate) text_bytes: u64,
+    pub(crate) not_text: u64,
+    pub(crate) preview_widest: usize,
 }
 
 pub(crate) fn offset_of(row: RowIdx, from: RowIdx) -> i64 {
@@ -46,7 +48,8 @@ pub(crate) fn offset_of(row: RowIdx, from: RowIdx) -> i64 {
 }
 
 impl Workbook {
-    // Excel splits the text a cell shows, so a number is split as it is formatted.
+    // Only text cells are split. Numbers, dates, booleans and errors are left exactly as
+    // they are and counted in `not_text`; blank cells are never counted.
     pub(crate) fn split_source(
         &self,
         sheet: SheetId,
@@ -61,22 +64,24 @@ impl Workbook {
             .source
             .clip_to(self.used_end(sheet))
             .ok_or(SplitRefusal::Nothing)?;
-        let mut cells: Vec<(i32, bool)> = Vec::new();
+        let mut cells: Vec<(i32, bool, CellType)> = Vec::new();
         let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         for_each_within(sheet_data, source, |row, _, cell| {
             if !matches!(cell, Cell::EmptyCell { .. }) {
-                cells.push((row, cell.has_formula()));
+                cells.push((row, cell.has_formula(), cell.get_type()));
             }
         });
-        cells.sort_unstable_by_key(|(row, _)| *row);
+        cells.sort_unstable_by_key(|(row, _, _)| *row);
         let mut found = SourceRows {
             source,
             rows: Vec::new(),
             widest: 0,
             text_bytes: 0,
+            not_text: 0,
+            preview_widest: 0,
         };
         let mut pieces_read: u64 = 0;
-        for (row, formula) in cells {
+        for (row, formula, kind) in cells {
             if cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
             }
@@ -91,6 +96,10 @@ impl Workbook {
             if text.is_empty() {
                 continue;
             }
+            if kind != CellType::Text {
+                found.not_text += 1;
+                continue;
+            }
             let pieces = split_line(&text, &job.split).map_err(|_| SplitRefusal::PastLastColumn)?;
             pieces_read += pieces.len() as u64;
             found.text_bytes += pieces.iter().map(|piece| piece.len() as u64).sum::<u64>();
@@ -98,6 +107,9 @@ impl Workbook {
                 return Err(SplitRefusal::TooLarge.into());
             }
             found.widest = found.widest.max(pieces.len());
+            if offset_of(pos.row, source.start.row) < 100 {
+                found.preview_widest = found.preview_widest.max(pieces.len());
+            }
             found.rows.push(SourceRow {
                 row: pos.row,
                 pieces,
