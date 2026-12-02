@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use proptest::prelude::*;
 use zenkai_engine::{Engine, HeaderRow, Workbook, open_xlsx};
@@ -130,9 +131,9 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::DeleteColumns(at, count)),
         2 => (0i64..5, 0i64..5, 1000u32..1_000_000)
             .prop_map(|(row, col, number)| Edit::PasteTwice(row, col, number)),
-        1 => (0i64..6).prop_map(Edit::FindNoDuplicates),
-        1 => (0i64..6).prop_map(Edit::Refused),
-        1 => Just(Edit::DeleteSheet),
+        3 => (0i64..6).prop_map(Edit::FindNoDuplicates),
+        3 => (0i64..6).prop_map(Edit::Refused),
+        3 => Just(Edit::DeleteSheet),
     ];
     prop_oneof![
         8 => edit.prop_map(Op::Edit),
@@ -208,10 +209,40 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
     true
 }
 
+// What only counts with an ignored cell there to lose.
+static DELETES_UNDONE: AtomicU32 = AtomicU32::new(0);
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+static NO_STEP: AtomicU32 = AtomicU32::new(0);
+
+// About a quarter of the mean a run reaches, so only a starved path falls below.
+const LEAST_REACHED: u32 = 5;
+
+#[test]
+fn ignores_follow_their_cells_through_moves_undo_and_redo() {
+    follow_ignores();
+    for (path, reached) in [
+        ("deleted sheets restored", &DELETES_UNDONE),
+        ("commands refused", &REFUSED),
+        ("commands without a step", &NO_STEP),
+    ] {
+        let reached = reached.load(Ordering::Relaxed);
+        eprintln!("{path} over ignored cells: {reached}");
+        assert!(reached >= LEAST_REACHED, "{path}: {reached}");
+    }
+}
+
+fn count(path: &AtomicU32, step: &[(CellPos, String, bool)], rows: std::ops::Range<u32>) {
+    if step
+        .iter()
+        .any(|(at, _, ignored)| *ignored && rows.contains(&at.row.get()))
+    {
+        path.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
-    #[test]
-    fn ignores_follow_their_cells_through_moves_undo_and_redo(
+    #![proptest_config(ProptestConfig::with_cases(512))]
+    fn follow_ignores(
         ops in prop::collection::vec(op(), 1..20)
     ) {
         let rows: Vec<Vec<String>> = (0..6)
@@ -226,8 +257,12 @@ proptest! {
                 Op::Undo if current == 0 => continue,
                 Op::Redo if current + 1 == steps.len() => continue,
                 Op::Undo => {
+                    let sheets = book.sheets().len();
                     book.undo().unwrap();
                     current -= 1;
+                    if book.sheets().len() > sheets {
+                        count(&DELETES_UNDONE, &steps[current], 0..u32::MAX);
+                    }
                 }
                 Op::Redo => {
                     book.redo().unwrap();
@@ -244,6 +279,15 @@ proptest! {
                     }
                     if !apply(&mut book, &edit) {
                         prop_assert_eq!(&ignores(&book), &steps[current]);
+                        let path = match edit {
+                            Edit::Refused(row) => Some((&REFUSED, row)),
+                            Edit::FindNoDuplicates(row) => Some((&NO_STEP, row)),
+                            _ => None,
+                        };
+                        if let Some((path, row)) = path {
+                            let row = RowIdx::clamped(row).get();
+                            count(path, &steps[current], row..row + 1);
+                        }
                         continue;
                     }
                     let now = ignores(&book);
