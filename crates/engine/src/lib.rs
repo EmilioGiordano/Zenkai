@@ -30,6 +30,7 @@ mod paste_special_tests;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
+mod range_set;
 mod rectangles;
 mod row_split;
 mod save;

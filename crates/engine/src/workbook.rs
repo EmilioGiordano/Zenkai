@@ -23,7 +23,7 @@ use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
 use crate::fonts::underline_of;
-use crate::ignored_errors::IgnoredNumbers;
+use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
@@ -34,6 +34,7 @@ use crate::number_text::{
     skip_reason,
 };
 use crate::paste_special::{self, Orientation, PasteContent};
+use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
@@ -744,12 +745,16 @@ impl Workbook {
     // user's. Logged before the write: a command that fails leaves a cell marked that was not
     // changed, which is written as shown, never lost.
     pub(crate) fn log_content(&mut self, sheet: SheetId, range: Range) {
+        self.forget_ignores(sheet, &RangeSet::of([range]));
+        self.log_bookkeeping(sheet, range);
+    }
+
+    fn forget_ignores(&mut self, sheet: SheetId, cells: &RangeSet) {
         if let Some(id) = self.sheet_key(sheet)
-            && self.ignored.edited(id, range)
+            && self.ignored.edited(id, cells)
         {
             self.rebuild_ignored_xml(sheet);
         }
-        self.log_bookkeeping(sheet, range);
     }
 
     // Records a change without re-flagging: the ignore and convert bookkeeping keep
@@ -785,11 +790,11 @@ impl Workbook {
     // no formula and with its error unignored. The same parser decides as typing
     // into a cell does, except that parenthesized negatives count as numbers too.
     fn number_text_at(&self, sheet: SheetId, pos: CellPos) -> Option<ParsedNumber> {
-        let id = self.sheet_key(sheet)?;
-        if self.ignored.is_ignored(id, pos) {
+        let text = self.cell_text(sheet, pos)?;
+        if self.ignored.is_ignored(self.sheet_key(sheet)?, pos) {
             return None;
         }
-        parse_number_text(&self.cell_text(sheet, pos)?, self.number_separators)
+        parse_number_text(&text, self.number_separators)
     }
 
     // Writes every canonical input as one undo step, resetting a Text format first
@@ -837,6 +842,15 @@ impl Workbook {
                 )
             })
             .collect()
+    }
+
+    fn ignore_replayed(&mut self, op: &IgnoreOp) {
+        if op.persistent
+            && let Some(range) = op.ranges.hull()
+        {
+            self.log_bookkeeping(op.sheet, range);
+            self.rebuild_ignored_xml(op.sheet);
+        }
     }
 
     fn rebuild_ignored_xml(&mut self, sheet: SheetId) {
@@ -1586,30 +1600,16 @@ impl Workbook {
         }
     }
 
-    // Shifts the sheet's ignores past inserted or deleted lines, then rewrites the
-    // sheet's ignoredErrors from them; when the move dropped the element the flags
-    // come back instead.
-    fn shift_ignores(
-        &mut self,
-        sheet: SheetId,
-        axis: LineAxis,
-        from: u32,
-        count: u32,
-        insert: bool,
-    ) {
-        let Some(id) = self.sheet_key(sheet) else {
-            return;
-        };
-        if !self
-            .carried
-            .get(id)
-            .is_some_and(|settings| settings.elements.has_ignored_errors())
+    // Moved rows or columns drop the sheet's ignores with its ignoredErrors element.
+    fn drop_moved_ignores(&mut self, sheet: SheetId) {
+        if let Some(id) = self.sheet_key(sheet)
+            && !self
+                .carried
+                .get(id)
+                .is_some_and(|settings| settings.elements.has_ignored_errors())
         {
             self.ignored.clear_sheet(id);
-            return;
         }
-        self.ignored.shift_lines(id, axis, from, count, insert);
-        self.rebuild_ignored_xml(sheet);
     }
 
     // Copies what a save of this workbook to `path` writes; take it under the read lock and
@@ -2786,8 +2786,12 @@ impl Engine for Workbook {
         for (_, text) in inputs {
             check_input(text)?;
         }
+        self.forget_ignores(
+            sheet,
+            &RangeSet::of(inputs.iter().map(|(pos, _)| Range::single(*pos))),
+        );
         for (pos, _) in inputs {
-            self.log_content(sheet, Range::single(*pos));
+            self.log_bookkeeping(sheet, Range::single(*pos));
         }
         self.model.pause_evaluation();
         let written = inputs.iter().try_for_each(|(pos, text)| {
@@ -2842,11 +2846,7 @@ impl Engine for Workbook {
     fn undo(&mut self) -> Result<(), EngineError> {
         self.ignored.clear_transient_step();
         if let Some(op) = self.ignored.pop_undo(self.model.undo_depth()) {
-            if op.persistent {
-                let range = bounding_range(op.cells.iter().copied());
-                self.log_bookkeeping(op.sheet, range);
-                self.rebuild_ignored_xml(op.sheet);
-            }
+            self.ignore_replayed(&op);
             return Ok(());
         }
         self.step_history(HistoryStep::Undo, |model, take| take(model))
@@ -2855,11 +2855,7 @@ impl Engine for Workbook {
     fn redo(&mut self) -> Result<(), EngineError> {
         self.ignored.clear_transient_step();
         if let Some(op) = self.ignored.pop_redo(self.model.undo_depth()) {
-            if op.persistent {
-                let range = bounding_range(op.cells.iter().copied());
-                self.log_bookkeeping(op.sheet, range);
-                self.rebuild_ignored_xml(op.sheet);
-            }
+            self.ignore_replayed(&op);
             return Ok(());
         }
         self.step_history(HistoryStep::Redo, |model, take| take(model))
@@ -3194,13 +3190,7 @@ impl Engine for Workbook {
             },
         );
         self.rows_moved(sheet, at);
-        self.shift_ignores(
-            sheet,
-            LineAxis::Row,
-            at.get() + 1,
-            count.unsigned_abs(),
-            true,
-        );
+        self.drop_moved_ignores(sheet);
         Ok(())
     }
 
@@ -3219,13 +3209,7 @@ impl Engine for Workbook {
             },
         );
         self.rows_moved(sheet, at);
-        self.shift_ignores(
-            sheet,
-            LineAxis::Row,
-            at.get() + 1,
-            count.unsigned_abs(),
-            false,
-        );
+        self.drop_moved_ignores(sheet);
         Ok(())
     }
 
@@ -3248,13 +3232,7 @@ impl Engine for Workbook {
             },
         );
         self.columns_moved(sheet, at);
-        self.shift_ignores(
-            sheet,
-            LineAxis::Column,
-            u32::from(at.get()) + 1,
-            u32::from(count),
-            true,
-        );
+        self.drop_moved_ignores(sheet);
         Ok(())
     }
 
@@ -3287,13 +3265,7 @@ impl Engine for Workbook {
             },
         );
         self.columns_moved(sheet, at);
-        self.shift_ignores(
-            sheet,
-            LineAxis::Column,
-            u32::from(at.get()) + 1,
-            u32::from(count),
-            false,
-        );
+        self.drop_moved_ignores(sheet);
         Ok(())
     }
 
@@ -3411,9 +3383,6 @@ impl Engine for Workbook {
         if scan.cells.is_empty() {
             return Ok(outcome);
         }
-        let Some(id) = self.sheet_key(sheet) else {
-            return Err(EngineError::UnknownSheet(sheet));
-        };
         self.log_bookkeeping(
             sheet,
             bounding_range(scan.cells.iter().map(|(pos, _)| *pos)),
@@ -3432,9 +3401,6 @@ impl Engine for Workbook {
         } else {
             outcome.converted = scan.cells.len() as u64;
         }
-        if self.ignored.prune(id, &converted) {
-            self.rebuild_ignored_xml(sheet);
-        }
         Ok(outcome)
     }
 
@@ -3444,17 +3410,9 @@ impl Engine for Workbook {
         range: Range,
     ) -> Result<Vec<CellPos>, EngineError> {
         let cells = self.content_cells_in(sheet, range)?;
-        let Some(id) = self.sheet_key(sheet) else {
-            return Err(EngineError::UnknownSheet(sheet));
-        };
         Ok(cells
             .into_iter()
-            .filter(|pos| {
-                !self.ignored.is_ignored(id, *pos)
-                    && self.cell_text(sheet, *pos).is_some_and(|text| {
-                        parse_number_text(&text, self.number_separators).is_some()
-                    })
-            })
+            .filter(|pos| self.number_text_at(sheet, *pos).is_some())
             .collect())
     }
 
@@ -3475,18 +3433,14 @@ impl Engine for Workbook {
         if flagged.is_empty() {
             return Ok(0);
         }
-        let count = flagged.len();
+        self.ignored
+            .add(sheet, id, &flagged, persistent, self.model.undo_depth())?;
         self.model.clear_redo();
         if persistent {
             self.log_bookkeeping(sheet, bounding_range(flagged.iter().copied()));
-            self.ignored
-                .add(sheet, id, flagged, true, self.model.undo_depth());
             self.rebuild_ignored_xml(sheet);
-        } else {
-            self.ignored
-                .add(sheet, id, flagged, false, self.model.undo_depth());
         }
-        Ok(count)
+        Ok(flagged.len())
     }
 
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos> {

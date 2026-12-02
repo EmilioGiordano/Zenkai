@@ -54,6 +54,8 @@ pub enum EngineError {
     PaintTooManyCells,
     #[error("the fill would change more cells than can be filled at once")]
     FillTooManyCells,
+    #[error("the ignored errors would be in too many separate places; ignore fewer cells at once")]
+    TooManyIgnoredErrors,
 }
 
 impl EngineError {
