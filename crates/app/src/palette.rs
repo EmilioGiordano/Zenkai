@@ -20,6 +20,7 @@ pub enum Availability {
     FormatPainterActive,
     PasteSpecialRunning,
     Filter(Applies),
+    Converting,
 }
 
 // The filter commands that only make sense in some states; the palette shows them disabled
@@ -66,6 +67,7 @@ pub struct Toggles {
     pub format_painter_active: bool,
     pub paste_special_running: bool,
     pub filter: FilterCommands,
+    pub converting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +99,7 @@ impl Toggles {
             Availability::FormatPainterActive => self.format_painter_active,
             Availability::PasteSpecialRunning => self.paste_special_running,
             Availability::Filter(applies) => self.filter.enabled(applies),
+            Availability::Converting => self.converting,
         }
     }
 }
@@ -141,6 +144,13 @@ fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entr
 fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         availability: Availability::FormatPainterActive,
+        ..item(label, action)
+    }
+}
+
+fn converting_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::Converting,
         ..item(label, action)
     }
 }
@@ -194,7 +204,8 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
         }
         Availability::FormatPainterActive
         | Availability::PasteSpecialRunning
-        | Availability::Filter(_) => command.disabled(!enabled),
+        | Availability::Filter(_)
+        | Availability::Converting => command.disabled(!enabled),
         Availability::Always => command,
     };
     command.action(entry.action)
@@ -257,6 +268,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.autosum_count"), AutoSumCountNumbers),
                 item(t!("palette.autosum_max"), AutoSumMax),
                 item(t!("palette.autosum_min"), AutoSumMin),
+                item(t!("palette.open_error_options"), OpenErrorOptions),
+                item(t!("palette.convert_to_number"), ConvertToNumber),
+                item(t!("palette.ignore_error"), IgnoreError),
+                converting_item(t!("palette.cancel_convert"), CancelConvert),
                 item(t!("palette.insert_date"), InsertDate),
                 item(t!("palette.insert_time"), InsertTime),
                 item(t!("palette.go_to"), GoTo),
@@ -580,6 +595,7 @@ mod tests {
             open_list: false,
             cancel: false,
         },
+        converting: false,
     };
 
     #[test]
@@ -591,6 +607,7 @@ mod tests {
             format_painter_active: false,
             paste_special_running: false,
             filter: FilterCommands::default(),
+            converting: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
         assert!(mixed.row(Toggle::Headings).checked);
@@ -660,6 +677,7 @@ mod tests {
             format_painter_active: false,
             paste_special_running: false,
             filter: FilterCommands::default(),
+            converting: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
             let row = none.row(toggle);
@@ -805,6 +823,50 @@ mod tests {
                 AutoSumMin.name()
             ]
         );
+    }
+
+    #[test]
+    fn error_options_follow_autosum_in_the_edit_group() {
+        use crate::actions::{CancelConvert, ConvertToNumber, IgnoreError, OpenErrorOptions};
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == AutoSumMin.name())
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 5],
+            [
+                OpenErrorOptions.name(),
+                ConvertToNumber.name(),
+                IgnoreError.name(),
+                CancelConvert.name(),
+            ]
+        );
+        let converting = Toggles {
+            converting: true,
+            ..SHOWN
+        };
+        let idle = Toggles {
+            converting: false,
+            ..SHOWN
+        };
+        let cancel = edit
+            .entries
+            .iter()
+            .find(|entry| entry.action.name() == CancelConvert.name())
+            .unwrap();
+        assert_eq!(cancel.availability, Availability::Converting);
+        assert!(converting.enabled(cancel.availability));
+        assert!(!idle.enabled(cancel.availability));
     }
 
     #[test]

@@ -27,6 +27,10 @@ impl Workspace {
             format_painter_active: self.format_painter.is_active(),
             paste_special_running: self.paste_special_running(),
             filter: self.filter_commands(cx),
+            converting: self
+                .conversion
+                .as_ref()
+                .is_some_and(|conversion| conversion.cancellable()),
         }
     }
 

@@ -60,6 +60,8 @@ pub enum EngineError {
     FillTooManyCells,
     #[error(transparent)]
     TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
+    #[error("the ignored errors would be in too many separate places; ignore fewer cells at once")]
+    TooManyIgnoredErrors,
     #[error("{0}")]
     Series(SeriesRefusal),
 }

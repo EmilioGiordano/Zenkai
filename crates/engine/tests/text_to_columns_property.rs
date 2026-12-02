@@ -370,6 +370,28 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     #[test]
+    fn general_counts_the_dates_the_engine_writes(
+        written in prop_oneof![
+            "[0-9]{1,4}[-/.][0-9]{1,4}[-/.][0-9]{1,4}",
+            "(1[0-2]|[1-9])[-/](3[01]|[12][0-9]|[1-9])[-/](19|20)?[0-9]{2}",
+            "(19|20)[0-9]{2}[-/.][0-9]{1,2}[-/.][0-9]{1,2}",
+            "(Jan|Feb|Mar|May|Sep|June|December|jan|MAR)[-/][0-9]{1,2}[-/][0-9]{2,4}",
+            "[0-9]{1,2}/[0-9]{1,2}/[-+]?[0-9]{1,3}",
+            "[0-9]{1,2}-[0-9]{1,2}",
+            "[A-Z][a-z]{2} [0-9]{1,2}",
+        ],
+    ) {
+        let mut book = Workbook::new_empty().unwrap();
+        let source = pos(0, 0);
+        book.set_input(SHEET, source, &format!("'{written}")).unwrap();
+        let job = TextToColumns::new(Range::single(source));
+        let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
+        let done = book.text_to_columns(SHEET, &job, &cancel, &rows_read).unwrap();
+        let is_date = book.cell(SHEET, source).kind == ValueKind::Number;
+        prop_assert_eq!(done.plan.general_dates, u64::from(is_date), "{}", written);
+    }
+
+    #[test]
     fn the_text_format_keeps_any_string_exactly(
         written in any::<String>().prop_filter("a cell with text", |text| !text.is_empty()),
         into_text_cell in any::<bool>(),

@@ -43,6 +43,14 @@ pub(crate) struct SourceRows {
     pub(crate) preview_widest: usize,
 }
 
+pub(crate) fn unless_cancelled(cancel: &AtomicBool) -> Result<(), EngineError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(EngineError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn offset_of(row: RowIdx, from: RowIdx) -> i64 {
     i64::from(row.get()) - i64::from(from.get())
 }
@@ -82,9 +90,7 @@ impl Workbook {
         };
         let mut pieces_read: u64 = 0;
         for (row, formula, kind) in cells {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(EngineError::Cancelled);
-            }
+            unless_cancelled(cancel)?;
             let pos = position(row, col_i32(source.start.col));
             rows_read.store(
                 u32::try_from(offset_of(pos.row, source.start.row) + 1).unwrap_or(u32::MAX),

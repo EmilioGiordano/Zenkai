@@ -1,5 +1,7 @@
-// Text to Columns, writing: the inputs of every written rectangle, worked out and checked
-// before the first one is written.
+// Text to Columns, writing: the inputs of every written rectangle, worked out before the
+// first one is written.
+
+use std::sync::atomic::AtomicBool;
 
 use ironcalc::base::number_format::get_num_fmt_str;
 use ironcalc::base::types::Worksheet;
@@ -8,10 +10,11 @@ use zenkai_types::{CellPos, Range, SheetId};
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::filtered_clear::row_styles;
+use crate::range_set::RangeSet;
 use crate::text_convert::{TargetFormat, cell_input};
-use crate::text_source::{SourceRows, offset_of};
+use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Engine, Workbook, check_input, col_i32, row_i32};
+use crate::workbook::{Engine, Workbook, col_i32, paste_run, row_i32};
 
 pub(crate) struct BlockWrite {
     origin: CellPos,
@@ -40,6 +43,7 @@ impl Workbook {
         job: &TextToColumns,
         rows: &SourceRows,
         plan: &SplitPlan,
+        cancel: &AtomicBool,
     ) -> Result<Vec<BlockWrite>, EngineError> {
         let ws = worksheet(self.model.get_model(), sheet)?;
         let targets = TargetFormats::of(self, ws, plan.block);
@@ -56,8 +60,10 @@ impl Workbook {
                 .iter()
                 .enumerate()
                 .map(|(index, source_row)| {
+                    unless_cancelled(cancel)?;
                     let row = origin.row.offset(index as i64);
-                    kept.iter()
+                    Ok(kept
+                        .iter()
                         .enumerate()
                         .filter_map(|(packed, piece)| {
                             let text = source_row.pieces.get(*piece).map_or("", String::as_str);
@@ -65,41 +71,47 @@ impl Workbook {
                             let target = targets.at(ws, CellPos::new(row, col));
                             cell_input(text, job.format(*piece), job.marks, spaces, target)
                         })
-                        .collect()
+                        .collect())
                 })
-                .collect();
+                .collect::<Result<Vec<Vec<String>>, EngineError>>()?;
             writes.push(BlockWrite {
                 origin,
                 rows: inputs,
             });
         }
+        unless_cancelled(cancel)?;
         Ok(writes)
     }
 
-    // Every input is checked before the first rectangle is written, and a rectangle the
-    // engine still refuses takes back those written before it, so a failure leaves the sheet
-    // as it was.
+    // No input is a formula: text that starts like one is quoted or lands in a Text cell, so
+    // the formula limits do not apply. The plan refused whatever the engine would refuse here.
     pub(crate) fn write_blocks(
         &mut self,
         sheet: SheetId,
+        block: Range,
         writes: &[BlockWrite],
+        mut cancelled: impl FnMut() -> bool,
     ) -> Result<(), EngineError> {
-        writes
-            .iter()
-            .flat_map(|write| write.rows.iter().flatten())
-            .try_for_each(|input| check_input(input))?;
-        let mut written = 0;
+        let written = RangeSet::of(writes.iter().map(BlockWrite::range));
+        self.forget_ignores(sheet, &written);
+        self.log_bookkeeping(sheet, block);
+        let depth = self.model.undo_depth();
         let result = self.as_one_undo_step(|book| {
             // The step evaluates once when it ends, not once per rectangle.
             book.model.pause_evaluation();
-            writes.iter().try_for_each(|write| {
-                book.set_inputs(sheet, write.origin, &write.rows)?;
-                written += 1;
-                Ok(())
+            book.model.write_within(sheet, block, |model| {
+                writes.iter().try_for_each(|write| {
+                    if cancelled() {
+                        return Err(EngineError::Cancelled);
+                    }
+                    paste_run(model, sheet, write.origin, &write.rows)
+                })
             })
         });
-        if result.is_err() && written > 0 {
+        if result.is_err() && self.model.undo_depth() > depth {
             self.undo()?;
+            // Any edit empties the redo side, so this only drops the step just taken back.
+            self.model.clear_redo();
         }
         result
     }
@@ -163,5 +175,123 @@ impl TargetFormats {
         } else {
             TargetFormat::Other
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    // Rows 1 and 3 split into two rectangles; B1, B2 and B3 hold numbers stored as text whose
+    // errors are ignored, the first and second in the file.
+    fn two_rectangles() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        for (at, text) in [
+            ("A1", "a	b"),
+            ("A3", "c	d"),
+            ("B1", "'5"),
+            ("B2", "'6"),
+            ("B3", "'7"),
+            ("D1", "=A1&B1"),
+        ] {
+            book.set_input(SHEET, pos(at), text).unwrap();
+        }
+        book.ignore_number_text(SHEET, &[pos("B1"), pos("B2")], true)
+            .unwrap();
+        book.ignore_number_text(SHEET, &[pos("B3")], false).unwrap();
+        book.set_input(SHEET, pos("E9"), "last edit").unwrap();
+        book
+    }
+
+    fn planned(book: &Workbook) -> (Range, Vec<BlockWrite>) {
+        let job = TextToColumns::new(Range::parse_a1("A1:A3").unwrap());
+        let cancel = AtomicBool::new(false);
+        let rows = book
+            .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
+            .unwrap();
+        let plan = book.checked_plan(SHEET, &job, &rows, &cancel).unwrap();
+        let writes = book
+            .block_writes(SHEET, &job, &rows, &plan, &cancel)
+            .unwrap();
+        assert_eq!(writes.len(), 2);
+        (plan.block, writes)
+    }
+
+    fn ignored(book: &Workbook) -> [bool; 3] {
+        ["B1", "B2", "B3"].map(|at| book.number_text_ignored(SHEET, pos(at)))
+    }
+
+    fn cells(book: &Workbook) -> Vec<String> {
+        book.filled_cells(SHEET)
+            .into_iter()
+            .map(|at| format!("{at}|{}|{:?}", book.input(SHEET, at), book.cell(SHEET, at)))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_written_rows_lose_their_ignored_errors() {
+        let mut book = two_rectangles();
+        let (block, writes) = planned(&book);
+        book.write_blocks(SHEET, block, &writes, || false).unwrap();
+        assert_eq!(ignored(&book), [false, true, false]);
+        book.undo().unwrap();
+        assert_eq!(ignored(&book), [true, true, true]);
+    }
+
+    #[test]
+    fn a_cancel_after_the_first_rectangle_takes_the_write_back_whole() {
+        let mut book = two_rectangles();
+        let (block, writes) = planned(&book);
+        let before = cells(&book);
+        let depth = book.model.undo_depth();
+        let id = book.sheet_key(SHEET).unwrap();
+        let in_file = book.ignored.sqref_for(id);
+        let mut polls = 0;
+        let cancelled = book.write_blocks(SHEET, block, &writes, || {
+            polls += 1;
+            polls == 2
+        });
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_eq!(polls, 2);
+        let unchanged = |book: &Workbook| {
+            assert_eq!(cells(book), before);
+            assert_eq!(book.model.undo_depth(), depth);
+            assert!(!book.model.can_redo());
+            assert_eq!(ignored(book), [true, true, true]);
+            assert_eq!(book.ignored.sqref_for(id), in_file);
+            assert!(!book.model.is_evaluation_paused());
+            assert!(!book.model.is_edit_group_open());
+        };
+        unchanged(&book);
+        book.redo().unwrap();
+        unchanged(&book);
+        book.undo().unwrap();
+        assert_eq!(book.input(SHEET, pos("E9")), "");
+        assert_eq!(book.input(SHEET, pos("A1")), "a	b");
+        book.redo().unwrap();
+        unchanged(&book);
+    }
+
+    #[test]
+    fn a_cancel_before_the_first_rectangle_leaves_the_history_alone() {
+        let mut book = two_rectangles();
+        book.undo().unwrap();
+        let (block, writes) = planned(&book);
+        let before = cells(&book);
+        let cancelled = book.write_blocks(SHEET, block, &writes, || true);
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_eq!(cells(&book), before);
+        assert_eq!(ignored(&book), [true, true, true]);
+        book.redo().unwrap();
+        assert_eq!(book.input(SHEET, pos("E9")), "last edit");
     }
 }

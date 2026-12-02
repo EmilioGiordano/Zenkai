@@ -9,7 +9,7 @@ use zenkai_engine::{
     Breaks, ColumnFormat, Consecutive, Delimiter, Engine, EngineError, ImportDateOrder, Qualifier,
     Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns, Workbook,
 };
-use zenkai_types::{CellPos, Range, SheetId, ShownValues, ValueKind};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -257,25 +257,57 @@ fn a_cell_formatted_as_text_keeps_the_piece_as_written() {
 }
 
 #[test]
-fn an_input_refused_in_a_later_rectangle_leaves_every_rectangle_unwritten() {
-    // Only a cell formatted as Text takes the piece unquoted, which the formula limits refuse.
-    let long = format!("'a,={}", "x".repeat(10_000));
-    let mut book = book_with(&[("A1", "x,y"), ("A3", &long), ("B1", "old"), ("B3", "kept")]);
-    book.set_number_format(SHEET, range("B3"), "@").unwrap();
-    book.set_input(SHEET, pos("E9"), "last edit").unwrap();
+fn a_piece_past_the_formula_limits_is_plain_text_in_a_text_cell() {
+    let long = format!("={}", "x".repeat(10_000));
+    let mut book = book_with(&[("A1", &format!("'a,{long}")), ("B1", "old")]);
+    book.set_number_format(SHEET, range("B1"), "@").unwrap();
     let before = every_cell(&book);
-    let job = job("A1:A3", comma_split());
-    let planned = plan(&book, &job).unwrap();
-    assert_eq!((planned.rows, planned.block), (2, range("A1:B3")));
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    let after = every_cell(&book);
+    assert_eq!(text(&book, "B1"), long);
+    assert_eq!(book.cell(SHEET, pos("B1")).kind, ValueKind::Text);
+    book.undo().unwrap();
+    assert_eq!(every_cell(&book), before);
+    book.redo().unwrap();
+    assert_eq!(every_cell(&book), after);
+}
+
+#[test]
+fn a_refusal_in_a_later_rectangle_leaves_every_rectangle_and_the_history_alone() {
+    let mut book = book_with(&[("A1", "x,y"), ("A3", "v,w"), ("B1", "old")]);
+    book.set_input(SHEET, pos("B3"), "=SEQUENCE(2)").unwrap();
+    book.set_input(SHEET, pos("E9"), "undone").unwrap();
+    book.set_input(SHEET, pos("E9"), "redone").unwrap();
+    book.undo().unwrap();
+    let before = every_cell(&book);
     assert!(matches!(
-        run(&mut book, &job),
-        Err(EngineError::Rejected(_))
+        run(&mut book, &job("A1:A3", comma_split())),
+        Err(EngineError::TextToColumns(SplitRefusal::Array(_)))
     ));
     assert_eq!(every_cell(&book), before);
+    book.redo().unwrap();
+    assert_eq!(text(&book, "E9"), "redone");
+    book.undo().unwrap();
     book.undo().unwrap();
     assert_eq!(text(&book, "E9"), "");
     assert_eq!(text(&book, "B1"), "old");
-    book.redo().unwrap();
+}
+
+#[test]
+fn alternating_rows_are_one_undo_step_and_leave_the_rows_between_alone() {
+    let mut book = Workbook::new_empty().unwrap();
+    for row in 0..40 {
+        let written = if row % 2 == 0 { "p,q" } else { "7" };
+        let at = CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0));
+        book.set_input(SHEET, at, written).unwrap();
+    }
+    let before = every_cell(&book);
+    let done = run(&mut book, &job("A1:A40", comma_split())).unwrap();
+    assert_eq!(done.changed.len(), 20);
+    assert_eq!(text(&book, "B39"), "q");
+    assert_eq!(text(&book, "B40"), "");
+    assert_eq!(number(&book, "A40"), Some(7.0));
+    book.undo().unwrap();
     assert_eq!(every_cell(&book), before);
 }
 
@@ -463,15 +495,79 @@ fn the_finish_scan_counts_every_general_loss_separately() {
         ("A2", "'12345678901234567890"),
         ("A3", "'1.10"),
         ("A4", "'1E5"),
-        ("A5", "'1-2"),
+        ("A5", "'1-2-2026"),
         ("A6", "'abc"),
+        ("A7", "'1-2"),
+        ("A8", "'MAR1"),
+        ("A9", "'Apt 4"),
+        ("A10", "'Main St 12"),
+        ("A11", "'-1-2"),
+        ("A12", "'@1-2"),
     ]);
-    let planned = plan(&book, &job("A1:A6", comma_split())).unwrap();
+    let planned = plan(&book, &job("A1:A12", comma_split())).unwrap();
     assert_eq!(planned.general_zeros, 1);
     assert_eq!(planned.general_digits, 1);
     assert_eq!(planned.general_changed, 2);
     assert_eq!(planned.general_dates, 1);
     assert_eq!(planned.date_unparsed, 0);
+}
+
+#[test]
+fn general_writes_dates_logicals_and_errors_as_values_and_the_rest_as_text() {
+    let source = "'10/8/2026,2/29/1900,TRUE,false,#N/A,1:30,1-2,MAR1,Apt 4,-1-2,@1-2";
+    let mut book = book_with(&[("A1", source)]);
+    let planned = plan(&book, &job("A1", comma_split())).unwrap();
+    assert_eq!(planned.general_dates, 2);
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    assert_eq!(number(&book, "A1"), Some(46_303.0));
+    assert_eq!(number(&book, "B1"), Some(60.0));
+    for (at, shown, kind) in [
+        ("C1", "TRUE", ValueKind::Bool),
+        ("D1", "FALSE", ValueKind::Bool),
+        ("E1", "#N/A", ValueKind::Error),
+        ("F1", "1:30", ValueKind::Text),
+        ("G1", "1-2", ValueKind::Text),
+        ("H1", "MAR1", ValueKind::Text),
+        ("I1", "Apt 4", ValueKind::Text),
+        ("J1", "-1-2", ValueKind::Text),
+        ("K1", "@1-2", ValueKind::Text),
+    ] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, kind, "{at}");
+        assert_eq!(text(&book, at), shown, "{at}");
+    }
+}
+
+#[test]
+fn pieces_that_look_like_formulas_are_text_and_never_computed() {
+    let mut book = book_with(&[("A1", "'=1+1,+2+3,-4+x,@SUM(1),=1+1")]);
+    book.set_number_format(SHEET, range("E1"), "@").unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    for (at, shown) in [
+        ("A1", "=1+1"),
+        ("B1", "+2+3"),
+        ("C1", "-4+x"),
+        ("D1", "@SUM(1)"),
+        ("E1", "=1+1"),
+    ] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, ValueKind::Text, "{at}");
+        assert_eq!(text(&book, at), shown, "{at}");
+    }
+}
+
+#[test]
+fn a_text_cell_keeps_dates_logicals_and_numbers_as_written() {
+    let mut book = book_with(&[("A1", "x,10/8/2026,TRUE,#N/A,1.50")]);
+    book.set_number_format(SHEET, range("B1:E1"), "@").unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    for (at, shown) in [
+        ("B1", "10/8/2026"),
+        ("C1", "TRUE"),
+        ("D1", "#N/A"),
+        ("E1", "1.50"),
+    ] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, ValueKind::Text, "{at}");
+        assert_eq!(text(&book, at), shown, "{at}");
+    }
 }
 
 #[test]
@@ -523,6 +619,28 @@ fn a_filter_hiding_rows_is_found_before_the_wizard_opens() {
         book.text_to_columns_filtered(SHEET, range("A1:A2"))
             .unwrap()
     );
+}
+
+#[test]
+fn the_preview_reads_only_the_first_rows_in_order() {
+    let mut book = Workbook::new_empty().unwrap();
+    for row in (0..300).rev() {
+        if row != 1 {
+            let at = CellPos::new(RowIdx::clamped(row), ColIdx::clamped(0));
+            book.set_input(SHEET, at, &format!("r{row}")).unwrap();
+        }
+    }
+    let shown = |source: &str, max_rows| -> Vec<String> {
+        book.text_to_columns_preview(SHEET, &job(source, comma_split()), max_rows)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    };
+    assert_eq!(shown("A1:A300", 4), ["r0", "r2", "r3"]);
+    assert_eq!(shown("A1:A1048576", 100).len(), 99);
+    assert_eq!(shown("A299:A300", 100), ["r298", "r299"]);
+    assert!(shown("A1:A300", 0).is_empty());
 }
 
 #[test]

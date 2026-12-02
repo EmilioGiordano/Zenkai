@@ -114,8 +114,8 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   Spanish trailing-minus reads Signo menos final, as in Excel's Spanish UI.
 - The Finish-scan warning counts overwritten cells with data, formulas in the
   source that would become values, values General would change (leading zeros
-  dropped, digits past 15 rounded), text General would turn into a date (1-2,
-  MAR1) and Date values that do not parse (they stay text), in one alertdialog with Cancel focused, whichever step Finish was pressed
+  dropped, digits past 15 rounded), text General turns into a date as the engine
+  reads it (1/2/2026; not 1-2 or MAR1, which stay text) and Date values that do not parse (they stay text), in one alertdialog with Cancel focused, whichever step Finish was pressed
   from and whenever one count is not zero: losses alone, formulas alone or all
   together (Overwrite.html). Dropping data is data loss under AGENTS.md
   priority 1, and this outranks Excel parity here. Text and skipped columns
@@ -244,8 +244,9 @@ result and the cancelled status line in Spanish, no Alt underlines, dark).
   from memory; Zenkai warns because it is data loss).
 - The wording of the multi-area refusal (Excel says it cannot run on a multiple
   selection).
-- That Excel turns text such as 1-2 or MAR1 into a date under General (from memory;
-  the Finish scan counts it either way).
+- That Excel turns text such as 1-2 or MAR1 into a date under General (from memory).
+  The engine keeps them as text, so the Finish scan does not count them; the boards that
+  draw them counted are superseded by this line.
 - That Excel leaves a cell that is not text (number, date, logical, error) as it is. It is
   the maintainer's decision for Zenkai; if Excel splits such cells by the text they show,
   only this rule would differ.

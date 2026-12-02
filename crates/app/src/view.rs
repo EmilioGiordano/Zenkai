@@ -38,6 +38,11 @@ mod csv_files;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+mod error_convert;
+mod error_convert_orchestration;
+mod error_convert_render;
+mod error_convert_report;
+mod error_ignore;
 mod fill_handle;
 mod filters;
 mod format_cells;
@@ -114,7 +119,7 @@ use crate::csv_export_size::ExportSize;
 use crate::csv_io;
 use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
-use crate::document::{self, ChangedFile, Document, DocumentSave, FileJob};
+use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, FileJob};
 use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
@@ -302,6 +307,14 @@ pub struct Workspace {
     text_columns_requests: u64,
     text_preview_requests: u64,
     text_splitting: Option<text_columns::Splitting>,
+    conversion: Option<error_convert::Conversion>,
+    conversion_requests: u64,
+    error_state: Option<error_convert::ErrorState>,
+    error_menu: Option<CellPos>,
+    error_item: error_convert::ErrorMenuItem,
+    error_tag_hovered: bool,
+    error_focus: FocusHandle,
+    undo_transient: Option<(WorkbookId, EditMark, error_convert::UndoSlot)>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
@@ -558,6 +571,14 @@ impl Workspace {
             text_preview_requests: 0,
             text_splitting: None,
             removal: None,
+            conversion: None,
+            conversion_requests: 0,
+            error_state: None,
+            error_menu: None,
+            error_item: error_convert::ErrorMenuItem::default(),
+            error_tag_hovered: false,
+            error_focus: cx.focus_handle(),
+            undo_transient: None,
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
             fill_run: None,
@@ -761,6 +782,7 @@ impl Workspace {
             }
             grid.set_center_runs(runs, cx);
         });
+        self.refresh_error_state(cx);
     }
 
     // While a batch recalculates, rows the grid never loaded show their values from before
@@ -1390,10 +1412,15 @@ impl Workspace {
         match event {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
+                self.dismiss_error_menu(window, cx);
+                self.refresh_error_state(cx);
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
-            GridEvent::ViewportChanged => self.schedule_cell_refresh(window, cx),
+            GridEvent::ViewportChanged => {
+                self.dismiss_error_menu(window, cx);
+                self.schedule_cell_refresh(window, cx)
+            }
             GridEvent::EditChanged => {
                 let read_only = self.documents.active().is_some_and(|d| d.read_only);
                 if read_only && self.grid.read(cx).editor().is_some() {
@@ -1647,6 +1674,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_text_split(id, cx);
+                    this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1665,6 +1693,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_text_split(id, cx);
+                    this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1719,6 +1748,8 @@ impl Workspace {
                 this.finish_paste_special(id, cx);
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_conversion(id, cx);
+                this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -3955,6 +3986,7 @@ impl Workspace {
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
+            LongJob::ConvertingNumbers => t!("busy.converting_numbers"),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
@@ -4173,6 +4205,9 @@ impl Workspace {
         {
             right = right.child(t!("status.read_only"));
         }
+        if let Some(flag) = self.error_status(cx) {
+            right = right.child(flag);
+        }
         if self.documents.shown_text().is_none()
             && self.documents.shown_pdf().is_none()
             && self.documents.shown_notes().is_none()
@@ -4330,12 +4365,20 @@ impl Workspace {
                             .h_full()
                             .child(self.grid.clone())
                             .children(self.render_review_popover(cx))
+                            .children(self.render_error_tag(cx))
+                            .children(self.render_error_menu(cx))
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
                                 move |menu, _, cx| {
-                                    let target = grid.read(cx).menu_target();
-                                    selection_menu::build(menu, grid_focus.clone(), target)
+                                    let grid = grid.read(cx);
+                                    let show_errors = error_convert::error_tag_at(grid).is_some();
+                                    selection_menu::build(
+                                        menu,
+                                        grid_focus.clone(),
+                                        grid.menu_target(),
+                                        show_errors,
+                                    )
                                 }
                             }),
                     )
@@ -4383,6 +4426,7 @@ impl Render for Workspace {
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
         let root = Self::with_text_columns_actions(root, cx);
+        let root = Self::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
@@ -4405,6 +4449,13 @@ impl Render for Workspace {
                 }
                 if self.paste_special_running() {
                     context.add("PastingSpecial");
+                }
+                if self
+                    .conversion
+                    .as_ref()
+                    .is_some_and(error_convert::Conversion::cancellable)
+                {
+                    context.add("Converting");
                 }
                 context
             })
