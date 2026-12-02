@@ -42,6 +42,8 @@ mod save_patch;
 mod save_rows;
 mod save_sheet;
 mod saved;
+mod series;
+mod series_fill;
 mod sheet_copy;
 mod sheet_elements;
 mod sheet_settings;
@@ -52,6 +54,7 @@ mod table_headers;
 mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
+mod watch;
 mod workbook;
 mod xlsx_read;
 
@@ -74,6 +77,8 @@ pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
 pub use save::{SaveSnapshot, SaveTarget, save_xlsx, write_xlsx_unverified};
 pub use saved::Stamp;
+pub use series::{DateUnit, SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
+pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
 pub use workbook::{

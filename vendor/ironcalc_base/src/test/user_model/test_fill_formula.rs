@@ -404,3 +404,34 @@ fn undo_removes_filled_cells_that_did_not_exist() {
     model.redo().unwrap();
     assert_eq!(model.get_cell_style(0, 2, 2).unwrap().num_fmt, percent);
 }
+
+#[test]
+fn can_fill_formula_answers_as_fill_formula_does_and_changes_nothing() {
+    let mut model = model_with("=A5+B5");
+    model
+        .set_user_array_formula(0, 10, 8, 2, 2, "=A1:B2")
+        .unwrap();
+    let cases = [
+        ("=A5+B5", area(6, 6, 2, 3), true),
+        ("=A2", area(1, 6, 1, 3), false),
+        ("=A5", area(5, 6, 1, 2), false),
+        ("=A5", area(9, 8, 1, 3), false),
+        ("=SEQUENCE(2)", area(6, 7, 1, 2), false),
+        ("text", area(6, 6, 1, 2), false),
+    ];
+    for (source, target, shareable) in cases {
+        model.set_user_input(0, 5, 6, source).unwrap();
+        let before = snapshot(&model);
+        let answer = model.can_fill_formula((5, 6), &target).unwrap();
+        assert_eq!(answer, shareable, "{source}");
+        assert_eq!(snapshot(&model), before, "{source}");
+        assert_eq!(
+            model.fill_formula((5, 6), &target).unwrap(),
+            answer,
+            "{source}"
+        );
+        if answer {
+            model.undo().unwrap();
+        }
+    }
+}
