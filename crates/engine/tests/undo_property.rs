@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use proptest::prelude::*;
 use zenkai_engine::{
-    Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, Qualifier, SeriesIn,
-    SeriesRequest, SeriesType, Split, TextToColumns, Workbook,
+    Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, HighlightRule,
+    Preset, Qualifier, Repeats, RuleAdded, SeriesIn, SeriesRequest, SeriesType, Split,
+    TextToColumns, Workbook,
 };
 use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
 
@@ -39,6 +40,8 @@ enum Op {
     // Column, first and last row, and whether the pieces go to the next column instead of
     // replacing the source.
     TextToColumns(i64, i64, i64, bool),
+    AddHighlightRule(i64, i64, i64, i64, usize, usize),
+    ClearRules(i64, i64, i64, i64),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -164,7 +167,31 @@ fn op() -> impl Strategy<Value = Op> {
         ),
         (0..SIDE, 0..SIDE, 0..SIDE, any::<bool>())
             .prop_map(|(c, a, b, beside)| Op::TextToColumns(c, a, b, beside)),
+        (
+            (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE),
+            0..HIGHLIGHT_RULES,
+            0..Preset::ALL.len()
+        )
+            .prop_map(|((a, b, c, d), rule, preset)| Op::AddHighlightRule(
+                a, b, c, d, rule, preset
+            )),
+        (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE).prop_map(|(a, b, c, d)| Op::ClearRules(a, b, c, d)),
     ]
+}
+
+const HIGHLIGHT_RULES: usize = 7;
+
+fn highlight_rule(kind: usize) -> HighlightRule {
+    let value = |text: &str| text.to_string();
+    match kind {
+        0 => HighlightRule::GreaterThan(value("2")),
+        1 => HighlightRule::LessThan(value("2")),
+        2 => HighlightRule::Between(value("=$A$1"), value("10")),
+        3 => HighlightRule::EqualTo(value("x")),
+        4 => HighlightRule::TextContains(value("1")),
+        5 => HighlightRule::Duplicates(Repeats::Duplicate),
+        _ => HighlightRule::Duplicates(Repeats::Unique),
+    }
 }
 
 fn apply(book: &mut Workbook, op: &Op) -> bool {
@@ -274,6 +301,23 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
                 .text_to_columns(SHEET, &job, &AtomicBool::new(false), &AtomicU32::new(0))
                 .is_ok();
         }
+        // A rule already on the sheet is not added again, and records no undo step.
+        Op::AddHighlightRule(a, b, c, d, rule, preset) => {
+            return book
+                .add_highlight_rule(
+                    SHEET,
+                    &[range(*a, *b, *c, *d)],
+                    &highlight_rule(*rule),
+                    Preset::ALL[*preset],
+                )
+                .is_ok_and(|added| added == RuleAdded::Added);
+        }
+        // Clearing where no rule reaches records no undo step.
+        Op::ClearRules(a, b, c, d) => {
+            return book
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)])
+                .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
+        }
     };
     result.is_ok()
 }
@@ -287,9 +331,10 @@ fn snapshot(book: &Workbook) -> Vec<String> {
         for col in 0..SIDE + 2 {
             let at = pos(row, col);
             cells.push(format!(
-                "{}|{:?}",
+                "{}|{:?}|{:?}",
                 book.input(SHEET, at),
-                book.cell(SHEET, at)
+                book.cell(SHEET, at),
+                book.shown_style(SHEET, at).unwrap()
             ));
         }
     }

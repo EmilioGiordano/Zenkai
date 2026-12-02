@@ -567,6 +567,20 @@ impl<'a> Model<'a> {
     /// Assumes the workbook has already been evaluated (cell values are up-to-date).
     /// Returns `None` if the formula is invalid or does not produce a number.
     pub(crate) fn evaluate_formula(&mut self, formula: &str, sheet: u32) -> Option<f64> {
+        match self.evaluate_formula_value(formula, sheet)? {
+            CalcResult::Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a formula string on a sheet as [Model::evaluate_formula] does, returning
+    /// whatever value it gives. Returns `None` if the formula is empty or the sheet does
+    /// not exist.
+    pub(crate) fn evaluate_formula_value(
+        &mut self,
+        formula: &str,
+        sheet: u32,
+    ) -> Option<CalcResult> {
         let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
         if body.is_empty() {
             return None;
@@ -583,10 +597,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        match self.evaluate_node_in_context(&node, context_index) {
-            CalcResult::Number(n) => Some(n),
-            _ => None,
-        }
+        Some(self.evaluate_node_in_context(&node, context_index))
     }
 
     // Only the ordering of spill cells in `evaluate` reads what supports a cell; recording

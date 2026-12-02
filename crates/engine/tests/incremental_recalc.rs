@@ -22,6 +22,7 @@ const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
 // Inserted rows push contents down, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
+const RULE_KINDS: u8 = 14;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -44,6 +45,8 @@ enum Op {
     Unfilter(u32),
     DefineName(String),
     AddRule(u32, u8),
+    // Sets the range of the sheet's first rule, as clearing the rules of a selection does.
+    TrimRule(u32, u8),
     RemoveDuplicates {
         area: (u32, i32, i32, i32, i32),
         key: i32,
@@ -240,7 +243,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(s, header, hides)| Op::Filter(s, header, hides)),
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
-        2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        2 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        1 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::TrimRule(s, kind)),
         // Inside the grid, so a removal never takes away the totals beside it.
         1 => (
             (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
@@ -280,7 +284,7 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
         format: red_format(),
         stop_if_true: kind.is_multiple_of(2),
     };
-    match kind % 10 {
+    match kind % RULE_KINDS {
         0 => (
             "A1:D6",
             CfRuleInput::ColorScale {
@@ -349,6 +353,21 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
                 stop_if_true: false,
             },
         ),
+        // Blanks count as 0, so the rule formats the empty cells of its range.
+        10 => ("A1:D6", cell_is(ValueOperator::LessThan, "5", None)),
+        // Text is above every number.
+        11 => ("A1:D6", cell_is(ValueOperator::GreaterThan, "\"b\"", None)),
+        // A blank does not contain the text, so it is formatted.
+        12 => (
+            "B1:C6",
+            CfRuleInput::Text {
+                operator: TextOperator::DoesNotContain,
+                value: "a".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        13 => ("A1:D6", cell_is(ValueOperator::Equal, "=Sheet1!$E$1", None)),
         _ => (
             "A1:D6",
             CfRuleInput::Blanks {
@@ -518,6 +537,18 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
         Op::AddRule(sheet, kind) => {
             let (range, rule) = rule(*kind);
             model.add_conditional_formatting(*sheet, range, rule)
+        }
+        // A sheet without a rule gets one, so the step is never refused.
+        Op::TrimRule(sheet, kind) => {
+            let rules = model.get_conditional_formatting_list(*sheet).unwrap();
+            if rules.is_empty() {
+                let (range, rule) = rule(*kind);
+                model.add_conditional_formatting(*sheet, range, rule)
+            } else {
+                let ranges = ["B2:C5", "A3:D6 A1", "D1:D6"];
+                let range = ranges[usize::from(*kind) % ranges.len()];
+                model.set_conditional_formatting_range(*sheet, 0, range)
+            }
         }
         Op::RemoveDuplicates {
             area: (sheet, row, column, height, width),
