@@ -6,6 +6,7 @@ use zenkai_engine::{EngineError, HighlightRule, Preset, ValueField, ValueProblem
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, CellStyle, Range, WorkbookId};
 
+use super::condfmt_combo::OpenList;
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
 use crate::condfmt::reference::{absolute, with_clicked_cell};
@@ -31,6 +32,7 @@ pub(super) struct Dialog {
     pub(super) preview: Vec<(CellPos, CellStyle)>,
     pub(super) preview_note: PreviewNote,
     pub(super) preview_snapshot: Option<(String, String, Preset, bool)>,
+    pub(super) open_list: Option<OpenList>,
     pub(super) focus: FocusHandle,
     pub(super) list_focus: FocusHandle,
     pub(super) choice_focus: FocusHandle,
@@ -205,6 +207,7 @@ impl Workspace {
             preview: Vec::new(),
             preview_note: PreviewNote::Live,
             preview_snapshot: None,
+            open_list: None,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_stop(true),
             choice_focus: cx.focus_handle().tab_stop(true),
@@ -250,6 +253,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_condfmt_list(cx);
         let Some(pos) = self.grid.read(cx).cell_at(position) else {
             return;
         };

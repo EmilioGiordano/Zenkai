@@ -3,18 +3,17 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_engine::Preset;
 use zenkai_i18n::t;
 
 use super::Workspace;
 use super::condfmt::{CondFmt, Dialog, PreviewNote};
 use super::condfmt_clear::Alert;
-use super::remove_duplicates_warning::{radio_circle, toggled};
+use super::condfmt_combo::Combo;
 use super::size_dialog::{ButtonLook, dialog_button};
 use crate::actions::{
     ApplyCondFmt, CloseCondFmt, ConfirmClearCondRules, FocusNextControl, FocusPreviousControl,
 };
-use crate::condfmt::{RuleKind, other_rule_text, preset_name, rule_dialog_title};
+use crate::condfmt::{RuleKind, other_rule_text, rule_dialog_title};
 use crate::focus_ring::focus_ring;
 use crate::interface_scale::rem_px;
 
@@ -22,7 +21,6 @@ const DIALOG_WIDTH: f32 = 420.0;
 const DIALOG_TOP: f32 = 96.0;
 const FIELD_HEIGHT: f32 = 30.0;
 const LABEL_WIDTH: f32 = 110.0;
-const ROW_HEIGHT: f32 = 26.0;
 const ALERT_STOPS: usize = 2;
 
 fn sentence(kind: RuleKind) -> &'static str {
@@ -143,124 +141,6 @@ impl Workspace {
         }
     }
 
-    fn preset_row(
-        &self,
-        (index, preset): (usize, Preset),
-        dialog: &Dialog,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let selected = dialog.preset == preset;
-        h_flex()
-            .id(("condfmt-preset", index))
-            .role(Role::ListBoxOption)
-            .aria_label(preset_name(preset))
-            .aria_selected(selected)
-            .h(rem_px(ROW_HEIGHT))
-            .px(rem_px(8.0))
-            .gap_2()
-            .items_center()
-            .rounded_sm()
-            .text_sm()
-            .when(selected, |row| {
-                row.bg(theme.accent).text_color(theme.accent_foreground)
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_condfmt_preset(preset, cx)))
-            .child(
-                div()
-                    .w(rem_px(12.0))
-                    .flex_none()
-                    .child(if selected { "\u{2022}" } else { "" }),
-            )
-            .child(preset_name(preset))
-    }
-
-    fn preset_list(
-        &self,
-        dialog: &Dialog,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-        let rows: Vec<_> = Preset::ALL
-            .into_iter()
-            .enumerate()
-            .map(|entry| self.preset_row(entry, dialog, cx))
-            .collect();
-        v_flex()
-            .gap_1()
-            .child(div().text_sm().child(t!("condfmt.preset_label")))
-            .child(
-                v_flex()
-                    .id("condfmt-presets")
-                    .key_context("CondFmtPresets")
-                    .track_focus(&dialog.list_focus)
-                    .role(Role::ListBox)
-                    .aria_label(t!("condfmt.preset_label"))
-                    .p_1()
-                    .border_1()
-                    .border_color(theme.muted_foreground)
-                    .rounded_md()
-                    .when(dialog.list_focus.is_focused(window), |list| {
-                        list.shadow(focus_ring(theme))
-                    })
-                    .children(rows),
-            )
-    }
-
-    fn repeats_choice(
-        &self,
-        dialog: &Dialog,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-        let option = |unique: bool, label: &'static str| {
-            let selected = dialog.unique == unique;
-            h_flex()
-                .id(label)
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_toggled(toggled(selected))
-                .h(rem_px(ROW_HEIGHT))
-                .gap_2()
-                .items_center()
-                .text_sm()
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_condfmt_unique(unique, cx)))
-                .child(radio_circle(selected, theme))
-                .child(label)
-        };
-        let options = [
-            option(false, t!("condfmt.duplicate_option")),
-            option(true, t!("condfmt.unique_option")),
-        ];
-        h_flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(rem_px(LABEL_WIDTH))
-                    .flex_none()
-                    .text_sm()
-                    .child(t!("condfmt.duplicates_label")),
-            )
-            .child(
-                h_flex()
-                    .id("condfmt-choice")
-                    .key_context("CondFmtChoice")
-                    .track_focus(&dialog.choice_focus)
-                    .role(Role::RadioGroup)
-                    .aria_label(t!("condfmt.duplicates_list"))
-                    .gap_4()
-                    .px_1()
-                    .rounded_sm()
-                    .when(dialog.choice_focus.is_focused(window), |group| {
-                        group.shadow(focus_ring(theme))
-                    })
-                    .children(options),
-            )
-    }
-
     fn render_condfmt_dialog(
         &self,
         dialog: &Dialog,
@@ -275,6 +155,10 @@ impl Workspace {
             .track_focus(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(title)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_condfmt_list(cx)),
+            )
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_condfmt_focus(true, window, cx);
             }))
@@ -301,7 +185,9 @@ impl Workspace {
                     window,
                     cx,
                 )),
-            RuleKind::Duplicates => panel.child(self.repeats_choice(dialog, window, cx)),
+            RuleKind::Duplicates => {
+                panel.child(self.condfmt_combo(Combo::Repeats, dialog, window, cx))
+            }
             RuleKind::TextContains => panel.child(field_row(
                 t!("condfmt.text_label"),
                 &dialog.first,
@@ -313,7 +199,7 @@ impl Workspace {
             ),
         };
         let panel = panel
-            .child(self.preset_list(dialog, window, cx))
+            .child(self.condfmt_combo(Combo::Presets, dialog, window, cx))
             .child(
                 div()
                     .text_xs()
@@ -432,6 +318,7 @@ impl Workspace {
             CondFmt::Alert(alert) => (alert.focus.clone(), ALERT_STOPS),
             CondFmt::Idle | CondFmt::Adding(_) | CondFmt::Clearing(_) => return,
         };
+        self.close_condfmt_list(cx);
         crate::dialog_focus::cycle(&focus, stops, forward, window, cx);
     }
 }

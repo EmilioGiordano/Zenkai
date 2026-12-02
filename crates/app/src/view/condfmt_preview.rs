@@ -96,46 +96,6 @@ impl Workspace {
             cells: dialog.preview.clone(),
         })
     }
-
-    pub(super) fn step_condfmt_preset(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let CondFmt::Dialog(dialog) = &self.condfmt else {
-            return;
-        };
-        let at = Preset::ALL
-            .iter()
-            .position(|preset| *preset == dialog.preset)
-            .unwrap_or(0);
-        let next = at
-            .saturating_add_signed(delta)
-            .min(Preset::ALL.len().saturating_sub(1));
-        self.pick_condfmt_preset(Preset::ALL[next], cx);
-    }
-
-    pub(super) fn pick_condfmt_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
-        let CondFmt::Dialog(dialog) = &mut self.condfmt else {
-            return;
-        };
-        dialog.preset = preset;
-        self.request_condfmt_preview(cx);
-        cx.notify();
-    }
-
-    pub(super) fn pick_condfmt_unique(&mut self, unique: bool, cx: &mut Context<Self>) {
-        let CondFmt::Dialog(dialog) = &mut self.condfmt else {
-            return;
-        };
-        dialog.unique = unique;
-        self.request_condfmt_preview(cx);
-        cx.notify();
-    }
-
-    pub(super) fn toggle_condfmt_unique(&mut self, cx: &mut Context<Self>) {
-        let CondFmt::Dialog(dialog) = &self.condfmt else {
-            return;
-        };
-        let unique = dialog.unique;
-        self.pick_condfmt_unique(!unique, cx);
-    }
 }
 
 fn union_ranges(first: Range, second: Range) -> Range {

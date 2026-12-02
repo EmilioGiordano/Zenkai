@@ -246,13 +246,17 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CloseCondFmt, Some("CondFmtAlert")),
         bind("tab", FocusNextControl, Some("CondFmtAlert")),
         bind("shift-tab", FocusPreviousControl, Some("CondFmtAlert")),
-        bind("up", CondFmtPresetUp, Some("CondFmtPresets")),
-        bind("down", CondFmtPresetDown, Some("CondFmtPresets")),
-        bind("enter", ApplyCondFmt, Some("CondFmtPresets")),
-        bind("up", CondFmtToggleUnique, Some("CondFmtChoice")),
-        bind("down", CondFmtToggleUnique, Some("CondFmtChoice")),
-        bind("space", CondFmtToggleUnique, Some("CondFmtChoice")),
-        bind("enter", ApplyCondFmt, Some("CondFmtChoice")),
+        bind("enter", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("space", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("down", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("alt-down", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("up", CondFmtListUp, Some("CondFmtComboOpen")),
+        bind("down", CondFmtListDown, Some("CondFmtComboOpen")),
+        bind("home", CondFmtListFirst, Some("CondFmtComboOpen")),
+        bind("end", CondFmtListLast, Some("CondFmtComboOpen")),
+        bind("enter", PickCondFmtListItem, Some("CondFmtComboOpen")),
+        bind("space", PickCondFmtListItem, Some("CondFmtComboOpen")),
+        bind("escape", CloseCondFmtList, Some("CondFmtComboOpen")),
         bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
         bind("tab", FocusNextControl, Some("GoalSeekDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
@@ -1288,7 +1292,7 @@ mod tests {
                 "{action}"
             );
         }
-        let cases: [(&str, &'static str, &[&str]); 11] = [
+        let cases: [(&str, &'static str, &[&str]); 13] = [
             (
                 "CondFmtDialog",
                 <CloseCondFmt as Action>::name_for_type(),
@@ -1310,29 +1314,39 @@ mod tests {
                 &["escape"],
             ),
             (
-                "CondFmtPresets",
-                <CondFmtPresetUp as Action>::name_for_type(),
+                "CondFmtCombo",
+                <OpenCondFmtList as Action>::name_for_type(),
+                &["enter", "space", "down", "alt-down"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListUp as Action>::name_for_type(),
                 &["up"],
             ),
             (
-                "CondFmtPresets",
-                <CondFmtPresetDown as Action>::name_for_type(),
+                "CondFmtComboOpen",
+                <CondFmtListDown as Action>::name_for_type(),
                 &["down"],
             ),
             (
-                "CondFmtPresets",
-                <ApplyCondFmt as Action>::name_for_type(),
-                &["enter"],
+                "CondFmtComboOpen",
+                <CondFmtListFirst as Action>::name_for_type(),
+                &["home"],
             ),
             (
-                "CondFmtChoice",
-                <CondFmtToggleUnique as Action>::name_for_type(),
-                &["up", "down", "space"],
+                "CondFmtComboOpen",
+                <CondFmtListLast as Action>::name_for_type(),
+                &["end"],
             ),
             (
-                "CondFmtChoice",
-                <ApplyCondFmt as Action>::name_for_type(),
-                &["enter"],
+                "CondFmtComboOpen",
+                <PickCondFmtListItem as Action>::name_for_type(),
+                &["enter", "space"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CloseCondFmtList as Action>::name_for_type(),
+                &["escape"],
             ),
             (
                 "CondFmtAlert",

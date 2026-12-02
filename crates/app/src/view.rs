@@ -38,6 +38,7 @@ mod condfmt;
 mod condfmt_actions;
 mod condfmt_add;
 mod condfmt_clear;
+mod condfmt_combo;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;

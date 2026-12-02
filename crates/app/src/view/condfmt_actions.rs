@@ -1,10 +1,12 @@
 use gpui_kit::*;
 
 use super::Workspace;
+use super::condfmt_combo::ListMove;
 use crate::actions::{
-    ApplyCondFmt, CancelCondFmt, ClearCondRules, CloseCondFmt, CondBetween, CondDuplicates,
-    CondEqual, CondFmtPresetDown, CondFmtPresetUp, CondFmtToggleUnique, CondGreaterThan,
-    CondLessThan, CondTextContains, ConfirmClearCondRules,
+    ApplyCondFmt, CancelCondFmt, ClearCondRules, CloseCondFmt, CloseCondFmtList, CondBetween,
+    CondDuplicates, CondEqual, CondFmtListDown, CondFmtListFirst, CondFmtListLast, CondFmtListUp,
+    CondGreaterThan, CondLessThan, CondTextContains, ConfirmClearCondRules, OpenCondFmtList,
+    PickCondFmtListItem,
 };
 use crate::condfmt::RuleKind;
 
@@ -43,14 +45,26 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &ApplyCondFmt, window, cx| {
             this.apply_condfmt(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &CondFmtPresetUp, _, cx| {
-            this.step_condfmt_preset(-1, cx);
+        .on_action(cx.listener(|this, _: &OpenCondFmtList, window, cx| {
+            this.open_condfmt_list(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &CondFmtPresetDown, _, cx| {
-            this.step_condfmt_preset(1, cx);
+        .on_action(cx.listener(|this, _: &CloseCondFmtList, _, cx| {
+            this.close_condfmt_list(cx);
         }))
-        .on_action(cx.listener(|this, _: &CondFmtToggleUnique, _, cx| {
-            this.toggle_condfmt_unique(cx);
+        .on_action(cx.listener(|this, _: &CondFmtListUp, _, cx| {
+            this.move_condfmt_list(ListMove::Up, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CondFmtListDown, _, cx| {
+            this.move_condfmt_list(ListMove::Down, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CondFmtListFirst, _, cx| {
+            this.move_condfmt_list(ListMove::First, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CondFmtListLast, _, cx| {
+            this.move_condfmt_list(ListMove::Last, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PickCondFmtListItem, window, cx| {
+            this.pick_condfmt_highlighted(window, cx);
         }))
         .on_action(cx.listener(|this, _: &ConfirmClearCondRules, window, cx| {
             this.confirm_clear_condfmt(window, cx);
