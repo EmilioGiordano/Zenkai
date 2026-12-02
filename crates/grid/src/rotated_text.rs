@@ -57,7 +57,7 @@ pub(crate) fn paint_line(
     cx: &mut App,
 ) -> gpui_kit::Result<Drawn> {
     let scale = window.scale_factor();
-    let (reach_width, _) = reach(at, scale);
+    let (reach_width, _) = reach(at, scale, f32::from(face.line_height));
     let (text, width) = centered_slice(&line.text, f32::from(line.width), reach_width);
     if text.is_empty() {
         return Ok(Drawn::Rotated);
@@ -86,7 +86,7 @@ pub(crate) fn paint_wrapped(
     cx: &mut App,
 ) -> gpui_kit::Result<Drawn> {
     let scale = window.scale_factor();
-    let (reach_width, reach_height) = reach(at, scale);
+    let (reach_width, reach_height) = reach(at, scale, f32::from(face.line_height));
     let wrap_width = f32::from(wrapped.width).max(1.0);
     let extent = wrap_width.min(reach_width);
     let line_height = f32::from(face.line_height).max(1.0);
@@ -156,15 +156,17 @@ fn draw(
 }
 
 // What of an unrotated block can show once the cell turns: the cell's own bounding box in
-// the block's frame, capped to what GPUI rasterises without shrinking the text.
-fn reach(at: &Placement, scale: f32) -> (f32, f32) {
+// the block's frame, capped to what GPUI rasterises without shrinking the text, and so that
+// even one line stays under the area cap.
+fn reach(at: &Placement, scale: f32, line_height: f32) -> (f32, f32) {
     let (width, height) = visible_extent(
         f32::from(at.cell.width),
         f32::from(at.cell.height),
         at.degrees,
     );
     let side = MAX_DEVICE_SIDE / scale;
-    (width.min(side), height.min(side))
+    let by_area = MAX_DEVICE_AREA / (scale * scale * line_height.max(1.0)) - 2.0 * MARGIN as f32;
+    (width.min(side).min(by_area), height.min(side))
 }
 
 fn visible_extent(cell_width: f32, cell_height: f32, degrees: i16) -> (f32, f32) {
@@ -341,8 +343,13 @@ mod tests {
             cell: size(px(width), px(height)),
             degrees: 0,
         };
-        assert_eq!(reach(&placement(5000.0, 5000.0), 1.0), (4000.0, 4000.0));
-        assert_eq!(reach(&placement(5000.0, 100.0), 2.0), (2000.0, 100.0));
+        assert_eq!(
+            reach(&placement(5000.0, 5000.0), 1.0, 17.0),
+            (4000.0, 4000.0)
+        );
+        assert_eq!(reach(&placement(5000.0, 100.0), 2.0, 17.0), (2000.0, 100.0));
+        let (width, _) = reach(&placement(5000.0, 5000.0), 1.0, 700.0);
+        assert!((width - (1_500_000.0 / 700.0 - 4.0)).abs() < 0.01);
     }
 
     #[test]

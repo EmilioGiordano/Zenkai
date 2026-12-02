@@ -89,7 +89,6 @@ impl Workspace {
     }
 
     fn rotate(&mut self, change: StyleChange, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_style = Some(change.clone());
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -109,12 +108,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompts.blocks_input() || self.editing_blocked() {
+        // One job at a time across workbooks, like filters: the slot holds a single job.
+        if self.prompts.blocks_input() || self.editing_blocked() || self.rotation_job.is_some() {
             return;
         }
         let Some(id) = self.documents.active_id() else {
             return;
         };
+        self.last_style = Some(change.clone());
         if self.clipboard_source.take().is_some() {
             self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         }
