@@ -262,7 +262,7 @@ fn replacing_ignored_cells_reflags_each_of_them() {
     let mut book = text_rows(&[&["1"], &["2"], &["3"]]);
     book.ignore_number_text(SHEET, &[pos(0, 0), pos(1, 0), pos(2, 0)], true)
         .unwrap();
-    let inputs = [(pos(0, 0), "'7".to_string()), (pos(2, 0), "'9".to_string())];
+    let inputs = [(pos(0, 0), "7".to_string()), (pos(2, 0), "9".to_string())];
     book.set_scattered_inputs(SHEET, &inputs).unwrap();
     assert_eq!(flags(&book, &["A1", "A2", "A3"]), [true, false, true]);
     let reopened = saved_and_reopened(&book);
