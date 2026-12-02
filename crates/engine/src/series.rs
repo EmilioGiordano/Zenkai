@@ -367,6 +367,19 @@ mod tests {
         assert_eq!(dates(weekday, 2), [(2026, 1, 17), (2026, 1, 19)]);
     }
 
+    // Pins today's truncation; Excel's handling is listed under To confirm in
+    // docs/design/fill-series/README.md.
+    #[test]
+    fn weekday_month_and_year_drop_the_fraction_of_a_step() {
+        let seed = serial(2026, 1, 15);
+        let date = |unit, step| progression(seed, SeriesType::Date(unit), step);
+        assert_eq!(dates(date(DateUnit::Weekday, 1.9), 3)[2], (2026, 1, 19));
+        assert_eq!(dates(date(DateUnit::Weekday, -1.9), 2)[1], (2026, 1, 14));
+        assert_eq!(date(DateUnit::Weekday, 0.5).at(3), Some(seed));
+        assert_eq!(dates(date(DateUnit::Month, 1.5), 2)[1], (2026, 2, 15));
+        assert_eq!(dates(date(DateUnit::Year, 2.7), 2)[1], (2028, 1, 15));
+    }
+
     #[test]
     fn month_keeps_the_day_and_clamps_the_31st_as_edate() {
         let month = progression(serial(2026, 1, 31), SeriesType::Date(DateUnit::Month), 1.0);

@@ -123,6 +123,8 @@ script so the three themes cannot drift; the HTML is the deliverable.
 - Whether Excel disables Step and Stop under AutoFill, and the default Series in for a two
   dimensional selection (Zenkai: Columns).
 - Month and Year from the 31st or 29 February clamp as EDATE does; verify on Excel.
+- A fractional step for Weekday, Month and Year: Zenkai drops the fraction (1.9 weekdays is
+  one, 0.5 never moves); check whether Excel truncates, rounds or refuses it.
 - Overshoot in cells versus in pixels for diagonal drags.
 - Spanish `Rellenar serie` in the existing drag texts (`fill.mode_*`, Excel's Auto Fill Options
   label) against the plural of the dialog and palette; the existing keys are left unchanged.
