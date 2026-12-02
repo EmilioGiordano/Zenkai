@@ -1,25 +1,25 @@
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_engine::{
-    ColumnFormat, Converted, Delimiter, Engine, ImportDateOrder, Qualifier, Spaces, SplitPlan,
-};
+use zenkai_engine::{ColumnFormat, Converted, ImportDateOrder, Qualifier, Spaces, SplitPlan};
 use zenkai_i18n::t;
 
-use super::Workspace;
 use super::goal_seek_dialog::{dialog_panel, scrim};
 use super::remove_duplicates_warning::{radio_circle, toggled};
 use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::{
     Phase, Session, Step, Wizard, absolute, confirm_lines, date_orders, field_text, order_label,
 };
+use super::{Workspace, activates_button};
 use crate::actions::{
     CloseTextToColumns, ConfirmTextToColumns, FocusNextControl, FocusPreviousControl,
-    TextToColumnsAdvanced, TextToColumnsAdvancedOk, TextToColumnsBack, TextToColumnsFinish,
-    TextToColumnsNext,
+    TextToColumnsAdvanced, TextToColumnsAdvancedOk, TextToColumnsBack, TextToColumnsDelimited,
+    TextToColumnsFinish, TextToColumnsFixed, TextToColumnsFormatDate, TextToColumnsFormatGeneral,
+    TextToColumnsFormatSkip, TextToColumnsFormatText, TextToColumnsNext,
 };
 use crate::contrast::readable;
 use crate::dialog_focus;
@@ -82,7 +82,7 @@ fn check_row(
     checked: bool,
     label: &'static str,
     window: &Window,
-    cx: &mut Context<Workspace>,
+    cx: &App,
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
@@ -99,13 +99,13 @@ fn check_row(
         .when(focused, |row| row.shadow(focus_ring(theme)))
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            if event.keystroke.key.as_str() == "space" {
                 window.dispatch_action(action(), cx);
                 cx.stop_propagation();
             }
         })
         .child(
-            Checkbox::new((id, "box"))
+            Checkbox::new((id, 0usize))
                 .checked(checked)
                 .tab_stop(false)
                 .focus_ring(false)
@@ -118,11 +118,8 @@ fn radio_row(
     id: &'static str,
     focus: &FocusHandle,
     selected: bool,
-    label: &'static str,
-    description: Option<&'static str>,
-    window: &Window,
-    theme: &Theme,
-    cx: &mut Context<Workspace>,
+    (label, description): (&'static str, &'static str),
+    (window, theme): (&Window, &Theme),
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
     let focused = focus.is_focused(window);
@@ -141,7 +138,7 @@ fn radio_row(
         .when(focused, |row| row.shadow(focus_ring(theme)))
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            if event.keystroke.key.as_str() == "space" {
                 window.dispatch_action(action(), cx);
                 cx.stop_propagation();
             }
@@ -150,9 +147,7 @@ fn radio_row(
         .child(
             v_flex()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                .children(
-                    description.map(|text| div().text_color(muted(theme)).text_xs().child(text)),
-                ),
+                .child(div().text_color(muted(theme)).text_xs().child(description)),
         )
 }
 
@@ -160,7 +155,7 @@ impl Workspace {
     pub(super) fn render_text_columns(
         &self,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let Session::Open(wizard) = &self.text_columns else {
             return None;
@@ -181,7 +176,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let inert = wizard.phase == Phase::Scanning
@@ -260,7 +255,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let back_enabled = wizard.step != Step::One;
@@ -293,7 +288,7 @@ impl Workspace {
                         window.dispatch_action(Box::new(TextToColumnsBack), cx)
                     })
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if back_enabled && activates(event) {
+                        if back_enabled && activates_button(event) {
                             window.dispatch_action(Box::new(TextToColumnsBack), cx);
                             cx.stop_propagation();
                         }
@@ -320,7 +315,7 @@ impl Workspace {
                         window.dispatch_action(Box::new(TextToColumnsNext), cx)
                     })
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if !next_dimmed && activates(event) {
+                        if !next_dimmed && activates_button(event) {
                             window.dispatch_action(Box::new(TextToColumnsNext), cx);
                             cx.stop_propagation();
                         }
@@ -352,7 +347,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         v_flex()
@@ -366,78 +361,31 @@ impl Workspace {
             )
             .child(
                 div()
+                    .id("ttc-original-type")
                     .role(Role::RadioGroup)
                     .aria_label(t!("ttc.step1.original_type"))
                     .child(radio_row(
                         "ttc-delimited",
                         &wizard.choice_focus,
                         wizard.delimited,
-                        t!("ttc.step1.delimited"),
-                        Some(t!("ttc.step1.delimited.desc")),
-                        window,
-                        theme,
-                        cx,
-                        || Box::new(crate::actions::TextToColumnsDelimited),
+                        (t!("ttc.step1.delimited"), t!("ttc.step1.delimited.desc")),
+                        (window, theme),
+                        || Box::new(TextToColumnsDelimited),
                     ))
-                    .child(self.render_text_fixed_choice(wizard, window, cx)),
+                    .child(radio_row(
+                        "ttc-fixed",
+                        &wizard.tab_focus,
+                        !wizard.delimited,
+                        (t!("ttc.step1.fixed"), t!("ttc.step1.fixed.desc")),
+                        (window, theme),
+                        || Box::new(TextToColumnsFixed),
+                    )),
             )
-            .child(self.render_text_preview(wizard, false, window, cx))
+            .child(self.render_text_preview(wizard, cx))
             .into_any_element()
     }
 
-    fn render_text_fixed_choice(
-        &self,
-        wizard: &Wizard,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let focused = wizard.tab_focus.is_focused(window);
-        div()
-            .id("ttc-fixed")
-            .track_focus(&wizard.tab_focus)
-            .flex()
-            .items_start()
-            .gap_2()
-            .py(rem_px(3.0))
-            .rounded_sm()
-            .text_sm()
-            .text_color(theme.foreground)
-            .when(focused, |row| row.shadow(focus_ring(theme)))
-            .on_click(
-                cx.listener(|this, _, window, cx| this.text_toggle_delimited(false, window, cx)),
-            )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if activates(event) {
-                    this.text_toggle_delimited(false, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(radio_circle(!wizard.delimited, theme))
-            .child(
-                v_flex()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t!("ttc.step1.fixed")),
-                    )
-                    .child(
-                        div()
-                            .text_color(muted(theme))
-                            .text_xs()
-                            .child(t!("ttc.step1.fixed.desc")),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_text_preview(
-        &self,
-        wizard: &Wizard,
-        sideways: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_text_preview(&self, wizard: &Wizard, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let label = if !wizard.delimited && wizard.breaks.is_empty() {
             t!("ttc.preview.fixed_no_breaks")
@@ -490,6 +438,7 @@ impl Workspace {
             )
             .child(
                 div()
+                    .id("ttc-preview-region")
                     .role(Role::Region)
                     .aria_label(t!("ttc.preview"))
                     .child(rows),
@@ -502,13 +451,8 @@ impl Workspace {
                         .child(t!("ttc.preview.source_note")),
                 )
             })
-            .when(sideways, |preview| preview)
             .into_any_element()
     }
-}
-
-fn activates(event: &KeyDownEvent) -> bool {
-    matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
 impl Workspace {
@@ -516,7 +460,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         if wizard.delimited {
             self.render_text_step_two_delimited(wizard, window, cx)
@@ -529,7 +473,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         v_flex()
@@ -543,6 +487,7 @@ impl Workspace {
             )
             .child(
                 div()
+                    .id("ttc-delimiters")
                     .role(Role::Group)
                     .aria_label(t!("ttc.delimiters"))
                     .child(check_row(
@@ -607,7 +552,7 @@ impl Workspace {
                 || Box::new(crate::actions::TextToColumnsConsecutive),
             ))
             .child(self.render_text_qualifier(wizard, window, cx))
-            .child(self.render_text_preview(wizard, false, window, cx))
+            .child(self.render_text_preview(wizard, cx))
             .into_any_element()
     }
 
@@ -615,7 +560,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let options = [
@@ -696,13 +641,13 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         v_flex()
             .gap_2()
             .child(div().text_sm().child(t!("ttc.step2.set_widths")))
             .child(self.render_text_ruler(wizard, window, cx))
-            .child(self.render_text_preview(wizard, false, window, cx))
+            .child(self.render_text_preview(wizard, cx))
             .into_any_element()
     }
 
@@ -710,7 +655,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let longest = wizard
@@ -750,7 +695,7 @@ impl Workspace {
                 match event.keystroke.key.as_str() {
                     "left" => this.text_ruler_move(-1, cx),
                     "right" => this.text_ruler_move(1, cx),
-                    "insert" | " " => this.text_ruler_insert(cx),
+                    "insert" | "space" => this.text_ruler_insert(cx),
                     "delete" | "backspace" => this.text_ruler_remove(cx),
                     _ => return,
                 }
@@ -800,7 +745,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         v_flex()
@@ -824,10 +769,10 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let widest = wizard.widest().max(1).min(MAX_SHOWN_COLUMNS);
+        let widest = wizard.widest().clamp(1, MAX_SHOWN_COLUMNS);
         let mut list = v_flex()
             .id("ttc-columns")
             .key_context("TextColumnsColumns")
@@ -928,6 +873,7 @@ impl Workspace {
                             theme.foreground,
                             TEXT_CONTRAST,
                         ))
+                        .id("ttc-all-skipped")
                         .role(Role::Alert)
                         .child(t!("ttc.format.all_skipped")),
                 )
@@ -939,7 +885,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let selected = wizard.selected_format();
@@ -973,29 +919,19 @@ impl Workspace {
                 }
                 cx.stop_propagation();
             }));
-        for (format, label, action) in [
-            (
-                ColumnFormat::General,
-                t!("ttc.format.general"),
-                crate::actions::TextToColumnsFormatGeneral as fn() -> Box<dyn Action>,
-            ),
-            (
-                ColumnFormat::Text,
-                t!("ttc.format.text"),
-                crate::actions::TextToColumnsFormatText as fn() -> Box<dyn Action>,
-            ),
-            (
-                ColumnFormat::Date(order),
-                t!("ttc.format.date"),
-                crate::actions::TextToColumnsFormatDate as fn() -> Box<dyn Action>,
-            ),
-            (
-                ColumnFormat::Skip,
-                t!("ttc.format.skip"),
-                crate::actions::TextToColumnsFormatSkip as fn() -> Box<dyn Action>,
-            ),
+        for (format, label) in [
+            (ColumnFormat::General, t!("ttc.format.general")),
+            (ColumnFormat::Text, t!("ttc.format.text")),
+            (ColumnFormat::Date(order), t!("ttc.format.date")),
+            (ColumnFormat::Skip, t!("ttc.format.skip")),
         ] {
             let is_selected = selected == format;
+            let action: fn() -> Box<dyn Action> = match format {
+                ColumnFormat::General => || Box::new(TextToColumnsFormatGeneral),
+                ColumnFormat::Text => || Box::new(TextToColumnsFormatText),
+                ColumnFormat::Date(_) => || Box::new(TextToColumnsFormatDate),
+                ColumnFormat::Skip => || Box::new(TextToColumnsFormatSkip),
+            };
             group = group.child(
                 div()
                     .id(match format {
@@ -1011,10 +947,7 @@ impl Workspace {
                     .text_sm()
                     .role(Role::RadioButton)
                     .aria_toggled(toggled(is_selected))
-                    .on_click({
-                        let action = action;
-                        move |_, window, cx| window.dispatch_action(action(), cx)
-                    })
+                    .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
                     .child(radio_circle(is_selected, theme))
                     .child(label),
             );
@@ -1102,7 +1035,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         v_flex()
@@ -1129,6 +1062,7 @@ impl Workspace {
                             theme.foreground,
                             TEXT_CONTRAST,
                         ))
+                        .id("ttc-destination-error")
                         .role(Role::Alert)
                         .child(wizard.destination_error.clone().unwrap_or_default()),
                 )
@@ -1147,7 +1081,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_text_dest_valid(&self, wizard: &Wizard, cx: &mut Context<Self>) -> AnyElement {
+    fn render_text_dest_valid(&self, wizard: &Wizard, cx: &Context<Self>) -> AnyElement {
         let text = field_text(&wizard.destination_text, cx);
         let valid = self
             .documents
@@ -1174,7 +1108,7 @@ impl Workspace {
         &self,
         wizard: &Wizard,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let panel = dialog_panel(theme)
@@ -1233,6 +1167,7 @@ impl Workspace {
                             theme.foreground,
                             TEXT_CONTRAST,
                         ))
+                        .id("ttc-advanced-error")
                         .role(Role::Alert)
                         .child(wizard.advanced_error.clone().unwrap_or_default()),
                 )
@@ -1268,7 +1203,7 @@ impl Workspace {
         wizard: &Wizard,
         plan: &SplitPlan,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let mut lines = v_flex().gap_1().text_sm();
