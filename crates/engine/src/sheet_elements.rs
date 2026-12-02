@@ -397,9 +397,14 @@ impl Elements {
         let (_, others) = self.ignored_error_parts();
         let mut body = String::new();
         if let Some(sqref) = sqref.filter(|sqref| !sqref.is_empty()) {
-            body.push_str(&format!(
-                "<ignoredError sqref=\"{sqref}\" numberStoredAsText=\"1\"/>"
-            ));
+            let mut entry = String::from("<ignoredError sqref=\"");
+            match push_escaped(&mut entry, sqref, attribute_entity, MAX_ELEMENT_BYTES) {
+                Ok(()) => {
+                    entry.push_str("\" numberStoredAsText=\"1\"/>");
+                    body.push_str(&entry);
+                }
+                Err(_) => tracing::warn!("ignored numbers too large to write are not kept"),
+            }
         }
         for other in &others {
             body.push_str(other);
@@ -984,6 +989,21 @@ mod tests {
         kept.set_number_text_ignores(None);
         assert!(!kept.has_ignored_errors());
         assert_eq!(at(&kept, Place::AfterBreaks), "");
+    }
+
+    #[test]
+    fn a_carried_sqref_is_escaped_when_written() {
+        let mut kept = Elements::default();
+        kept.set_number_text_ignores(Some("A1 \"/><x&"));
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            concat!(
+                r#"<ignoredErrors><ignoredError sqref="A1 &quot;/&gt;&lt;x&amp;" "#,
+                r#"numberStoredAsText="1"/></ignoredErrors>"#
+            )
+        );
+        let (numbers, _) = kept.ignored_error_parts();
+        assert_eq!(numbers, vec!["A1 \"/><x&".to_string()]);
     }
 
     #[test]
