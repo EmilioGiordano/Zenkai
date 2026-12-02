@@ -212,19 +212,13 @@ pub trait Engine: Send {
         sheet: SheetId,
         scan: &NumberTextScan,
     ) -> Result<NumberTextOutcome, EngineError>;
-    // As `flagged_number_text`, stopping with `Cancelled` at the next checkpoint when
-    // `cancel` is raised. `ignore_number_text` applies what it returns in one undo step.
-    fn scan_flagged_number_text(
-        &self,
-        sheet: SheetId,
-        range: Range,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<CellPos>, EngineError>;
-    // Every flagged cell of `range`.
+    // Every flagged cell of `range`, stopping with `Cancelled` at the next checkpoint when
+    // `cancel` is raised. `ignore_number_text` applies it in one undo step.
     fn flagged_number_text(
         &self,
         sheet: SheetId,
         range: Range,
+        cancel: &AtomicBool,
     ) -> Result<Vec<CellPos>, EngineError>;
     // Hides the flag on `cells`; `persistent` ignores are saved in the sheet's
     // ignoredErrors and mark the document modified, session ones last until reopen.
@@ -3552,14 +3546,6 @@ impl Engine for Workbook {
         &self,
         sheet: SheetId,
         range: Range,
-    ) -> Result<Vec<CellPos>, EngineError> {
-        self.scan_flagged_number_text(sheet, range, &AtomicBool::new(false))
-    }
-
-    fn scan_flagged_number_text(
-        &self,
-        sheet: SheetId,
-        range: Range,
         cancel: &AtomicBool,
     ) -> Result<Vec<CellPos>, EngineError> {
         let mut flagged = Vec::new();
@@ -4924,7 +4910,9 @@ mod tests {
         let mut book = Workbook::new_empty().unwrap();
         book.set_input(sheet, a1, "'49").unwrap();
         assert!(book.number_text_flag(sheet, a1));
-        let cells = book.flagged_number_text(sheet, Range::single(a1)).unwrap();
+        let cells = book
+            .flagged_number_text(sheet, Range::single(a1), &AtomicBool::new(false))
+            .unwrap();
         assert_eq!(cells, vec![a1]);
         assert_eq!(book.ignore_number_text(sheet, &cells, false).unwrap(), 1);
         assert!(book.number_text_ignored(sheet, a1));

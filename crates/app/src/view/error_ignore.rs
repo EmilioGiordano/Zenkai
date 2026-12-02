@@ -26,7 +26,9 @@ fn ignore_edit(
 ) -> impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static {
     move |wb: &mut Workbook| {
         let cells = match target {
-            IgnoreTarget::Range(range) => wb.flagged_number_text(sheet, range),
+            IgnoreTarget::Range(range) => {
+                wb.flagged_number_text(sheet, range, &AtomicBool::new(false))
+            }
             IgnoreTarget::Cells(cells) => Ok(cells),
         };
         match cells.and_then(|cells| wb.ignore_number_text(sheet, &cells, persistent)) {

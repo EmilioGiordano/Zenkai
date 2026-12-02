@@ -148,7 +148,7 @@ impl Workspace {
                             .scan_number_text(sheet, range, &cancel)
                             .map(ScanFound::Numbers),
                         ScanKind::Ignore => workbook
-                            .flagged_number_text(sheet, range)
+                            .flagged_number_text(sheet, range, &cancel)
                             .map(ScanFound::Flagged),
                     }
                 })

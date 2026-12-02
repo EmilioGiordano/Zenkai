@@ -311,13 +311,14 @@ fn a_cancelled_scan_of_flagged_cells_stops_and_a_finished_one_ignores_in_one_ste
     let mut book = text_rows(&[&["49", "apple"], &["007", "30"]]);
     let area = range("A1:B2");
     assert!(matches!(
-        book.scan_flagged_number_text(SHEET, area, &AtomicBool::new(true)),
+        book.flagged_number_text(SHEET, area, &AtomicBool::new(true)),
         Err(EngineError::Cancelled)
     ));
-    let cells = book
-        .scan_flagged_number_text(SHEET, area, &AtomicBool::new(false))
+    let mut cells = book
+        .flagged_number_text(SHEET, area, &AtomicBool::new(false))
         .unwrap();
-    assert_eq!(cells, book.flagged_number_text(SHEET, area).unwrap());
+    cells.sort_by_key(|at| (at.row, at.col));
+    assert_eq!(cells, [pos(0, 0), pos(1, 0), pos(1, 1)]);
     assert_eq!(book.ignore_number_text(SHEET, &cells, true).unwrap(), 3);
     assert_eq!(flags(&book, &["A1", "A2", "B2"]), [false; 3]);
     book.undo().unwrap();
