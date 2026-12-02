@@ -3348,9 +3348,11 @@ impl Engine for Workbook {
         };
         let mut merged = self.merged(sheet);
         merged.sort_by_key(|area| (area.start.row, area.start.col, area.end.row, area.end.col));
-        let hidden: HashSet<u32> = self
-            .model
-            .with_hidden_rows(sheet, |rows| rows.iter().copied().collect())?;
+        let hidden: HashSet<u32> = self.model.with_hidden_rows(sheet, |rows| {
+            rows.iter()
+                .filter_map(|row| u32::try_from(*row - 1).ok())
+                .collect()
+        })?;
         let mut scan = NumberTextScan::default();
         let mut active: Vec<Range> = Vec::new();
         let mut merge_at = 0;
