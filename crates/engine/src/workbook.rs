@@ -35,6 +35,7 @@ use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
+use crate::watch::Watch;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
     DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
@@ -746,45 +747,86 @@ impl Workbook {
             .any(|&style| style_is_beyond_text_format(styles, style))
     }
 
+    // Whether each line shares its source formula is settled here and every other line's
+    // texts are built, all before a fill opens its undo step, so a cancel seen by `watch`
+    // leaves nothing written.
+    fn prepare_lines(
+        &self,
+        sheet: SheetId,
+        lines: Vec<(Option<CellPos>, Range)>,
+        text_at: &TextAt,
+        watch: &mut Watch,
+    ) -> Result<Vec<PreparedLine>, EngineError> {
+        let prepared = lines
+            .into_iter()
+            .map(|(source, line)| {
+                let shared = match source {
+                    Some(source) => self
+                        .model
+                        .can_fill_formula(
+                            (row_i32(source.row), col_i32(source.col)),
+                            &area(sheet, line),
+                        )
+                        .map_err(rejected)?
+                        .then_some(source),
+                    None => None,
+                };
+                match shared {
+                    Some(source) => {
+                        watch.tick(line.cell_count())?;
+                        Ok(PreparedLine::Shared { source, line })
+                    }
+                    None => {
+                        let model = self.model.get_model();
+                        let rows = line_rows(model, line, text_at, || watch.tick(1))?;
+                        Ok(PreparedLine::Texts { line, rows })
+                    }
+                }
+            })
+            .collect::<Result<Vec<_>, EngineError>>()?;
+        watch.flush()?;
+        Ok(prepared)
+    }
+
     // Fills each line of `rest` as one undo step. A line whose source holds a plain formula
     // is filled by sharing it, so no text is built or parsed per cell; any other line gets
-    // the text `text_at` gives for each of its cells.
+    // the texts `prepare_lines` built.
     fn fill_lines(
         &mut self,
         sheet: SheetId,
         rest: Range,
-        lines: Vec<(Option<CellPos>, Range)>,
+        lines: Vec<PreparedLine>,
         number_formats: &[(Range, String)],
         style_sources: &[(CellPos, Range)],
-        text_at: impl Fn(&Model, CellPos) -> Result<String, EngineError>,
+    ) -> Result<(), EngineError> {
+        self.in_fill_group(sheet, rest, |book| {
+            book.fill_lines_in_group(sheet, lines)?;
+            book.write_number_formats(sheet, number_formats)?;
+            style_sources.iter().try_for_each(|(source, line)| {
+                book.model
+                    .write_within(sheet, *line, |model| {
+                        model.fill_style(
+                            (row_i32(source.row), col_i32(source.col)),
+                            &area(sheet, *line),
+                        )
+                    })
+                    .map_err(rejected)
+            })
+        })
+    }
+
+    // One undo step with `rest` selected, evaluated once at its end rather than per write.
+    pub(crate) fn in_fill_group(
+        &mut self,
+        sheet: SheetId,
+        rest: Range,
+        write: impl FnOnce(&mut Workbook) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
         self.model.edit_keeping_cells(|model| {
             select(model, sheet, rest)?;
             model.begin_edit_group().map_err(rejected)
         })?;
-        let filled = self
-            .fill_lines_in_group(sheet, lines, text_at)
-            .and_then(|()| {
-                number_formats.iter().try_for_each(|(line, code)| {
-                    self.model
-                        .write_within(sheet, *line, |model| {
-                            model.update_range_style(&area(sheet, *line), "num_fmt", code)
-                        })
-                        .map_err(rejected)
-                })
-            })
-            .and_then(|()| {
-                style_sources.iter().try_for_each(|(source, line)| {
-                    self.model
-                        .write_within(sheet, *line, |model| {
-                            model.fill_style(
-                                (row_i32(source.row), col_i32(source.col)),
-                                &area(sheet, *line),
-                            )
-                        })
-                        .map_err(rejected)
-                })
-            });
+        let filled = write(self);
         let ended = self
             .model
             .edit_keeping_cells(|model| model.end_edit_group())
@@ -795,45 +837,177 @@ impl Workbook {
             .select_without_invalidation(|model| select(model, sheet, rest))
     }
 
+    // Above or left of the source a series runs backwards and copies repeat the pattern
+    // backwards, as in Excel.
+    pub(crate) fn extend_watched(
+        &mut self,
+        sheet: SheetId,
+        source: Range,
+        target: Range,
+        mode: FillMode,
+        watch: &mut Watch,
+    ) -> Result<(), EngineError> {
+        let Some(direction) = FillDirection::between(source, target) else {
+            return Ok(());
+        };
+        let columns = direction.fills_columns();
+        let rest = direction.past(source, target);
+        if rest.cell_count() > MAX_FILL_CELLS {
+            return Err(EngineError::FillTooManyCells);
+        }
+        let lines: Vec<Option<Series>> = (0..source_line_count(source, direction))
+            .map(|index| self.series(sheet, source_line(source, direction, index), mode))
+            .collect();
+        let line_length = if columns {
+            source.rows()
+        } else {
+            u32::from(source.cols())
+        };
+        let rest_line = |index: u32| {
+            if columns {
+                let col = source.start.col.offset(i64::from(index));
+                Range::new(
+                    CellPos::new(rest.start.row, col),
+                    CellPos::new(rest.end.row, col),
+                )
+            } else {
+                let row = source.start.row.offset(i64::from(index));
+                Range::new(
+                    CellPos::new(row, rest.start.col),
+                    CellPos::new(row, rest.end.col),
+                )
+            }
+        };
+        let lines_to_fill = (0..source_line_count(source, direction))
+            .map(|index| {
+                let line = rest_line(index);
+                let shared = if line_length == 1 && matches!(lines.get(index as usize), Some(None))
+                {
+                    source_line(source, direction, index).next()
+                } else {
+                    None
+                };
+                (shared, line)
+            })
+            .collect();
+        let number_formats = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(index, series)| {
+                let index = index as u32;
+                let line = rest_line(index);
+                if let Some(Series::Dates { format, .. }) = series {
+                    return Some((line, format.clone()));
+                }
+                if mode == FillMode::Copy
+                    && let Some(format) =
+                        self.copied_date_format(sheet, source_line(source, direction, index))
+                {
+                    return Some((line, format));
+                }
+                source_line(source, direction, index)
+                    .all(|pos| self.cell(sheet, pos).style.num_fmt == "@")
+                    .then(|| (line, "@".to_string()))
+            })
+            .collect::<Vec<_>>();
+        // As `fill`, the rows a filter hides keep what they hold.
+        let skipped = self.skipped_rows(sheet, rest)?;
+        let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
+        let number_formats: Vec<(Range, String)> = number_formats
+            .into_iter()
+            .flat_map(|(line, format)| {
+                crate::auto_filter::lines_around(vec![(None, line)], &skipped)
+                    .into_iter()
+                    .map(move |(_, run)| (run, format.clone()))
+            })
+            .collect();
+        let styled = self.range_has_style(sheet, source);
+        let line_length = i64::from(line_length);
+        let text_at: &TextAt = &|model, pos| {
+            let (row, col) = (i64::from(pos.row.get()), i64::from(pos.col.get()));
+            let (first_row, first_col) = (
+                i64::from(source.start.row.get()),
+                i64::from(source.start.col.get()),
+            );
+            let (line, step) = if columns {
+                (col - first_col, row - first_row)
+            } else {
+                (row - first_row, col - first_col)
+            };
+            let series = usize::try_from(line)
+                .ok()
+                .and_then(|line| lines.get(line))
+                .and_then(Option::as_ref);
+            if let Some(series) = series {
+                return Ok(series.at(step as f64));
+            }
+            let offset = step.rem_euclid(line_length);
+            let (from_row, from_col) = if columns {
+                (first_row + offset, col)
+            } else {
+                (row, first_col + offset)
+            };
+            model
+                .extend_to(
+                    sheet.0,
+                    from_row as i32 + 1,
+                    from_col as i32 + 1,
+                    row_i32(pos.row),
+                    col_i32(pos.col),
+                )
+                .map_err(rejected)
+        };
+        let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
+        self.log_content(sheet, rest);
+        self.fill_lines(sheet, rest, prepared, &number_formats, &[])
+            .inspect(|()| {
+                if styled {
+                    self.model.count_copy_edit();
+                }
+            })
+    }
+
+    pub(crate) fn write_number_formats(
+        &mut self,
+        sheet: SheetId,
+        number_formats: &[(Range, String)],
+    ) -> Result<(), EngineError> {
+        number_formats.iter().try_for_each(|(line, code)| {
+            self.model
+                .write_within(sheet, *line, |model| {
+                    model.update_range_style(&area(sheet, *line), "num_fmt", code)
+                })
+                .map_err(rejected)
+        })
+    }
+
     fn fill_lines_in_group(
         &mut self,
         sheet: SheetId,
-        lines: Vec<(Option<CellPos>, Range)>,
-        text_at: impl Fn(&Model, CellPos) -> Result<String, EngineError>,
+        lines: Vec<PreparedLine>,
     ) -> Result<(), EngineError> {
-        for (source, line) in lines {
-            if let Some(source) = source {
-                let shared = self
-                    .model
-                    .write_within(sheet, line, |model| {
-                        model.fill_formula(
-                            (row_i32(source.row), col_i32(source.col)),
-                            &area(sheet, line),
-                        )
-                    })
-                    .map_err(rejected)?;
-                if shared {
-                    continue;
+        for prepared in lines {
+            match prepared {
+                PreparedLine::Texts { line, rows } => self.set_inputs(sheet, line.start, &rows)?,
+                PreparedLine::Shared { source, line } => {
+                    let shared = self
+                        .model
+                        .write_within(sheet, line, |model| {
+                            model.fill_formula(
+                                (row_i32(source.row), col_i32(source.col)),
+                                &area(sheet, line),
+                            )
+                        })
+                        .map_err(rejected)?;
+                    // `prepare_lines` asked before the group opened; the lines do not
+                    // overlap and the group pauses evaluation, so no spill can appear since.
+                    if !shared {
+                        return Err(rejected(format!(
+                            "the formula of {source} could not be shared over {line}"
+                        )));
+                    }
                 }
             }
-            let model = self.model.get_model();
-            let texts = (line.start.row.get()..=line.end.row.get())
-                .flat_map(|row| {
-                    (line.start.col.get()..=line.end.col.get()).map(move |col| {
-                        CellPos::new(
-                            RowIdx::clamped(i64::from(row)),
-                            ColIdx::clamped(i64::from(col)),
-                        )
-                    })
-                })
-                .map(|pos| text_at(model, pos))
-                .collect::<Result<Vec<_>, _>>()?;
-            let rows: Vec<Vec<String>> = if line.cols() == 1 {
-                texts.into_iter().map(|text| vec![text]).collect()
-            } else {
-                vec![texts]
-            };
-            self.set_inputs(sheet, line.start, &rows)?;
         }
         Ok(())
     }
@@ -1986,8 +2160,6 @@ impl Engine for Workbook {
         })
     }
 
-    // The fill handle: the cells of `target` past `source` (below it or to its right)
-    // repeat the source pattern, formulas shifted, in one undo step.
     fn extend(
         &mut self,
         sheet: SheetId,
@@ -1995,164 +2167,8 @@ impl Engine for Workbook {
         target: Range,
         mode: FillMode,
     ) -> Result<(), EngineError> {
-        let Some(direction) = FillDirection::between(source, target) else {
-            return Ok(());
-        };
-        let down = direction == FillDirection::Down;
-        let rest = if down {
-            Range::new(
-                CellPos::new(source.end.row.offset(1), source.start.col),
-                CellPos::new(target.end.row, source.end.col),
-            )
-        } else {
-            Range::new(
-                CellPos::new(source.start.row, source.end.col.offset(1)),
-                CellPos::new(source.end.row, target.end.col),
-            )
-        };
-        if rest.cell_count() > MAX_FILL_CELLS {
-            return Err(EngineError::FillTooManyCells);
-        }
-        self.log_content(sheet, rest);
-        let lines: Vec<Option<Series>> = (0..source_line_count(source, direction))
-            .map(|index| self.series(sheet, source_line(source, direction, index), mode))
-            .collect();
-        let (source_rows, source_cols) = (source.rows(), u32::from(source.cols()));
-        let lines_to_fill = if down {
-            (rest.start.col.get()..=rest.end.col.get())
-                .map(|col| {
-                    let col = ColIdx::clamped(i64::from(col));
-                    let shared = (source_rows == 1
-                        && matches!(
-                            lines.get(usize::from(col.get() - source.start.col.get())),
-                            Some(None)
-                        ))
-                    .then(|| CellPos::new(source.start.row, col));
-                    let line = Range::new(
-                        CellPos::new(rest.start.row, col),
-                        CellPos::new(rest.end.row, col),
-                    );
-                    (shared, line)
-                })
-                .collect()
-        } else {
-            (rest.start.row.get()..=rest.end.row.get())
-                .map(|row| {
-                    let row = RowIdx::clamped(i64::from(row));
-                    let shared = (source_cols == 1
-                        && matches!(
-                            lines.get((row.get() - source.start.row.get()) as usize),
-                            Some(None)
-                        ))
-                    .then(|| CellPos::new(row, source.start.col));
-                    let line = Range::new(
-                        CellPos::new(row, rest.start.col),
-                        CellPos::new(row, rest.end.col),
-                    );
-                    (shared, line)
-                })
-                .collect()
-        };
-        let number_formats = lines
-            .iter()
-            .enumerate()
-            .filter_map(|(index, series)| {
-                let line = if down {
-                    let col = source.start.col.offset(index as i64);
-                    Range::new(
-                        CellPos::new(rest.start.row, col),
-                        CellPos::new(rest.end.row, col),
-                    )
-                } else {
-                    let row = source.start.row.offset(index as i64);
-                    Range::new(
-                        CellPos::new(row, rest.start.col),
-                        CellPos::new(row, rest.end.col),
-                    )
-                };
-                if let Some(Series::Dates { format, .. }) = series {
-                    return Some((line, format.clone()));
-                }
-                if mode == FillMode::Copy
-                    && let Some(format) =
-                        self.copied_date_format(sheet, source_line(source, direction, index as u32))
-                {
-                    return Some((line, format));
-                }
-                let text_formatted = if down {
-                    let col = source.start.col.offset(index as i64);
-                    (source.start.row.get()..=source.end.row.get()).all(|row| {
-                        self.cell(sheet, CellPos::new(RowIdx::clamped(i64::from(row)), col))
-                            .style
-                            .num_fmt
-                            == "@"
-                    })
-                } else {
-                    let row = source.start.row.offset(index as i64);
-                    (source.start.col.get()..=source.end.col.get()).all(|col| {
-                        self.cell(sheet, CellPos::new(row, ColIdx::clamped(i64::from(col))))
-                            .style
-                            .num_fmt
-                            == "@"
-                    })
-                };
-                text_formatted.then(|| (line, "@".to_string()))
-            })
-            .collect::<Vec<_>>();
-        // As `fill`, the rows a filter hides keep what they hold.
-        let skipped = self.skipped_rows(sheet, rest)?;
-        let lines_to_fill = crate::auto_filter::lines_around(lines_to_fill, &skipped);
-        let number_formats: Vec<(Range, String)> = number_formats
-            .into_iter()
-            .flat_map(|(line, format)| {
-                crate::auto_filter::lines_around(vec![(None, line)], &skipped)
-                    .into_iter()
-                    .map(move |(_, run)| (run, format.clone()))
-            })
-            .collect();
-        let styled = self.range_has_style(sheet, source);
-        self.fill_lines(
-            sheet,
-            rest,
-            lines_to_fill,
-            &number_formats,
-            &[],
-            |model, pos| {
-                let (row, col) = (pos.row.get(), pos.col.get());
-                let (line, step) = if down {
-                    (col - source.start.col.get(), row - source.start.row.get())
-                } else {
-                    (
-                        u16::try_from(row - source.start.row.get()).unwrap_or(0),
-                        u32::from(col - source.start.col.get()),
-                    )
-                };
-                if let Some(Some(series)) = lines.get(usize::from(line)) {
-                    return Ok(series.at(f64::from(step)));
-                }
-                let (from_row, from_col) = if down {
-                    let offset = (row - source.start.row.get()) % source_rows;
-                    (source.start.row.get() + offset, u32::from(col))
-                } else {
-                    let offset = (u32::from(col) - u32::from(source.start.col.get())) % source_cols;
-                    (row, u32::from(source.start.col.get()) + offset)
-                };
-                model
-                    .extend_to(
-                        sheet.0,
-                        from_row as i32 + 1,
-                        from_col as i32 + 1,
-                        row_i32(pos.row),
-                        col_i32(pos.col),
-                    )
-                    .map_err(rejected)
-            },
-        )
-        .inspect(|()| {
-            if styled {
-                self.model.count_copy_edit();
-            }
-        })
+        let never = AtomicBool::new(false);
+        self.extend_watched(sheet, source, target, mode, &mut Watch::cancel_only(&never))
     }
 
     fn fill_outlook(&self, sheet: SheetId, source: Range, direction: FillDirection) -> FillOutlook {
@@ -2384,7 +2400,8 @@ impl Engine for Workbook {
                 ),
             _ => false,
         };
-        self.fill_lines(sheet, rest, lines, &[], &style_sources, |model, pos| {
+        let never = AtomicBool::new(false);
+        let text_at: &TextAt = &|model, pos| {
             let (from_row, from_col) = if down {
                 (source_line, u32::from(pos.col.get()))
             } else {
@@ -2399,12 +2416,15 @@ impl Engine for Workbook {
                     col_i32(pos.col),
                 )
                 .map_err(rejected)
-        })
-        .inspect(|()| {
-            if styled {
-                self.model.count_copy_edit();
-            }
-        })
+        };
+        let prepared =
+            self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
+        self.fill_lines(sheet, rest, prepared, &[], &style_sources)
+            .inspect(|()| {
+                if styled {
+                    self.model.count_copy_edit();
+                }
+            })
     }
 
     fn clear_formats(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -3485,10 +3505,41 @@ impl Trend {
     }
 }
 
+// The text a fill writes at a cell, given the model as it was before the fill.
+type TextAt<'a> = dyn Fn(&Model, CellPos) -> Result<String, EngineError> + 'a;
+
+enum PreparedLine {
+    Shared { source: CellPos, line: Range },
+    Texts { line: Range, rows: Vec<Vec<String>> },
+}
+
+// The texts of the cells of `line`, laid out as rows for `set_inputs`; `each_cell` runs
+// once per cell and can stop the building.
+fn line_rows(
+    model: &Model,
+    line: Range,
+    text_at: &TextAt,
+    mut each_cell: impl FnMut() -> Result<(), EngineError>,
+) -> Result<Vec<Vec<String>>, EngineError> {
+    let texts = line
+        .positions()
+        .map(|pos| {
+            each_cell()?;
+            text_at(model, pos)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(if line.cols() == 1 {
+        texts.into_iter().map(|text| vec![text]).collect()
+    } else {
+        vec![texts]
+    })
+}
+
 fn source_line_count(source: Range, direction: FillDirection) -> u32 {
-    match direction {
-        FillDirection::Down => u32::from(source.cols()),
-        FillDirection::Right => source.rows(),
+    if direction.fills_columns() {
+        u32::from(source.cols())
+    } else {
+        source.rows()
     }
 }
 
@@ -3498,19 +3549,24 @@ fn source_line(
     direction: FillDirection,
     index: u32,
 ) -> impl Iterator<Item = CellPos> {
-    let length = match direction {
-        FillDirection::Down => source.rows(),
-        FillDirection::Right => u32::from(source.cols()),
+    let down_columns = direction.fills_columns();
+    let length = if down_columns {
+        source.rows()
+    } else {
+        u32::from(source.cols())
     };
-    (0..length).map(move |step| match direction {
-        FillDirection::Down => CellPos::new(
-            source.start.row.offset(i64::from(step)),
-            source.start.col.offset(i64::from(index)),
-        ),
-        FillDirection::Right => CellPos::new(
-            source.start.row.offset(i64::from(index)),
-            source.start.col.offset(i64::from(step)),
-        ),
+    (0..length).map(move |step| {
+        if down_columns {
+            CellPos::new(
+                source.start.row.offset(i64::from(step)),
+                source.start.col.offset(i64::from(index)),
+            )
+        } else {
+            CellPos::new(
+                source.start.row.offset(i64::from(index)),
+                source.start.col.offset(i64::from(step)),
+            )
+        }
     })
 }
 
@@ -3751,6 +3807,9 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
         });
     Carried::new(ids.into_iter().zip(read).collect())
 }
+
+#[cfg(test)]
+mod fill_prepare_tests;
 
 #[cfg(test)]
 mod tests {
