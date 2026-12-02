@@ -56,9 +56,7 @@ fn joined(seen: AlignmentSummary, alignment: Option<&Alignment>) -> AlignmentSum
         horizontal: seen.horizontal.with(h_align_of(alignment)),
         vertical: seen.vertical.with(v_align_of(alignment)),
         wrap: seen.wrap.with(alignment.is_some_and(|a| a.wrap_text)),
-        shrink: seen
-            .shrink
-            .with(alignment.is_some_and(|a| a.shrink_to_fit)),
+        shrink: seen.shrink.with(alignment.is_some_and(|a| a.shrink_to_fit)),
         rotation: seen
             .rotation
             .with(rotation_of(alignment.and_then(|a| a.text_rotation))),
@@ -70,6 +68,7 @@ mod tests {
     use zenkai_types::{CellPos, HAlign, Rotation, StyleChange, VAlign};
 
     use super::*;
+    use crate::workbook::Engine;
 
     fn at(text: &str) -> CellPos {
         CellPos::parse_a1(text).unwrap()
@@ -82,12 +81,8 @@ mod tests {
         let range = Range::parse_a1("A1:B2").unwrap();
         book.apply_style(sheet, range, StyleChange::Wrap(true))
             .unwrap();
-        book.apply_style(
-            sheet,
-            range,
-            StyleChange::Rotation(Rotation::Degrees(45)),
-        )
-        .unwrap();
+        book.apply_style(sheet, range, StyleChange::Rotation(Rotation::Degrees(45)))
+            .unwrap();
         let summary = book.alignment_summary(sheet, range).unwrap().unwrap();
         assert_eq!(summary.horizontal, Uniform::Same(HAlign::General));
         assert_eq!(summary.vertical, Uniform::Same(VAlign::Bottom));

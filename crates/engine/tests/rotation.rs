@@ -65,13 +65,21 @@ fn a_kept_value_survives_save_and_is_replaced_on_change() {
     let document = dir.path().join("kept.xlsx");
     let mut book = Workbook::new_empty().unwrap();
     book.set_input(SHEET, at("A1"), "kept").unwrap();
-    book.apply_style(SHEET, range("A1"), StyleChange::Rotation(Rotation::Kept(200)))
-        .unwrap();
+    book.apply_style(
+        SHEET,
+        range("A1"),
+        StyleChange::Rotation(Rotation::Kept(200)),
+    )
+    .unwrap();
     for reopened in saved_and_reopened(&book, &document) {
         assert_eq!(rotation_of(&reopened, "A1"), Rotation::Kept(200));
     }
-    book.apply_style(SHEET, range("A1"), StyleChange::Rotation(Rotation::Degrees(45)))
-        .unwrap();
+    book.apply_style(
+        SHEET,
+        range("A1"),
+        StyleChange::Rotation(Rotation::Degrees(45)),
+    )
+    .unwrap();
     assert_eq!(rotation_of(&book, "A1"), Rotation::Degrees(45));
     for reopened in saved_and_reopened(&book, &document) {
         assert_eq!(rotation_of(&reopened, "A1"), Rotation::Degrees(45));

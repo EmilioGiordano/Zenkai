@@ -4340,8 +4340,7 @@ mod tests {
             book.apply_style(sheet, single, StyleChange::Rotation(rotation))
                 .unwrap();
             assert_eq!(book.cell(sheet, cell).style.rotation, rotation);
-            let reopened =
-                Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "rotation").unwrap();
+            let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "rotation").unwrap();
             assert_eq!(reopened.cell(sheet, cell).style.rotation, rotation);
         }
         book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Off))
@@ -4351,11 +4350,8 @@ mod tests {
         assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Stacked);
         book.redo().unwrap();
         assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Off);
-        let rejected = book.apply_style(
-            sheet,
-            single,
-            StyleChange::Rotation(Rotation::Degrees(91)),
-        );
+        let rejected =
+            book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Degrees(91)));
         assert!(rejected.is_err());
     }
 
@@ -4368,8 +4364,10 @@ mod tests {
         book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Kept(200)))
             .unwrap();
         assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Kept(200));
-        let reopened =
-            Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "kept").unwrap();
-        assert_eq!(reopened.cell(sheet, cell).style.rotation, Rotation::Kept(200));
+        let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "kept").unwrap();
+        assert_eq!(
+            reopened.cell(sheet, cell).style.rotation,
+            Rotation::Kept(200)
+        );
     }
 }

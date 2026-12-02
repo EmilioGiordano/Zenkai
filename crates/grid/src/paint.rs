@@ -742,8 +742,7 @@ fn paint_stacked_text(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window)
-    else {
+    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window) else {
         return;
     };
     let chars: Vec<char> = shown_text(cell).chars().collect();
@@ -765,9 +764,14 @@ fn paint_stacked_text(
             let line_bottom = y + shrunk.line_height;
             if line_bottom >= bounds.origin.y {
                 let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
-                if let Err(error) =
-                    line.paint(point(x, y), shrunk.line_height, TextAlign::Left, None, window, cx)
-                    && PaintFailure::CellText.first_occurrence()
+                if let Err(error) = line.paint(
+                    point(x, y),
+                    shrunk.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) && PaintFailure::CellText.first_occurrence()
                 {
                     tracing::warn!(%error, "failed to paint stacked cell text");
                 }
@@ -789,8 +793,7 @@ fn paint_angled_text(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window)
-    else {
+    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window) else {
         return;
     };
     let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
@@ -801,9 +804,14 @@ fn paint_angled_text(
         size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
     );
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-        if let Err(error) =
-            line.paint(point(x, y), shrunk.line_height, TextAlign::Left, None, window, cx)
-            && PaintFailure::CellText.first_occurrence()
+        if let Err(error) = line.paint(
+            point(x, y),
+            shrunk.line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        ) && PaintFailure::CellText.first_occurrence()
         {
             tracing::warn!(%error, "failed to paint rotated cell text");
         }
