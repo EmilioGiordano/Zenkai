@@ -168,13 +168,15 @@ fn each_operation_applies_to_the_destination_value() {
     }
 }
 
+// Excel writes `=(C2*49)+10`; IronCalc stores the parsed formula and reads it back without
+// the parentheses its precedence does not need, a known parity gap with the same value.
 #[test]
 fn a_destination_formula_is_rewritten_and_keeps_following_its_inputs() {
     for (operation, input, value) in [
-        (Operation::Add, "=(C2*49)+10", 598.0),
-        (Operation::Subtract, "=(C2*49)-10", 578.0),
-        (Operation::Multiply, "=(C2*49)*10", 5880.0),
-        (Operation::Divide, "=(C2*49)/10", 58.8),
+        (Operation::Add, "=C2*49+10", 598.0),
+        (Operation::Subtract, "=C2*49-10", 578.0),
+        (Operation::Multiply, "=C2*49*10", 5880.0),
+        (Operation::Divide, "=C2*49/10", 58.8),
     ] {
         let mut book = book_with(&[("B2", "10"), ("C2", "12"), ("D2", "=C2*49")]);
         apply(&mut book, "B2", "D2", operation, Blanks::Paste);
@@ -189,10 +191,25 @@ fn a_destination_formula_is_rewritten_and_keeps_following_its_inputs() {
 }
 
 #[test]
+fn a_destination_formula_is_wrapped_before_the_operation_applies() {
+    for (operation, input, value) in [
+        (Operation::Multiply, "=(C2+49)*10", 610.0),
+        (Operation::Divide, "=(C2+49)/10", 6.1),
+    ] {
+        let mut book = book_with(&[("B2", "10"), ("C2", "12"), ("D2", "=C2+49")]);
+        apply(&mut book, "B2", "D2", operation, Blanks::Paste);
+        assert_eq!(book.input(SHEET, pos("D2")), input);
+        assert_eq!(number(&book, "D2"), value);
+    }
+}
+
+#[test]
 fn a_negative_operand_is_wrapped_in_a_formula() {
     let mut book = book_with(&[("B2", "-4"), ("D2", "=C2*49")]);
     apply(&mut book, "B2", "D2", Operation::Add, Blanks::Paste);
-    assert_eq!(book.input(SHEET, pos("D2")), "=(C2*49)+(-4)");
+    // Excel writes `=(C2*49)+(-4)`; IronCalc drops the parentheses it does not need.
+    assert_eq!(book.input(SHEET, pos("D2")), "=C2*49+-4");
+    assert_eq!(number(&book, "D2"), -4.0);
 }
 
 #[test]
@@ -232,9 +249,10 @@ fn an_error_constant_stays_and_a_formula_that_errors_is_rewritten_like_any_formu
             cells: 2
         }
     );
+    // Excel writes `=(NA())+10`; IronCalc drops the parentheses it does not need.
     assert_eq!(
         inputs(&book, &["D2", "D3", "D4"]),
-        ["=(NA())+10", "#N/A", "59"]
+        ["=NA()+10", "#N/A", "59"]
     );
     assert_eq!(shown(&book, &["D2", "D3", "D4"]), ["#N/A", "#N/A", "59"]);
 }
