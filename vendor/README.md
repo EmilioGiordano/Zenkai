@@ -876,9 +876,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
   5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound
   may be text or a boolean; Between takes its bounds in either order, as before. A position
-  of the range without a cell is not recorded one by one: each rule keeps one result for
-  its blanks (`CfRun::blanks`, `cf_blank_results`), which `cf_results` gives to an empty
-  position inside its areas, so a rule over whole columns keeps no entry per row. A rule
+  of the range without a cell, or with one kept only for its style, is not recorded one by
+  one: each rule keeps one result for its blanks (`CfRun::blanks`, `cf_blank_results`),
+  which `cf_results` gives to an empty position inside its areas, so a rule over whole
+  columns keeps no entry per row, and a style change (a cut leaves one at its source),
+  which an incremental update does not see, changes no result. A rule
   past `MAX_CHECKED_RANGES` areas formats no blank (`src/conditional_formatting.rs`,
   `src/cf_runs.rs`, `Model::evaluate_formula_value` in `src/model.rs`). Needs the
   conditional formatting runs patch. Tests: the end of

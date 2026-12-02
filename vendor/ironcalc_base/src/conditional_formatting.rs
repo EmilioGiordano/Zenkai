@@ -5,6 +5,7 @@ use crate::formatter::dates::{convert_to_serial_number, from_excel_date};
 use crate::{
     calc_result::CalcResult,
     cell::CellValue,
+    cf_runs::cell_with_value,
     cf_types::{
         CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold,
         ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon, IconThreshold,
@@ -650,14 +651,14 @@ impl<'a> Model<'a> {
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
                 for column in c1..=c2 {
-                    // A position without a cell takes the result the whole rule keeps for
+                    // A position without a value takes the result the whole rule keeps for
                     // blanks (`cf_blank_results`), so a rule over whole columns does not
                     // keep one per row.
                     let value = match self
                         .workbook
                         .worksheets
                         .get(sheet as usize)
-                        .and_then(|worksheet| worksheet.sheet_data.get(row, column))
+                        .and_then(|worksheet| cell_with_value(&worksheet.sheet_data, row, column))
                     {
                         Some(cell) => {
                             self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
@@ -829,12 +830,12 @@ impl<'a> Model<'a> {
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
                 for column in c1..=c2 {
-                    // A position without a cell takes the rule's result for blanks.
+                    // A position without a value takes the rule's result for blanks.
                     let cell_value = match self
                         .workbook
                         .worksheets
                         .get(sheet as usize)
-                        .and_then(|worksheet| worksheet.sheet_data.get(row, column))
+                        .and_then(|worksheet| cell_with_value(&worksheet.sheet_data, row, column))
                     {
                         Some(cell) => {
                             self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })

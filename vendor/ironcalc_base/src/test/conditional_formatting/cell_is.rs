@@ -452,3 +452,30 @@ fn a_rule_over_many_areas_formats_no_blank() {
     assert!(red_at(&model, 1, 1));
     assert!(!red_at(&model, 2, 1));
 }
+
+#[test]
+fn a_cell_kept_only_for_its_style_is_a_blank_after_an_incremental_update() {
+    let mut model = new_empty_model();
+    model
+        .add_conditional_formatting(0, "A1:A3", cell_is(ValueOperator::LessThan, "5", None))
+        .unwrap();
+    model.evaluate_indexed();
+    assert!(red_at(&model, 2, 1));
+
+    // A style change, such as the one a cut leaves at its source, is no edited cell.
+    model
+        .workbook
+        .worksheet_mut(0)
+        .unwrap()
+        .set_cell_style(2, 1, 0)
+        .unwrap();
+    model.evaluate_incremental(&[]);
+    assert_eq!(
+        model.last_recalculation(),
+        crate::Recalculation::Incremental
+    );
+    assert!(red_at(&model, 2, 1));
+
+    model.evaluate_indexed();
+    assert!(red_at(&model, 2, 1));
+}

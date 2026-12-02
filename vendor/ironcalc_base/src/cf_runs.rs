@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
+    cell_store::CellStore,
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
         precedent_rects, precedents_by_offset, CellKey, OffsetPrecedent, PrecedentRect,
     },
     expressions::{parser::Node, types::CellReferenceRC},
+    types::Cell,
     Model,
 };
 
@@ -93,6 +95,15 @@ pub(crate) struct CfRun {
     results: HashMap<(i32, i32), Vec<(CfCellResult, bool)>>,
     // What the rule gives to every position of its range that holds no cell.
     blanks: Vec<(CfCellResult, bool)>,
+}
+
+// A cell kept only for its style holds nothing a rule reads, so it counts as a position
+// without a cell and takes the rule's blank result: a style change, which an incremental
+// update does not see, then changes no result.
+pub(crate) fn cell_with_value(sheet_data: &CellStore, row: i32, column: i32) -> Option<&Cell> {
+    sheet_data
+        .get(row, column)
+        .filter(|cell| !matches!(cell, Cell::EmptyCell { .. }))
 }
 
 fn inside((row1, column1, row2, column2): Rect, row: i32, column: i32) -> bool {
@@ -442,7 +453,7 @@ impl Model<'_> {
             for &(row1, column1, row2, column2) in &shown_parts {
                 for row in row1..=row2 {
                     for column in column1..=column2 {
-                        if sheet_data.get(row, column).is_none() {
+                        if cell_with_value(sheet_data, row, column).is_none() {
                             cells.insert((row, column));
                         }
                     }
@@ -469,7 +480,7 @@ impl Model<'_> {
         ) else {
             return merged;
         };
-        let blank = worksheet.sheet_data.get(row, column).is_none();
+        let blank = cell_with_value(&worksheet.sheet_data, row, column).is_none();
         for run in runs {
             let results = match run.results.get(&(row, column)) {
                 Some(results) => results,
