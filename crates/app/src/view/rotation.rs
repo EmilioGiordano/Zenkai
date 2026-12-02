@@ -25,6 +25,15 @@ pub(super) struct RotationJob {
     mark: EditMark,
 }
 
+// Only a rotation that was stopped before it wrote, or took its write back, says so.
+fn was_cancelled(ended: Ended) -> bool {
+    matches!(ended, Ended::Skipped | Ended::Undone)
+}
+
+fn runs_in_background(range: Range) -> bool {
+    range.cell_count() > BACKGROUND_CELLS
+}
+
 fn rotation_label(range: Range) -> SharedString {
     let all_rows = range.rows() == MAX_ROWS;
     let all_cols = range.cols() == MAX_COLS;
@@ -85,7 +94,7 @@ impl Workspace {
             return;
         };
         let range = self.selection(cx);
-        if range.cell_count() > BACKGROUND_CELLS {
+        if runs_in_background(range) {
             self.rotate_in_background(sheet, range, change, window, cx);
         } else {
             self.style(change, window, cx);
@@ -100,7 +109,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.editing_blocked() {
             return;
         }
         let Some(id) = self.documents.active_id() else {
@@ -177,17 +186,13 @@ impl Workspace {
         };
         self.end_long_job(LongJob::Rotating, cx);
         self.clear_busy(job.label.as_ref(), cx);
-        match job.outcome.get() {
-            Ended::Applied | Ended::Pending => {}
-            Ended::Failed => {}
-            Ended::Skipped | Ended::Undone => {
-                if let Some(document) = self.documents.get_mut(id)
-                    && document.forget_unchanged_edit(job.mark)
-                {
-                    self.retitle = true;
-                }
-                self.notify(Severity::Info, t!("notice.rotation_cancelled"), cx);
+        if was_cancelled(job.outcome.get()) {
+            if let Some(document) = self.documents.get_mut(id)
+                && document.forget_unchanged_edit(job.mark)
+            {
+                self.retitle = true;
             }
+            self.notify(Severity::Info, t!("notice.rotation_cancelled"), cx);
         }
     }
 
@@ -201,5 +206,57 @@ impl Workspace {
             self.rotation_job = None;
             self.end_long_job(LongJob::Rotating, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_types::Range;
+
+    use super::{BACKGROUND_CELLS, rotation_label, runs_in_background, was_cancelled};
+    use crate::filter::apply::Ended;
+
+    fn range(text: &str) -> Range {
+        Range::parse_a1(text).unwrap()
+    }
+
+    #[test]
+    fn the_pill_names_what_is_being_rotated() {
+        assert_eq!(rotation_label(range("B2:C9")).to_string(), "Rotating text…");
+        assert_eq!(
+            rotation_label(range("B1:B1048576")).to_string(),
+            "Rotating column B…"
+        );
+        assert_eq!(
+            rotation_label(range("B1:D1048576")).to_string(),
+            "Rotating columns B to D…"
+        );
+        assert_eq!(
+            rotation_label(range("A1:XFD12")).to_string(),
+            "Rotating rows 1 to 12…"
+        );
+        assert_eq!(
+            rotation_label(range("A1:XFD1048576")).to_string(),
+            "Rotating the whole sheet…"
+        );
+    }
+
+    #[test]
+    fn a_rotation_leaves_a_cancel_note_only_when_it_was_stopped_or_taken_back() {
+        assert!(was_cancelled(Ended::Skipped));
+        assert!(was_cancelled(Ended::Undone));
+        for ended in [Ended::Applied, Ended::Pending, Ended::Failed] {
+            assert!(!was_cancelled(ended), "{ended:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_selection_over_200_000_cells_runs_in_the_background() {
+        assert_eq!(BACKGROUND_CELLS, 200_000);
+        assert!(!runs_in_background(range("A1:A200000")));
+        assert!(runs_in_background(range("A1:A200001")));
+        assert!(!runs_in_background(range("A1:XFD12")));
+        assert!(runs_in_background(range("A1:XFD13")));
+        assert!(runs_in_background(range("B1:B1048576")));
     }
 }
