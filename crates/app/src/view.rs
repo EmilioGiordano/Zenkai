@@ -72,6 +72,7 @@ mod text_columns_open;
 mod text_columns_report;
 mod text_columns_split;
 mod text_columns_steps;
+mod text_columns_widgets;
 mod text_save;
 mod text_watch;
 mod texts;
