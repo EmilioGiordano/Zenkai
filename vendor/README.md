@@ -943,6 +943,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   selection (`src/conditional_formatting.rs`,
   `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
   `src/test/conditional_formatting/range.rs`.
+- The rules that format a cell are found through an index instead of looking at every rule
+  of the sheet: by cell for the rules with a result there, and through a tree of boxes over
+  the areas of the rules that format blanks, so a lookup follows the rules that reach the
+  cell. The index is kept with the results (`CfSheet`, `CfIndex`): each change of a rule's
+  results updates its cells, and the tree is built again only when a rule starts or stops
+  formatting blanks. It holds four bytes per result plus a map entry of about 70 to 110
+  bytes per formatted cell, against about 400 for a result, and 24 to 48 bytes per area that
+  formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
+  conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
+  the end of `src/cf_runs.rs`.
 
 Zenkai-only, not for upstream:
 
