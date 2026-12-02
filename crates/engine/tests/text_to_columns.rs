@@ -495,15 +495,79 @@ fn the_finish_scan_counts_every_general_loss_separately() {
         ("A2", "'12345678901234567890"),
         ("A3", "'1.10"),
         ("A4", "'1E5"),
-        ("A5", "'1-2"),
+        ("A5", "'1-2-2026"),
         ("A6", "'abc"),
+        ("A7", "'1-2"),
+        ("A8", "'MAR1"),
+        ("A9", "'Apt 4"),
+        ("A10", "'Main St 12"),
+        ("A11", "'-1-2"),
+        ("A12", "'@1-2"),
     ]);
-    let planned = plan(&book, &job("A1:A6", comma_split())).unwrap();
+    let planned = plan(&book, &job("A1:A12", comma_split())).unwrap();
     assert_eq!(planned.general_zeros, 1);
     assert_eq!(planned.general_digits, 1);
     assert_eq!(planned.general_changed, 2);
     assert_eq!(planned.general_dates, 1);
     assert_eq!(planned.date_unparsed, 0);
+}
+
+#[test]
+fn general_writes_dates_logicals_and_errors_as_values_and_the_rest_as_text() {
+    let source = "'10/8/2026,2/29/1900,TRUE,false,#N/A,1:30,1-2,MAR1,Apt 4,-1-2,@1-2";
+    let mut book = book_with(&[("A1", source)]);
+    let planned = plan(&book, &job("A1", comma_split())).unwrap();
+    assert_eq!(planned.general_dates, 2);
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    assert_eq!(number(&book, "A1"), Some(46_303.0));
+    assert_eq!(number(&book, "B1"), Some(60.0));
+    for (at, shown, kind) in [
+        ("C1", "TRUE", ValueKind::Bool),
+        ("D1", "FALSE", ValueKind::Bool),
+        ("E1", "#N/A", ValueKind::Error),
+        ("F1", "1:30", ValueKind::Text),
+        ("G1", "1-2", ValueKind::Text),
+        ("H1", "MAR1", ValueKind::Text),
+        ("I1", "Apt 4", ValueKind::Text),
+        ("J1", "-1-2", ValueKind::Text),
+        ("K1", "@1-2", ValueKind::Text),
+    ] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, kind, "{at}");
+        assert_eq!(text(&book, at), shown, "{at}");
+    }
+}
+
+#[test]
+fn pieces_that_look_like_formulas_are_text_and_never_computed() {
+    let mut book = book_with(&[("A1", "'=1+1,+2+3,-4+x,@SUM(1),=1+1")]);
+    book.set_number_format(SHEET, range("E1"), "@").unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    for (at, shown) in [
+        ("A1", "=1+1"),
+        ("B1", "+2+3"),
+        ("C1", "-4+x"),
+        ("D1", "@SUM(1)"),
+        ("E1", "=1+1"),
+    ] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, ValueKind::Text, "{at}");
+        assert_eq!(text(&book, at), shown, "{at}");
+    }
+}
+
+#[test]
+fn a_text_cell_keeps_dates_logicals_and_numbers_as_written() {
+    let mut book = book_with(&[("A1", "x,10/8/2026,TRUE,#N/A,1.50")]);
+    book.set_number_format(SHEET, range("B1:E1"), "@").unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    for (at, shown) in [
+        ("B1", "10/8/2026"),
+        ("C1", "TRUE"),
+        ("D1", "#N/A"),
+        ("E1", "1.50"),
+    ] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, ValueKind::Text, "{at}");
+        assert_eq!(text(&book, at), shown, "{at}");
+    }
 }
 
 #[test]
