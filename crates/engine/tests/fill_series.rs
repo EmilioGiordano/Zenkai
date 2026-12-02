@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use zenkai_engine::{
     DateUnit, Engine, EngineError, SeriesIn, SeriesPlan, SeriesRefusal, SeriesRequest, SeriesType,
@@ -143,7 +144,11 @@ fn rows_fill_each_row_from_its_first_cell() {
 fn other_selected_cells_are_replaced_and_counted_for_the_warning() {
     let mut book = book_with(&[("A1", "1"), ("A2", "5")]);
     let plan = book
-        .plan_series(SHEET, down("A1:A4", SeriesType::Linear, 1.0, None))
+        .plan_series(
+            SHEET,
+            down("A1:A4", SeriesType::Linear, 1.0, None),
+            &AtomicBool::new(false),
+        )
         .unwrap();
     assert_eq!(
         (plan.cells(), plan.occupied(), plan.written()),
@@ -442,6 +447,53 @@ fn more_than_a_million_cells_are_refused_before_anything_is_written() {
     };
     fill(&mut book, stopped).unwrap();
     assert_eq!(numbers(&book, "A100:A101"), [Some(100.0), None]);
+}
+
+#[test]
+fn a_whole_row_of_seeds_with_a_far_stop_is_refused_before_any_line_is_walked() {
+    let mut book = Workbook::new_empty().unwrap();
+    let seeds = vec![vec!["1".to_string(); usize::from(zenkai_types::MAX_COLS)]];
+    book.set_inputs(SHEET, pos("A1"), &seeds).unwrap();
+    let row = Range::new(pos("A1"), CellPos::new(pos("A1").row, ColIdx::LAST));
+    let request = SeriesRequest {
+        range: row,
+        series_in: SeriesIn::Columns,
+        kind: SeriesType::Linear,
+        step: 1.0,
+        stop: Some(1000.0),
+    };
+    let started = Instant::now();
+    let planned = book.plan_series(SHEET, request, &AtomicBool::new(false));
+    assert!(matches!(
+        planned,
+        Err(EngineError::Series(SeriesRefusal::TooManyCells))
+    ));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_cancelled_plan_stops_with_cancelled() {
+    let book = book_with(&[("A1", "1")]);
+    let request = down("A1:A10000", SeriesType::Linear, 1.0, None);
+    let planned = book.plan_series(SHEET, request, &AtomicBool::new(true));
+    assert!(matches!(planned, Err(EngineError::Cancelled)));
+}
+
+#[test]
+fn a_cancelled_autofill_writes_nothing_and_a_finished_one_reports_progress() {
+    let mut book = book_with(&[("A1", "1"), ("A2", "2")]);
+    let request = down("A1:A10000", SeriesType::AutoFill, 1.0, None);
+    let cancelled = book.fill_series(SHEET, request, &AtomicBool::new(true), &AtomicU64::new(0));
+    assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+    assert_eq!(inputs(&book, "A3"), [""]);
+    book.undo().unwrap();
+    assert_eq!(inputs(&book, "A1:A2"), ["1", ""]);
+    book.redo().unwrap();
+    let progress = AtomicU64::new(0);
+    book.fill_series(SHEET, request, &AtomicBool::new(false), &progress)
+        .unwrap();
+    assert_eq!(progress.load(Ordering::Relaxed), 9_998);
+    assert_eq!(numbers(&book, "A10000"), [Some(10_000.0)]);
 }
 
 #[test]
