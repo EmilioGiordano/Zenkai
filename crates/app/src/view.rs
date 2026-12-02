@@ -34,6 +34,11 @@ mod agent_review;
 mod chat_dock;
 mod close_dialog;
 mod closing;
+mod condfmt;
+mod condfmt_actions;
+mod condfmt_add;
+mod condfmt_clear;
+mod condfmt_render;
 mod csv_files;
 mod display;
 mod duplicate_actions;
@@ -271,6 +276,7 @@ pub struct Workspace {
     paste_special: Option<PasteSpecialDialog>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
+    condfmt: condfmt::CondFmt,
     removal: Option<duplicate_removal::Removal>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
@@ -522,6 +528,7 @@ impl Workspace {
             paste_special: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
+            condfmt: condfmt::CondFmt::default(),
             removal: None,
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
@@ -708,6 +715,9 @@ impl Workspace {
         };
         self.previews
             .apply(generation, document.sheet, &ranges, &mut cells);
+        if let Some(preview) = self.condfmt_preview_cells(document) {
+            preview.apply(&mut cells);
+        }
         self.missed.cells_done(generation);
         let runs = document.workbook().map_or_else(Vec::new, |workbook| {
             crate::center_runs::center_runs_for(
@@ -1610,6 +1620,8 @@ impl Workspace {
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_condfmt(id, cx);
+                    this.abandon_clear_condfmt(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1626,6 +1638,8 @@ impl Workspace {
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_condfmt(id, cx);
+                    this.abandon_clear_condfmt(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1678,6 +1692,8 @@ impl Workspace {
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_condfmt(id, cx);
+                this.finish_clear_condfmt(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -3911,6 +3927,7 @@ impl Workspace {
             LongJob::Saving => t!("busy.saving"),
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
+            LongJob::CondFmt => t!("busy.condfmt"),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
@@ -4241,6 +4258,14 @@ fn format_number(n: f64) -> String {
 }
 
 impl Workspace {
+    fn toolbar_sidebar_px(&self, window: &Window) -> f32 {
+        if self.sidebar.visible {
+            self.panel_width(Panel::Sidebar, window)
+        } else {
+            0.0
+        }
+    }
+
     fn render_workbook(
         &self,
         busy: Option<SharedString>,
@@ -4263,6 +4288,7 @@ impl Workspace {
                 ),
                 self.filter_view().is_some(),
                 &self.autosum_focus,
+                self.toolbar_sidebar_px(window),
                 window,
                 cx,
             ))
@@ -4337,6 +4363,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_condfmt_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
@@ -5108,6 +5135,7 @@ impl Render for Workspace {
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
             .children(self.render_duplicates(window, cx))
+            .children(self.render_condfmt(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
