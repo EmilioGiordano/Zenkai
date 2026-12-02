@@ -707,3 +707,217 @@ fn a_cancel_after_the_first_run_takes_every_run_back_and_leaves_no_step_of_the_p
         ["49", "19", "7.5", "3.2"]
     );
 }
+
+// The cell is copied from D2 (D5 in one test), inside the filtered D2:D9 it is pasted over;
+// rows 4, 6 and 8 are hidden.
+const RUNS_OVER_THE_SOURCE: [&str; 4] = ["D2:D3", "D5", "D7", "D9"];
+
+fn book_with(cells: &[(&str, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (at, input) in cells {
+        book.set_input(SHEET, cell(at), input).unwrap();
+    }
+    book
+}
+
+fn filtered_book(factor: &str) -> Workbook {
+    let mut book = book_with(&[
+        ("A2", "5"),
+        ("D2", factor),
+        ("D3", "10"),
+        ("D4", "40"),
+        ("D5", "20"),
+        ("D6", "60"),
+        ("D7", "30"),
+        ("D8", "80"),
+        ("D9", "45"),
+    ]);
+    book.apply_style(SHEET, range("D2"), StyleChange::Bold(true))
+        .unwrap();
+    book
+}
+
+fn numbers(book: &Workbook, cells: &[&str]) -> Vec<Option<f64>> {
+    cells
+        .iter()
+        .map(|at| book.cell(SHEET, cell(at)).number)
+        .collect()
+}
+
+#[test]
+fn every_visible_run_takes_the_copied_value_when_the_first_run_covers_the_source() {
+    let results = [
+        (Operation::Add, [10.0, 15.0, 25.0, 35.0, 50.0]),
+        (Operation::Subtract, [0.0, 5.0, 15.0, 25.0, 40.0]),
+        (Operation::Multiply, [25.0, 50.0, 100.0, 150.0, 225.0]),
+        (Operation::Divide, [1.0, 2.0, 4.0, 6.0, 9.0]),
+    ];
+    for factor in ["5", "=A2*1"] {
+        for content in [Content::All, Content::Formulas, Content::Values] {
+            for (operation, expected) in results {
+                let case = format!("{factor} {content:?} {operation:?}");
+                let mut book = filtered_book(factor);
+                let clip = copy(&mut book, "D2", &[], false);
+                let before = snapshot(&book);
+                let choice = operation_choice(content, operation, Blanks::Paste);
+                written_over(&clip, &mut book, &RUNS_OVER_THE_SOURCE, choice);
+                assert_eq!(
+                    numbers(&book, &["D2", "D3", "D5", "D7", "D9"]),
+                    expected.map(Some),
+                    "{case}"
+                );
+                assert_eq!(inputs(&book, &["D4", "D6", "D8"]), ["40", "60", "80"]);
+                assert_eq!(
+                    book.input(SHEET, cell("D2")).starts_with('='),
+                    factor != "5",
+                    "{case}"
+                );
+                assert_eq!(
+                    book.cell(SHEET, cell("D9")).style.bold,
+                    content == Content::All,
+                    "{case}"
+                );
+                book.undo().unwrap();
+                assert_eq!(snapshot(&book), before, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_plain_paste_over_runs_that_cover_the_source_takes_the_copied_cell_for_each() {
+    let formulas = ["=A2*2", "=A3*2", "=A5*2", "=A9*2"];
+    for (content, expected, bold) in [
+        (Content::All, formulas, true),
+        (Content::Formulas, formulas, false),
+        (Content::Values, ["10"; 4], false),
+        (Content::Formats, ["=A2*2", "10", "20", "45"], true),
+    ] {
+        for blanks in [Blanks::Paste, Blanks::Skip] {
+            let mut book = filtered_book("=A2*2");
+            let clip = copy(&mut book, "D2", &[], false);
+            let before = snapshot(&book);
+            let choice = operation_choice(content, Operation::None, blanks);
+            written_over(&clip, &mut book, &RUNS_OVER_THE_SOURCE, choice);
+            assert_eq!(
+                inputs(&book, &["D2", "D3", "D5", "D9"]),
+                expected,
+                "{content:?} {blanks:?}"
+            );
+            assert_eq!(
+                book.cell(SHEET, cell("D9")).style.bold,
+                bold,
+                "{content:?} {blanks:?}"
+            );
+            book.undo().unwrap();
+            assert_eq!(snapshot(&book), before, "{content:?} {blanks:?}");
+        }
+    }
+}
+
+// D5 holds =D2+1: the first run changes D2, so D5 computes to something else before the
+// second run. Values replaces D5; an operation wraps it and it follows the new D2.
+#[test]
+fn a_source_formula_that_reads_an_earlier_run_keeps_its_copied_value_for_the_later_runs() {
+    for (operation, expected) in [
+        (Operation::None, [5.0, 5.0, 5.0, 5.0]),
+        (Operation::Multiply, [20.0, 50.0, 105.0, 150.0]),
+    ] {
+        let mut book = filtered_book("4");
+        book.set_input(SHEET, cell("D5"), "=D2+1").unwrap();
+        let clip = copy(&mut book, "D5", &[], false);
+        let before = snapshot(&book);
+        let choice = operation_choice(Content::Values, operation, Blanks::Paste);
+        written_over(&clip, &mut book, &RUNS_OVER_THE_SOURCE, choice);
+        assert_eq!(
+            numbers(&book, &["D2", "D3", "D5", "D7"]),
+            expected.map(Some),
+            "{operation:?}"
+        );
+        book.undo().unwrap();
+        assert_eq!(snapshot(&book), before, "{operation:?}");
+    }
+}
+
+#[test]
+fn the_losses_warned_about_are_the_ones_written_when_the_source_itself_becomes_an_error() {
+    let mut book = filtered_book("1e200");
+    for (at, input) in [("D3", "1e200"), ("D5", "0"), ("D7", "0"), ("D9", "0")] {
+        book.set_input(SHEET, cell(at), input).unwrap();
+    }
+    let clip = copy(&mut book, "D2", &[], false);
+    let choice = operation_choice(Content::Values, Operation::Multiply, Blanks::Paste);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let targets = RUNS_OVER_THE_SOURCE.map(range);
+    let found = clip
+        .losses(&book, SHEET, &targets, choice, &cancel)
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 2);
+    assert_eq!(found[0].first, [cell("D2"), cell("D3")]);
+    clip.write(&mut book, SHEET, &targets, choice, &found, &cancel)
+        .unwrap();
+    let shown = ["D2", "D3", "D5", "D7", "D9"].map(|at| book.cell(SHEET, cell(at)).text);
+    assert_eq!(shown, ["#NUM!", "#NUM!", "0", "0", "0"]);
+}
+
+#[test]
+fn a_cancel_after_the_run_that_covers_the_source_restores_the_source_too() {
+    for factor in ["5", "=A2*1"] {
+        let mut book = filtered_book(factor);
+        let clip = copy(&mut book, "D2", &[], false);
+        let before = snapshot(&book);
+        let choice = operation_choice(Content::All, Operation::Multiply, Blanks::Paste);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let targets = RUNS_OVER_THE_SOURCE.map(range);
+        let paste = Paste {
+            targets: &targets,
+            choice,
+            approved: &[],
+        };
+        let outcome = clip.write_runs(&mut book, SHEET, paste, &cancel, |written| {
+            if written == 2 {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        assert!(
+            matches!(outcome, Err(EngineError::Cancelled)),
+            "{outcome:?}"
+        );
+        assert_eq!(snapshot(&book), before, "{factor}");
+    }
+}
+
+#[test]
+fn a_block_tiled_over_a_target_that_contains_it_repeats_the_copied_block() {
+    let tiled = ["10", "20", "10", "20", "10", "20"];
+    let added = ["11", "30", "30", "24", "15", "26"];
+    let multiplied = ["10", "200", "200", "80", "50", "120"];
+    for (content, operation, expected) in [
+        (Content::All, Operation::None, tiled),
+        (Content::Formulas, Operation::None, tiled),
+        (Content::Values, Operation::None, tiled),
+        (Content::All, Operation::Add, added),
+        (Content::Values, Operation::Multiply, multiplied),
+    ] {
+        let mut book = book_with(&[
+            ("D2", "1"),
+            ("D3", "10"),
+            ("D4", "20"),
+            ("D5", "4"),
+            ("D6", "5"),
+            ("D7", "6"),
+        ]);
+        let clip = copy(&mut book, "D3:D4", &[], false);
+        let before = snapshot(&book);
+        let choice = operation_choice(content, operation, Blanks::Paste);
+        written(&clip, &mut book, "D2:D7", choice);
+        assert_eq!(
+            inputs(&book, &["D2", "D3", "D4", "D5", "D6", "D7"]),
+            expected,
+            "{content:?} {operation:?}"
+        );
+        book.undo().unwrap();
+        assert_eq!(snapshot(&book), before, "{content:?} {operation:?}");
+    }
+}
