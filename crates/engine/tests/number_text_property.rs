@@ -1,8 +1,11 @@
-// Issue 422: converting text numbers and undoing restores every cell and format.
+// Issue 422: converting text numbers and undoing restores every cell and format, and
+// ignored ones follow their cells through moves, undo, redo, save and reopen.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
+
 use proptest::prelude::*;
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, Workbook, open_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
@@ -92,5 +95,120 @@ proptest! {
         );
         book.undo().unwrap();
         prop_assert_eq!(snapshot(&book), before);
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Ignore(i64, i64),
+    InsertRows(i64, u32),
+    DeleteRows(i64, u32),
+    InsertColumns(i64, u16),
+    DeleteColumns(i64, u16),
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Edit(Edit),
+    Undo,
+    Redo,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let edit = prop_oneof![
+        4 => (0i64..6, 0i64..5).prop_map(|(row, col)| Edit::Ignore(row, col)),
+        1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::InsertRows(at, count)),
+        1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::DeleteRows(at, count)),
+        1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::InsertColumns(at, count)),
+        1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::DeleteColumns(at, count)),
+    ];
+    prop_oneof![
+        8 => edit.prop_map(Op::Edit),
+        3 => Just(Op::Undo),
+        2 => Just(Op::Redo),
+    ]
+}
+
+// Every number of the sheet, by its text, which no two cells share, and whether it is ignored.
+fn ignores(book: &Workbook) -> Vec<(CellPos, String, bool)> {
+    let mut cells = book.filled_cells(SHEET);
+    cells.sort_by_key(|at| (at.row, at.col));
+    cells
+        .into_iter()
+        .map(|at| (at, book.input(SHEET, at), !book.number_text_flag(SHEET, at)))
+        .filter(|(_, text, _)| !text.is_empty())
+        .collect()
+}
+
+// Whether the edit made an undo step.
+fn apply(book: &mut Workbook, edit: &Edit) -> bool {
+    match *edit {
+        Edit::Ignore(row, col) => {
+            return book
+                .ignore_number_text(SHEET, &[pos(row, col)], true)
+                .unwrap()
+                > 0;
+        }
+        Edit::InsertRows(at, count) => book.insert_rows(SHEET, RowIdx::clamped(at), count),
+        Edit::DeleteRows(at, count) => book.delete_rows(SHEET, RowIdx::clamped(at), count),
+        Edit::InsertColumns(at, count) => book.insert_columns(SHEET, ColIdx::clamped(at), count),
+        Edit::DeleteColumns(at, count) => book.delete_columns(SHEET, ColIdx::clamped(at), count),
+    }
+    .unwrap();
+    true
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+    #[test]
+    fn ignores_follow_their_cells_through_moves_undo_and_redo(
+        ops in prop::collection::vec(op(), 1..20)
+    ) {
+        let rows: Vec<Vec<String>> = (0..6)
+            .map(|row| (0..5).map(|col| (10 + row * 5 + col).to_string()).collect())
+            .collect();
+        let mut book = Workbook::from_inputs_with_text(&rows, |_| true).unwrap();
+        let mut steps = vec![ignores(&book)];
+        let mut current = 0;
+        for op in ops {
+            match op {
+                Op::Undo if current == 0 => continue,
+                Op::Redo if current + 1 == steps.len() => continue,
+                Op::Undo => {
+                    book.undo().unwrap();
+                    current -= 1;
+                }
+                Op::Redo => {
+                    book.redo().unwrap();
+                    current += 1;
+                }
+                Op::Edit(edit) => {
+                    let mut ignored: BTreeSet<String> = steps[current]
+                        .iter()
+                        .filter(|(_, _, ignored)| *ignored)
+                        .map(|(_, text, _)| text.clone())
+                        .collect();
+                    if let Edit::Ignore(row, col) = edit {
+                        ignored.insert(book.input(SHEET, pos(row, col)));
+                    }
+                    if !apply(&mut book, &edit) {
+                        continue;
+                    }
+                    let now = ignores(&book);
+                    for (at, text, is_ignored) in &now {
+                        prop_assert_eq!(*is_ignored, ignored.contains(text), "{}", at);
+                    }
+                    steps.truncate(current + 1);
+                    steps.push(now);
+                    current += 1;
+                }
+            }
+            prop_assert_eq!(&ignores(&book), &steps[current]);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        std::fs::write(&path, book.to_xlsx().unwrap()).unwrap();
+        let reopened = open_xlsx(&path).unwrap().workbook;
+        prop_assert_eq!(ignores(&reopened), ignores(&book));
     }
 }
