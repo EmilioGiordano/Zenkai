@@ -13,7 +13,7 @@ use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as B
 use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
-use crate::rotated_text::{self, Face};
+use crate::rotated_text::{self, Face, Wrapped};
 
 const CELL_PADDING: f32 = 4.0;
 const SHRINK_PADDING: f32 = 6.0;
@@ -794,31 +794,79 @@ fn paint_angled_text(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if cell.style.wrap && cell.kind == ValueKind::Text {
+        paint_angled_wrapped(frame, cell, bounds, metrics, degrees, window, cx);
+        return;
+    }
     let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window) else {
         return;
     };
     let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
-    let face = Face {
-        family: &frame.font,
-        font_size: shrunk.font_size,
-        line_height: shrunk.line_height,
-        color: shrunk.color,
-        bold: cell.style.bold,
-        italic: cell.style.italic,
-        underline: cell.style.underline != Underline::None,
-        strike: cell.style.strike,
-    };
-    let clip = Bounds::new(
-        bounds.origin,
-        size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
-    );
-    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-        if let Err(error) = rotated_text::paint(&line, &face, bounds.center(), degrees, window, cx)
+    let face = rotated_face(frame, cell, &shrunk);
+    let clip = cell_clip(bounds);
+    window.with_content_mask(Some(clip), |window| {
+        if let Err(error) =
+            rotated_text::paint_line(&line, &face, bounds.center(), degrees, window, cx)
             && PaintFailure::CellText.first_occurrence()
         {
             tracing::warn!(%error, "failed to paint rotated cell text");
         }
     });
+}
+
+// Wrap breaks at the cell width as upright wrapped text does, and the block of lines
+// turns as one piece; Wrap wins over Shrink, as upright.
+fn paint_angled_wrapped(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    degrees: i16,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let width = (bounds.size.width - metrics.padding * 2.0).max(px(1.0));
+    let text = shown_text(cell);
+    let Some(lines) = shape_wrapped(frame, cell, metrics, &text, width, window) else {
+        return;
+    };
+    let wrapped = Wrapped {
+        lines: &lines,
+        text: &text,
+        width,
+        align: wrap_align(cell),
+    };
+    let face = rotated_face(frame, cell, metrics);
+    window.with_content_mask(Some(cell_clip(bounds)), |window| {
+        if let Err(error) =
+            rotated_text::paint_wrapped(&wrapped, &face, bounds.center(), degrees, window, cx)
+            && PaintFailure::WrappedText.first_occurrence()
+        {
+            tracing::warn!(%error, "failed to paint rotated wrapped cell text");
+        }
+    });
+}
+
+fn rotated_face<'a>(frame: &'a Frame, cell: &GridCell, metrics: &TextMetrics) -> Face<'a> {
+    Face {
+        family: &frame.font,
+        font_size: metrics.font_size,
+        line_height: metrics.line_height,
+        color: metrics.color,
+        bold: cell.style.bold,
+        italic: cell.style.italic,
+        underline: cell.style.underline != Underline::None,
+        strike: cell.style.strike,
+    }
+}
+
+fn cell_clip(bounds: Bounds<Pixels>) -> ContentMask<Pixels> {
+    ContentMask {
+        bounds: Bounds::new(
+            bounds.origin,
+            size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
+        ),
+    }
 }
 
 fn paint_cell_text(
@@ -1075,6 +1123,38 @@ fn shrink_scale(available: Pixels, shaped: Pixels) -> f32 {
     (f32::from(available) / shaped).min(1.0)
 }
 
+fn wrap_align(cell: &GridCell) -> TextAlign {
+    match cell.style.align {
+        HAlign::Center | HAlign::CenterContinuous => TextAlign::Center,
+        HAlign::Right => TextAlign::Right,
+        HAlign::Left | HAlign::General => TextAlign::Left,
+    }
+}
+
+fn shape_wrapped(
+    frame: &Frame,
+    cell: &GridCell,
+    metrics: &TextMetrics,
+    text: &SharedString,
+    width: Pixels,
+    window: &mut Window,
+) -> Option<Vec<WrappedLine>> {
+    let run = text_run(frame, cell, text.len(), metrics.color);
+    let shaped =
+        window
+            .text_system()
+            .shape_text(text.clone(), metrics.font_size, &[run], Some(width), None);
+    match shaped {
+        Ok(lines) => Some(lines.into_iter().collect()),
+        Err(error) => {
+            if PaintFailure::WrappedShape.first_occurrence() {
+                tracing::warn!(%error, "failed to shape wrapped cell text");
+            }
+            None
+        }
+    }
+}
+
 // Wrapped text breaks at the cell width and stays inside the cell, as in Excel; lines
 // that do not fit the row height are clipped.
 fn paint_wrapped_text(
@@ -1088,29 +1168,14 @@ fn paint_wrapped_text(
     let (padding, line_height) = (metrics.padding, metrics.line_height);
     let width = (bounds.size.width - padding * 2.0).max(px(1.0));
     let text = shown_text(cell);
-    let run = text_run(frame, cell, text.len(), metrics.color);
-    let shaped =
-        window
-            .text_system()
-            .shape_text(text, metrics.font_size, &[run], Some(width), None);
-    let lines = match shaped {
-        Ok(lines) => lines,
-        Err(error) => {
-            if PaintFailure::WrappedShape.first_occurrence() {
-                tracing::warn!(%error, "failed to shape wrapped cell text");
-            }
-            return;
-        }
+    let Some(lines) = shape_wrapped(frame, cell, metrics, &text, width, window) else {
+        return;
     };
     let height = lines
         .iter()
         .map(|line| line.size(line_height).height)
         .fold(px(0.0), |total, h| total + h);
-    let align = match cell.style.align {
-        HAlign::Center | HAlign::CenterContinuous => TextAlign::Center,
-        HAlign::Right => TextAlign::Right,
-        HAlign::Left | HAlign::General => TextAlign::Left,
-    };
+    let align = wrap_align(cell);
     let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
     let clip = Bounds::new(
         bounds.origin,

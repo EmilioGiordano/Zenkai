@@ -8,8 +8,8 @@ use gpui_kit::*;
 
 const MAX_ENTRIES: usize = 256;
 // GPUI rasterises an SVG at twice its size and shrinks anything past 8192 pixels, which
-// would draw the text smaller than the cell's font, so wider lines are cut first.
-const MAX_DEVICE_WIDTH: f32 = 4_000.0;
+// would draw the text smaller than the cell's font, so larger blocks are cut first.
+const MAX_DEVICE_SIDE: f32 = 4_000.0;
 const MARGIN: u32 = 2;
 
 pub(crate) struct Face<'a> {
@@ -21,6 +21,22 @@ pub(crate) struct Face<'a> {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+}
+
+// Text broken at `width` by the grid's own wrapping, so the lines match upright wrapped text.
+pub(crate) struct Wrapped<'a> {
+    pub lines: &'a [WrappedLine],
+    pub text: &'a str,
+    pub width: Pixels,
+    pub align: TextAlign,
+}
+
+struct Block {
+    lines: Vec<String>,
+    width: f32,
+    align: TextAlign,
+    ascent: f32,
+    descent: f32,
 }
 
 #[derive(Clone)]
@@ -40,7 +56,7 @@ impl Global for RenderedTexts {}
 
 // Text is drawn as an SVG `<text>` through GPUI's SVG renderer, which has no glyph
 // rotation of its own: the sprite is rotated about the centre of the text instead.
-pub(crate) fn paint(
+pub(crate) fn paint_line(
     line: &ShapedLine,
     face: &Face,
     center: Point<Pixels>,
@@ -48,61 +64,138 @@ pub(crate) fn paint(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui_kit::Result<()> {
-    let scale = window.scale_factor();
-    let (text, width) = fitted(&line.text, f32::from(line.width), MAX_DEVICE_WIDTH / scale);
+    let max_side = MAX_DEVICE_SIDE / window.scale_factor();
+    let (text, width) = fitted(&line.text, f32::from(line.width), max_side);
     if text.is_empty() {
         return Ok(());
     }
+    let key = cache_key(text, face, None);
+    let build = || Block {
+        lines: vec![text.to_string()],
+        width,
+        align: TextAlign::Left,
+        ascent: f32::from(line.ascent),
+        descent: f32::from(line.descent),
+    };
+    draw(key, build, face, center, degrees, window, cx)
+}
+
+// The whole block turns as one piece about its own centre, like the mockup's wrapped cell.
+pub(crate) fn paint_wrapped(
+    wrapped: &Wrapped,
+    face: &Face,
+    center: Point<Pixels>,
+    degrees: i16,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Result<()> {
+    let max_side = MAX_DEVICE_SIDE / window.scale_factor();
+    let width = f32::from(wrapped.width).min(max_side);
+    let key = cache_key(wrapped.text, face, Some((width, wrapped.align)));
+    let build = || {
+        let line_height = f32::from(face.line_height).max(1.0);
+        let first = wrapped.lines.first();
+        Block {
+            lines: wrapped_lines(wrapped.lines, (max_side / line_height) as usize),
+            width,
+            align: wrapped.align,
+            ascent: first.map_or(0.0, |line| f32::from(line.ascent())),
+            descent: first.map_or(0.0, |line| f32::from(line.descent())),
+        }
+    };
+    draw(key, build, face, center, degrees, window, cx)
+}
+
+fn draw(
+    key: u64,
+    build: impl FnOnce() -> Block,
+    face: &Face,
+    center: Point<Pixels>,
+    degrees: i16,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Result<()> {
     if !cx.has_global::<RenderedTexts>() {
         cx.set_global(RenderedTexts::default());
     }
-    let rendered = rendered_text(cx.global::<RenderedTexts>(), text, width, line, face);
+    let rendered = {
+        let mut texts = cx.global::<RenderedTexts>().0.borrow_mut();
+        match texts.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                if texts.len() >= MAX_ENTRIES {
+                    texts.clear();
+                }
+                let rendered = render(key, &build(), face);
+                texts.insert(key, rendered.clone());
+                rendered
+            }
+        }
+    };
     let extent = size(px(rendered.width as f32), px(rendered.height as f32));
     window.paint_svg(
         Bounds::centered_at(center, extent),
         rendered.path.clone(),
         Some(&rendered.data[..]),
-        rotation_about(center, degrees, scale),
+        rotation_about(center, degrees, window.scale_factor()),
         face.color,
         cx,
     )
 }
 
-fn rendered_text(
-    texts: &RenderedTexts,
-    text: &str,
-    width: f32,
-    line: &ShapedLine,
-    face: &Face,
-) -> Rendered {
-    let key = cache_key(text, face);
-    let mut texts = texts.0.borrow_mut();
-    if let Some(found) = texts.get(&key) {
-        return found.clone();
+// Each line of a wrapped paragraph starts at the glyph its wrap boundary names; a space
+// left at the end of a line is not part of what is drawn.
+fn wrapped_lines(paragraphs: &[WrappedLine], max_lines: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in paragraphs {
+        let mut starts = vec![0];
+        starts.extend(paragraph.wrap_boundaries().iter().filter_map(|boundary| {
+            let run = paragraph.runs().get(boundary.run_ix)?;
+            Some(run.glyphs.get(boundary.glyph_ix)?.index)
+        }));
+        for (at, start) in starts.iter().enumerate() {
+            let end = starts.get(at + 1).copied().unwrap_or(paragraph.text.len());
+            let line = paragraph.text.get(*start..end).unwrap_or("");
+            lines.push(line.trim_end().to_string());
+        }
+        if lines.len() >= max_lines {
+            lines.truncate(max_lines);
+            break;
+        }
     }
-    if texts.len() >= MAX_ENTRIES {
-        texts.clear();
-    }
-    let rendered = render(key, text, width, line, face);
-    texts.insert(key, rendered.clone());
-    rendered
+    lines
 }
 
-fn cache_key(text: &str, face: &Face) -> u64 {
+fn cache_key(text: &str, face: &Face, wrapped: Option<(f32, TextAlign)>) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     face.family.hash(&mut hasher);
     f32::from(face.font_size).to_bits().hash(&mut hasher);
     f32::from(face.line_height).to_bits().hash(&mut hasher);
     (face.bold, face.italic, face.underline, face.strike).hash(&mut hasher);
+    wrapped
+        .map(|(width, align)| (width.to_bits(), anchor(align)))
+        .hash(&mut hasher);
     hasher.finish()
 }
 
-fn render(key: u64, text: &str, width: f32, line: &ShapedLine, face: &Face) -> Rendered {
-    let width = width.ceil() as u32 + 2 * MARGIN;
-    let height = f32::from(face.line_height).ceil().max(1.0) as u32;
-    let glyph_height = f32::from(line.ascent + line.descent);
-    let baseline = (height as f32 - glyph_height) / 2.0 + f32::from(line.ascent);
+fn anchor(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Left => "start",
+        TextAlign::Center => "middle",
+        TextAlign::Right => "end",
+    }
+}
+
+fn render(key: u64, block: &Block, face: &Face) -> Rendered {
+    let width = block.width.ceil() as u32 + 2 * MARGIN;
+    let line_height = f32::from(face.line_height).max(1.0);
+    let height = (line_height * block.lines.len() as f32).ceil().max(1.0) as u32;
+    let x = match block.align {
+        TextAlign::Left => MARGIN as f32,
+        TextAlign::Center => width as f32 / 2.0,
+        TextAlign::Right => (width - MARGIN) as f32,
+    };
     let weight = if face.bold { 700 } else { 400 };
     let style = if face.italic { "italic" } else { "normal" };
     let decoration = match (face.underline, face.strike) {
@@ -111,12 +204,24 @@ fn render(key: u64, text: &str, width: f32, line: &ShapedLine, face: &Face) -> R
         (false, true) => "line-through",
         (true, true) => "underline line-through",
     };
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><text x="{MARGIN}" y="{baseline:.2}" font-family="{family}" font-size="{size:.2}" font-weight="{weight}" font-style="{style}" text-decoration="{decoration}" xml:space="preserve" fill="#000000">{text}</text></svg>"##,
+    let attributes = format!(
+        r##"text-anchor="{anchor}" font-family="{family}" font-size="{size:.2}" font-weight="{weight}" font-style="{style}" text-decoration="{decoration}" xml:space="preserve" fill="#000000""##,
+        anchor = anchor(block.align),
         family = svg_family(face.family),
         size = f32::from(face.font_size),
-        text = escape_xml(text),
     );
+    let first_baseline = (line_height - block.ascent - block.descent) / 2.0 + block.ascent;
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#
+    );
+    for (at, line) in block.lines.iter().enumerate() {
+        let y = first_baseline + line_height * at as f32;
+        svg.push_str(&format!(
+            r#"<text x="{x:.2}" y="{y:.2}" {attributes}>{}</text>"#,
+            escape_xml(line)
+        ));
+    }
+    svg.push_str("</svg>");
     Rendered {
         path: format!("zenkai-rotated-text-{key:016x}").into(),
         data: svg.into_bytes().into(),
@@ -185,8 +290,8 @@ fn escape_xml(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_xml, fitted, rotation_about, svg_family};
-    use gpui_kit::{point, px};
+    use super::{Block, Face, cache_key, escape_xml, fitted, render, rotation_about, svg_family};
+    use gpui_kit::{TextAlign, black, point, px};
 
     #[test]
     fn markup_characters_are_escaped() {
@@ -236,5 +341,50 @@ mod tests {
         let unmoved = matrix.apply(point(px(10.0), px(10.0)));
         assert!((f32::from(unmoved.x) - 10.0).abs() < 1e-3);
         assert!((f32::from(unmoved.y) - 10.0).abs() < 1e-3);
+    }
+
+    fn face() -> Face<'static> {
+        Face {
+            family: "Calibri",
+            font_size: px(13.0),
+            line_height: px(17.0),
+            color: black(),
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+        }
+    }
+
+    #[test]
+    fn the_wrap_width_and_alignment_are_part_of_the_cache_key() {
+        let flat = cache_key("text", &face(), None);
+        let wrapped = cache_key("text", &face(), Some((80.0, TextAlign::Left)));
+        assert_ne!(flat, wrapped);
+        assert_ne!(
+            wrapped,
+            cache_key("text", &face(), Some((90.0, TextAlign::Left)))
+        );
+        assert_ne!(
+            wrapped,
+            cache_key("text", &face(), Some((80.0, TextAlign::Center)))
+        );
+    }
+
+    #[test]
+    fn a_block_draws_one_escaped_text_element_per_line() {
+        let block = Block {
+            lines: vec!["a<b".into(), "c&d".into(), String::new()],
+            width: 60.0,
+            align: TextAlign::Center,
+            ascent: 10.0,
+            descent: 3.0,
+        };
+        let rendered = render(7, &block, &face());
+        let svg = String::from_utf8(rendered.data.to_vec()).unwrap();
+        assert_eq!(svg.matches("<text ").count(), 3);
+        assert!(svg.contains(">a&lt;b</text>") && svg.contains(">c&amp;d</text>"));
+        assert!(svg.contains(r#"text-anchor="middle""#));
+        assert_eq!((rendered.width, rendered.height), (64, 51));
     }
 }
