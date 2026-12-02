@@ -159,7 +159,10 @@ fn convert_is_one_undo_step_that_restores_everything() {
 #[test]
 fn persistent_ignores_round_trip_through_xlsx() {
     let mut book = text_rows(&[&["49", "30"]]);
-    assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], true), Ok(1));
+    assert_eq!(
+        book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap(),
+        1
+    );
     assert!(!book.number_text_flag(SHEET, pos(0, 0)));
     assert!(book.number_text_ignored(SHEET, pos(0, 0)));
     assert!(book.number_text_flag(SHEET, pos(0, 1)));
@@ -243,7 +246,10 @@ fn an_ignore_after_an_undone_edit_leaves_nothing_to_redo() {
 #[test]
 fn session_ignores_are_not_saved() {
     let mut book = text_rows(&[&["49", "30"]]);
-    assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], false), Ok(1));
+    assert_eq!(
+        book.ignore_number_text(SHEET, &[pos(0, 0)], false).unwrap(),
+        1
+    );
     assert!(!book.number_text_flag(SHEET, pos(0, 0)));
     let bytes = book.to_xlsx().unwrap();
     let reopened = Workbook::from_xlsx_bytes(&bytes, "session").unwrap();
@@ -277,7 +283,10 @@ fn hidden_rows_convert_and_report_it() {
 #[test]
 fn ignoring_a_non_flagged_cell_counts_nothing() {
     let mut book = text_rows(&[&["apple"]]);
-    assert_eq!(book.ignore_number_text(SHEET, &[pos(0, 0)], true), Ok(0));
+    assert_eq!(
+        book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap(),
+        0
+    );
 }
 
 #[test]
