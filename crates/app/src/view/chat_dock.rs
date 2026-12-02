@@ -65,6 +65,8 @@ impl Workspace {
             HideColumns, UnhideColumns, AlignLeft, AlignCenter, AlignRight,
             AlignCenterAcrossSelection, AlignTop, AlignMiddle, AlignBottom, BordersAll,
             BordersOutside, BorderBottom, BordersNone, ToggleWrapText, ToggleShrinkToFit,
+            RotateCCW, RotateCW, RotateVerticalText, RotateUp, RotateDown,
+            FormatCellsAlignment,
             IncreaseDecimal,
             DecreaseDecimal, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
             FormatGeneral, ClearFormats, ClearAll, NoFill, AutomaticFontColor, GrowFont,

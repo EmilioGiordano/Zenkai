@@ -7,6 +7,7 @@ use zenkai_engine::DateSystem;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
+use crate::format_alignment::AlignmentPane;
 use crate::format_category::FormatCategory;
 use crate::format_font::FontPane;
 use crate::interface_scale::rem_px;
@@ -14,25 +15,33 @@ use crate::interface_scale::rem_px;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FormatTab {
     Number,
+    Alignment,
     Font,
 }
 
 impl FormatTab {
-    pub(crate) const ALL: [FormatTab; 2] = [FormatTab::Number, FormatTab::Font];
+    // Excel's order.
+    pub(crate) const ALL: [FormatTab; 3] = [FormatTab::Number, FormatTab::Alignment, FormatTab::Font];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             FormatTab::Number => t!("format.tab.number"),
+            FormatTab::Alignment => t!("format.tab.alignment"),
             FormatTab::Font => t!("format.tab.font"),
         }
     }
 
-    // Both ways round: with two tabs the next one and the previous one are the same.
-    pub(crate) fn other(self) -> FormatTab {
-        match self {
-            FormatTab::Number => FormatTab::Font,
-            FormatTab::Font => FormatTab::Number,
-        }
+    pub(crate) fn step(self, forward: bool) -> FormatTab {
+        let at = FormatTab::ALL
+            .iter()
+            .position(|tab| *tab == self)
+            .unwrap_or(0);
+        let last = FormatTab::ALL.len() - 1;
+        FormatTab::ALL[if forward {
+            (at + 1) % FormatTab::ALL.len()
+        } else {
+            at.checked_sub(1).unwrap_or(last)
+        }]
     }
 }
 
@@ -49,10 +58,12 @@ pub(crate) struct FormatDialog {
     pub(crate) generation: u64,
     pub(crate) focus: FocusHandle,
     pub(crate) number_tab_focus: FocusHandle,
+    pub(crate) alignment_tab_focus: FocusHandle,
     pub(crate) font_tab_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
     pub(crate) ok_focus: FocusHandle,
     pub(crate) font: FontPane,
+    pub(crate) align: AlignmentPane,
     // Redraw the sample and the preview as the fields are typed; dropped with the dialog.
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -61,6 +72,7 @@ impl FormatDialog {
     pub(crate) fn tab_focus(&self, tab: FormatTab) -> &FocusHandle {
         match tab {
             FormatTab::Number => &self.number_tab_focus,
+            FormatTab::Alignment => &self.alignment_tab_focus,
             FormatTab::Font => &self.font_tab_focus,
         }
     }
@@ -74,6 +86,15 @@ impl FormatDialog {
         match self.tab {
             FormatTab::Number => FormatCategory::ALL.len() + 4,
             FormatTab::Font => 9,
+            // The dial and the Degrees field leave the order while Vertical text is
+            // checked.
+            FormatTab::Alignment => {
+                if self.align.draft.stacked() {
+                    8
+                } else {
+                    10
+                }
+            }
         }
     }
 }

@@ -19,13 +19,7 @@ use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 use crate::tab_colors::{Swatch, glyph_color, hex};
 
-#[derive(Clone, Copy)]
-enum Effect {
-    Underline,
-    Strikethrough,
-}
-
-type ClickCheck = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+pub(super) type ClickCheck = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 const FONT_COLUMN: f32 = 240.0;
 const STYLE_COLUMN: f32 = 136.0;
@@ -111,8 +105,24 @@ impl Workspace {
                     .child(label(t!("format.font.effects"), secondary))
                     .child(
                         v_flex()
-                            .child(self.render_check(Effect::Underline, pane, window, cx))
-                            .child(self.render_check(Effect::Strikethrough, pane, window, cx)),
+                            .child(self.render_check(
+                                "format-underline",
+                                t!("format.font.underline"),
+                                pane.draft.underline_check(),
+                                &pane.underline_focus,
+                                Workspace::click_underline,
+                                window,
+                                cx,
+                            ))
+                            .child(self.render_check(
+                                "format-strikethrough",
+                                t!("format.font.strikethrough"),
+                                pane.draft.strike_check(),
+                                &pane.strike_focus,
+                                Workspace::click_strikethrough,
+                                window,
+                                cx,
+                            )),
                     ),
             )
             .child(
@@ -182,7 +192,7 @@ impl Workspace {
     }
 
     // A text field with the shared ring; a field the user got wrong carries an icon too.
-    fn input_field(
+    pub(super) fn input_field(
         &self,
         state: &Entity<InputState>,
         aria: &'static str,
@@ -254,7 +264,7 @@ impl Workspace {
             .overflow_hidden()
     }
 
-    fn list_row(
+    pub(super) fn list_row(
         &self,
         id: (&'static str, usize),
         text: String,
@@ -445,29 +455,16 @@ impl Workspace {
             .collect()
     }
 
-    fn render_check(
+    pub(super) fn render_check(
         &self,
-        effect: Effect,
-        pane: &FontPane,
+        id: &'static str,
+        text: &'static str,
+        check: Check,
+        focus: &FocusHandle,
+        click: ClickCheck,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let (id, text, check, focus, click): (_, _, _, _, ClickCheck) = match effect {
-            Effect::Underline => (
-                "format-underline",
-                t!("format.font.underline"),
-                pane.draft.underline_check(),
-                &pane.underline_focus,
-                Workspace::click_underline,
-            ),
-            Effect::Strikethrough => (
-                "format-strikethrough",
-                t!("format.font.strikethrough"),
-                pane.draft.strike_check(),
-                &pane.strike_focus,
-                Workspace::click_strikethrough,
-            ),
-        };
         let theme = cx.theme();
         let focused = focus.is_focused(window);
         let toggled = match check {

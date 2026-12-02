@@ -5,12 +5,14 @@ use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{
-    CellView, FontSize, FontSummary, MAX_FONT_NAME_CHARS, Range, Rgb, SheetId, StyleChange,
+    AlignmentSummary, CellView, FontSize, FontSummary, HAlign, MAX_FONT_NAME_CHARS, Range, Rgb,
+    Rotation, SheetId, StyleChange, Uniform, VAlign,
 };
 
-use super::{Severity, Workspace, widen_for_numbers};
+use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
+use crate::format_alignment::{AlignmentDraft, AlignmentPane, parse_degrees};
 use crate::font_names::{self, SystemFonts};
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::format_font::{ColorAt, ColorCard, FontPane, Move, stepped_row};
@@ -35,16 +37,21 @@ enum Focused {
     Style,
     Name,
     Size,
+    HAlign,
+    VAlign,
+    Dial,
     Elsewhere,
 }
 
-// One OK is one undo step: the number format when it was edited, then each font setting that was.
+// One OK is one undo step: the number format when it was edited, then each font and
+// alignment setting that was.
 pub(super) fn apply_format(
     wb: &mut Workbook,
     sheet: SheetId,
     range: Range,
     number: Option<&str>,
     font: &[StyleChange],
+    alignment: &[StyleChange],
 ) -> Result<(), EngineError> {
     wb.as_one_undo_step(|wb| {
         if let Some(code) = number {
@@ -52,6 +59,9 @@ pub(super) fn apply_format(
             widen_for_numbers(wb, sheet, range)?;
         }
         for change in font {
+            wb.apply_style(sheet, range, change.clone())?;
+        }
+        for change in alignment {
             wb.apply_style(sheet, range, change.clone())?;
         }
         Ok(())
@@ -101,22 +111,28 @@ impl Workspace {
             generation,
         };
         cx.spawn_in(window, async move |this, cx| {
-            let summary = match shared {
+            let (font, alignment) = match shared {
                 Some(shared) => {
                     cx.background_executor()
                         .spawn(async move {
                             let workbook = shared.read().unwrap_or_else(PoisonError::into_inner);
-                            workbook.font_summary(sheet, range).unwrap_or_else(|error| {
+                            let font = workbook.font_summary(sheet, range).unwrap_or_else(|error| {
                                 tracing::warn!(%error, "could not summarise the fonts of the selection");
                                 None
-                            })
+                            });
+                            let alignment =
+                                workbook.alignment_summary(sheet, range).unwrap_or_else(|error| {
+                                    tracing::warn!(%error, "could not summarise the alignment of the selection");
+                                    None
+                                });
+                            (font, alignment)
                         })
                         .await
                 }
-                None => None,
+                None => (None, None),
             };
             let update = this.update_in(cx, |this, window, cx| {
-                this.show_format_dialog(opening, summary, window, cx)
+                this.show_format_dialog(opening, font, alignment, window, cx)
             });
             if let Err(error) = update {
                 tracing::debug!(%error, "workspace closed while Format Cells opened");
@@ -129,6 +145,7 @@ impl Workspace {
         &mut self,
         opening: Opening,
         summary: Option<FontSummary>,
+        alignment: Option<AlignmentSummary>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -157,6 +174,12 @@ impl Workspace {
         let code = cx.new(|cx| InputState::new(window, cx).default_value(code_original.clone()));
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text.clone()));
         let size = cx.new(|cx| InputState::new(window, cx).default_value(size_shown));
+        let degrees_text = match alignment.as_ref().map(|seen| &seen.rotation) {
+            Some(Uniform::Same(Rotation::Degrees(angle))) => angle.to_string(),
+            Some(Uniform::Same(Rotation::Off)) => "0".to_string(),
+            _ => String::new(),
+        };
+        let degrees = cx.new(|cx| InputState::new(window, cx).default_value(degrees_text));
         let subscriptions = vec![
             cx.subscribe_in(&code, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
@@ -170,6 +193,12 @@ impl Workspace {
             cx.subscribe_in(&size, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
                 InputEvent::Change => this.font_size_changed(cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&degrees, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.apply_format_dialog(window, cx),
+                InputEvent::Change => this.degrees_changed(cx),
+                InputEvent::Blur => this.validate_degrees(cx),
                 _ => cx.notify(),
             }),
         ];
@@ -194,6 +223,18 @@ impl Workspace {
             font.size_scroll
                 .scroll_to_item(row, ScrollStrategy::Nearest);
         }
+        let align = AlignmentPane {
+            draft: AlignmentDraft::open(alignment),
+            degrees,
+            degrees_refused: false,
+            open: None,
+            horizontal_focus: cx.focus_handle().tab_stop(true),
+            vertical_focus: cx.focus_handle().tab_stop(true),
+            wrap_focus: cx.focus_handle().tab_stop(true),
+            shrink_focus: cx.focus_handle().tab_stop(true),
+            dial_focus: cx.focus_handle().tab_stop(true),
+            vertical_text_focus: cx.focus_handle().tab_stop(true),
+        };
         self.format_tab = opening.tab;
         self.format_dialog = Some(FormatDialog {
             tab: opening.tab,
@@ -207,9 +248,11 @@ impl Workspace {
             focus: cx.focus_handle(),
             number_tab_focus: cx.focus_handle().tab_stop(true),
             font_tab_focus: cx.focus_handle().tab_stop(true),
+            alignment_tab_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             ok_focus: cx.focus_handle().tab_stop(true),
             font,
+            align,
             _subscriptions: subscriptions,
         });
         self.refresh_font_name(true, cx);
@@ -369,6 +412,26 @@ impl Workspace {
             pane.draft.toggle_underline();
         } else if pane.strike_focus.is_focused(window) {
             pane.draft.toggle_strike();
+        } else if dialog.align.wrap_focus.is_focused(window) {
+            dialog.align.draft.toggle_wrap();
+        } else if dialog.align.shrink_focus.is_focused(window) {
+            dialog.align.draft.toggle_shrink();
+        } else if dialog.align.vertical_text_focus.is_focused(window) {
+            let previous =
+                parse_degrees(&dialog.align.degrees.read(cx).value().to_string());
+            dialog.align.draft.toggle_stacked(previous);
+            if !dialog.align.draft.stacked() {
+                let restored = dialog
+                    .align
+                    .draft
+                    .previous_degrees
+                    .map(|angle| angle.to_string())
+                    .unwrap_or_default();
+                dialog.align.degrees.update(cx, |state, cx| {
+                    state.set_value(restored, window, cx)
+                });
+            }
+            dialog.align.degrees_refused = false;
         }
         cx.notify();
     }
@@ -456,6 +519,17 @@ impl Workspace {
             Focused::Name
         } else if dialog.tab == FormatTab::Font && pane.size.focus_handle(cx).is_focused(window) {
             Focused::Size
+        } else if dialog.tab == FormatTab::Alignment
+            && dialog.align.horizontal_focus.is_focused(window)
+        {
+            Focused::HAlign
+        } else if dialog.tab == FormatTab::Alignment
+            && dialog.align.vertical_focus.is_focused(window)
+        {
+            Focused::VAlign
+        } else if dialog.tab == FormatTab::Alignment && dialog.align.dial_focus.is_focused(window)
+        {
+            Focused::Dial
         } else {
             Focused::Elsewhere
         }
@@ -496,6 +570,9 @@ impl Workspace {
             Focused::Style => self.step_font_style(key, cx),
             Focused::Name => self.step_font_name(key, window, cx),
             Focused::Size => self.step_dialog_font_size(key, window, cx),
+            Focused::HAlign => self.step_align_list(true, key, cx),
+            Focused::VAlign => self.step_align_list(false, key, cx),
+            Focused::Dial => self.step_dialog_degrees(key, window, cx),
             Focused::Elsewhere => {}
         }
     }
@@ -559,6 +636,120 @@ impl Workspace {
         }
     }
 
+    fn focus_degrees(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_ref() {
+            dialog.align.degrees.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        }
+    }
+
+    fn degrees_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.align.draft.degrees_touched = true;
+            dialog.align.degrees_refused = false;
+            cx.notify();
+        }
+    }
+
+    // Validation runs on blur or OK, never on every keystroke: the field keeps the
+    // typed text and a single inline alert announces it.
+    fn validate_degrees(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            let touched = dialog.align.draft.degrees_touched;
+            let text = dialog.align.degrees.read(cx).value().to_string();
+            dialog.align.degrees_refused = touched && parse_degrees(&text).is_none();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn step_dialog_degrees(
+        &mut self,
+        key: Move,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = match key {
+            Move::Up | Move::Right => 1,
+            Move::Down | Move::Left => -1,
+            Move::PageUp => 15,
+            Move::PageDown => -15,
+            Move::Home | Move::End => return,
+        };
+        let Some(dialog) = self.format_dialog.as_mut() else {
+            return;
+        };
+        if dialog.tab != FormatTab::Alignment || dialog.align.draft.stacked() {
+            return;
+        }
+        let text = dialog.align.degrees.read(cx).value().to_string();
+        let current = parse_degrees(&text)
+            .or(dialog.align.draft.previous_degrees)
+            .unwrap_or(0);
+        let next = current.saturating_add(delta).clamp(-90, 90);
+        dialog.align.degrees.update(cx, |state, cx| {
+            state.set_value(next.to_string(), window, cx)
+        });
+        dialog.align.draft.degrees_touched = true;
+        dialog.align.degrees_refused = false;
+        cx.notify();
+    }
+
+    pub(super) fn click_align_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.align.draft.toggle_wrap();
+            let focus = dialog.align.wrap_focus.clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn click_align_shrink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.align.draft.toggle_shrink();
+            let focus = dialog.align.shrink_focus.clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn click_vertical_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            let previous = parse_degrees(&dialog.align.degrees.read(cx).value().to_string());
+            dialog.align.draft.toggle_stacked(previous);
+            if !dialog.align.draft.stacked() {
+                let restored = dialog
+                    .align
+                    .draft
+                    .previous_degrees
+                    .map(|angle| angle.to_string())
+                    .unwrap_or_default();
+                dialog.align.degrees.update(cx, |state, cx| {
+                    state.set_value(restored, window, cx)
+                });
+            }
+            dialog.align.degrees_refused = false;
+            let focus = dialog.align.vertical_text_focus.clone();
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn pick_dialog_h_align(&mut self, align: HAlign, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.align.draft.pick_horizontal(align);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn pick_dialog_v_align(&mut self, align: VAlign, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.align.draft.pick_vertical(align);
+            cx.notify();
+        }
+    }
+
     // The first field of the tab shown.
     fn focus_format_body(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.format_dialog.as_ref() else {
@@ -566,6 +757,11 @@ impl Workspace {
         };
         match dialog.tab {
             FormatTab::Number => dialog.code.update(cx, |state, cx| state.focus(window, cx)),
+            // Focus opens on the tab strip, the first Tab stop.
+            FormatTab::Alignment => {
+                let focus = dialog.tab_focus(dialog.tab).clone();
+                window.focus(&focus, cx);
+            }
             FormatTab::Font => self.focus_font_name(window, cx),
         }
     }
@@ -583,6 +779,7 @@ impl Workspace {
         };
         dialog.tab = tab;
         dialog.font.color = None;
+        dialog.align.open = None;
         self.format_tab = tab;
         if keep_on_strip {
             let focus = dialog.tab_focus(tab).clone();
@@ -593,9 +790,18 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn step_format_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_format_tab(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let on_strip = self.focused_in_format(window, cx) == Focused::Strip;
-        let Some(tab) = self.format_dialog.as_ref().map(|dialog| dialog.tab.other()) else {
+        let Some(tab) = self
+            .format_dialog
+            .as_ref()
+            .map(|dialog| dialog.tab.step(forward))
+        else {
             return;
         };
         self.set_format_tab(tab, on_strip, window, cx);
@@ -643,6 +849,13 @@ impl Workspace {
                 return;
             }
         };
+        let degrees_text = dialog.align.degrees.read(cx).value().to_string();
+        let degrees = parse_degrees(&degrees_text);
+        if dialog.align.draft.degrees_touched && degrees.is_none() {
+            self.refuse_degrees(window, cx);
+            return;
+        }
+        let alignment = dialog.align.draft.changes(degrees);
         // Applied where it was opened, never to another sheet or document.
         let unchanged = self.documents.active().is_some_and(|document| {
             dialog.sheet == document.sheet && dialog.generation == document.generation()
@@ -659,12 +872,27 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        if number.is_some() || !font.is_empty() {
+        if number.is_some() || !font.is_empty() || !alignment.is_empty() {
+            let wraps = alignment.contains(&StyleChange::Wrap(true));
             self.edit(window, cx, move |wb| {
-                apply_format(wb, sheet, range, number.as_deref(), &font)
+                apply_format(wb, sheet, range, number.as_deref(), &font, &alignment)?;
+                if wraps {
+                    grow_wrapped_rows(wb, sheet, range)?;
+                }
+                Ok(())
             });
         }
         self.close_format_dialog(window, cx);
+    }
+
+    fn refuse_degrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.format_dialog.as_mut() {
+            dialog.tab = FormatTab::Alignment;
+            dialog.align.degrees_refused = true;
+        }
+        self.format_tab = FormatTab::Alignment;
+        self.focus_degrees(window, cx);
+        cx.notify();
     }
 
     fn refuse_font(&mut self, refused: InvalidFont, window: &mut Window, cx: &mut Context<Self>) {
@@ -753,7 +981,7 @@ mod tests {
 
     fn apply(book: &mut Workbook, cells: &str, draft: &FontDraft, name: &str, size: &str) {
         let changes = draft.changes(name, size).unwrap();
-        apply_format(book, SHEET, range(cells), None, &changes).unwrap();
+        apply_format(book, SHEET, range(cells), None, &changes, &[]).unwrap();
     }
 
     #[test]
@@ -843,7 +1071,7 @@ mod tests {
     fn the_number_format_goes_in_the_same_undo_step_when_it_was_edited() {
         let mut book = two_fonts();
         let changes = [StyleChange::Strike(true)];
-        apply_format(&mut book, SHEET, range("A1"), Some("0.00%"), &changes).unwrap();
+        apply_format(&mut book, SHEET, range("A1"), Some("0.00%"), &changes, &[]).unwrap();
         let after = book.cell(SHEET, at("A1")).style;
         assert_eq!(after.num_fmt, "0.00%");
         assert!(after.strike);

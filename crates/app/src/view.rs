@@ -22,8 +22,8 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, Underline, VAlign,
-    WorkbookId,
+    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline,
+    VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -41,6 +41,7 @@ mod duplicate_removal;
 mod fill_handle;
 mod filters;
 mod format_cells;
+mod format_alignment_tab;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
@@ -55,6 +56,7 @@ mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
 mod remove_duplicates_warning;
+mod rotation;
 mod save_flow;
 mod settings_gate;
 mod sheet_commands;
@@ -245,6 +247,7 @@ pub struct Workspace {
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
+    rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
     search: Option<SearchOverlay>,
@@ -501,6 +504,7 @@ impl Workspace {
             filter_bar: None,
             filter_list: None,
             filter_job: None,
+            rotation_job: None,
             chart: None,
             palette: None,
             search: None,
@@ -1607,8 +1611,10 @@ impl Workspace {
                 this.previews.batch_finished(generation);
                 let shown = this.documents.active_id() == Some(id);
                 this.finish_filter_job(id, cx);
+                this.finish_rotation_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
+                    this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
                     return;
@@ -1625,6 +1631,7 @@ impl Workspace {
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
+                    this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.clear_calculating(cx);
                     return;
@@ -3912,6 +3919,7 @@ impl Workspace {
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::Filtering => t!("busy.filtering"),
+            LongJob::Rotating => t!("busy.rotating"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
         let filtering = shown_job == Some(LongJob::Filtering) && self.filter_job.is_some();
@@ -4357,6 +4365,9 @@ impl Render for Workspace {
                 if self.filter_job.is_some() {
                     context.add("Filtering");
                 }
+                if self.rotation_job.is_some() {
+                    context.add("Rotating");
+                }
                 context
             })
             // A file dropped on the window opens like File > Open.
@@ -4471,6 +4482,24 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AlignBottom, window, cx| {
                 this.style(StyleChange::VAlign(VAlign::Bottom), window, cx)
             }))
+            .on_action(cx.listener(|this, _: &RotateCCW, window, cx| {
+                this.rotate_preset(Rotation::Degrees(45), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateCW, window, cx| {
+                this.rotate_preset(Rotation::Degrees(-45), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateVerticalText, window, cx| {
+                this.rotate_preset(Rotation::Stacked, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateUp, window, cx| {
+                this.rotate_preset(Rotation::Degrees(90), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateDown, window, cx| {
+                this.rotate_preset(Rotation::Degrees(-90), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatCellsAlignment, window, cx| {
+                this.open_format_dialog(Some(FormatTab::Alignment), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
             }))
@@ -4502,6 +4531,7 @@ impl Render for Workspace {
                 this.open_filter_list_at_active(window, cx)
             }))
             .on_action(cx.listener(|this, _: &CancelFilter, _, cx| this.cancel_filter(cx)))
+            .on_action(cx.listener(|this, _: &CancelRotation, _, cx| this.cancel_rotation(cx)))
             .on_action(
                 cx.listener(|this, _: &FreezeTopRow, window, cx| this.freeze(1, 0, window, cx)),
             )
@@ -4589,6 +4619,30 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &FormatCellsFont, window, cx| {
                 this.open_format_dialog(Some(FormatTab::Font), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogHAlignGeneral, _, cx| {
+                this.pick_dialog_h_align(HAlign::General, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogHAlignLeft, _, cx| {
+                this.pick_dialog_h_align(HAlign::Left, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogHAlignCenter, _, cx| {
+                this.pick_dialog_h_align(HAlign::Center, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogHAlignRight, _, cx| {
+                this.pick_dialog_h_align(HAlign::Right, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogHAlignAcross, _, cx| {
+                this.pick_dialog_h_align(HAlign::CenterContinuous, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogVAlignTop, _, cx| {
+                this.pick_dialog_v_align(VAlign::Top, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogVAlignCenter, _, cx| {
+                this.pick_dialog_v_align(VAlign::Center, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DialogVAlignBottom, _, cx| {
+                this.pick_dialog_v_align(VAlign::Bottom, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &GenerateData, window, cx| this.open_generate(window, cx)),
