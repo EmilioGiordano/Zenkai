@@ -67,6 +67,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("shift-space", SelectRow, GRID),
         bind("f2", EditCell, GRID),
         bind("f4", CycleReference, GRID),
+        bind("alt-shift-f10", OpenErrorOptions, GRID),
         bind("alt-enter", InsertLineBreak, GRID),
         bind("enter", ConfirmDown, GRID),
         bind("ctrl-enter", ConfirmInSelection, GRID),
@@ -283,6 +284,15 @@ pub fn defaults() -> Vec<Binding> {
         ),
         bind("y", ConfirmCloseDialog, Some("CloseDialog")),
         bind("n", DiscardCloseDialog, Some("CloseDialog")),
+        bind("c", ConvertToNumber, Some("ErrorMenu")),
+        bind("i", IgnoreError, Some("ErrorMenu")),
+        bind("o", IgnoreError, Some("ErrorMenu")),
+        bind("escape", CloseErrorOptions, Some("ErrorMenu")),
+        bind("up", ErrorMenuUp, Some("ErrorMenu")),
+        bind("down", ErrorMenuDown, Some("ErrorMenu")),
+        bind("home", ErrorMenuHome, Some("ErrorMenu")),
+        bind("end", ErrorMenuEnd, Some("ErrorMenu")),
+        bind("enter", ActivateErrorItem, Some("ErrorMenu")),
         bind("escape", CancelCloseDialog, Some("CloseDialog")),
         bind("tab", FocusNextControl, Some("CloseDialog")),
         bind("shift-tab", FocusPreviousControl, Some("CloseDialog")),
@@ -531,6 +541,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("pagedown", FormatListPageDown, Some("FormatAlignList")),
         bind("home", FormatListHome, Some("FormatAlignList")),
         bind("end", FormatListEnd, Some("FormatAlignList")),
+        bind("escape", CancelConvert, Some("Workspace && Converting")),
         bind("up", FilterListUp, Some("FilterList")),
         bind("up", FilterListUp, Some("FilterList > Input")),
         bind("down", FilterListDown, Some("FilterList")),
@@ -1352,6 +1363,96 @@ mod tests {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
         }
+    }
+
+    #[test]
+    fn error_options_open_on_excel_chord_and_convert_without_a_shortcut() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(
+            chords("Grid", <OpenErrorOptions as Action>::name_for_type()),
+            ["alt-shift-f10"]
+        );
+        assert!(!defaults().iter().any(|binding| binding.action.name()
+            == <ConvertToNumber as Action>::name_for_type()
+            && binding.context == Some("Workspace")));
+        assert!(!defaults().iter().any(|binding| binding.action.name()
+            == <IgnoreError as Action>::name_for_type()
+            && binding.context == Some("Workspace")));
+        for (action, keys) in [
+            (
+                <ConvertToNumber as Action>::name_for_type(),
+                vec!["c".to_string()],
+            ),
+            (
+                <IgnoreError as Action>::name_for_type(),
+                vec!["i".to_string(), "o".to_string()],
+            ),
+            (
+                <CloseErrorOptions as Action>::name_for_type(),
+                vec!["escape".to_string()],
+            ),
+            (
+                <ErrorMenuUp as Action>::name_for_type(),
+                vec!["up".to_string()],
+            ),
+            (
+                <ErrorMenuDown as Action>::name_for_type(),
+                vec!["down".to_string()],
+            ),
+            (
+                <ErrorMenuHome as Action>::name_for_type(),
+                vec!["home".to_string()],
+            ),
+            (
+                <ErrorMenuEnd as Action>::name_for_type(),
+                vec!["end".to_string()],
+            ),
+            (
+                <ActivateErrorItem as Action>::name_for_type(),
+                vec!["enter".to_string()],
+            ),
+        ] {
+            assert_eq!(chords("ErrorMenu", action), keys, "{action}");
+        }
+        let model = crate::keymap::Model::build();
+        let command = model
+            .command(<OpenErrorOptions as Action>::name_for_type())
+            .unwrap();
+        assert!(
+            command.home().is_some(),
+            "the chord can be bound in Settings"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_running_conversion_only_in_the_converting_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Converting"),
+            Some(<CancelConvert as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("escape", "Workspace"),
+            Some(<DismissNotice as Action>::name_for_type())
+        );
+        let model = crate::keymap::Model::build();
+        let command = model
+            .command(<CancelConvert as Action>::name_for_type())
+            .unwrap();
+        assert!(command.home().is_none());
+        let keys: Vec<String> = model
+            .default_keys(command)
+            .iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        assert_eq!(keys, ["escape"]);
     }
 
     #[test]
