@@ -356,8 +356,7 @@ impl Workbook {
         } else {
             0
         };
-        let (overwritten, cells_hit) =
-            self.overwritten_cells(sheet, job, rows, block, &kept, cancel)?;
+        let (overwritten, cells_hit) = self.overwritten_cells(sheet, job, rows, block, cancel)?;
         let areas = covering_rectangles(cells_hit);
         let overwrite_areas = areas.len() as u64;
         let overwrite_first = areas.first().copied();
@@ -478,7 +477,6 @@ impl Workbook {
         job: &TextToColumns,
         rows: &SourceRows,
         block: Range,
-        kept: &[usize],
         cancel: &AtomicBool,
     ) -> Result<(u64, Vec<CellPos>), EngineError> {
         let source_start = rows.source.start.row;

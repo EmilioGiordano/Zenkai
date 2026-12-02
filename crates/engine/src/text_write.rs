@@ -50,7 +50,6 @@ impl Workbook {
         let kept = kept_pieces(job, rows.widest);
         let mut writes = Vec::new();
         for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
-            unless_cancelled(cancel)?;
             let row_offset = offset_of(row_run[0].row, rows.source.start.row);
             let origin = CellPos::new(
                 plan.block.start.row.offset(row_offset),
@@ -60,8 +59,10 @@ impl Workbook {
                 .iter()
                 .enumerate()
                 .map(|(index, source_row)| {
+                    unless_cancelled(cancel)?;
                     let row = origin.row.offset(index as i64);
-                    kept.iter()
+                    Ok(kept
+                        .iter()
                         .enumerate()
                         .filter_map(|(packed, piece)| {
                             let text = source_row.pieces.get(*piece).map_or("", String::as_str);
@@ -69,9 +70,9 @@ impl Workbook {
                             let target = targets.at(ws, CellPos::new(row, col));
                             cell_input(text, job.format(*piece), job.marks, spaces, target)
                         })
-                        .collect()
+                        .collect())
                 })
-                .collect();
+                .collect::<Result<Vec<Vec<String>>, EngineError>>()?;
             writes.push(BlockWrite {
                 origin,
                 rows: inputs,
