@@ -1,5 +1,5 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::*;
 use zenkai_engine::{Loss, Operation};
 use zenkai_i18n::t;

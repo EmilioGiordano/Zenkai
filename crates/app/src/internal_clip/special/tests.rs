@@ -386,7 +386,7 @@ proptest! {
         let origin = cell_at(at_row, at_col);
         prop_assume!(refusal(&clip, SHEET, origin, orientation, no_merges()).is_none());
         let before = snapshot(&book);
-        clip.paste_special(&mut book, SHEET, origin, choice(content, orientation)).unwrap();
+        clip.paste_special(&mut book, SHEET, Range::single(origin), choice(content, orientation)).unwrap();
         book.undo().unwrap();
         prop_assert_eq!(snapshot(&book), before);
     }

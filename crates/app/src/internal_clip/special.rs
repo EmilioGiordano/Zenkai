@@ -140,8 +140,8 @@ impl InternalClip {
             CellPos::new(RowIdx::clamped(end_row), ColIdx::clamped(end_col)),
         );
         let fills = !self.cut && selection.cell_count() > 1;
-        let holds_block =
-            selection.rows() % rows == 0 && u32::from(selection.cols()) % u32::from(cols) == 0;
+        let holds_block = selection.rows().is_multiple_of(rows)
+            && u32::from(selection.cols()).is_multiple_of(u32::from(cols));
         let target = if !fills {
             if end_row >= i64::from(MAX_ROWS) || end_col >= i64::from(MAX_COLS) {
                 return Err(Refusal::PastSheetEdge);

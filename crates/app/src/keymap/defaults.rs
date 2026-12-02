@@ -1172,7 +1172,7 @@ mod tests {
                 .any(|binding| binding.action.name()
                     == <RemoveDuplicates as Action>::name_for_type())
         );
-        let cases: [(&str, &'static str, &[&str]); 17] = [
+        let cases: [(&str, &'static str, &[&str]); 18] = [
             (
                 "RemoveDuplicatesDialog",
                 <CloseRemoveDuplicates as Action>::name_for_type(),
