@@ -112,6 +112,20 @@ impl RangeSet {
         RangeSet::of(self.iter().filter_map(|range| shifted(range, op)))
     }
 
+    // Moves the ranges and applies `left`, what the opposite move left here. Returns what the
+    // opposite of this one needs to give back exactly the cells held now.
+    pub fn move_lines(&mut self, op: LineOp, left: &MoveLeft) -> MoveLeft {
+        let mut moved = self.shifted(op);
+        moved.take(&left.extra);
+        let moved = moved.joined(&left.missing);
+        let back = moved.shifted(reversed(op));
+        let mut extra = back.clone();
+        extra.take(self);
+        let mut missing = std::mem::replace(self, moved);
+        missing.take(&back);
+        MoveLeft { missing, extra }
+    }
+
     // Removes the cells of `cuts` and returns those that were held.
     pub fn take(&mut self, cuts: &RangeSet) -> RangeSet {
         if !cuts.iter().any(|cut| self.meets(cut)) {
@@ -127,6 +141,24 @@ impl RangeSet {
         }
         *self = RangeSet::of(kept);
         RangeSet::of(taken)
+    }
+}
+
+// The cells moving the lines back does not bring, and those it brings that were not held:
+// a delete joins the ranges it leaves touching.
+#[derive(Clone, Debug, Default)]
+pub struct MoveLeft {
+    missing: RangeSet,
+    extra: RangeSet,
+}
+
+pub fn reversed(op: LineOp) -> LineOp {
+    LineOp {
+        change: match op.change {
+            LineChange::Insert => LineChange::Delete,
+            LineChange::Delete => LineChange::Insert,
+        },
+        ..op
     }
 }
 
@@ -261,7 +293,7 @@ fn subtract_sorted(area: Range, cuts: &[Range], kept: &mut Vec<Range>) {
     kept.append(&mut open);
 }
 
-fn cut_out(area: Range, cut: Range, left: &mut Vec<Range>) {
+pub fn cut_out(area: Range, cut: Range, left: &mut Vec<Range>) {
     let Some(hit) = area.intersection(&cut) else {
         left.push(area);
         return;
@@ -409,6 +441,45 @@ mod tests {
         assert!(rest.is_empty());
     }
 
+    fn rows(change: LineChange, at: u32, count: u32) -> LineOp {
+        LineOp {
+            axis: LineAxis::Row,
+            change,
+            at,
+            count,
+        }
+    }
+
+    #[test]
+    fn a_move_back_restores_what_the_edge_took_and_parts_what_it_joined() {
+        for (text, op) in [
+            ("A1048575:B1048576 A1", rows(LineChange::Insert, 0, 1)),
+            ("A1:A2 A5:A6 C3:C9 D3", rows(LineChange::Delete, 2, 2)),
+        ] {
+            let before = set(text);
+            let mut held = before.clone();
+            let left = held.move_lines(op, &MoveLeft::default());
+            let moved = held.clone();
+            let left = held.move_lines(reversed(op), &left);
+            assert_eq!(cells_of(held.iter()), cells_of(before.iter()));
+            held.move_lines(op, &left);
+            assert_eq!(cells_of(held.iter()), cells_of(moved.iter()));
+        }
+    }
+
+    #[test]
+    fn a_move_keeps_nothing_of_the_ranges_it_only_shifts() {
+        let mut held = set("A1:B1000 D5 F900:F1000");
+        for op in [
+            rows(LineChange::Insert, 2, 1),
+            rows(LineChange::Delete, 2, 1),
+            rows(LineChange::Delete, 100, 9),
+        ] {
+            let left = held.move_lines(op, &MoveLeft::default());
+            assert!(left.missing.is_empty() && left.extra.is_empty());
+        }
+    }
+
     fn moved(text: &str, axis: LineAxis, change: LineChange, at: u32, count: u32) -> String {
         self::text(&set(text).shifted(LineOp {
             axis,
@@ -462,7 +533,36 @@ mod tests {
         })
     }
 
+    fn line_op() -> impl Strategy<Value = LineOp> {
+        (any::<bool>(), any::<bool>(), 0u32..16, 1u32..5).prop_map(|(row, insert, at, count)| {
+            LineOp {
+                axis: if row { LineAxis::Row } else { LineAxis::Column },
+                change: if insert {
+                    LineChange::Insert
+                } else {
+                    LineChange::Delete
+                },
+                at,
+                count,
+            }
+        })
+    }
+
     proptest! {
+        #[test]
+        fn a_move_undone_and_redone_holds_the_same_cells(held in ranges(), op in line_op()) {
+            let (before, _) = RangeSet::disjoint(held, 1_000);
+            let mut set = before.clone();
+            let left = set.move_lines(op, &MoveLeft::default());
+            let moved = set.clone();
+            let left = set.move_lines(reversed(op), &left);
+            prop_assert_eq!(cells_of(set.iter()), cells_of(before.iter()));
+            let left = set.move_lines(op, &left);
+            prop_assert_eq!(cells_of(set.iter()), cells_of(moved.iter()));
+            set.move_lines(reversed(op), &left);
+            prop_assert_eq!(cells_of(set.iter()), cells_of(before.iter()));
+        }
+
         #[test]
         fn disjoint_ranges_hold_the_same_cells_once(held in ranges(), most in 0usize..40) {
             let (kept, rest) = RangeSet::disjoint(held.clone(), most);

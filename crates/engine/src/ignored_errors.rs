@@ -6,7 +6,7 @@ use zenkai_types::{CellPos, LineOp, Range, SheetId};
 
 use crate::error::EngineError;
 use crate::model::HistoryStep;
-use crate::range_set::{RangeSet, shifted};
+use crate::range_set::{MoveLeft, RangeSet, cut_out, reversed, shifted};
 
 // Bounds what an open reads into ranges and what one ignore can add: a range and its index
 // take 24 bytes, so 1.5 MB in all. Edits that split ranges may pass it.
@@ -41,32 +41,58 @@ impl SheetIgnores {
         self.file.is_empty() && self.carried.is_empty() && self.session.is_empty()
     }
 
-    // Text that names no cells cannot be shifted, so it goes, as the other elements a move
-    // leaves wrong do.
-    fn shifted(&self, op: LineOp) -> SheetIgnores {
-        let mut carried = String::new();
-        for range in self
-            .carried
-            .split_ascii_whitespace()
-            .filter_map(Range::parse_a1)
-            .filter_map(|range| shifted(range, op))
-        {
-            push_token(&mut carried, &range.to_string());
+    // `left` is what the opposite move left out; returns what this one does.
+    fn move_lines(&mut self, op: LineOp, left: &LeftOut) -> LeftOut {
+        let (carried, left_out) = moved_tokens(&self.carried, op);
+        self.carried = carried;
+        if !left.carried.is_empty() {
+            push_token(&mut self.carried, &left.carried);
         }
-        SheetIgnores {
-            file: self.file.shifted(op),
-            carried,
-            session: self.session.shifted(op),
+        LeftOut {
+            file: self.file.move_lines(op, &left.file),
+            carried: left_out,
+            session: self.session.move_lines(op, &left.session),
         }
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct LeftOut {
+    file: MoveLeft,
+    carried: String,
+    session: MoveLeft,
+}
+
+// The tokens after the move and what moving them back does not bring. Text that names no
+// cells cannot be shifted, so it goes, as the other elements a move leaves wrong do.
+fn moved_tokens(tokens: &str, op: LineOp) -> (String, String) {
+    let (mut moved, mut left_out) = (String::new(), String::new());
+    for token in tokens.split_ascii_whitespace() {
+        let Some(range) = Range::parse_a1(token) else {
+            push_token(&mut left_out, token);
+            continue;
+        };
+        let mut lost = vec![range];
+        if let Some(after) = shifted(range, op) {
+            push_token(&mut moved, &after.to_string());
+            if let Some(back) = shifted(after, reversed(op)) {
+                lost.clear();
+                cut_out(range, back, &mut lost);
+            }
+        }
+        for range in lost {
+            push_token(&mut left_out, &range.to_string());
+        }
+    }
+    (moved, left_out)
+}
+
 // What a step of the model did to a sheet's ignores: forgot those of the cells it wrote, or
-// moved them with their rows or columns and left here those the other side of the step holds.
+// moved them with their rows or columns.
 #[derive(Clone, Debug)]
 enum Done {
     Forgot { file: RangeSet, session: RangeSet },
-    Moved(SheetIgnores),
+    Moved { op: LineOp, left: LeftOut },
 }
 
 // `from` is the model's depth before the step, so undoing down to it undoes this too.
@@ -260,17 +286,17 @@ impl IgnoredNumbers {
         let Some(sheet) = self.sheets.get_mut(&id).filter(|sheet| !sheet.is_empty()) else {
             return false;
         };
-        let moved = sheet.shifted(op);
+        let left = sheet.move_lines(op, &LeftOut::default());
         self.done.push(Change {
             id,
             from: model_depth.saturating_sub(1),
-            done: Done::Moved(std::mem::replace(sheet, moved)),
+            done: Done::Moved { op, left },
         });
         true
     }
 
     // The model replayed a step; `model_depth` is its depth after it. Returns the sheets
-    // whose file ignores are to be written again; a move's come back with its elements.
+    // whose file ignores are to be written again.
     pub fn replayed(&mut self, step: HistoryStep, model_depth: usize) -> Vec<u32> {
         let mut rewritten = Vec::new();
         while let Some(mut change) = self.next_change(step, model_depth) {
@@ -309,9 +335,13 @@ impl IgnoredNumbers {
     fn exchange(&mut self, change: &mut Change, step: HistoryStep) -> Option<u32> {
         let sheet = self.sheets.entry(change.id).or_default();
         match &mut change.done {
-            Done::Moved(other) => {
-                std::mem::swap(sheet, other);
-                None
+            Done::Moved { op, left } => {
+                let op = match step {
+                    HistoryStep::Undo => reversed(*op),
+                    HistoryStep::Redo => *op,
+                };
+                *left = sheet.move_lines(op, left);
+                Some(change.id)
             }
             Done::Forgot { file, session } => {
                 match step {
@@ -493,6 +523,57 @@ mod tests {
         assert_eq!(ignored.sqref_for(1), "B1:B5 A4");
         assert!(ignored.is_ignored(1, pos("C4")));
         assert!(!ignored.lines_moved(2, insert_row(1), 2));
+    }
+
+    #[test]
+    fn moves_keep_only_what_they_remove() {
+        let mut tokens: Vec<String> = (0..MAX_IGNORED_RANGES)
+            .map(|index| format!("A{}", 2 * index + 20))
+            .collect();
+        tokens.extend(["C5".to_string(), "C9:C20".to_string()]);
+        let mut ignored = IgnoredNumbers::default();
+        ignored.sheets.insert(
+            1,
+            SheetIgnores {
+                carried: tokens.join(" "),
+                ..SheetIgnores::default()
+            },
+        );
+        let before = ignored.sqref_for(1);
+        let delete = LineOp {
+            change: LineChange::Delete,
+            ..insert_row(4)
+        };
+        for depth in 1..=8 {
+            assert!(ignored.lines_moved(1, insert_row(4), depth));
+        }
+        let shifted = ignored.sqref_for(1);
+        assert!(ignored.lines_moved(1, LineOp { at: 12, ..delete }, 9));
+        let kept: Vec<&str> = ignored
+            .done
+            .iter()
+            .filter_map(|change| match &change.done {
+                Done::Moved { left, .. } => Some(left.carried.as_str()),
+                Done::Forgot { .. } => None,
+            })
+            .collect();
+        assert_eq!(kept, ["", "", "", "", "", "", "", "", "C13"]);
+        ignored.model_stepped(8);
+        ignored.replayed(HistoryStep::Undo, 8);
+        let sorted = |sqref: &str| {
+            let mut tokens: Vec<String> = sqref.split(' ').map(str::to_string).collect();
+            tokens.sort_unstable();
+            tokens
+        };
+        assert_eq!(sorted(&ignored.sqref_for(1)), sorted(&shifted));
+        ignored.model_stepped(0);
+        ignored.replayed(HistoryStep::Undo, 0);
+        assert_eq!(sorted(&ignored.sqref_for(1)), sorted(&before));
+        ignored.model_stepped(9);
+        ignored.replayed(HistoryStep::Redo, 9);
+        ignored.model_stepped(0);
+        ignored.replayed(HistoryStep::Undo, 0);
+        assert_eq!(sorted(&ignored.sqref_for(1)), sorted(&before));
     }
 
     #[test]

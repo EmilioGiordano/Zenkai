@@ -476,13 +476,16 @@ impl Elements {
 
     // Rows or columns from `from` (1-based) on were inserted or deleted on this sheet. The
     // parts the relationships point at (drawing anchors, table ranges, pivot locations,
-    // comment cells) name rows and columns Zenkai cannot shift, so they all go.
+    // comment cells) name rows and columns Zenkai cannot shift, so they all go. The ignored
+    // numbers go too, out of what an undo brings back: `IgnoredNumbers` moves them, both ways,
+    // and the caller writes them again.
     pub fn moved(&mut self, axis: Axis, from: u32) -> Option<Elements> {
+        self.set_number_text_ignores(None);
         let changed = self.linked != Linked::Dropped
             || self
                 .standalone
                 .iter()
-                .any(|e| e.name == "ignoredErrors" || !e.reach.survives(axis, from));
+                .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
         self.linked = Linked::Dropped;
         self.standalone.retain(|e| e.reach.survives(axis, from));
@@ -1041,12 +1044,13 @@ mod tests {
             r#"<ignoredErrors><ignoredError sqref="A9" numberStoredAsText="1"/>"#,
             r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
         ));
-        let read = at(&kept, Place::AfterBreaks);
-        let before = kept.moved(Axis::Rows, 3).unwrap();
-        assert_eq!(at(&before, Place::AfterBreaks), read);
-        assert_eq!(at(&kept, Place::AfterBreaks), read);
+        let rule =
+            r#"<ignoredErrors><ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#;
+        kept.moved(Axis::Rows, 3);
+        assert_eq!(at(&kept, Place::AfterBreaks), rule);
+        kept.set_number_text_ignores(Some("A9"));
         let before = kept.moved(Axis::Rows, 2).unwrap();
-        assert_eq!(at(&before, Place::AfterBreaks), read);
+        assert_eq!(at(&before, Place::AfterBreaks), rule);
         assert_eq!(at(&kept, Place::AfterBreaks), "");
     }
 
