@@ -92,12 +92,17 @@ impl Workspace {
                                 "ttc-other-check",
                                 &wizard.other_check_focus,
                                 wizard.other_on,
-                                t!("ttc.delim.other"),
+                                t!("ttc.delim.other_char"),
                                 window,
                                 cx,
                                 || Box::new(crate::actions::TextToColumnsOther),
                             ))
-                            .child(field_row(t!("ttc.delim.other"), &wizard.other, window, cx)),
+                            .child(field_row(
+                                t!("ttc.delim.other_char"),
+                                &wizard.other,
+                                window,
+                                cx,
+                            )),
                     ),
             )
             .child(check_row(

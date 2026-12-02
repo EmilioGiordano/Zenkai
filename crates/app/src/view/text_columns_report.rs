@@ -50,7 +50,7 @@ fn overwrite_range_text(plan: &SplitPlan) -> String {
     t!(
         "ttc.replace.range.more",
         first = first,
-        count = plan.overwrite_areas - 1
+        more = plan.overwrite_areas - 1
     )
     .to_string()
 }
