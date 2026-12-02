@@ -192,19 +192,12 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_scanning_conversion(cx);
-    }
-
-    pub(super) fn cancel_scanning_conversion(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(conversion) = &self.conversion else {
-            return false;
-        };
-        if !conversion.cancellable() {
-            return false;
+        if let Some(conversion) = &self.conversion
+            && conversion.cancellable()
+        {
+            conversion.cancel.store(true, Ordering::Relaxed);
+            cx.notify();
         }
-        conversion.cancel.store(true, Ordering::Relaxed);
-        cx.notify();
-        true
     }
 
     fn error_tag_rect(&self, cx: &App) -> Option<(Point<Pixels>, bool)> {

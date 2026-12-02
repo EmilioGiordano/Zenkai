@@ -5098,7 +5098,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &zenkai_grid::Cancel, window, cx| {
-                if this.cancel_scanning_conversion(cx) || this.cancel_text_split(cx) {
+                if this.cancel_text_split(cx) {
                     return;
                 }
                 if this.notices.card().is_none() && !this.escape_cancelled_open {
