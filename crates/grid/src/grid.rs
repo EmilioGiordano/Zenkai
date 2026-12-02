@@ -1295,6 +1295,28 @@ impl Grid {
         self.viewport_changed(cx);
     }
 
+    // The cell a click at this window position would select; None on headers and scrollbars.
+    pub fn cell_at(&self, position: Point<Pixels>) -> Option<CellPos> {
+        if !self.bounds.contains(&position) || self.over_scrollbar(position) {
+            return None;
+        }
+        cell_of(&self.hit(position))
+    }
+
+    fn over_scrollbar(&self, position: Point<Pixels>) -> bool {
+        let local = (
+            f32::from(position.x - self.bounds.origin.x),
+            f32::from(position.y - self.bounds.origin.y),
+        );
+        let size = (
+            f32::from(self.bounds.size.width),
+            f32::from(self.bounds.size.height),
+        );
+        [Axis::Vertical, Axis::Horizontal].into_iter().any(|axis| {
+            scrollbar::hit(axis, local, size, self.track_of(axis), self.scroll_of(axis)).is_some()
+        })
+    }
+
     fn hit(&self, position: Point<Pixels>) -> Hit {
         let x = f32::from(position.x - self.bounds.origin.x) / self.zoom;
         let y = f32::from(position.y - self.bounds.origin.y) / self.zoom;
@@ -1913,6 +1935,13 @@ enum Hit {
     RowHeader(RowIdx),
     ColHeader(ColIdx),
     Cell(CellPos),
+}
+
+fn cell_of(hit: &Hit) -> Option<CellPos> {
+    match hit {
+        Hit::Cell(pos) => Some(*pos),
+        Hit::Corner | Hit::RowHeader(_) | Hit::ColHeader(_) => None,
+    }
 }
 
 fn menu_target_of(hit: &Hit) -> MenuTarget {
@@ -2636,9 +2665,9 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
-        PainterMode, Region, Selection, cached_ranges, capped_frozen, cycle_within, menu_target_of,
-        moved_selection, next_boundary, painter_badge_origin, pane_extent, prev_boundary,
-        region_at, reveal_axes, row_header_width, shown_contains, typed_preview,
+        PainterMode, Region, Selection, cached_ranges, capped_frozen, cell_of, cycle_within,
+        menu_target_of, moved_selection, next_boundary, painter_badge_origin, pane_extent,
+        prev_boundary, region_at, reveal_axes, row_header_width, shown_contains, typed_preview,
     };
     use super::{Hit, MenuTarget};
     use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
@@ -2716,6 +2745,14 @@ mod tests {
         assert_eq!(menu_target_of(&col), MenuTarget::ColumnHeader);
         assert_eq!(menu_target_of(&Hit::Corner), MenuTarget::Cells);
         assert_eq!(menu_target_of(&Hit::Cell(pos("B2"))), MenuTarget::Cells);
+    }
+
+    #[test]
+    fn only_a_cell_hit_names_a_cell() {
+        assert_eq!(cell_of(&Hit::Cell(pos("B2"))), Some(pos("B2")));
+        assert_eq!(cell_of(&Hit::Corner), None);
+        assert_eq!(cell_of(&Hit::RowHeader(RowIdx::default())), None);
+        assert_eq!(cell_of(&Hit::ColHeader(ColIdx::default())), None);
     }
 
     #[test]
