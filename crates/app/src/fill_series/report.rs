@@ -2,83 +2,63 @@ use zenkai_engine::SeriesRefusal;
 use zenkai_i18n::{number, t};
 use zenkai_types::{CellPos, Range};
 
-use super::state::{FocusTarget, StopError};
+use super::state::{FieldError, FocusTarget, StopError};
 
 // Validation runs on OK only, never on every keystroke.
-pub fn field_message(step_invalid: bool, stop: Result<(), StopError>) -> Option<String> {
-    if step_invalid {
-        return Some(t!("series.e_step").into_owned());
-    }
-    match stop {
-        Ok(()) => None,
-        Err(StopError::NotNumber) => Some(t!("series.e_stop").into_owned()),
-        Err(StopError::NotDate) => Some(t!("series.e_stop_date").into_owned()),
+pub fn field_text(error: FieldError) -> (String, FocusTarget) {
+    match error {
+        FieldError::Step => (t!("series.e_step").to_string(), FocusTarget::Step),
+        FieldError::Stop(StopError::NotNumber) => {
+            (t!("series.e_stop").to_string(), FocusTarget::Stop)
+        }
+        FieldError::Stop(StopError::NotDate) => {
+            (t!("series.e_stop_date").to_string(), FocusTarget::Stop)
+        }
     }
 }
 
 pub fn stop_needed_message() -> String {
-    t!("series.e_stop_needed").into_owned()
+    t!("series.e_stop_needed").to_string()
 }
 
 // First failure wins, in the order Validation.html draws: Step, Stop, seed,
-// single cell, unreachable, ahead, edge, limit. Unreachable needs the typed
-// Step and Stop texts, so the caller builds it with unreachable_text.
-pub fn engine_refusal_text(refusal: &SeriesRefusal) -> Option<(String, FocusTarget)> {
-    let refusal = match refusal {
+// single cell, unreachable, ahead, edge, limit.
+pub fn engine_refusal_text(
+    refusal: &SeriesRefusal,
+    step_text: &str,
+    stop_text: &str,
+) -> (String, FocusTarget) {
+    match refusal {
         SeriesRefusal::StopNeeded => (stop_needed_message(), FocusTarget::Stop),
-        SeriesRefusal::Unreachable => return None,
-        SeriesRefusal::SeedEmpty(cell) => (
-            t!("series.e_seed_empty", cell = cell).into_owned(),
-            FocusTarget::Axis,
+        SeriesRefusal::Unreachable => (
+            t!("series.e_unreachable", step = step_text, stop = stop_text),
+            FocusTarget::Stop,
         ),
-        SeriesRefusal::SeedError { cell, error } => (
-            t!("series.e_seed_error", cell = cell, error = error).into_owned(),
-            FocusTarget::Axis,
-        ),
-        SeriesRefusal::SeedText(cell) => (
-            t!("series.e_seed_text", cell = cell).into_owned(),
-            FocusTarget::Kind,
-        ),
-        SeriesRefusal::SeedFormula(cell) => (
-            t!("series.e_seed_formula", cell = cell).into_owned(),
-            FocusTarget::Kind,
-        ),
-        SeriesRefusal::TooManyCells => (t!("series.e_too_many").into_owned(), FocusTarget::Stop),
-        SeriesRefusal::PastSheetEdge => (t!("series.e_edge").into_owned(), FocusTarget::Stop),
+        SeriesRefusal::SeedEmpty(cell) => seed_text(KindOfSeed::Empty, *cell, ""),
+        SeriesRefusal::SeedError { cell, error } => seed_text(KindOfSeed::Error, *cell, error),
+        SeriesRefusal::SeedText(cell) => seed_text(KindOfSeed::Text, *cell, ""),
+        SeriesRefusal::SeedFormula(cell) => seed_text(KindOfSeed::Formula, *cell, ""),
+        SeriesRefusal::TooManyCells => (t!("series.e_too_many").to_string(), FocusTarget::Stop),
+        SeriesRefusal::PastSheetEdge => (t!("series.e_edge").to_string(), FocusTarget::Stop),
         SeriesRefusal::Merged(range) => (
-            t!("series.e_merged_ahead", range = range).into_owned(),
+            t!("series.e_merged_ahead", range = range),
             FocusTarget::Stop,
         ),
-        SeriesRefusal::Array(range) => (
-            t!("series.e_array_ahead", range = range).into_owned(),
-            FocusTarget::Stop,
-        ),
-    };
-    Some(refusal)
-}
-
-pub fn unreachable_text(step_text: &str, stop_text: &str) -> String {
-    t!("series.e_unreachable", step = step_text, stop = stop_text).into_owned()
+        SeriesRefusal::Array(range) => {
+            (t!("series.e_array_ahead", range = range), FocusTarget::Stop)
+        }
+    }
 }
 
 pub fn seed_text(kind: KindOfSeed, cell: CellPos, error: &str) -> (String, FocusTarget) {
     match kind {
-        KindOfSeed::Empty => (
-            t!("series.e_seed_empty", cell = cell).into_owned(),
-            FocusTarget::Axis,
-        ),
+        KindOfSeed::Empty => (t!("series.e_seed_empty", cell = cell), FocusTarget::Axis),
         KindOfSeed::Error => (
-            t!("series.e_seed_error", cell = cell, error = error).into_owned(),
+            t!("series.e_seed_error", cell = cell, error = error),
             FocusTarget::Axis,
         ),
-        KindOfSeed::Text => (
-            t!("series.e_seed_text", cell = cell).into_owned(),
-            FocusTarget::Kind,
-        ),
-        KindOfSeed::Formula => (
-            t!("series.e_seed_formula", cell = cell).into_owned(),
-            FocusTarget::Kind,
-        ),
+        KindOfSeed::Text => (t!("series.e_seed_text", cell = cell), FocusTarget::Kind),
+        KindOfSeed::Formula => (t!("series.e_seed_formula", cell = cell), FocusTarget::Kind),
     }
 }
 
@@ -91,30 +71,30 @@ pub enum KindOfSeed {
 }
 
 pub fn warning_body() -> String {
-    t!("series.c_body").into_owned()
+    t!("series.c_body").to_string()
 }
 
 pub fn warning_count(count: u64, range: Range) -> String {
-    t!("series.c_count", count = count, range = range).into_owned()
+    t!("series.c_count", count = count, range = range)
 }
 
 pub fn warning_undo() -> String {
-    t!("series.c_undo").into_owned()
+    t!("series.c_undo").to_string()
 }
 
 pub fn result_down(row: u32, stopped: bool) -> String {
     if stopped {
-        t!("series.n_stop_down", row = number(u64::from(row))).into_owned()
+        t!("series.n_stop_down", row = number(u64::from(row)))
     } else {
-        t!("series.n_done_down", row = number(u64::from(row))).into_owned()
+        t!("series.n_done_down", row = number(u64::from(row)))
     }
 }
 
 pub fn result_right(column: String, stopped: bool) -> String {
     if stopped {
-        t!("series.n_stop_right", column = column).into_owned()
+        t!("series.n_stop_right", column = column)
     } else {
-        t!("series.n_done_right", column = column).into_owned()
+        t!("series.n_done_right", column = column)
     }
 }
 
@@ -124,7 +104,6 @@ pub fn result_columns(count: u32, row: u32) -> String {
         count = u64::from(count),
         row = number(u64::from(row))
     )
-    .into_owned()
 }
 
 pub fn result_rows(count: u32, column: String) -> String {
@@ -133,19 +112,18 @@ pub fn result_rows(count: u32, column: String) -> String {
         count = u64::from(count),
         column = column
     )
-    .into_owned()
 }
 
 pub fn cancelled_text() -> String {
-    t!("series.n_cancelled").into_owned()
+    t!("series.n_cancelled").to_string()
 }
 
 pub fn merged_text(range: Range) -> String {
-    t!("series.n_merged", range = range).into_owned()
+    t!("series.n_merged", range = range)
 }
 
 pub fn array_text(range: Range) -> String {
-    t!("series.n_array", range = range).into_owned()
+    t!("series.n_array", range = range)
 }
 
 pub fn busy_text(done: u64, total: u64) -> String {
@@ -154,11 +132,10 @@ pub fn busy_text(done: u64, total: u64) -> String {
         done = number(done),
         total = number(total)
     )
-    .into_owned()
 }
 
 pub fn busy_hint() -> String {
-    t!("series.busy_hint").into_owned()
+    t!("series.busy_hint").to_string()
 }
 
 #[cfg(test)]
