@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
-use zenkai_types::{CellPos, ColIdx, HAlign, Range, Rgb, RowIdx, Underline, VAlign, ValueKind};
+use zenkai_types::{
+    CellPos, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, Underline, VAlign, ValueKind,
+};
 
 use crate::center_runs::{LaidRun, RunRows};
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
@@ -416,7 +418,9 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 if cell.style.border_right {
                     window.paint_quad(fill(rect(origin, x + w - 1.0, *y, 1.0, *h), c.foreground));
                 }
-                if cell.text.is_empty() || frame.center_runs.covers(pos) {
+                // A rotated cell never joins a centre run: it paints its own cell,
+                // clipped, instead of spilling over the run.
+                if cell.text.is_empty() || (!is_rotated(cell) && frame.center_runs.covers(pos)) {
                     continue;
                 }
                 let reserve = header_reserve(frame, pos, *w, *h);
@@ -556,7 +560,24 @@ fn overflows_right(cell: &GridCell) -> bool {
     cell.kind == ValueKind::Text
         && !cell.style.wrap
         && !cell.style.shrink
+        && !is_rotated(cell)
         && matches!(cell.style.align, HAlign::General | HAlign::Left)
+}
+
+// A file-only value outside the drawable range draws flat, like rotation off.
+fn is_stacked(cell: &GridCell) -> bool {
+    matches!(cell.style.rotation, Rotation::Stacked)
+}
+
+fn angled_degrees(cell: &GridCell) -> Option<i16> {
+    match cell.style.rotation {
+        Rotation::Degrees(degrees) => Some(degrees),
+        _ => None,
+    }
+}
+
+fn is_rotated(cell: &GridCell) -> bool {
+    is_stacked(cell) || angled_degrees(cell).is_some()
 }
 
 fn text_run(frame: &Frame, cell: &GridCell, len: usize, color: Hsla) -> TextRun {
@@ -679,6 +700,116 @@ fn single_line(
     Some((line, metrics.line_height))
 }
 
+// Shrink scales the unrotated fit first, then the text rotates: a line shrunk below a
+// pixel shows nothing, like single-line text.
+fn shrink_for_rotation(
+    frame: &Frame,
+    cell: &GridCell,
+    metrics: &TextMetrics,
+    avail: Pixels,
+    window: &mut Window,
+) -> Option<TextMetrics> {
+    let line = shaped_line(frame, cell, shown_text(cell), metrics, window);
+    let shrink_room = (avail - px(2.0 * SHRINK_PADDING * frame.zoom)).max(px(1.0));
+    if cell.style.shrink && line.width > shrink_room {
+        let font_size = px(f32::from(metrics.font_size) * shrink_scale(shrink_room, line.width));
+        if font_size < px(1.0) {
+            return None;
+        }
+        return Some(TextMetrics {
+            color: metrics.color,
+            font_size,
+            line_height: font_size * 1.3,
+            padding: metrics.padding,
+        });
+    }
+    Some(TextMetrics {
+        color: metrics.color,
+        font_size: metrics.font_size,
+        line_height: metrics.line_height,
+        padding: metrics.padding,
+    })
+}
+
+// Stacked (Vertical Text): one upright character per line, centred in the cell and
+// clipped to it, as in Excel. A rotated cell never joins a centre run, so this always
+// paints the cell's own text.
+fn paint_stacked_text(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window)
+    else {
+        return;
+    };
+    let chars: Vec<char> = shown_text(cell).chars().collect();
+    if chars.is_empty() {
+        return;
+    }
+    let height = shrunk.line_height * (chars.len() as f32);
+    let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
+    let clip = Bounds::new(
+        bounds.origin,
+        size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for character in chars {
+            let line = shaped_line(frame, cell, character.to_string().into(), &shrunk, window);
+            if y > bounds.origin.y + bounds.size.height {
+                break;
+            }
+            let line_bottom = y + shrunk.line_height;
+            if line_bottom >= bounds.origin.y {
+                let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
+                if let Err(error) =
+                    line.paint(point(x, y), shrunk.line_height, TextAlign::Left, None, window, cx)
+                    && PaintFailure::CellText.first_occurrence()
+                {
+                    tracing::warn!(%error, "failed to paint stacked cell text");
+                }
+            }
+            y += shrunk.line_height;
+        }
+    });
+}
+
+// Angled text never spills into neighbours and never shows `####`: a rotated number
+// draws clipped like any rotated text. GPUI has no rotated text primitive, so until
+// one lands the glyphs paint upright, centred and clipped to the cell, with shrink
+// applied to the unrotated fit first; the data and save paths are already exact.
+fn paint_angled_text(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window)
+    else {
+        return;
+    };
+    let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
+    let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
+    let y = bounds.origin.y + (bounds.size.height - shrunk.line_height) / 2.0;
+    let clip = Bounds::new(
+        bounds.origin,
+        size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        if let Err(error) =
+            line.paint(point(x, y), shrunk.line_height, TextAlign::Left, None, window, cx)
+            && PaintFailure::CellText.first_occurrence()
+        {
+            tracing::warn!(%error, "failed to paint rotated cell text");
+        }
+    });
+}
+
 fn paint_cell_text(
     frame: &Frame,
     cell: &GridCell,
@@ -688,6 +819,14 @@ fn paint_cell_text(
     cx: &mut App,
 ) {
     let metrics = text_metrics(frame, cell);
+    if is_stacked(cell) {
+        paint_stacked_text(frame, cell, bounds, &metrics, window, cx);
+        return;
+    }
+    if angled_degrees(cell).is_some() {
+        paint_angled_text(frame, cell, bounds, &metrics, window, cx);
+        return;
+    }
     if cell.style.wrap && cell.kind == ValueKind::Text {
         paint_wrapped_text(frame, cell, bounds, &metrics, window, cx);
         return;
@@ -774,6 +913,9 @@ fn paint_center_runs(
                     .is_some_and(|next| !next.text.is_empty())
         };
         for laid in runs {
+            if is_rotated(&laid.starter) {
+                continue;
+            }
             let start = CellPos::new(*row, laid.run.start);
             if editing == Some(start) || merged(start) {
                 continue;
@@ -1351,12 +1493,15 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect, run_span, shrink_scale};
+    use super::{
+        Columns, Rows, angled_degrees, is_rotated, is_stacked, overflows_right, range_rect,
+        run_span, shrink_scale,
+    };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
     use gpui_kit::{point, px};
-    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, RowIdx, ValueKind};
+    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, Rotation, RowIdx, ValueKind};
 
     fn row(index: u32) -> RowIdx {
         RowIdx::clamped(i64::from(index))
@@ -1482,6 +1627,37 @@ mod tests {
         let area = range_rect(whole_row, &columns, &rows, origin).unwrap();
         assert_eq!(f32::from(area.origin.y), 44.0);
         assert!(f32::from(area.origin.x + area.size.width) <= 168.0 + 2.0);
+    }
+
+    #[test]
+    fn rotated_text_never_spills_right() {
+        let text = |rotation| GridCell {
+            text: "Region".into(),
+            kind: ValueKind::Text,
+            style: CellStyle {
+                rotation,
+                ..CellStyle::default()
+            },
+        };
+        assert!(overflows_right(&text(Rotation::Off)));
+        assert!(overflows_right(&text(Rotation::Kept(200))));
+        for rotation in [
+            Rotation::Degrees(45),
+            Rotation::Degrees(-45),
+            Rotation::Degrees(90),
+            Rotation::Degrees(-90),
+            Rotation::Stacked,
+        ] {
+            assert!(is_rotated(&text(rotation)), "{rotation:?}");
+            assert!(!overflows_right(&text(rotation)), "{rotation:?}");
+        }
+        assert!(!is_rotated(&text(Rotation::Off)));
+        assert!(!is_rotated(&text(Rotation::Kept(200))));
+        assert!(!is_stacked(&text(Rotation::Degrees(45))));
+        assert!(is_stacked(&text(Rotation::Stacked)));
+        assert_eq!(angled_degrees(&text(Rotation::Degrees(-45))), Some(-45));
+        assert_eq!(angled_degrees(&text(Rotation::Stacked)), None);
+        assert_eq!(angled_degrees(&text(Rotation::Kept(200))), None);
     }
 
     #[test]
