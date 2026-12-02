@@ -109,8 +109,6 @@ pub enum Converted {
     Typed(String),
 }
 
-// Whether the cell a piece lands in is formatted as Text, where the engine keeps any input
-// exactly as given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
     Text,
@@ -144,9 +142,8 @@ pub fn convert(
     Some(converted)
 }
 
-// The input that gives a cell the converted piece. A Text cell keeps any input as text, so it
-// is given the piece as written; elsewhere an apostrophe keeps text from being read as
-// something else, and is not kept.
+// A Text cell keeps any input as text, so it takes the piece as written; elsewhere an
+// apostrophe, which is not kept, stops the engine from reading text as something else.
 pub(crate) fn cell_input(
     piece: &str,
     format: ColumnFormat,

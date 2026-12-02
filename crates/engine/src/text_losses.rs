@@ -62,7 +62,6 @@ impl Workbook {
     }
 }
 
-// What step 3 names as an example General would change.
 pub fn general_changes(piece: &str, marks: NumberMarks) -> bool {
     leading_zero_loss(piece, marks)
         || many_digits(piece, marks)
