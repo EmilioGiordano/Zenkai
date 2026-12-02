@@ -11,7 +11,8 @@ fn alignment_default() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: false,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         }
     );
 
