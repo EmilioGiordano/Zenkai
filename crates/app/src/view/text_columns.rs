@@ -92,7 +92,7 @@ pub(super) struct Wizard {
     pub(super) advanced_cancel_focus: FocusHandle,
     pub(super) confirm_cancel_focus: FocusHandle,
     pub(super) confirm_ok_focus: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    pub(super) _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Default)]

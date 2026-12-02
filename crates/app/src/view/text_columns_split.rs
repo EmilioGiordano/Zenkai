@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use gpui_kit::*;
-use zenkai_engine::{EngineError, SplitPlan, TextToColumns};
+use zenkai_engine::{EngineError, TextToColumns};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
@@ -34,17 +34,15 @@ impl Workspace {
         if wizard.phase != Phase::Confirming {
             return;
         }
-        let (job, plan, origin) = match (wizard.job.clone(), wizard.plan) {
-            (Some(job), Some(plan)) => (job, plan, wizard.origin),
-            _ => return,
+        let (Some(job), Some(_), origin) = (wizard.job.clone(), wizard.plan, wizard.origin) else {
+            return;
         };
-        self.start_text_split(job, plan, origin, window, cx);
+        self.start_text_split(job, origin, window, cx);
     }
 
     pub(super) fn start_text_split(
         &mut self,
         job: TextToColumns,
-        plan: SplitPlan,
         origin: Origin,
         window: &mut Window,
         cx: &mut Context<Self>,

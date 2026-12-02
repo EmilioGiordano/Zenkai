@@ -232,7 +232,7 @@ impl Workspace {
                         Session::Idle => None,
                     };
                     if let Some(job) = job {
-                        self.start_text_split(job, plan, origin, window, cx);
+                        self.start_text_split(job, origin, window, cx);
                     }
                 } else if let Session::Open(wizard) = &mut self.text_columns {
                     wizard.phase = Phase::Confirming;

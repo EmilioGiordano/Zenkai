@@ -8,7 +8,8 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::goal_seek_dialog::{dialog_panel, scrim};
 use super::size_dialog::{ButtonLook, dialog_button};
-use super::text_columns::{Wizard, confirm_lines};
+use super::text_columns::Wizard;
+use super::text_columns_report::confirm_lines;
 use super::text_columns_widgets::{TEXT_CONTRAST, check_row, field_row, muted};
 use crate::actions::{
     CloseTextToColumns, ConfirmTextToColumns, FocusNextControl, FocusPreviousControl,
