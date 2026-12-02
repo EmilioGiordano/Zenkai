@@ -1,6 +1,7 @@
 use gpui_kit::*;
 
 use super::Workspace;
+use super::text_columns_model::Kind;
 use crate::actions::*;
 use zenkai_engine::{ColumnFormat, Qualifier};
 
@@ -40,14 +41,12 @@ impl Workspace {
                 this.apply_text_advanced(window, cx)
             }),
         )
-        .on_action(cx.listener(|this, _: &TextToColumnsDelimited, _, cx| {
-            this.text_toggle_delimited(true, cx)
+        .on_action(cx.listener(|this, _: &TextToColumnsDelimited, window, cx| {
+            this.text_set_kind(Kind::Delimited, window, cx)
         }))
-        .on_action(
-            cx.listener(|this, _: &TextToColumnsFixed, _, cx| {
-                this.text_toggle_delimited(false, cx)
-            }),
-        )
+        .on_action(cx.listener(|this, _: &TextToColumnsFixed, window, cx| {
+            this.text_set_kind(Kind::FixedWidth, window, cx)
+        }))
         .on_action(cx.listener(|this, _: &TextToColumnsTab, _, cx| {
             this.text_toggle_delimiter(zenkai_engine::Delimiter::Tab, cx)
         }))

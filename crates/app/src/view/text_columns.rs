@@ -4,14 +4,16 @@ use std::sync::atomic::AtomicBool;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use zenkai_engine::{
-    Breaks, ColumnFormat, Consecutive, Delimiter, ImportDateOrder, NumberMarks, PreviewRow,
-    Qualifier, Split, SplitDone, SplitPlan, TextToColumns,
+    ColumnFormat, ImportDateOrder, NumberMarks, Qualifier, Split, SplitDone, SplitPlan,
+    TextToColumns,
 };
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range, WorkbookId};
 
 use super::Workspace;
 use super::remove_duplicates::Origin;
+use super::text_columns_model::{Control, Kind, Preview, Separators, split_of};
+use super::text_columns_widgets::MAX_SHOWN_COLUMNS;
 
 pub(super) const PREVIEW_ROWS: usize = 100;
 
@@ -35,14 +37,9 @@ pub(super) struct Wizard {
     pub(super) whole_column: bool,
     pub(super) step: Step,
     pub(super) phase: Phase,
-    pub(super) delimited: bool,
-    pub(super) tab: bool,
-    pub(super) semicolon: bool,
-    pub(super) comma: bool,
-    pub(super) space: bool,
-    pub(super) other_on: bool,
+    pub(super) kind: Kind,
+    pub(super) separators: Separators,
     pub(super) other: Entity<InputState>,
-    pub(super) other_char: Option<char>,
     pub(super) delimiters_touched: bool,
     pub(super) consecutive: bool,
     pub(super) qualifier: Qualifier,
@@ -50,6 +47,7 @@ pub(super) struct Wizard {
     pub(super) breaks_touched: bool,
     pub(super) caret: usize,
     pub(super) selected_break: Option<u32>,
+    pub(super) dragging: bool,
     pub(super) formats: Vec<ColumnFormat>,
     pub(super) orders: Vec<ImportDateOrder>,
     pub(super) selected_column: usize,
@@ -63,7 +61,11 @@ pub(super) struct Wizard {
     pub(super) trailing_minus: bool,
     pub(super) advanced_open: bool,
     pub(super) advanced_error: Option<String>,
-    pub(super) preview: Vec<PreviewRow>,
+    pub(super) preview: Preview,
+    pub(super) preview_request: u64,
+    pub(super) scan_request: u64,
+    pub(super) examples: Vec<String>,
+    pub(super) delimiter_cursor: usize,
     pub(super) plan: Option<SplitPlan>,
     pub(super) job: Option<TextToColumns>,
     pub(super) cancel: Arc<AtomicBool>,
@@ -74,6 +76,10 @@ pub(super) struct Wizard {
     pub(super) next_focus: FocusHandle,
     pub(super) finish_focus: FocusHandle,
     pub(super) choice_focus: FocusHandle,
+    pub(super) fixed_focus: FocusHandle,
+    pub(super) preview_focus: FocusHandle,
+    pub(super) preview_scroll: ScrollHandle,
+    pub(super) ruler_scroll: ScrollHandle,
     pub(super) tab_focus: FocusHandle,
     pub(super) semicolon_focus: FocusHandle,
     pub(super) comma_focus: FocusHandle,
@@ -86,7 +92,6 @@ pub(super) struct Wizard {
     pub(super) format_focus: FocusHandle,
     pub(super) date_order_focus: FocusHandle,
     pub(super) advanced_focus: FocusHandle,
-    pub(super) decimal_focus: FocusHandle,
     pub(super) trailing_focus: FocusHandle,
     pub(super) advanced_ok_focus: FocusHandle,
     pub(super) advanced_cancel_focus: FocusHandle,
@@ -204,37 +209,13 @@ impl Wizard {
     }
 
     pub(super) fn split(&self) -> Split {
-        if self.delimited {
-            let mut delimiters = Vec::new();
-            if self.tab {
-                delimiters.push(Delimiter::Tab);
-            }
-            if self.semicolon {
-                delimiters.push(Delimiter::Semicolon);
-            }
-            if self.comma {
-                delimiters.push(Delimiter::Comma);
-            }
-            if self.space {
-                delimiters.push(Delimiter::Space);
-            }
-            if self.other_on
-                && let Some(first) = self.other_char
-            {
-                delimiters.push(Delimiter::Other(first));
-            }
-            Split::Delimited {
-                delimiters,
-                consecutive: if self.consecutive {
-                    Consecutive::TreatedAsOne
-                } else {
-                    Consecutive::EachSplits
-                },
-                qualifier: self.qualifier,
-            }
-        } else {
-            Split::FixedWidth(Breaks::new(self.breaks.iter().copied()))
-        }
+        split_of(
+            self.kind,
+            &self.separators,
+            self.consecutive,
+            self.qualifier,
+            &self.breaks,
+        )
     }
 
     pub(super) fn format(&self, piece: usize) -> ColumnFormat {
@@ -258,20 +239,44 @@ impl Wizard {
     }
 
     pub(super) fn widest(&self) -> usize {
-        self.preview
-            .iter()
-            .map(|row| row.pieces.len())
-            .max()
-            .unwrap_or(0)
+        self.preview.widest
+    }
+
+    pub(super) fn shown_columns(&self) -> usize {
+        self.widest().min(MAX_SHOWN_COLUMNS)
     }
 
     pub(super) fn selected_format(&self) -> ColumnFormat {
         self.format(self.selected_column)
     }
 
-    pub(super) fn general_examples(&self) -> Vec<String> {
-        let mut examples = Vec::new();
-        for row in &self.preview {
+    fn reach_column(&mut self, column: usize) {
+        if self.formats.len() <= column {
+            self.formats.resize(column + 1, ColumnFormat::General);
+        }
+        if self.orders.len() <= column {
+            self.orders.resize_with(column + 1, default_order);
+        }
+    }
+
+    pub(super) fn set_selected_format(&mut self, format: ColumnFormat) {
+        let column = self.selected_column;
+        self.reach_column(column);
+        self.formats[column] = format;
+    }
+
+    pub(super) fn set_selected_order(&mut self, order: ImportDateOrder) {
+        let column = self.selected_column;
+        self.reach_column(column);
+        self.orders[column] = order;
+        if matches!(self.formats[column], ColumnFormat::Date(_)) {
+            self.formats[column] = ColumnFormat::Date(order);
+        }
+    }
+
+    pub(super) fn refresh_examples(&mut self) {
+        let mut examples: Vec<String> = Vec::new();
+        'rows: for row in &self.preview.rows {
             if !row.is_text {
                 continue;
             }
@@ -285,24 +290,33 @@ impl Wizard {
                     examples.push(text.clone());
                 }
                 if examples.len() == 3 {
-                    return examples;
+                    break 'rows;
                 }
             }
         }
-        examples
-    }
-
-    pub(super) fn longest_line(&self) -> usize {
-        self.preview
-            .iter()
-            .filter(|row| row.is_text)
-            .map(|row| row.text.chars().count())
-            .max()
-            .unwrap_or(0)
+        self.examples = examples;
     }
 
     pub(super) fn extra_columns(&self) -> bool {
         self.source.rows() > PREVIEW_ROWS as u32 && self.widest() > 0
+    }
+
+    pub(super) fn focus_for(&self, control: Control) -> FocusHandle {
+        match control {
+            Control::Choice => match self.kind {
+                Kind::Delimited => self.choice_focus.clone(),
+                Kind::FixedWidth => self.fixed_focus.clone(),
+            },
+            Control::Delimiters => [
+                &self.tab_focus,
+                &self.semicolon_focus,
+                &self.comma_focus,
+                &self.space_focus,
+            ][self.delimiter_cursor.min(3)]
+            .clone(),
+            Control::Ruler => self.ruler_focus.clone(),
+            Control::Columns => self.columns_focus.clone(),
+        }
     }
 
     pub(super) fn stops(&self) -> usize {
@@ -312,11 +326,11 @@ impl Wizard {
         if self.phase == Phase::Confirming {
             return 2;
         }
-        match self.step {
-            Step::One => 5,
-            Step::Two if self.delimited => 12,
-            Step::Two => 5,
-            Step::Three => {
+        match (self.step, self.kind) {
+            (Step::One, _) => 5,
+            (Step::Two, Kind::Delimited) => 10,
+            (Step::Two, Kind::FixedWidth) => 6,
+            (Step::Three, _) => {
                 if self.selected_format() == ColumnFormat::Date(self.order(self.selected_column)) {
                     8
                 } else {

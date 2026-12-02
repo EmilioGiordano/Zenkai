@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::*;
@@ -8,6 +8,7 @@ use zenkai_engine::{NumberMarks, Qualifier};
 use super::Workspace;
 use super::text_columns::{Phase, Session, Step, Wizard, absolute, field_text, input_state};
 use super::text_columns_checks::{Source, check_selection};
+use super::text_columns_model::{Kind, Preview, Separators, first_control};
 
 impl Workspace {
     pub(super) fn text_columns_is_running(&self) -> bool {
@@ -20,26 +21,16 @@ impl Workspace {
         }
     }
 
-    // Clicking the grid while the destination field is focused picks the destination.
-    pub(super) fn pick_text_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Session::Open(wizard) = &mut self.text_columns else {
-            return;
-        };
-        if wizard.phase != Phase::Editing || wizard.step != Step::Three {
-            return;
+    pub(super) fn text_columns_open(&self) -> bool {
+        matches!(self.text_columns, Session::Open(_))
+    }
+
+    // The workbook or the sheet on screen changed: a scan in flight stops and the wizard goes.
+    pub(super) fn reset_text_columns(&mut self) {
+        if let Session::Open(wizard) = &self.text_columns {
+            wizard.cancel.store(true, Ordering::Relaxed);
         }
-        if !wizard.destination_text.focus_handle(cx).is_focused(window) {
-            return;
-        }
-        let start = self.grid.read(cx).selection().range().start;
-        let text = absolute(start);
-        wizard.destination_valid = Some(text.clone());
-        wizard.destination_text.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-        });
-        wizard.destination = start;
-        wizard.destination_error = None;
-        cx.notify();
+        self.text_columns = Session::Idle;
     }
 
     pub(super) fn open_text_to_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -82,14 +73,9 @@ impl Workspace {
             whole_column,
             step: Step::One,
             phase: Phase::Editing,
-            delimited: true,
-            tab: true,
-            semicolon: false,
-            comma: false,
-            space: false,
-            other_on: false,
+            kind: Kind::Delimited,
+            separators: Separators::default(),
             other: input_state("", window, cx),
-            other_char: None,
             delimiters_touched: false,
             consecutive: false,
             qualifier: Qualifier::DoubleQuote,
@@ -97,6 +83,7 @@ impl Workspace {
             breaks_touched: false,
             caret: 0,
             selected_break: None,
+            dragging: false,
             formats: Vec::new(),
             orders: Vec::new(),
             selected_column: 0,
@@ -110,7 +97,11 @@ impl Workspace {
             trailing_minus: true,
             advanced_open: false,
             advanced_error: None,
-            preview: Vec::new(),
+            preview: Preview::default(),
+            preview_request: 0,
+            scan_request: 0,
+            examples: Vec::new(),
+            delimiter_cursor: 0,
             plan: None,
             job: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -121,6 +112,10 @@ impl Workspace {
             next_focus: cx.focus_handle().tab_stop(true),
             finish_focus: cx.focus_handle().tab_stop(true),
             choice_focus: cx.focus_handle().tab_stop(true),
+            fixed_focus: cx.focus_handle().tab_stop(true),
+            preview_focus: cx.focus_handle().tab_stop(true),
+            preview_scroll: ScrollHandle::new(),
+            ruler_scroll: ScrollHandle::new(),
             tab_focus: cx.focus_handle().tab_stop(true),
             semicolon_focus: cx.focus_handle().tab_stop(true),
             comma_focus: cx.focus_handle().tab_stop(true),
@@ -133,7 +128,6 @@ impl Workspace {
             format_focus: cx.focus_handle().tab_stop(true),
             date_order_focus: cx.focus_handle().tab_stop(true),
             advanced_focus: cx.focus_handle().tab_stop(true),
-            decimal_focus: cx.focus_handle().tab_stop(true),
             trailing_focus: cx.focus_handle().tab_stop(true),
             advanced_ok_focus: cx.focus_handle().tab_stop(true),
             advanced_cancel_focus: cx.focus_handle().tab_stop(true),
@@ -152,10 +146,8 @@ impl Workspace {
                 if !matches!(this.text_columns, Session::Open(_)) {
                     return;
                 }
-                match event {
-                    InputEvent::Change => this.text_other_changed(window, cx),
-                    InputEvent::PressEnter { .. } => {}
-                    _ => {}
+                if matches!(event, InputEvent::Change) {
+                    this.text_other_changed(cx);
                 }
             },
         ));
@@ -200,7 +192,8 @@ impl Workspace {
         let Session::Open(wizard) = &self.text_columns else {
             return;
         };
-        window.focus(&wizard.next_focus, cx);
+        let focus = wizard.focus_for(first_control(wizard.step, wizard.kind));
+        window.focus(&focus, cx);
     }
 
     pub(super) fn close_text_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,18 +212,18 @@ impl Workspace {
             self.cancel_text_scan(cx);
             return;
         }
-        self.text_columns = Session::Idle;
+        self.reset_text_columns();
         self.focus_grid(window, cx);
     }
 
+    // The palette command also reaches a split that runs after OK, when the wizard is gone.
     pub(super) fn cancel_text_to_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_text_split(cx) {
+            return;
+        }
         let Session::Open(wizard) = &self.text_columns else {
             return;
         };
-        if self.text_splitting.is_some() {
-            self.cancel_text_split(cx);
-            return;
-        }
         match wizard.phase {
             Phase::Scanning => self.cancel_text_scan(cx),
             Phase::Confirming => self.dismiss_text_confirm(window, cx),
@@ -245,22 +238,21 @@ impl Workspace {
         if wizard.phase != Phase::Scanning {
             return;
         }
-        wizard
-            .cancel
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        wizard.cancel.store(true, Ordering::Relaxed);
         cx.notify();
     }
 
-    fn cancel_text_split(&mut self, cx: &mut Context<Self>) {
-        if let Some(splitting) = &self.text_splitting {
-            splitting
-                .cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+    // Esc in the grid and the palette command roll a running split back; true when one ran.
+    pub(super) fn cancel_text_split(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(splitting) = &self.text_splitting else {
+            return false;
+        };
+        splitting.cancel.store(true, Ordering::Relaxed);
         cx.notify();
+        true
     }
 
-    fn text_other_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn text_other_changed(&mut self, cx: &mut Context<Self>) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
@@ -268,9 +260,9 @@ impl Workspace {
             return;
         }
         let text = field_text(&wizard.other, cx);
-        wizard.other_char = text.chars().next();
-        wizard.other_on = wizard.other_char.is_some();
-        if wizard.other_on {
+        wizard.separators.other = text.chars().next();
+        wizard.separators.other_on = wizard.separators.other.is_some();
+        if wizard.separators.other_on {
             wizard.delimiters_touched = true;
         }
         cx.notify();
