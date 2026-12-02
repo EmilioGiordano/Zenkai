@@ -9,7 +9,7 @@ use crate::model::HistoryStep;
 use crate::range_set::{MoveLeft, RangeSet, cut_out, reversed, shifted};
 
 // Bounds what an open reads into ranges and what one ignore can add: a range and its index
-// take 24 bytes, so 1.5 MB in all. Edits that split ranges may pass it.
+// take 32 bytes, so 2 MB in all. Edits that split ranges may pass it.
 const MAX_IGNORED_RANGES: usize = 65_536;
 
 #[derive(Clone, Debug)]
