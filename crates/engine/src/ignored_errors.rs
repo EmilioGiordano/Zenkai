@@ -608,7 +608,7 @@ mod tests {
         assert!(ignored.is_ignored(1, pos("A1")));
         assert!(ignored.is_ignored(1, pos("A2")));
         let sqref = ignored.sqref_for(1);
-        for token in ["A1", "A2", "$A$2", "A:A", "1:1", "nope"] {
+        for token in ["A1:A2", "$A$2", "A:A", "1:1", "nope"] {
             assert!(sqref.split(' ').any(|held| held == token), "{sqref}");
         }
     }
