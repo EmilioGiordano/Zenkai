@@ -4,18 +4,21 @@ use std::io::{Cursor, Read};
 
 use ironcalc::base::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
 use ironcalc::base::types::Color;
+use ironcalc::base::{Model, UserModel};
 use proptest::prelude::*;
 use rust_xlsxwriter::{
     ConditionalFormat3ColorScale, ConditionalFormatCell, ConditionalFormatCellRule,
     ConditionalFormatDataBar, ConditionalFormatFormula, ConditionalFormatTop,
     ConditionalFormatTopRule, Format,
 };
-use zenkai_types::{CellPos, ColIdx, Range, Rgb, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, Rgb, RowIdx, SheetId, StyleChange};
 
 use super::*;
 use crate::file::open_xlsx;
 use crate::save::{SaveTarget, save_xlsx};
-use crate::workbook::Engine;
+use crate::saved::SavedSlot;
+use crate::sheet_settings::Carried;
+use crate::workbook::{Engine, evaluated_user_model};
 
 const SHEET: SheetId = SheetId(0);
 const LIGHT_RED: Option<Rgb> = Some(Rgb(0xFF_C7_CE));
@@ -45,7 +48,7 @@ fn add(book: &mut Workbook, sqref: &str, rule: HighlightRule) -> RuleAdded {
 }
 
 fn filled(book: &Workbook, a1: &str) -> bool {
-    book.shown_style(SHEET, pos(a1)).fill == LIGHT_RED
+    book.shown_style(SHEET, pos(a1)).unwrap().fill == LIGHT_RED
 }
 
 fn preview_cells(
@@ -197,7 +200,7 @@ fn each_preset_draws_excels_format() {
         let rule = HighlightRule::GreaterThan(text("0"));
         book.add_highlight_rule(SHEET, &areas("A1"), &rule, preset)
             .unwrap();
-        let style = book.shown_style(SHEET, pos("A1"));
+        let style = book.shown_style(SHEET, pos("A1")).unwrap();
         assert_eq!(style.fill, fill.map(Rgb), "{preset:?}");
         assert_eq!(style.font_color.filter(|_| font.is_some()), font.map(Rgb));
         assert_eq!(style.border_top && style.border_left, border, "{preset:?}");
@@ -206,6 +209,41 @@ fn each_preset_draws_excels_format() {
             "own style"
         );
     }
+}
+
+#[test]
+fn a_cell_no_rule_formats_shows_its_own_style() {
+    let mut book = column_a(&["1"]);
+    let a1 = Range::single(pos("A1"));
+    book.apply_style(SHEET, a1, StyleChange::Fill(Some(Rgb(0xFF_EE_AA))))
+        .unwrap();
+    let own = book.cell(SHEET, pos("A1")).style;
+    assert_eq!(own.fill, Some(Rgb(0xFF_EE_AA)));
+    assert_eq!(book.shown_style(SHEET, pos("A1")).unwrap(), own);
+}
+
+#[test]
+fn a_style_that_cannot_be_read_is_an_error_not_a_default() {
+    let book = column_a(&["1"]);
+    assert!(matches!(
+        book.shown_style(SheetId(9), pos("A1")),
+        Err(EngineError::UnknownSheet(SheetId(9)))
+    ));
+
+    let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+    let past_the_formats = i32::try_from(model.workbook.styles.cell_xfs.len()).unwrap();
+    let worksheet = model.workbook.worksheet_mut(0).unwrap();
+    worksheet.set_cell_style(1, 1, past_the_formats).unwrap();
+    let book = evaluated_user_model(
+        UserModel::from_model(model),
+        Carried::default(),
+        SavedSlot::default(),
+        Vec::new(),
+    );
+    assert!(matches!(
+        book.shown_style(SHEET, pos("A1")),
+        Err(EngineError::UnreadableStyle { .. })
+    ));
 }
 
 #[test]
@@ -574,7 +612,7 @@ fn sheet_state(book: &Workbook) -> (String, Vec<CellStyle>) {
     let shown = Range::new(CellPos::default(), pos("E8"));
     let styles = shown
         .positions()
-        .map(|at| book.shown_style(SHEET, at))
+        .map(|at| book.shown_style(SHEET, at).unwrap())
         .collect();
     (stored_rules(book), styles)
 }

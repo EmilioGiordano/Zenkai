@@ -264,7 +264,7 @@ fn snapshot(book: &Workbook) -> Vec<String> {
                 "{}|{:?}|{:?}",
                 book.input(SHEET, at),
                 book.cell(SHEET, at),
-                book.shown_style(SHEET, at)
+                book.shown_style(SHEET, at).unwrap()
             ));
         }
     }

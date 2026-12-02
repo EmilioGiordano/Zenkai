@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use zenkai_types::{ColIdx, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -28,6 +28,8 @@ pub enum EngineError {
     BaseUnusable { path: PathBuf, reason: String },
     #[error("sheet {} does not exist", .0.0)]
     UnknownSheet(SheetId),
+    #[error("the style of {pos} cannot be read: {reason}")]
+    UnreadableStyle { pos: CellPos, reason: String },
     #[error("the memory dump of a workbook is unusable: {0}")]
     BadDump(String),
     #[error("{0}")]

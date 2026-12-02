@@ -181,12 +181,15 @@ impl Workbook {
     }
 
     // How the grid draws the cell: its own style with what its conditional formats give
-    // over it. Format Cells and the toolbar read the cell's own style from `cell`.
-    pub fn shown_style(&self, sheet: SheetId, pos: CellPos) -> CellStyle {
-        self.model
+    // over it, or its own style alone where no rule formats it. Format Cells and the
+    // toolbar read the cell's own style from `cell`.
+    pub fn shown_style(&self, sheet: SheetId, pos: CellPos) -> Result<CellStyle, EngineError> {
+        self.rules_sheet(sheet)?;
+        let extended = self
+            .model
             .get_extended_cell_style(sheet.0, row_i32(pos.row), col_i32(pos.col))
-            .map(|extended| self.style_view(&extended.style))
-            .unwrap_or_default()
+            .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
+        Ok(self.style_view(&extended.style))
     }
 
     // What `clear_rules` would do, read without changing anything, so the app can ask
@@ -335,7 +338,10 @@ impl Workbook {
         let extended = self
             .model
             .get_extended_cell_style(sheet.0, row, col)
-            .map_err(rejected)?;
+            .map_err(|reason| EngineError::UnreadableStyle {
+                pos: position(row, col),
+                reason,
+            })?;
         Ok(self.style_view(&format.apply_to(&extended.style)))
     }
 }
