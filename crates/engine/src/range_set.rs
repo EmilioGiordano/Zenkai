@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, Range, RowIdx};
+
+// Splitting ranges that overlap takes steps too: past this many per range kept, the rest is
+// left out, so a file of overlapping ranges cannot make an open slow.
+const STEPS_PER_RANGE: usize = 4;
 
 // Sorted by top-left cell, rows first. The middle of a slice of `hulls` is the hull of that
 // slice of `ranges`, halves nesting alike, so a lookup skips every half it cannot meet.
@@ -52,12 +58,54 @@ impl RangeSet {
         RangeSet::of(self.iter().chain(other.iter()))
     }
 
-    // Keeps the first `len` ranges and returns the others.
-    pub fn split_off(&mut self, len: usize) -> Vec<Range> {
-        let mut ranges = std::mem::take(&mut self.ranges);
-        let others = ranges.split_off(len.min(ranges.len()));
-        *self = RangeSet::indexed(ranges);
-        others
+    // At most `most` ranges that do not overlap, and what does not fit in them. A set whose
+    // ranges overlap would be split by every cut once per range over it.
+    pub fn disjoint(
+        ranges: impl IntoIterator<Item = Range>,
+        most: usize,
+    ) -> (RangeSet, Vec<Range>) {
+        let mut open: BTreeSet<(u32, u16, u32, u16)> = merged(ranges.into_iter().collect())
+            .into_iter()
+            .map(|range| {
+                let (start, end) = (range.start, range.end);
+                (
+                    start.row.get(),
+                    start.col.get(),
+                    end.row.get(),
+                    end.col.get(),
+                )
+            })
+            .collect();
+        // The last column and row of each kept range still open, by its first column.
+        let mut above = BTreeMap::new();
+        let mut kept = Vec::new();
+        for _ in 0..most.saturating_mul(STEPS_PER_RANGE) {
+            if kept.len() == most {
+                break;
+            }
+            let Some((r1, c1, r2, c2)) = open.pop_first() else {
+                break;
+            };
+            let Some((first, last, bottom)) = last_above(&mut above, r1, c1, c2) else {
+                above.insert(c1, (c2, r2));
+                kept.extend(rect(r1, c1, r2, c2));
+                continue;
+            };
+            if c1 < first {
+                open.insert((r1, c1, r2, first - 1));
+            }
+            if last < c2 {
+                open.insert((r1, last + 1, r2, c2));
+            }
+            if bottom < r2 {
+                open.insert((bottom + 1, c1.max(first), r2, c2.min(last)));
+            }
+        }
+        let rest = open
+            .into_iter()
+            .filter_map(|(r1, c1, r2, c2)| rect(r1, c1, r2, c2))
+            .collect();
+        (RangeSet::of(kept), rest)
     }
 
     pub fn shifted(&self, op: LineOp) -> RangeSet {
@@ -135,6 +183,26 @@ fn shifted_lines(first: u32, last: u32, edge: u32, op: LineOp) -> Option<(u32, u
         }
     };
     (first <= last).then_some((first, last))
+}
+
+// The last range of `above` over the columns that reaches `row`; `row` only grows, so those
+// above it go.
+fn last_above(
+    above: &mut BTreeMap<u16, (u16, u32)>,
+    row: u32,
+    c1: u16,
+    c2: u16,
+) -> Option<(u16, u16, u32)> {
+    loop {
+        let (&first, &(last, bottom)) = above.range(..=c2).next_back()?;
+        if last < c1 {
+            return None;
+        }
+        if bottom >= row {
+            return Some((first, last, bottom));
+        }
+        above.remove(&first);
+    }
 }
 
 fn hull_of(a: Range, b: Range) -> Range {
@@ -263,8 +331,6 @@ fn joins_exactly(a: Range, b: Range) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use proptest::prelude::*;
 
     use super::*;
@@ -310,6 +376,37 @@ mod tests {
         assert!(column.contains(CellPos::parse_a1("A2").unwrap()));
         assert!(!column.contains(CellPos::parse_a1("A3").unwrap()));
         assert!(column.take(&cuts).is_empty());
+    }
+
+    #[test]
+    fn ranges_that_overlap_are_split_once_whatever_cuts_them() {
+        let overlapping = (0..1_000).filter_map(|index: u16| {
+            rect(
+                u32::from(index),
+                index,
+                48_000 + u32::from(index),
+                1_000 + index,
+            )
+        });
+        let (mut held, _) = RangeSet::disjoint(overlapping, 65_536);
+        let before = held.len();
+        let cuts = RangeSet::of((0..24_000).filter_map(|row| rect(row * 2, 999, row * 2, 999)));
+        assert_eq!(held.take(&cuts).len(), 24_000);
+        assert!(held.len() <= before + 4 * 24_000);
+    }
+
+    #[test]
+    fn what_does_not_fit_is_returned_beside_what_is_kept() {
+        let parsed = |text: &str| set(text).iter().collect::<Vec<_>>();
+        let (kept, rest) = RangeSet::disjoint(parsed("A1 C1 E1"), 2);
+        assert_eq!(text(&kept), "A1 C1");
+        assert_eq!(rest, parsed("E1"));
+        let (kept, rest) = RangeSet::disjoint(parsed("A1:C3 B2:D4"), 1);
+        assert_eq!(text(&kept), "A1:C3");
+        assert_eq!(rest, parsed("B2:D4"));
+        let (kept, rest) = RangeSet::disjoint(parsed("A1:C3 B2:D4"), 9);
+        assert_eq!(text(&kept), "A1:C3 D2:D4 B4:C4");
+        assert!(rest.is_empty());
     }
 
     fn moved(text: &str, axis: LineAxis, change: LineChange, at: u32, count: u32) -> String {
@@ -366,6 +463,15 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn disjoint_ranges_hold_the_same_cells_once(held in ranges(), most in 0usize..40) {
+            let (kept, rest) = RangeSet::disjoint(held.clone(), most);
+            prop_assert!(kept.len() <= most);
+            let total: u64 = kept.iter().map(|range| range.cell_count()).sum();
+            prop_assert_eq!(total, cells_of(kept.iter()).len() as u64);
+            prop_assert_eq!(cells_of(kept.iter().chain(rest)), cells_of(held));
+        }
+
         #[test]
         fn a_set_holds_what_a_plain_set_of_cells_holds(held in ranges(), cut in ranges()) {
             let held_set = RangeSet::of(held.clone());

@@ -104,8 +104,7 @@ impl IgnoredNumbers {
                     None => push_token(&mut carried, token),
                 }
             }
-            let mut file = RangeSet::of(ranges);
-            let extra = file.split_off(MAX_IGNORED_RANGES - total);
+            let (file, extra) = RangeSet::disjoint(ranges, MAX_IGNORED_RANGES - total);
             if !extra.is_empty() {
                 tracing::warn!(
                     sheet = id,
@@ -590,6 +589,14 @@ mod tests {
         assert!(ignored.forget(1, &cells("A2"), 0));
         assert!(ignored.forget(1, &cells("B2"), 0));
         assert_eq!(ignored.sqref_for(1), "B1 B3");
+    }
+
+    #[test]
+    fn overlapping_references_are_forgotten_cell_by_cell() {
+        let mut ignored = IgnoredNumbers::from_parts([(1, vec!["A1:C3 B2:D4".to_string()])]);
+        assert!(ignored.forget(1, &cells("C3"), 0));
+        assert!(!ignored.is_ignored(1, pos("C3")));
+        assert_eq!(ignored.sqref_for(1), "A1:C2 D2:D4 A3:B3 B4:C4");
     }
 
     #[test]
