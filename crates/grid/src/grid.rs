@@ -494,6 +494,12 @@ impl Grid {
         shown_contains(&self.shown_rows, &self.shown_cols, pos)
     }
 
+    // Whether the visible-range cache flags `pos` as a number stored as text.
+    // Render and menus read this; the engine is never queried per frame.
+    pub fn number_as_text_at(&self, pos: CellPos) -> bool {
+        self.cells.get(&pos).is_some_and(|cell| cell.number_as_text)
+    }
+
     pub fn cached_ranges(&self) -> Vec<Range> {
         let margin = if self.scroll_drag.is_some() {
             0

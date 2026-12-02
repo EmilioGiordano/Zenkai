@@ -39,6 +39,9 @@ mod display;
 mod duplicate_actions;
 mod duplicate_removal;
 mod error_convert;
+mod error_convert_orchestration;
+mod error_convert_render;
+mod error_convert_report;
 mod fill_handle;
 mod filters;
 mod format_cells;
@@ -275,6 +278,7 @@ pub struct Workspace {
     removal: Option<duplicate_removal::Removal>,
     conversion: Option<error_convert::Conversion>,
     conversion_requests: u64,
+    error_state: Option<error_convert::ErrorState>,
     error_menu: Option<CellPos>,
     error_focus: FocusHandle,
     undo_transient: Option<(WorkbookId, EditMark, error_convert::UndoSlot)>,
@@ -531,6 +535,7 @@ impl Workspace {
             removal: None,
             conversion: None,
             conversion_requests: 0,
+            error_state: None,
             error_menu: None,
             error_focus: cx.focus_handle(),
             undo_transient: None,
@@ -737,6 +742,7 @@ impl Workspace {
             }
             grid.set_center_runs(runs, cx);
         });
+        self.refresh_error_state(cx);
     }
 
     // While a batch recalculates, rows the grid never loaded show their values from before
@@ -1367,6 +1373,7 @@ impl Workspace {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
                 self.error_menu = None;
+                self.refresh_error_state(cx);
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
@@ -4311,26 +4318,13 @@ impl Workspace {
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
-                                let error_context = self
-                                    .documents
-                                    .sheet_on_screen()
-                                    .map(|document| (document.shared_workbook(), document.sheet));
                                 move |menu, _, cx| {
                                     let grid = grid.read(cx);
-                                    let target = grid.menu_target();
-                                    let show_errors =
-                                        error_context.as_ref().is_some_and(|(shared, sheet)| {
-                                            error_convert::error_tag_at(
-                                                grid,
-                                                &document::read_shared(shared),
-                                                *sheet,
-                                            )
-                                            .is_some()
-                                        });
+                                    let show_errors = error_convert::error_tag_at(grid).is_some();
                                     selection_menu::build(
                                         menu,
                                         grid_focus.clone(),
-                                        target,
+                                        grid.menu_target(),
                                         show_errors,
                                     )
                                 }
