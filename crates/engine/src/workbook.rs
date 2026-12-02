@@ -798,8 +798,6 @@ impl Workbook {
         }
     }
 
-    // Content is logged before it is written, so a write that failed has already forgotten
-    // the ignores of its cells.
     fn settle_ignores(&mut self) {
         if self.model.is_edit_group_open() {
             return;
@@ -809,10 +807,10 @@ impl Workbook {
         }
     }
 
-    fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
-        if written.is_err() {
-            self.settle_ignores();
-        }
+    // Ignores are forgotten before their cells are written, so every command that forgets
+    // them ends here: a write that failed or made no step gets them back.
+    pub(crate) fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
+        self.settle_ignores();
         written
     }
 
@@ -1187,12 +1185,12 @@ impl Workbook {
         };
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
         self.log_content(sheet, rest);
-        self.fill_lines(sheet, rest, prepared, &number_formats, &[])
-            .inspect(|()| {
-                if styled {
-                    self.model.count_copy_edit();
-                }
-            })
+        let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &[]);
+        self.settled(filled).inspect(|()| {
+            if styled {
+                self.model.count_copy_edit();
+            }
+        })
     }
 
     pub(crate) fn write_number_formats(
@@ -2327,7 +2325,8 @@ impl Engine for Workbook {
             .write_removing_within(sheet, range, |model| {
                 model.remove_duplicate_rows(&area(sheet, range), headers.rows(), &columns)
             })
-            .map_err(engine_error)?;
+            .map_err(engine_error);
+        let rows = self.settled(rows)?;
         if rows.removed > 0 {
             self.model.count_moved_edit();
             if styled {
@@ -2590,7 +2589,6 @@ impl Engine for Workbook {
         if rest.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        self.log_content(sheet, rest);
         let lines: Vec<(Option<CellPos>, Range)> = if down {
             (rest.start.col.get()..=rest.end.col.get())
                 .map(|col| {
@@ -2656,12 +2654,13 @@ impl Engine for Workbook {
         };
         let prepared =
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
-        self.fill_lines(sheet, rest, prepared, &[], &style_sources)
-            .inspect(|()| {
-                if styled {
-                    self.model.count_copy_edit();
-                }
-            })
+        self.log_content(sheet, rest);
+        let filled = self.fill_lines(sheet, rest, prepared, &[], &style_sources);
+        self.settled(filled).inspect(|()| {
+            if styled {
+                self.model.count_copy_edit();
+            }
+        })
     }
 
     fn clear_formats(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -2680,7 +2679,7 @@ impl Engine for Workbook {
     }
 
     fn clear_all(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_content(sheet, range);
+        self.log_bookkeeping(sheet, range);
         // Whole rows or columns can carry row or column styles, which are not cells, so
         // they need the formatting pass too (a second undo step). Otherwise one call on
         // the used part clears everything there is, in one step.
@@ -2700,24 +2699,26 @@ impl Engine for Workbook {
         };
         // As `clear`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, used)?;
-        if skipped.is_empty() {
-            return self
-                .model
+        self.forget_ignores(sheet, &RangeSet::of([used]));
+        let cleared = if skipped.is_empty() {
+            self.model
                 .range_clear_all(&area(sheet, used))
-                .map_err(rejected);
-        }
-        let runs = crate::auto_filter::rows_around(used, &skipped);
-        self.as_one_undo_step(|book| {
-            runs.iter().try_for_each(|(first, last)| {
-                let run = Range::new(
-                    CellPos::new(*first, used.start.col),
-                    CellPos::new(*last, used.end.col),
-                );
-                book.model
-                    .range_clear_all(&area(sheet, run))
-                    .map_err(rejected)
+                .map_err(rejected)
+        } else {
+            let runs = crate::auto_filter::rows_around(used, &skipped);
+            self.as_one_undo_step(|book| {
+                runs.iter().try_for_each(|(first, last)| {
+                    let run = Range::new(
+                        CellPos::new(*first, used.start.col),
+                        CellPos::new(*last, used.end.col),
+                    );
+                    book.model
+                        .range_clear_all(&area(sheet, run))
+                        .map_err(rejected)
+                })
             })
-        })
+        };
+        self.settled(cleared)
     }
 
     // IronCalc visits every cell of an area it clears, so only the cells holding contents
@@ -2726,7 +2727,7 @@ impl Engine for Workbook {
     // that would grow the used area. All rectangles go in one call, so one undo step. As
     // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_content(sheet, range);
+        self.log_bookkeeping(sheet, range);
         let skipped = self.skipped_rows(sheet, range)?;
         let mut cells = self.content_cells_in(sheet, range)?;
         cells.retain(|cell| !skipped.contains(&cell.row.get()));
@@ -2737,11 +2738,14 @@ impl Engine for Workbook {
             .into_iter()
             .map(|rectangle| area(sheet, rectangle))
             .collect();
-        self.model
+        self.forget_ignores(sheet, &RangeSet::of([range]));
+        let cleared = self
+            .model
             .edit_keeping_cells(|model| {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
-            .map_err(rejected)
+            .map_err(rejected);
+        self.settled(cleared)
     }
 
     fn apply_style(

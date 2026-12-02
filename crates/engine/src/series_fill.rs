@@ -185,12 +185,13 @@ impl Workbook {
                 let formats = blocks::number_formats(lines, written, plan.cells);
                 self.log_content(sheet, written);
                 // Formats go first: a cell formatted as text would keep a number as text.
-                self.in_fill_group(sheet, written, |book| {
+                let filled = self.in_fill_group(sheet, written, |book| {
                     book.write_number_formats(sheet, &formats)?;
                     blocks
                         .iter()
                         .try_for_each(|(origin, rows)| book.set_inputs(sheet, *origin, rows))
-                })?;
+                });
+                self.settled(filled)?;
             }
         }
         Ok(plan)

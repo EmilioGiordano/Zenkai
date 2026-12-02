@@ -2,7 +2,7 @@
 // and ignores persist in ignoredErrors or last only for the session.
 #![allow(clippy::unwrap_used)]
 
-use zenkai_engine::{Engine, Workbook, open_xlsx};
+use zenkai_engine::{Engine, FillMode, HeaderRow, Workbook, open_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
@@ -422,6 +422,81 @@ fn a_replace_that_stops_half_way_forgets_the_written_cells_only() {
     assert_eq!(flags(&book, &["D1", "A4"]), [false, false]);
     book.undo().unwrap();
     assert_eq!(flags(&book, &["D1", "A4"]), [true, true]);
+}
+
+// B1:B2 holds an array formula no command may split; D2 is ignored.
+fn book_with_an_array() -> Workbook {
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_array_formula(0, 1, 1, 1, "{=A1:A2*2}").unwrap();
+    sheet.write_string(0, 3, "5").unwrap();
+    sheet.write_string(1, 3, "6").unwrap();
+    let bytes = source.save_to_buffer().unwrap();
+    let mut book = Workbook::from_xlsx_bytes(&bytes, "array").unwrap();
+    book.ignore_number_text(SHEET, &[pos(1, 3)], true).unwrap();
+    book
+}
+
+#[test]
+fn a_refused_command_forgets_no_ignore() {
+    let commands: [fn(&mut Workbook) -> bool; 5] = [
+        |book| book.clear(SHEET, range("B2:D2")).is_err(),
+        |book| book.clear_all(SHEET, range("B2:D2")).is_err(),
+        |book| book.fill(SHEET, range("B1:D2"), true).is_err(),
+        |book| {
+            book.extend(SHEET, range("B1:D1"), range("B1:D2"), FillMode::Copy)
+                .is_err()
+        },
+        |book| {
+            book.remove_duplicate_rows(
+                SHEET,
+                range("D1:D2"),
+                HeaderRow::Absent,
+                &[ColIdx::clamped(0)],
+            )
+            .is_err()
+        },
+    ];
+    for (index, refused) in commands.into_iter().enumerate() {
+        let mut book = book_with_an_array();
+        assert!(refused(&mut book), "{index}");
+        assert_eq!(flags(&book, &["D1", "D2"]), [true, false], "{index}");
+        let reopened = saved_and_reopened(&book);
+        assert_eq!(flags(&reopened, &["D1", "D2"]), [true, false], "{index}");
+        book.undo().unwrap();
+        assert_eq!(flags(&book, &["D1", "D2"]), [true, true], "{index}");
+    }
+}
+
+#[test]
+fn removing_no_duplicates_forgets_no_ignore() {
+    let mut book = text_rows(&[&["1"], &["2"]]);
+    book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap();
+    let rows = book
+        .remove_duplicate_rows(
+            SHEET,
+            range("A1:A2"),
+            HeaderRow::Absent,
+            &[ColIdx::clamped(0)],
+        )
+        .unwrap();
+    assert_eq!(rows.removed, 0);
+    assert_eq!(flags(&book, &["A1", "A2"]), [false, true]);
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["A1", "A2"]), [false, true]);
+}
+
+#[test]
+fn clearing_whole_columns_gives_the_ignores_back_with_the_contents() {
+    let mut book = text_rows(&[&["1"]]);
+    book.ignore_number_text(SHEET, &[pos(0, 0)], true).unwrap();
+    let column = Range::new(pos(0, 0), pos(1_048_575, 0));
+    book.clear_all(SHEET, column).unwrap();
+    assert!(!book.number_text_ignored(SHEET, pos(0, 0)));
+    while book.input(SHEET, pos(0, 0)).is_empty() {
+        book.undo().unwrap();
+    }
+    assert!(book.number_text_ignored(SHEET, pos(0, 0)));
 }
 
 #[test]
