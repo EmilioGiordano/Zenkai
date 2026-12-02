@@ -200,8 +200,7 @@ pub(crate) fn many_digits(piece: &str, marks: NumberMarks) -> bool {
 
 fn month_prefix_len(upper: &str) -> Option<usize> {
     for month in [
-        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV",
-        "DEC",
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV", "DEC",
     ] {
         if upper.starts_with(month) {
             return Some(month.len());
@@ -274,22 +273,17 @@ pub(crate) fn general_number_reworded(piece: &str, marks: NumberMarks) -> bool {
         return false;
     }
     let trimmed = piece.trim_matches([' ', '\u{a0}']);
-    if number.to_ascii_lowercase() != trimmed.to_ascii_lowercase() {
+    if !number.eq_ignore_ascii_case(trimmed) {
         return true;
     }
     if trimmed.contains(['e', 'E']) {
         return true;
     }
-    if trimmed.contains(marks.decimal()) {
-        if let Some(dot) = trimmed.rfind(marks.decimal()) {
-            let fraction = &trimmed[dot + marks.decimal().len_utf8()..];
-            let digits = fraction.trim_end_matches(|c: char| !c.is_ascii_digit());
-            if digits.ends_with('0') {
-                return true;
-            }
-        }
-    }
-    false
+    trimmed.rfind(marks.decimal()).is_some_and(|dot| {
+        let fraction = &trimmed[dot + marks.decimal().len_utf8()..];
+        let digits = fraction.trim_end_matches(|c: char| !c.is_ascii_digit());
+        digits.ends_with('0')
+    })
 }
 
 // Excel's General: numbers become numbers (leading zeros and grouping go), whatever the
