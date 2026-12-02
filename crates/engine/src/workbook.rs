@@ -212,6 +212,14 @@ pub trait Engine: Send {
         sheet: SheetId,
         scan: &NumberTextScan,
     ) -> Result<NumberTextOutcome, EngineError>;
+    // As `flagged_number_text`, stopping with `Cancelled` at the next checkpoint when
+    // `cancel` is raised. `ignore_number_text` applies what it returns in one undo step.
+    fn scan_flagged_number_text(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<CellPos>, EngineError>;
     // Every flagged cell of `range`.
     fn flagged_number_text(
         &self,
@@ -3545,11 +3553,25 @@ impl Engine for Workbook {
         sheet: SheetId,
         range: Range,
     ) -> Result<Vec<CellPos>, EngineError> {
-        let cells = self.content_cells_in(sheet, range)?;
-        Ok(cells
-            .into_iter()
-            .filter(|pos| self.number_text_at(sheet, *pos).is_some())
-            .collect())
+        self.scan_flagged_number_text(sheet, range, &AtomicBool::new(false))
+    }
+
+    fn scan_flagged_number_text(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<CellPos>, EngineError> {
+        let mut flagged = Vec::new();
+        for (index, pos) in self.content_cells_in(sheet, range)?.into_iter().enumerate() {
+            if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            if self.number_text_at(sheet, pos).is_some() {
+                flagged.push(pos);
+            }
+        }
+        Ok(flagged)
     }
 
     fn ignore_number_text(

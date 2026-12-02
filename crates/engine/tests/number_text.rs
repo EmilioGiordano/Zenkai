@@ -2,7 +2,9 @@
 // and ignores persist in ignoredErrors or last only for the session.
 #![allow(clippy::unwrap_used)]
 
-use zenkai_engine::{Engine, FillMode, HeaderRow, Workbook, open_xlsx};
+use std::sync::atomic::AtomicBool;
+
+use zenkai_engine::{Engine, EngineError, FillMode, HeaderRow, Workbook, open_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues};
 
 const SHEET: SheetId = SheetId(0);
@@ -302,6 +304,24 @@ fn replacing_ignored_cells_reflags_each_of_them() {
     assert_eq!(flags(&book, &["A1", "A2", "A3"]), [true, false, false]);
     let reopened = saved_and_reopened(&book);
     assert_eq!(flags(&reopened, &["A1", "A2", "A3"]), [true, false, false]);
+}
+
+#[test]
+fn a_cancelled_scan_of_flagged_cells_stops_and_a_finished_one_ignores_in_one_step() {
+    let mut book = text_rows(&[&["49", "apple"], &["007", "30"]]);
+    let area = range("A1:B2");
+    assert!(matches!(
+        book.scan_flagged_number_text(SHEET, area, &AtomicBool::new(true)),
+        Err(EngineError::Cancelled)
+    ));
+    let cells = book
+        .scan_flagged_number_text(SHEET, area, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(cells, book.flagged_number_text(SHEET, area).unwrap());
+    assert_eq!(book.ignore_number_text(SHEET, &cells, true).unwrap(), 3);
+    assert_eq!(flags(&book, &["A1", "A2", "B2"]), [false; 3]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2", "B2"]), [true; 3]);
 }
 
 #[test]
