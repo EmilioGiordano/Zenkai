@@ -81,6 +81,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|removal| Some(removal.document) == self.documents.active_id())
             || self.goal_seek_is_solving()
+            || self.rotation_is_running()
     }
 
     // Called when a batch of `id` ends: the removal reports once its own batch has.

@@ -489,6 +489,17 @@ pub fn defaults() -> Vec<Binding> {
         bind("alt-up", DismissFilterList, Some("FilterList")),
         bind("alt-up", DismissFilterList, Some("FilterList > Input")),
         bind("escape", CancelFilter, Some("Workspace && Filtering")),
+        bind("escape", CancelRotation, Some("Workspace && Rotating")),
+        bind("up", FormatListUp, Some("FormatDial")),
+        bind("down", FormatListDown, Some("FormatDial")),
+        bind("pageup", FormatListPageUp, Some("FormatDial")),
+        bind("pagedown", FormatListPageDown, Some("FormatDial")),
+        bind("up", FormatListUp, Some("FormatAlignList")),
+        bind("down", FormatListDown, Some("FormatAlignList")),
+        bind("pageup", FormatListPageUp, Some("FormatAlignList")),
+        bind("pagedown", FormatListPageDown, Some("FormatAlignList")),
+        bind("home", FormatListHome, Some("FormatAlignList")),
+        bind("end", FormatListEnd, Some("FormatAlignList")),
         bind("up", FilterListUp, Some("FilterList")),
         bind("up", FilterListUp, Some("FilterList > Input")),
         bind("down", FilterListDown, Some("FilterList")),
@@ -883,6 +894,62 @@ mod tests {
         assert_eq!(
             bound_to("escape", "Workspace"),
             Some(<DismissNotice as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_rotation_only_in_the_rotating_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Rotating"),
+            Some(<CancelRotation as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn arrows_and_page_keys_step_the_orientation_dial() {
+        assert_eq!(
+            bound_to("up", "FormatDial"),
+            Some(<FormatListUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("down", "FormatDial"),
+            Some(<FormatListDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FormatDial"),
+            Some(<FormatListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FormatDial"),
+            Some(<FormatListPageDown as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn arrows_home_end_step_the_alignment_lists() {
+        assert_eq!(
+            bound_to("up", "FormatAlignList"),
+            Some(<FormatListUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("down", "FormatAlignList"),
+            Some(<FormatListDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FormatAlignList"),
+            Some(<FormatListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FormatAlignList"),
+            Some(<FormatListPageDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("home", "FormatAlignList"),
+            Some(<FormatListHome as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("end", "FormatAlignList"),
+            Some(<FormatListEnd as Action>::name_for_type())
         );
     }
 
