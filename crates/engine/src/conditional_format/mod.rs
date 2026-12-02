@@ -170,7 +170,7 @@ impl Workbook {
             })
             .map_err(rejected)?;
         let format = preset.format();
-        let cells = matches
+        let cells: Vec<(CellPos, CellStyle)> = matches
             .into_iter()
             .map(|(row, col)| {
                 let style = self.style_with(sheet, row, col, &format)?;

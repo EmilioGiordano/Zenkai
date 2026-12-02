@@ -60,10 +60,10 @@ fn preview_cells(
     let preview = book
         .preview_highlight_rule(SHEET, &areas(sqref), rule, Preset::LightRedFill, shown)
         .unwrap();
-    let RulePreview::Cells(cells) = preview else {
-        panic!("the preview was skipped: {preview:?}");
-    };
-    cells
+    match preview {
+        RulePreview::Cells(cells) => cells,
+        RulePreview::TooManyCells => panic!("the preview was skipped"),
+    }
 }
 
 fn stored_rules(book: &Workbook) -> String {
