@@ -2,8 +2,8 @@ use zenkai_datagen::GenerationSpec;
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{
-    BorderPreset, CellPos, ColIdx, HAlign, MAX_COLS, MAX_ROWS, NumberFormat, Range, Rgb, RowIdx,
-    SheetId, SheetInfo, StyleChange, VAlign,
+    BorderPreset, CellPos, ColIdx, HAlign, MAX_COLS, MAX_ROWS, NumberFormat, Range, Rgb, Rotation,
+    RowIdx, SheetId, SheetInfo, StyleChange, VAlign,
 };
 
 use crate::tools::approval_text::{shown_entry, shown_text};
@@ -169,6 +169,14 @@ fn style_label(change: &StyleChange) -> String {
         StyleChange::Wrap(false) => t!("plan.wrap_off").to_string(),
         StyleChange::ShrinkToFit(true) => t!("plan.shrink_on").to_string(),
         StyleChange::ShrinkToFit(false) => t!("plan.shrink_off").to_string(),
+        StyleChange::Rotation(Rotation::Degrees(degrees)) => {
+            t!("plan.rotation_degrees", degrees = degrees).to_string()
+        }
+        StyleChange::Rotation(Rotation::Stacked) => t!("plan.rotation_stacked").to_string(),
+        StyleChange::Rotation(Rotation::Off) => t!("plan.rotation_none").to_string(),
+        StyleChange::Rotation(Rotation::Kept(raw)) => {
+            t!("plan.rotation_degrees", degrees = raw).to_string()
+        }
         StyleChange::FontName(name) => t!("plan.font_name", name = name.as_str()),
         StyleChange::FontSize(size) => t!("plan.font_size", points = size),
         StyleChange::Align(HAlign::General) => t!("plan.align_general").to_string(),
