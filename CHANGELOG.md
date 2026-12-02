@@ -11,7 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Conditional Formatting, Highlight Cells Rules: Greater Than, Less Than, Between, Equal To,
   Text that Contains and Duplicate Values, with a live preview of the visible cells, and
-  Clear Rules from the selection or the sheet, from the toolbar and the palette. Rules are
+  Clear Rules from Selected Cells, from the toolbar and the palette. Rules are
   saved in xlsx and rules Zenkai does not support are kept
   ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
 - Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
