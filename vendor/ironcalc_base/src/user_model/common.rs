@@ -15,6 +15,7 @@ use crate::{
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
+    incremental::Recalculation,
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -702,6 +703,14 @@ impl<'a> UserModel<'a> {
         ) {
             PendingRecalculation::Workbook => self.model.evaluate_indexed(),
             PendingRecalculation::Cells(cells) => self.model.evaluate_incremental(&cells),
+            PendingRecalculation::CellsAndRules(cells) => {
+                self.model.evaluate_incremental(&cells);
+                // A full evaluation, which the incremental one may fall back to, already
+                // applied every rule.
+                if self.model.last_recalculation() == Recalculation::Incremental {
+                    self.model.evaluate_conditional_formatting();
+                }
+            }
         }
     }
 

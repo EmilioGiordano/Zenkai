@@ -193,6 +193,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   181..254 included, and 0 or absent writes nothing (`src/import/styles.rs`,
   `src/export/styles_util.rs`). Needs the `text_rotation` patch in `ironcalc_base`. Test:
   `text_rotation_round_trip` in `src/export/test/test_export.rs`.
+- The export doubles a quote in the text of every text rule's formula (contains, does not
+  contain, begins with, ends with), as it already did for equals, so a text such as
+  `say "hi"` writes a formula Excel parses instead of one it repairs
+  (`src/export/conditional_formatting.rs`). Stands on its own. Test:
+  `quotes_in_the_text_are_doubled_in_every_text_formula` there.
+- The export writes the formulas of a cellIs rule without the leading `=` a rule added
+  through the API may hold, as it already did for a formula rule, since a `<formula>` with
+  one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
+  Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
 - The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
   1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
   cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
@@ -898,6 +907,52 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/types.rs`, `src/user_model/common.rs`). Stands on its own. Tests:
   `text_rotation_sets_clears_and_keeps_its_raw_value` in `src/test/user_model/test_styles.rs`,
   `alignment_default` in `src/test/test_types.rs`.
+- A cellIs rule compares as Excel's comparison operators: text is above every number and
+  booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
+  5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound
+  may be text or a boolean; Between takes its bounds in either order, as before. A position
+  of the range without a cell, or with one kept only for its style, is not recorded one by
+  one: each rule keeps one result for its blanks (`CfRun::blanks`, `cf_blank_results`),
+  which `cf_results` gives to an empty position inside its areas, so a rule over whole
+  columns keeps no entry per row, and a style change (a cut leaves one at its source),
+  which an incremental update does not see, changes no result. A rule
+  past `MAX_CHECKED_RANGES` areas formats no blank (`src/conditional_formatting.rs`,
+  `src/cf_runs.rs`, `Model::evaluate_formula_value` in `src/model.rs`). Needs the
+  conditional formatting runs patch. Tests: the end of
+  `src/test/conditional_formatting/cell_is.rs`.
+- A text rule reads cells as the formula Excel writes for it does: contains, does not
+  contain, begins with and ends with read a number or a boolean as its text, every text rule
+  reads a blank as "" (so does not contain formats empty cells, through the rule's blank
+  result), an error matches only does not contain (ISERROR), and equals compares text only
+  (`text_rule_matches` in `src/conditional_formatting.rs`). Needs the cellIs comparison
+  patch above for the blank results. Tests: the end of
+  `src/test/conditional_formatting/text.rs`.
+- Adding, removing, changing or reordering a conditional formatting rule, and undoing or
+  redoing it, evaluates the edited cells incrementally and then every rule
+  (`PendingRecalculation::CellsAndRules`), instead of the whole workbook, since a rule
+  changes no value (`src/user_model/recalculation.rs`, `UserModel::evaluate` in
+  `src/user_model/common.rs`). Needs the incremental recalculation. Tests:
+  `conditional_formatting_rules` and
+  `a_rule_change_evaluates_the_rules_without_the_formulas` in
+  `src/test/test_recalculation_fallbacks.rs`.
+- `conditional_formatting_matches` (on `Model` and `UserModel`) returns the cells inside a
+  shown rectangle that a rule would format over a range, without storing the rule or
+  touching the stored results, for a live preview: a rule that looks at one cell at a time
+  visits only the shown cells, one that compares with the whole range (duplicates, top 10,
+  averages, scales) reads all of it. `conditional_formatting_formula_to_internal` puts a
+  typed formula in the stored form, so a caller can build a `CfRule` to preview or compare
+  with the stored ones (`src/cf_runs.rs`, `src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Needs the conditional formatting runs patch
+  and the cellIs comparison patch (blank results). Tests:
+  `src/test/conditional_formatting/preview.rs`.
+- `set_conditional_formatting_range` (on `Model` and `UserModel`, one
+  `UpdateConditionalFormatting` undo step) changes only the range of a rule, keeping its
+  format (no new dxf, unlike `update_conditional_formatting`) and priority; the relative
+  references of a formula or cellIs rule move with the top-left cell of its areas, so
+  every cell keeps reading what it read, for trimming a rule to the cells outside a
+  selection (`src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
+  `src/test/conditional_formatting/range.rs`.
 
 Zenkai-only, not for upstream:
 

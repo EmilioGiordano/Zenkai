@@ -1794,7 +1794,7 @@ impl Workbook {
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
-    fn style_view(&self, style: &Style) -> CellStyle {
+    pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
         let valign = v_align_of(style.alignment.as_ref());
         let rotation = rotation_of(style.alignment.as_ref().and_then(|a| a.text_rotation));
