@@ -4735,9 +4735,10 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn reopened(book: &Workbook) -> Workbook {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("book.xlsx");
+    // A later save of the same book copies from the file of the one before, so `dir` must
+    // outlive them all.
+    fn reopened(book: &Workbook, dir: &std::path::Path) -> Workbook {
+        let path = dir.join("book.xlsx");
         let target = crate::save::SaveTarget::Document;
         crate::save::save_xlsx(book.save_snapshot(&path, target).unwrap()).unwrap();
         crate::file::open_xlsx(&path).unwrap().workbook
@@ -4753,7 +4754,8 @@ mod tests {
         book.insert_rows(sheet, RowIdx::clamped(2), 1).unwrap();
         let shifted = (vec!["A6".to_string()], read.1.clone());
         assert_eq!(ignored_parts(&book), shifted);
-        let saved = reopened(&book);
+        let dir = tempfile::tempdir().unwrap();
+        let saved = reopened(&book, dir.path());
         assert_eq!(ignored_parts(&saved), shifted);
         assert!(saved.number_text_ignored(sheet, CellPos::parse_a1("A6").unwrap()));
         assert!(saved.number_text_flag(sheet, CellPos::parse_a1("A1").unwrap()));
@@ -4771,10 +4773,11 @@ mod tests {
         book.delete_rows(sheet, RowIdx::clamped(0), 1).unwrap();
         let shifted = (vec!["A4".to_string()], Vec::new());
         assert_eq!(ignored_parts(&book), shifted);
-        assert_eq!(ignored_parts(&reopened(&book)), shifted);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ignored_parts(&reopened(&book, dir.path())), shifted);
         book.undo().unwrap();
         assert_eq!(ignored_parts(&book), read);
-        assert_eq!(ignored_parts(&reopened(&book)), read);
+        assert_eq!(ignored_parts(&reopened(&book, dir.path())), read);
     }
 
     #[test]
