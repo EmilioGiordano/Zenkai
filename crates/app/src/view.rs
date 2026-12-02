@@ -290,6 +290,7 @@ pub struct Workspace {
     fill_status: fill_handle::FillStatus,
     fill_series: fill_series::Session,
     fill_series_requests: u64,
+    fill_series_busy: Option<SharedString>,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
     retitle: bool,
     generate: Option<generate::GenerateSession>,
@@ -544,6 +545,7 @@ impl Workspace {
             fill_status: fill_handle::FillStatus::default(),
             fill_series: fill_series::Session::default(),
             fill_series_requests: 0,
+            fill_series_busy: None,
             retitle: false,
             generate: None,
             colors,

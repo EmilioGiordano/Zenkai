@@ -93,7 +93,9 @@ impl Workspace {
         let (focus, stops) = match &self.fill_series {
             Session::Entry(dialog) => (dialog.focus.clone(), fill_stops(dialog)),
             Session::Warning(warning) => (warning.focus.clone(), WARNING_STOPS),
-            Session::Idle | Session::Planning(_) | Session::Running(_) => return,
+            Session::Idle | Session::Inspecting(_) | Session::Planning(_) | Session::Running(_) => {
+                return;
+            }
         };
         crate::dialog_focus::cycle(&focus, stops, forward, window, cx);
     }

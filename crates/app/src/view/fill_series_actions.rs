@@ -2,17 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError, SeriesPlan, SeriesRequest, Workbook};
+use zenkai_engine::{EngineError, SeriesPlan, SeriesRefusal, SeriesRequest, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{Range, SheetId, ValueKind};
+use zenkai_types::SheetId;
 
-use super::fill_series::{Dialog, Planning, Session, Warning, seed_cells};
+use super::fill_series::{Dialog, Planning, Session, Warning};
+use super::fill_series_run::Tick;
 use super::{Severity, Workspace};
 use crate::document;
-use crate::fill_series::{
-    Axis, FocusTarget, Kind, KindOfSeed, engine_refusal_text, field_text, parse_fields, seed_text,
-    stop_needed_message, warning_count,
-};
+use crate::fill_series::{FocusTarget, Kind, engine_refusal_text, field_text, parse_fields};
 
 fn texts_of(dialog: &Dialog, cx: &App) -> (String, String) {
     (
@@ -36,45 +34,35 @@ fn focused_fill_target(dialog: &Dialog, window: &Window, cx: &App) -> FocusTarge
     }
 }
 
-// The seed order matches the engine: empty, formula, error value, text.
-fn classify_seed(input: &str, kind: ValueKind, series: Kind) -> Option<KindOfSeed> {
-    if input.is_empty() {
-        return Some(KindOfSeed::Empty);
-    }
-    if input.starts_with('=') && series != Kind::AutoFill {
-        return Some(KindOfSeed::Formula);
-    }
-    if kind == ValueKind::Error {
-        return Some(KindOfSeed::Error);
-    }
-    if series != Kind::AutoFill && kind != ValueKind::Number {
-        return Some(KindOfSeed::Text);
-    }
-    None
-}
-
-// A single cell without a Stop value names a bad seed before it asks for the
-// Stop value. When the rows cannot be read the plan reports the same failure.
-fn stop_needed_refusal(
+// The engine asks for the Stop value of a single cell before it looks at the seed, but the
+// dialog names a bad seed first, as Validation.html draws. Planning again with a Stop value
+// makes the engine's own seed check answer, so no seed rule is repeated here.
+fn plan_naming_a_bad_seed_first(
     workbook: &Workbook,
     sheet: SheetId,
-    range: Range,
-    axis: Axis,
-    kind: Kind,
-) -> (String, FocusTarget) {
-    let bad_seed = workbook
-        .skipped_rows(sheet, range)
-        .ok()
-        .and_then(|skipped| {
-            seed_cells(range, axis, &skipped)
-                .into_iter()
-                .find_map(|pos| {
-                    let view = workbook.cell(sheet, pos);
-                    classify_seed(&workbook.input(sheet, pos), view.kind, kind)
-                        .map(|seed| seed_text(seed, pos, &view.text))
-                })
-        });
-    bad_seed.unwrap_or_else(|| (stop_needed_message(), FocusTarget::Stop))
+    request: SeriesRequest,
+    cancel: &AtomicBool,
+) -> Result<SeriesPlan, EngineError> {
+    let planned = workbook.plan_series(sheet, request, cancel);
+    if !matches!(planned, Err(EngineError::Series(SeriesRefusal::StopNeeded))) {
+        return planned;
+    }
+    let probe = SeriesRequest {
+        stop: Some(0.0),
+        ..request
+    };
+    match workbook.plan_series(sheet, probe, cancel) {
+        Err(
+            seed @ EngineError::Series(
+                SeriesRefusal::SeedEmpty(_)
+                | SeriesRefusal::SeedError { .. }
+                | SeriesRefusal::SeedText(_)
+                | SeriesRefusal::SeedFormula(_),
+            ),
+        ) => Err(seed),
+        Err(EngineError::Cancelled) => Err(EngineError::Cancelled),
+        _ => planned,
+    }
 }
 
 fn shown_step_text(raw: &str) -> &str {
@@ -146,10 +134,6 @@ impl Workspace {
             }
         };
         let range = origin.before.range();
-        let extent = match axis {
-            Axis::Columns => range.rows(),
-            Axis::Rows => u32::from(range.cols()),
-        };
         let Some(document) = self
             .documents
             .active()
@@ -160,16 +144,6 @@ impl Workspace {
             return;
         };
         let sheet = document.sheet;
-        if extent == 1 && stop.is_none() && kind != Kind::AutoFill {
-            let Some(workbook) = document.workbook() else {
-                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-                return;
-            };
-            let (message, target) = stop_needed_refusal(&workbook, sheet, range, axis, kind);
-            drop(workbook);
-            self.refuse_fill_entry(message, target, window, cx);
-            return;
-        }
         let Some(shared) = document.begin_read() else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
@@ -198,11 +172,13 @@ impl Workspace {
             focus,
         });
         cx.notify();
+        self.show_fill_series_after_delay(Tick::Planning(id), cx);
         cx.spawn_in(window, async move |this, cx| {
             let planned = cx
                 .background_executor()
                 .spawn(async move {
-                    document::read_shared(&shared).plan_series(sheet, request, &stop_planning)
+                    let workbook = document::read_shared(&shared);
+                    plan_naming_a_bad_seed_first(&workbook, sheet, request, &stop_planning)
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
@@ -235,23 +211,32 @@ impl Workspace {
         else {
             return;
         };
+        self.clear_fill_busy(cx);
         let current = self
             .documents
             .active()
             .is_some_and(|document| dialog.origin.is_current(document));
         if !current {
+            self.notify(Severity::Warning, t!("series.n_stale"), cx);
             self.focus_grid(window, cx);
             return;
         }
         match planned {
             Err(EngineError::Series(refusal)) => {
                 let (step_text, stop_text) = texts_of(&dialog, cx);
-                let (message, target) =
-                    engine_refusal_text(&refusal, shown_step_text(&step_text), stop_text.trim());
+                let (message, target) = engine_refusal_text(
+                    &refusal,
+                    dialog.kind,
+                    shown_step_text(&step_text),
+                    stop_text.trim(),
+                );
                 self.fill_series = Session::Entry(dialog);
                 self.refuse_fill_entry(message, target, window, cx);
             }
-            Err(EngineError::Cancelled) => self.focus_grid(window, cx),
+            Err(EngineError::Cancelled) => {
+                self.notify(Severity::Info, t!("series.n_cancelled"), cx);
+                self.focus_grid(window, cx);
+            }
             Err(error) => {
                 tracing::warn!(%error, "Fill Series could not plan the fill");
                 self.notify(Severity::Error, error.to_string(), cx);
@@ -260,7 +245,7 @@ impl Workspace {
             Ok(plan) => match plan.written() {
                 Some(written) if plan.occupied() > 0 => {
                     let warning = Warning {
-                        count: warning_count(plan.occupied(), written),
+                        count: t!("series.c_count", count = plan.occupied(), range = written),
                         request,
                         total: plan.cells(),
                         back_to,
@@ -321,7 +306,8 @@ impl Workspace {
                 self.focus_fill_target(back_to, window, cx);
                 cx.notify();
             }
-            Session::Idle | Session::Planning(_) | Session::Running(_) => {}
+            Session::Idle | Session::Inspecting(_) | Session::Planning(_) | Session::Running(_) => {
+            }
         }
     }
 
@@ -332,7 +318,9 @@ impl Workspace {
         match &self.fill_series {
             Session::Planning(planning) => planning.cancel.store(true, Ordering::Relaxed),
             Session::Running(running) => running.cancel.store(true, Ordering::Relaxed),
-            Session::Idle | Session::Entry(_) | Session::Warning(_) => return,
+            Session::Idle | Session::Inspecting(_) | Session::Entry(_) | Session::Warning(_) => {
+                return;
+            }
         }
         cx.notify();
     }
@@ -340,39 +328,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_types::ValueKind;
-
-    use super::{classify_seed, shown_step_text};
-    use crate::fill_series::{Kind, KindOfSeed};
-
-    #[test]
-    fn an_empty_seed_is_refused_for_every_type() {
-        for kind in [Kind::Linear, Kind::Date, Kind::AutoFill] {
-            let seed = classify_seed("", ValueKind::Empty, kind);
-            assert!(matches!(seed, Some(KindOfSeed::Empty)));
-        }
-    }
-
-    #[test]
-    fn only_auto_fill_continues_a_formula() {
-        let linear = classify_seed("=A1+1", ValueKind::Number, Kind::Linear);
-        assert!(matches!(linear, Some(KindOfSeed::Formula)));
-        assert!(classify_seed("=A1+1", ValueKind::Number, Kind::AutoFill).is_none());
-    }
-
-    #[test]
-    fn an_error_value_is_named_before_text() {
-        let seed = classify_seed("#N/A", ValueKind::Error, Kind::Linear);
-        assert!(matches!(seed, Some(KindOfSeed::Error)));
-    }
-
-    #[test]
-    fn text_needs_auto_fill_and_numbers_pass() {
-        let text = classify_seed("Item 1", ValueKind::Text, Kind::Growth);
-        assert!(matches!(text, Some(KindOfSeed::Text)));
-        assert!(classify_seed("Item 1", ValueKind::Text, Kind::AutoFill).is_none());
-        assert!(classify_seed("5", ValueKind::Number, Kind::Linear).is_none());
-    }
+    use super::shown_step_text;
 
     #[test]
     fn a_blank_step_is_shown_as_one() {

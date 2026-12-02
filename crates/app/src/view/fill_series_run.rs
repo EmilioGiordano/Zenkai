@@ -3,20 +3,43 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::*;
-use zenkai_engine::{EngineError, SeriesIn, SeriesRequest};
+use zenkai_engine::{EngineError, SeriesRequest};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, WorkbookId};
+use zenkai_types::{Range, WorkbookId};
 
 use super::fill_series::{FilledStats, RunOutcome, Running, Session};
 use super::{Severity, Workspace};
 use crate::document::Document;
-use crate::fill_series::{
-    FocusTarget, busy_hint, busy_text, cancelled_text, result_columns, result_down, result_right,
-    result_rows,
-};
+use crate::fill_series::{FocusTarget, busy_text, expanded_corner, result_text};
 use crate::job_pill::SHOW_AFTER;
 
 const TICK: Duration = Duration::from_millis(120);
+
+pub(super) enum Tick {
+    Planning(u64),
+    Running {
+        progress: Arc<AtomicU64>,
+        total: u64,
+    },
+}
+
+enum Ending {
+    Cancelled,
+    Unchanged,
+    Failed(String),
+    Filled(FilledStats),
+}
+
+// A fill still queued behind other edits has not run yet, so it keeps waiting.
+fn ending_of(outcome: RunOutcome, queued: bool) -> Option<Ending> {
+    match outcome {
+        RunOutcome::Waiting if queued => None,
+        RunOutcome::Waiting | RunOutcome::Cancelled => Some(Ending::Cancelled),
+        RunOutcome::Unchanged => Some(Ending::Unchanged),
+        RunOutcome::Failed(message) => Some(Ending::Failed(message)),
+        RunOutcome::Filled(stats) => Some(Ending::Filled(stats)),
+    }
+}
 
 impl Workspace {
     // The fill runs in the same background edit as every other write, so
@@ -56,7 +79,7 @@ impl Workspace {
                     (Some(written), Some(reach)) => RunOutcome::Filled(FilledStats {
                         written,
                         reach,
-                        columns: request.series_in == SeriesIn::Columns,
+                        series_in: request.series_in,
                     }),
                     _ => RunOutcome::Unchanged,
                 },
@@ -82,46 +105,45 @@ impl Workspace {
             focus,
         });
         cx.notify();
-        self.show_fill_series_after_delay(progress, total, cx);
+        self.show_fill_series_after_delay(Tick::Running { progress, total }, cx);
     }
 
     // A fill that ends within the stock delay never shows its pill.
-    fn show_fill_series_after_delay(
-        &mut self,
-        progress: Arc<AtomicU64>,
-        total: u64,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn show_fill_series_after_delay(&mut self, tick: Tick, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHOW_AFTER).await;
-            let tick = this.update(cx, |this, cx| this.tick_fill_series(&progress, total, cx));
-            if !matches!(tick, Ok(true)) {
-                return;
-            }
             loop {
-                cx.background_executor().timer(TICK).await;
-                let tick = this.update(cx, |this, cx| this.tick_fill_series(&progress, total, cx));
-                if !matches!(tick, Ok(true)) {
+                let shown = this.update(cx, |this, cx| this.tick_fill_series(&tick, cx));
+                if !matches!(shown, Ok(true)) {
                     return;
                 }
+                cx.background_executor().timer(TICK).await;
             }
         })
         .detach();
     }
 
-    fn tick_fill_series(
-        &mut self,
-        progress: &AtomicU64,
-        total: u64,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.fill_series_running() {
-            return false;
-        }
-        let done = progress.load(Ordering::Relaxed).min(total);
-        self.busy = Some(format!("{} {}", busy_text(done, total), busy_hint()).into());
+    fn tick_fill_series(&mut self, tick: &Tick, cx: &mut Context<Self>) -> bool {
+        let status = match (tick, &self.fill_series) {
+            (Tick::Planning(id), Session::Planning(planning)) if planning.id == *id => {
+                t!("series.busy_planning").to_string()
+            }
+            (Tick::Running { progress, total }, Session::Running(_)) => {
+                busy_text(progress.load(Ordering::Relaxed).min(*total), *total)
+            }
+            _ => return false,
+        };
+        let label: SharedString = format!("{status} {}", t!("series.busy_hint")).into();
+        self.fill_series_busy = Some(label.clone());
+        self.busy = Some(label);
         cx.notify();
         true
+    }
+
+    pub(super) fn clear_fill_busy(&mut self, cx: &mut Context<Self>) {
+        if let Some(label) = self.fill_series_busy.take() {
+            self.clear_busy(&label, cx);
+        }
     }
 
     // Called when a batch of `id` ends: the fill reports once its own batch has.
@@ -138,22 +160,22 @@ impl Workspace {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if matches!(outcome, RunOutcome::Waiting) && queued {
+        let Some(ending) = ending_of(outcome, queued) else {
             return;
-        }
+        };
         let Session::Running(running) = std::mem::take(&mut self.fill_series) else {
             return;
         };
-        self.busy = None;
+        self.clear_fill_busy(cx);
         self.refocus_grid = true;
-        match outcome {
-            RunOutcome::Waiting | RunOutcome::Cancelled => {
+        match ending {
+            Ending::Cancelled => {
                 self.forget_fill_series(&running);
-                self.notify(Severity::Info, cancelled_text(), cx);
+                self.notify(Severity::Info, t!("series.n_cancelled"), cx);
             }
-            RunOutcome::Failed(message) => self.notify(Severity::Error, message, cx),
-            RunOutcome::Unchanged => self.forget_fill_series(&running),
-            RunOutcome::Filled(stats) => self.settle_filled_series(&running, &stats, cx),
+            Ending::Failed(message) => self.notify(Severity::Error, message, cx),
+            Ending::Unchanged => self.forget_fill_series(&running),
+            Ending::Filled(stats) => self.settle_filled_series(&running, &stats, cx),
         }
         cx.notify();
     }
@@ -167,32 +189,20 @@ impl Workspace {
         if self.documents.active_id() == Some(running.id) {
             self.expand_fill_selection(running, stats.written, cx);
         }
-        let reach = stats.reach;
-        let text = match (reach.lines > 1, stats.columns) {
-            (true, true) => result_columns(reach.lines, reach.last.row.get() + 1),
-            (true, false) => result_rows(reach.lines, reach.last.col.letters()),
-            (false, true) => result_down(reach.last.row.get() + 1, reach.stopped),
-            (false, false) => result_right(reach.last.col.letters(), reach.stopped),
-        };
-        self.notify(Severity::Info, text, cx);
+        self.notify(
+            Severity::Info,
+            result_text(stats.reach, stats.series_in),
+            cx,
+        );
     }
 
-    // The selection becomes the union of the old selection and the filled
-    // range; the active cell does not move.
+    // The selection grows to cover the filled range and the active cell does not move.
     fn expand_fill_selection(&mut self, running: &Running, written: Range, cx: &mut Context<Self>) {
         let before = running.origin.before;
         if self.grid.read(cx).selection() != before {
             return;
         }
-        let start = CellPos::new(
-            before.range().start.row.min(written.start.row),
-            before.range().start.col.min(written.start.col),
-        );
-        let end = CellPos::new(
-            before.range().end.row.max(written.end.row),
-            before.range().end.col.max(written.end.col),
-        );
-        let corner = if before.active == start { end } else { start };
+        let corner = expanded_corner(before.active, before.range(), written);
         self.grid.update(cx, |grid, cx| {
             grid.select_in_place(before.active, corner, cx)
         });
@@ -218,7 +228,64 @@ impl Workspace {
             _ => return,
         }
         self.fill_series = Session::Idle;
-        self.busy = None;
+        self.clear_fill_busy(cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_engine::{SeriesIn, SeriesReach};
+    use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+
+    use super::{Ending, ending_of};
+    use crate::view::fill_series::{FilledStats, RunOutcome};
+
+    fn filled() -> RunOutcome {
+        let cell = CellPos::new(RowIdx::clamped(4), ColIdx::clamped(0));
+        RunOutcome::Filled(FilledStats {
+            written: Range::single(cell),
+            reach: SeriesReach {
+                lines: 1,
+                last: cell,
+                stopped: false,
+            },
+            series_in: SeriesIn::Columns,
+        })
+    }
+
+    #[test]
+    fn a_fill_still_queued_behind_other_edits_keeps_waiting() {
+        assert!(ending_of(RunOutcome::Waiting, true).is_none());
+    }
+
+    #[test]
+    fn a_fill_that_never_ran_ends_as_cancelled() {
+        for (outcome, queued) in [
+            (RunOutcome::Waiting, false),
+            (RunOutcome::Cancelled, false),
+            (RunOutcome::Cancelled, true),
+        ] {
+            assert!(matches!(
+                ending_of(outcome, queued),
+                Some(Ending::Cancelled)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_settled_fill_ends_as_what_the_edit_reported() {
+        assert!(matches!(
+            ending_of(RunOutcome::Unchanged, true),
+            Some(Ending::Unchanged)
+        ));
+        assert!(matches!(
+            ending_of(RunOutcome::Failed("no".into()), false),
+            Some(Ending::Failed(message)) if message == "no"
+        ));
+        assert!(matches!(
+            ending_of(filled(), true),
+            Some(Ending::Filled(stats)) if stats.reach.lines == 1
+        ));
     }
 }

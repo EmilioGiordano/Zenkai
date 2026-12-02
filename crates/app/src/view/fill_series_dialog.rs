@@ -115,7 +115,7 @@ impl Workspace {
                     .size_0()
                     .into_any_element(),
             ),
-            Session::Idle => None,
+            Session::Idle | Session::Inspecting(_) => None,
         }
     }
 
