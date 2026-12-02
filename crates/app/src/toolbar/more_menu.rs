@@ -1,22 +1,31 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
-use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
 
+use super::{FormatPainterButton, menu_items as autosum_items};
 use crate::actions::*;
 use crate::interface_scale;
-use crate::toolbar::menu_items as autosum_items;
+use crate::keymap;
 
 const MORE_MENU_HEIGHT: f32 = 450.0;
 
-pub fn borders_rows(menu: PopupMenu) -> PopupMenu {
+pub(super) fn borders_rows(menu: PopupMenu) -> PopupMenu {
     menu.menu(t!("toolbar.border_bottom"), Box::new(BorderBottom))
         .menu(t!("toolbar.borders_all"), Box::new(BordersAll))
         .menu(t!("toolbar.borders_outside"), Box::new(BordersOutside))
         .menu(t!("toolbar.borders_none"), Box::new(BordersNone))
+}
+
+// What the bar shows of the controls that moved, so a row says the same as the button did.
+#[derive(Clone)]
+pub(super) struct MoreState {
+    pub(super) style: CellStyle,
+    pub(super) filtered: bool,
+    pub(super) painter: FormatPainterButton,
 }
 
 struct MovedRow {
@@ -24,6 +33,7 @@ struct MovedRow {
     label: &'static str,
     action: Box<dyn Action>,
     pressed: bool,
+    disabled: bool,
 }
 
 fn row(icon: IconName, label: &'static str, action: impl Action) -> MovedRow {
@@ -32,6 +42,7 @@ fn row(icon: IconName, label: &'static str, action: impl Action) -> MovedRow {
         label,
         action: Box::new(action),
         pressed: false,
+        disabled: false,
     }
 }
 
@@ -39,18 +50,35 @@ fn pressed(row: MovedRow, pressed: bool) -> MovedRow {
     MovedRow { pressed, ..row }
 }
 
-fn moved_row(id: &str, style: &CellStyle, filtered: bool) -> Option<MovedRow> {
+fn moved_row(id: &str, state: &MoreState) -> Option<MovedRow> {
+    let MoreState {
+        style,
+        filtered,
+        painter,
+    } = state;
     let moved = match id {
         "new" => row(IconName::FilePlus, t!("toolbar.new"), NewWorkbook),
         "open" => row(IconName::FolderOpen, t!("toolbar.open"), Open),
         "save" => row(IconName::Save, t!("toolbar.save"), Save),
         "undo" => row(IconName::Undo2, t!("toolbar.undo"), Undo),
         "redo" => row(IconName::Redo2, t!("toolbar.redo"), Redo),
-        "painter" => row(
-            IconName::Paintbrush,
-            t!("toolbar.format_painter"),
-            FormatPainter,
-        ),
+        "painter" => MovedRow {
+            label: if *painter == FormatPainterButton::Locked {
+                t!("toolbar.format_painter_locked")
+            } else {
+                t!("toolbar.format_painter")
+            },
+            pressed: matches!(
+                painter,
+                FormatPainterButton::Armed | FormatPainterButton::Locked
+            ),
+            disabled: *painter == FormatPainterButton::Disabled,
+            ..row(
+                IconName::Paintbrush,
+                t!("toolbar.format_painter"),
+                FormatPainter,
+            )
+        },
         "bold" => pressed(
             row(IconName::Bold, t!("toolbar.bold"), ToggleBold),
             style.bold,
@@ -164,7 +192,7 @@ fn moved_row(id: &str, style: &CellStyle, filtered: bool) -> Option<MovedRow> {
         "date" => row(IconName::Calendar, t!("toolbar.format_date"), FormatDate),
         "filter" => pressed(
             row(IconName::Funnel, t!("toolbar.filter"), ToggleAutoFilter),
-            filtered,
+            *filtered,
         ),
         "chart" => row(IconName::ChartColumn, t!("toolbar.chart"), InsertChart),
         "zoom-out" => row(IconName::ZoomOut, t!("toolbar.zoom_out"), ZoomOut),
@@ -175,28 +203,37 @@ fn moved_row(id: &str, style: &CellStyle, filtered: bool) -> Option<MovedRow> {
     Some(moved)
 }
 
-fn menu_row(moved: MovedRow) -> PopupMenuItem {
+fn menu_row(moved: MovedRow, keys: Option<String>, muted: Hsla) -> PopupMenuItem {
     let MovedRow {
         icon,
         label,
         action,
         pressed,
+        disabled,
     } = moved;
     PopupMenuItem::element(move |_, _| {
         h_flex()
-            .gap_2()
+            .w_full()
+            .gap_3()
             .items_center()
-            .child(Icon::new(icon).size_4())
-            .child(label)
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(icon).size_4())
+                    .child(label),
+            )
+            .children(keys.clone().map(|keys| div().text_color(muted).child(keys)))
     })
     .checked(pressed)
+    .disabled(disabled)
     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
-pub fn more_menu(
+pub(super) fn more_menu(
     moved: &[&str],
-    style: &CellStyle,
-    filtered: bool,
+    state: &MoreState,
     menu: PopupMenu,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
@@ -215,11 +252,58 @@ pub fn more_menu(
             "borders" => menu.submenu(t!("toolbar.borders"), window, cx, |menu, _, _| {
                 borders_rows(menu)
             }),
-            other => match moved_row(other, style, filtered) {
-                Some(moved) => menu.item(menu_row(moved)),
-                None => menu,
+            other => match moved_row(other, state) {
+                Some(moved) => {
+                    let keys = keymap::shortcut(cx, moved.action.as_ref());
+                    menu.item(menu_row(moved, keys, cx.theme().muted_foreground))
+                }
+                None => {
+                    tracing::error!(id = other, "a moved toolbar control has no More row");
+                    menu
+                }
             },
         };
     }
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_types::CellStyle;
+
+    use super::{FormatPainterButton, MoreState, moved_row};
+    use crate::toolbar::overflow;
+
+    fn state(painter: FormatPainterButton) -> MoreState {
+        MoreState {
+            style: CellStyle::default(),
+            filtered: false,
+            painter,
+        }
+    }
+
+    #[test]
+    fn every_control_that_can_move_has_a_row_or_a_submenu() {
+        for id in overflow::movable_ids() {
+            let submenu = matches!(id, "autosum" | "borders");
+            assert!(
+                submenu || moved_row(id, &state(FormatPainterButton::Off)).is_some(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_painter_row_follows_the_buttons_states() {
+        let row = |painter| moved_row("painter", &state(painter)).unwrap();
+        assert!(!row(FormatPainterButton::Off).pressed);
+        assert!(row(FormatPainterButton::Armed).pressed);
+        assert!(row(FormatPainterButton::Locked).pressed);
+        assert!(row(FormatPainterButton::Disabled).disabled);
+        assert!(!row(FormatPainterButton::Off).disabled);
+        assert_ne!(
+            row(FormatPainterButton::Locked).label,
+            row(FormatPainterButton::Off).label
+        );
+    }
 }

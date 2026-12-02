@@ -4258,6 +4258,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let painter = self.format_painter_button(cx);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -4266,12 +4267,13 @@ impl Workspace {
                 toolbar::BarState {
                     style: &self.active_style,
                     filtered: self.filter_view().is_some(),
+                    painter,
                     side_panels_px: self
                         .toolbar_side_panels_px(crate::interface_scale::shown(cx).factor(), window),
                 },
                 &self.colors,
                 toolbar::format_painter_button(
-                    self.format_painter_button(cx),
+                    painter,
                     cx.listener(|this, count: &u8, window, cx| {
                         this.format_painter_click(*count, window, cx)
                     }),
