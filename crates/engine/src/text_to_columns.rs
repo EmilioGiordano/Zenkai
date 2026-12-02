@@ -3,6 +3,7 @@
 // packed when columns are skipped, as one undo step. Rows whose source cell shows nothing
 // are left alone, as are numbers, dates, booleans and errors.
 
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ironcalc::base::types::{Cell, CellType};
@@ -10,13 +11,13 @@ use zenkai_types::{CellPos, GoToTarget, MAX_COLS, MAX_ROWS, Range, SheetId, pars
 
 use crate::auto_filter::worksheet;
 use crate::error::EngineError;
-use crate::model::{for_each_within, position};
+use crate::model::{for_each_within, position, walk_within};
 use crate::rectangles::covering_rectangles;
 use crate::text_convert::{
     ColumnFormat, Converted, NumberMarks, general_becomes_date, general_number_reworded,
     leading_zero_loss, many_digits,
 };
-use crate::text_source::{SourceRows, offset_of, within_budget};
+use crate::text_source::{SourceRows, offset_of, unless_cancelled, within_budget};
 use crate::text_split::{Split, split_line};
 use crate::text_write::BlockWrite;
 use crate::workbook::{Engine, Workbook, col_i32, rejected, row_i32};
@@ -267,7 +268,7 @@ impl Workbook {
         rows_read: &AtomicU32,
     ) -> Result<SplitPlan, EngineError> {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
-        self.checked_plan(sheet, job, &rows)
+        self.checked_plan(sheet, job, &rows, cancel)
     }
 
     // Plans again on the sheet as it is now, then writes, as one undo step. A cancel is
@@ -281,11 +282,8 @@ impl Workbook {
         rows_read: &AtomicU32,
     ) -> Result<SplitDone, EngineError> {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
-        let plan = self.checked_plan(sheet, job, &rows)?;
-        let writes = self.block_writes(sheet, job, &rows, &plan)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(EngineError::Cancelled);
-        }
+        let plan = self.checked_plan(sheet, job, &rows, cancel)?;
+        let writes = self.block_writes(sheet, job, &rows, &plan, cancel)?;
         self.write_blocks(sheet, &writes)?;
         Ok(SplitDone {
             plan,
@@ -298,6 +296,7 @@ impl Workbook {
         sheet: SheetId,
         job: &TextToColumns,
         rows: &SourceRows,
+        cancel: &AtomicBool,
     ) -> Result<SplitPlan, EngineError> {
         let source = rows.source;
         let destination = job.destination;
@@ -336,10 +335,11 @@ impl Workbook {
         if !in_place && written.iter().any(|area| area.intersects(&source)) {
             return Err(SplitRefusal::Overlap.into());
         }
+        unless_cancelled(cancel)?;
         if let Some(merged) = first_merge_in(self.merged(sheet), &written) {
             return Err(SplitRefusal::Merged(merged).into());
         }
-        if let Some(array) = self.array_within(sheet, &written)? {
+        if let Some(array) = self.array_within(sheet, &written, cancel)? {
             return Err(SplitRefusal::Array(array).into());
         }
         if !self.skipped_rows(sheet, source)?.is_empty()
@@ -356,12 +356,13 @@ impl Workbook {
         } else {
             0
         };
-        let (overwritten, cells_hit) = self.overwritten_cells(sheet, job, rows, block, &kept)?;
+        let (overwritten, cells_hit) =
+            self.overwritten_cells(sheet, job, rows, block, &kept, cancel)?;
         let areas = covering_rectangles(cells_hit);
         let overwrite_areas = areas.len() as u64;
         let overwrite_first = areas.first().copied();
         let overwrite_bound = bounding_of(&areas);
-        let counts = self.general_counts(job, rows, &kept);
+        let counts = self.general_counts(job, rows, &kept, cancel)?;
         let wide_rows = source.rows() > 100 && rows.widest > rows.preview_widest;
         Ok(SplitPlan {
             source,
@@ -388,7 +389,8 @@ impl Workbook {
         job: &TextToColumns,
         rows: &SourceRows,
         kept: &[usize],
-    ) -> (u64, u64, u64, u64, u64) {
+        cancel: &AtomicBool,
+    ) -> Result<(u64, u64, u64, u64, u64), EngineError> {
         let spaces = job.split.spaces();
         let mut zeros = 0;
         let mut digits = 0;
@@ -396,6 +398,7 @@ impl Workbook {
         let mut dates = 0;
         let mut unparsed = 0;
         for row in &rows.rows {
+            unless_cancelled(cancel)?;
             for piece in kept {
                 let format = job.format(*piece);
                 if format == ColumnFormat::Skip {
@@ -430,15 +433,21 @@ impl Workbook {
                 }
             }
         }
-        (zeros, digits, changed, dates, unparsed)
+        Ok((zeros, digits, changed, dates, unparsed))
     }
 
     // An array formula, or a cell it spills into, among `areas`: as Remove Duplicates does, the
     // array is refused whole rather than changed in part.
-    fn array_within(&self, sheet: SheetId, areas: &[Range]) -> Result<Option<Range>, EngineError> {
+    fn array_within(
+        &self,
+        sheet: SheetId,
+        areas: &[Range],
+        cancel: &AtomicBool,
+    ) -> Result<Option<Range>, EngineError> {
         let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
         let mut found = None;
         for area in areas {
+            unless_cancelled(cancel)?;
             for_each_within(sheet_data, *area, |row, col, cell| {
                 let anchor = match cell {
                     Cell::ArrayFormula(_) => Some((row, col)),
@@ -470,6 +479,7 @@ impl Workbook {
         rows: &SourceRows,
         block: Range,
         kept: &[usize],
+        cancel: &AtomicBool,
     ) -> Result<(u64, Vec<CellPos>), EngineError> {
         let source_start = rows.source.start.row;
         let mut written_rows = vec![false; rows.source.rows() as usize];
@@ -483,12 +493,12 @@ impl Workbook {
         let first_col = col_i32(block.start.col);
         let mut cells_hit = Vec::new();
         let sheet_data = &worksheet(self.model.get_model(), sheet)?.sheet_data;
-        for_each_within(sheet_data, block, |row, col, cell| {
+        walk_within(sheet_data, block, false, |row, col, cell| {
+            if cancel.load(Ordering::Relaxed) {
+                return ControlFlow::Break(());
+            }
             let row_offset = (row - first_row) as usize;
             let packed = (col - first_col) as usize;
-            if packed >= kept.len() {
-                return;
-            }
             let replaces_source = in_place && packed == 0;
             if written_rows.get(row_offset).copied().unwrap_or(false)
                 && !replaces_source
@@ -496,7 +506,9 @@ impl Workbook {
             {
                 cells_hit.push(position(row, col));
             }
+            ControlFlow::Continue(())
         });
+        unless_cancelled(cancel)?;
         let count = cells_hit.len() as u64;
         Ok((count, cells_hit))
     }
@@ -524,6 +536,28 @@ mod tests {
             let found = first_merge_in(vec![range(merge)], &written);
             assert_eq!(found, meets.then(|| range(merge)), "{merge}");
         }
+    }
+
+    #[test]
+    fn a_cancel_after_the_rows_are_read_stops_the_plan_and_the_inputs() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let source = Range::single(CellPos::default());
+        book.set_input(sheet, source.start, "a\tb").unwrap();
+        let job = TextToColumns::new(source);
+        let (going, stopped) = (AtomicBool::new(false), AtomicBool::new(true));
+        let rows = book
+            .split_source(sheet, &job, &going, &AtomicU32::new(0))
+            .unwrap();
+        assert!(matches!(
+            book.checked_plan(sheet, &job, &rows, &stopped),
+            Err(EngineError::Cancelled)
+        ));
+        let plan = book.checked_plan(sheet, &job, &rows, &going).unwrap();
+        assert!(matches!(
+            book.block_writes(sheet, &job, &rows, &plan, &stopped),
+            Err(EngineError::Cancelled)
+        ));
     }
 
     #[test]

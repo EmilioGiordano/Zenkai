@@ -1,6 +1,8 @@
 // Text to Columns, writing: the inputs of every written rectangle, worked out and checked
 // before the first one is written.
 
+use std::sync::atomic::AtomicBool;
+
 use ironcalc::base::number_format::get_num_fmt_str;
 use ironcalc::base::types::Worksheet;
 use zenkai_types::{CellPos, Range, SheetId};
@@ -9,7 +11,7 @@ use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::filtered_clear::row_styles;
 use crate::text_convert::{TargetFormat, cell_input};
-use crate::text_source::{SourceRows, offset_of};
+use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
 use crate::workbook::{Engine, Workbook, check_input, col_i32, row_i32};
 
@@ -40,6 +42,7 @@ impl Workbook {
         job: &TextToColumns,
         rows: &SourceRows,
         plan: &SplitPlan,
+        cancel: &AtomicBool,
     ) -> Result<Vec<BlockWrite>, EngineError> {
         let ws = worksheet(self.model.get_model(), sheet)?;
         let targets = TargetFormats::of(self, ws, plan.block);
@@ -47,6 +50,7 @@ impl Workbook {
         let kept = kept_pieces(job, rows.widest);
         let mut writes = Vec::new();
         for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
+            unless_cancelled(cancel)?;
             let row_offset = offset_of(row_run[0].row, rows.source.start.row);
             let origin = CellPos::new(
                 plan.block.start.row.offset(row_offset),
@@ -73,6 +77,7 @@ impl Workbook {
                 rows: inputs,
             });
         }
+        unless_cancelled(cancel)?;
         Ok(writes)
     }
 
