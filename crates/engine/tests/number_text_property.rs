@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
-use zenkai_engine::{Engine, Workbook, open_xlsx};
+use zenkai_engine::{Engine, HeaderRow, Workbook, open_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
@@ -106,6 +106,10 @@ enum Edit {
     DeleteRows(i64, u32),
     InsertColumns(i64, u16),
     DeleteColumns(i64, u16),
+    PasteTwice(i64, i64, u32),
+    FindNoDuplicates(i64),
+    Refused(i64),
+    DeleteSheet,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +128,11 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0i64..6, 1u32..3).prop_map(|(at, count)| Edit::DeleteRows(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::InsertColumns(at, count)),
         1 => (0i64..5, 1u16..3).prop_map(|(at, count)| Edit::DeleteColumns(at, count)),
+        2 => (0i64..5, 0i64..5, 1000u32..1_000_000)
+            .prop_map(|(row, col, number)| Edit::PasteTwice(row, col, number)),
+        1 => (0i64..6).prop_map(Edit::FindNoDuplicates),
+        1 => (0i64..6).prop_map(Edit::Refused),
+        1 => Just(Edit::DeleteSheet),
     ];
     prop_oneof![
         8 => edit.prop_map(Op::Edit),
@@ -163,6 +172,37 @@ fn apply(book: &mut Workbook, edit: &Edit) -> bool {
         Edit::DeleteRows(at, count) => book.delete_rows(SHEET, RowIdx::clamped(at), count),
         Edit::InsertColumns(at, count) => book.insert_columns(SHEET, ColIdx::clamped(at), count),
         Edit::DeleteColumns(at, count) => book.delete_columns(SHEET, ColIdx::clamped(at), count),
+        Edit::PasteTwice(row, col, number) => {
+            let cells = [(pos(row, col), number), (pos(row + 1, col), number + 1)];
+            if cells
+                .iter()
+                .any(|(at, _)| book.input(SHEET, *at).is_empty())
+            {
+                return false;
+            }
+            book.as_one_undo_step(|book| {
+                cells.iter().try_for_each(|(at, number)| {
+                    book.set_inputs(SHEET, *at, &[vec![number.to_string()]])
+                })
+            })
+        }
+        Edit::FindNoDuplicates(row) => {
+            let line = Range::new(pos(row, 0), pos(row, 4));
+            let key = [ColIdx::clamped(0)];
+            let rows = book
+                .remove_duplicate_rows(SHEET, line, HeaderRow::Absent, &key)
+                .unwrap();
+            assert_eq!(rows.removed, 0);
+            return false;
+        }
+        Edit::Refused(row) => {
+            let line = Range::new(pos(row, 0), pos(row, 4));
+            let key = [ColIdx::clamped(9)];
+            book.remove_duplicate_rows(SHEET, line, HeaderRow::Absent, &key)
+                .unwrap_err();
+            return false;
+        }
+        Edit::DeleteSheet => return book.delete_sheet(SHEET).is_ok(),
     }
     .unwrap();
     true
@@ -178,6 +218,7 @@ proptest! {
             .map(|row| (0..5).map(|col| (10 + row * 5 + col).to_string()).collect())
             .collect();
         let mut book = Workbook::from_inputs_with_text(&rows, |_| true).unwrap();
+        book.add_sheet().unwrap();
         let mut steps = vec![ignores(&book)];
         let mut current = 0;
         for op in ops {
@@ -202,6 +243,7 @@ proptest! {
                         ignored.insert(book.input(SHEET, pos(row, col)));
                     }
                     if !apply(&mut book, &edit) {
+                        prop_assert_eq!(&ignores(&book), &steps[current]);
                         continue;
                     }
                     let now = ignores(&book);
