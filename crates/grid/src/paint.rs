@@ -35,9 +35,21 @@ pub struct Colors {
     accent: Hsla,
     selection: Hsla,
     error: Hsla,
+    red_text: Option<Hsla>,
     frozen: Hsla,
     frozen_alone: Hsla,
     button: ButtonColors,
+}
+
+// Excel's dark red (the Red Text preset) is too dark on a dark sheet; the file keeps its colour.
+const EXCEL_DARK_RED: Rgb = Rgb(0x9C_00_06);
+
+fn red_text_lift(is_dark: bool, high_contrast: bool) -> Option<Hsla> {
+    match (is_dark, high_contrast) {
+        (false, _) => None,
+        (true, true) => Some(rgb(0xFF_80_80).into()),
+        (true, false) => Some(rgb(0xD6_5A_5A).into()),
+    }
 }
 
 // Excel's selection green; a lighter tone keeps contrast on dark backgrounds.
@@ -136,6 +148,7 @@ impl Colors {
             accent,
             selection: accent.opacity(if high_contrast { 0.3 } else { 0.14 }),
             error: theme.danger,
+            red_text: red_text_lift(theme.mode.is_dark(), high_contrast),
             frozen: frozen_divider(theme.muted_foreground, true),
             frozen_alone: frozen_divider(theme.muted_foreground, false),
             button: ButtonColors {
@@ -596,10 +609,13 @@ fn text_metrics(frame: &Frame, cell: &GridCell) -> TextMetrics {
     // Files store automatic text as black; on a dark sheet it follows the theme,
     // unless the cell has its own fill, which was designed for the file's colours.
     let automatic_black = matches!(cell.style.font_color, None | Some(Rgb(0)));
+    let lifted = c
+        .red_text
+        .filter(|_| cell.style.font_color == Some(EXCEL_DARK_RED) && cell.style.fill.is_none());
     let color = match (cell.kind, cell.style.font_color) {
         (ValueKind::Error, _) => c.error,
         _ if automatic_black && cell.style.fill.is_none() => c.foreground,
-        (_, Some(rgb_color)) => rgb_to_hsla(rgb_color),
+        (_, Some(rgb_color)) => lifted.unwrap_or_else(|| rgb_to_hsla(rgb_color)),
         (_, None) => rgb(0x000000).into(),
     };
     let points = cell.style.font_size.unwrap_or(DEFAULT_POINTS);
@@ -1351,12 +1367,21 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect, run_span, shrink_scale};
+    use super::{Columns, Rows, range_rect, red_text_lift, run_span, shrink_scale};
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
     use gpui_kit::{point, px};
     use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, RowIdx, ValueKind};
+
+    #[test]
+    fn red_text_is_lifted_only_on_a_dark_sheet() {
+        assert_eq!(red_text_lift(false, false), None);
+        assert_eq!(red_text_lift(false, true), None);
+        let dark = red_text_lift(true, false).unwrap();
+        let contrast = red_text_lift(true, true).unwrap();
+        assert_ne!(dark, contrast);
+    }
 
     fn row(index: u32) -> RowIdx {
         RowIdx::clamped(i64::from(index))
