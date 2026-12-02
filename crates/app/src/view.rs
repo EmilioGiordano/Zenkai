@@ -3030,10 +3030,13 @@ impl Workspace {
     }
 
     fn switch_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.condfmt_sheet_locked() {
+            return;
+        }
         let Some(document) = self.documents.active_mut() else {
             return;
         };
-        if sheet == document.sheet || !document.is_shown(sheet) || self.condfmt_sheet_locked() {
+        if sheet == document.sheet || !document.is_shown(sheet) {
             return;
         }
         document.sheet = sheet;

@@ -244,7 +244,7 @@ pub fn more_menu(
                 t!("toolbar.conditional_formatting"),
                 window,
                 cx,
-                |menu, window, cx| condfmt_menu(menu, window, cx),
+                condfmt_menu,
             ),
             "autosum" => menu.submenu(t!("toolbar.autosum"), window, cx, |menu, _, _| {
                 autosum_items()

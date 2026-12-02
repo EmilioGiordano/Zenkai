@@ -320,7 +320,7 @@ fn condfmt_button() -> impl IntoElement {
         .icon(IconName::Highlighter)
         .accessibility_label(t!("toolbar.conditional_formatting"))
         .tooltip(t!("toolbar.conditional_formatting"))
-        .dropdown_menu(|menu, window, cx| condfmt_menu(menu, window, cx))
+        .dropdown_menu(condfmt_menu)
 }
 
 pub struct BarState<'a> {
