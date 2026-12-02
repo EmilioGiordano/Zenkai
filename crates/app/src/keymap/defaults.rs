@@ -246,6 +246,13 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CloseCondFmt, Some("CondFmtAlert")),
         bind("tab", FocusNextControl, Some("CondFmtAlert")),
         bind("shift-tab", FocusPreviousControl, Some("CondFmtAlert")),
+        bind("up", CondFmtPresetUp, Some("CondFmtPresets")),
+        bind("down", CondFmtPresetDown, Some("CondFmtPresets")),
+        bind("enter", ApplyCondFmt, Some("CondFmtPresets")),
+        bind("up", CondFmtToggleUnique, Some("CondFmtChoice")),
+        bind("down", CondFmtToggleUnique, Some("CondFmtChoice")),
+        bind("space", CondFmtToggleUnique, Some("CondFmtChoice")),
+        bind("enter", ApplyCondFmt, Some("CondFmtChoice")),
         bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
         bind("tab", FocusNextControl, Some("GoalSeekDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
@@ -1251,6 +1258,95 @@ mod tests {
             ] {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
+        }
+    }
+
+    #[test]
+    fn conditional_formatting_has_no_shortcut_and_its_dialogs_have_the_keys_the_design_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        for action in [
+            <CondGreaterThan as Action>::name_for_type(),
+            <CondLessThan as Action>::name_for_type(),
+            <CondBetween as Action>::name_for_type(),
+            <CondEqual as Action>::name_for_type(),
+            <CondTextContains as Action>::name_for_type(),
+            <CondDuplicates as Action>::name_for_type(),
+            <ClearCondRules as Action>::name_for_type(),
+        ] {
+            assert!(
+                !defaults()
+                    .iter()
+                    .any(|binding| binding.action.name() == action),
+                "{action}"
+            );
+        }
+        let cases: [(&str, &'static str, &[&str]); 11] = [
+            (
+                "CondFmtDialog",
+                <CloseCondFmt as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "CondFmtDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "CondFmtAlert",
+                <CloseCondFmt as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtPresets",
+                <CondFmtPresetUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "CondFmtPresets",
+                <CondFmtPresetDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "CondFmtPresets",
+                <ApplyCondFmt as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "CondFmtChoice",
+                <CondFmtToggleUnique as Action>::name_for_type(),
+                &["up", "down", "space"],
+            ),
+            (
+                "CondFmtChoice",
+                <ApplyCondFmt as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "CondFmtAlert",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "CondFmtAlert",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
         }
     }
 
