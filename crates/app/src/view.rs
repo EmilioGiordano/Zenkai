@@ -42,6 +42,7 @@ mod fill_handle;
 mod fill_series;
 mod fill_series_actions;
 mod fill_series_dialog;
+mod fill_series_run;
 mod filters;
 mod format_cells;
 mod format_dialog_view;
