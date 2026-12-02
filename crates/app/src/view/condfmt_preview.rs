@@ -1,5 +1,5 @@
 use gpui_kit::*;
-use zenkai_engine::{EngineError, Preset, RulePreview};
+use zenkai_engine::{EngineError, RulePreview};
 use zenkai_types::{CellPos, Range};
 
 use super::Workspace;
