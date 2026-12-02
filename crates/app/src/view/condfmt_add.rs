@@ -6,7 +6,7 @@ use zenkai_engine::{Engine, HighlightRule, RuleAdded};
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
-use super::condfmt::{CondFmt, union_ranges};
+use super::condfmt::CondFmt;
 use super::{Severity, Workspace};
 use crate::document::{Document, EditMark};
 use crate::job_pill::LongJob;

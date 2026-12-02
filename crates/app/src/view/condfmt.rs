@@ -495,7 +495,7 @@ impl Workspace {
     }
 }
 
-pub(super) fn union_ranges(first: Range, second: Range) -> Range {
+fn union_ranges(first: Range, second: Range) -> Range {
     Range::new(
         CellPos::new(
             first.start.row.min(second.start.row),
