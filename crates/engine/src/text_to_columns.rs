@@ -505,8 +505,9 @@ mod tests {
             ColumnFormat::Skip,
             ColumnFormat::Text,
         ];
-        assert_eq!(kept_pieces(&job, 3), vec![1, 2]);
+        assert_eq!(kept_pieces(&job, 3), vec![1]);
         assert_eq!(kept_pieces(&job, 4), vec![1, 3]);
+        assert_eq!(kept_pieces(&job, 5), vec![1, 3, 4]);
         assert!(kept_pieces(&job, 1).is_empty());
     }
 }
