@@ -322,6 +322,31 @@ fn each_option_is_one_undo_step_and_redo_brings_it_back() {
 }
 
 #[test]
+fn skipping_blanks_in_a_single_block_is_one_undo_step() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in [("B1", "1"), ("C1", "2"), ("F1", "old")] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    let copied = book.copy(SHEET, range("A1:C1")).unwrap();
+    let before = snapshot(&book);
+    book.paste_special(
+        SHEET,
+        Range::single(pos("E1")),
+        &copied,
+        PasteContent::All,
+        Orientation::AsCopied,
+        Blanks::Skip,
+    )
+    .unwrap();
+    assert_eq!(inputs(&book, &["E1", "F1", "G1"]), ["", "1", "2"]);
+    let after = snapshot(&book);
+    book.undo().unwrap();
+    assert_eq!(snapshot(&book), before);
+    book.redo().unwrap();
+    assert_eq!(snapshot(&book), after);
+}
+
+#[test]
 fn a_paste_past_the_sheet_edge_is_refused_and_writes_nothing() {
     let mut book = order_book();
     let copied = book.copy(SHEET, range("B2:C3")).unwrap();

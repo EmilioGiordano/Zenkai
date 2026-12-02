@@ -176,8 +176,9 @@ pub(crate) fn paste_special(
             }
         })
     };
+    // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     match origins.as_slice() {
-        [_] => paste_tiles(book),
+        [_] if blanks == Blanks::Paste => paste_tiles(book),
         _ => book.as_one_undo_step(paste_tiles),
     }
 }
