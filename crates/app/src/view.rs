@@ -42,6 +42,7 @@ mod error_convert;
 mod error_convert_orchestration;
 mod error_convert_render;
 mod error_convert_report;
+mod error_ignore;
 mod fill_handle;
 mod filters;
 mod format_cells;

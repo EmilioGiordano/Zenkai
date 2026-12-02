@@ -2,13 +2,56 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::Action;
+use zenkai_engine::NumberTextScan;
 use zenkai_grid::Selection;
-use zenkai_types::{SheetId, WorkbookId};
+use zenkai_i18n::t;
+use zenkai_types::{CellPos, SheetId, WorkbookId};
 
 use crate::actions::{ConvertToNumber, IgnoreError};
 use crate::document::EditMark;
 
 pub(super) use super::error_convert_render::error_tag_at;
+
+const BACKGROUND_CELLS: u64 = 10_000;
+
+pub(super) fn runs_in_background(selected_cells: u64) -> bool {
+    selected_cells > BACKGROUND_CELLS
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ScanKind {
+    Convert,
+    Ignore,
+}
+
+impl ScanKind {
+    pub(super) fn cancelled_text(self) -> &'static str {
+        match self {
+            ScanKind::Convert => t!("error_checking.cancelled"),
+            ScanKind::Ignore => t!("error_checking.cancelled_ignore"),
+        }
+    }
+}
+
+pub(super) enum ScanFound {
+    Numbers(NumberTextScan),
+    Flagged(Vec<CellPos>),
+}
+
+impl ScanFound {
+    pub(super) fn finds_nothing(&self) -> bool {
+        match self {
+            ScanFound::Numbers(scan) => {
+                scan.cells.is_empty()
+                    && scan.kept_zeros == 0
+                    && scan.kept_long == 0
+                    && scan.ambiguous == 0
+                    && scan.merged == 0
+            }
+            ScanFound::Flagged(cells) => cells.is_empty(),
+        }
+    }
+}
 
 pub(super) struct Conversion {
     pub(super) document: WorkbookId,
@@ -18,6 +61,7 @@ pub(super) struct Conversion {
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) request: u64,
     pub(super) phase: ConversionPhase,
+    pub(super) kind: ScanKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,8 +170,43 @@ impl UndoSlot {
 mod tests {
     use gpui_kit::Action;
 
-    use super::ErrorMenuItem;
+    use zenkai_engine::NumberTextScan;
+    use zenkai_types::{CellPos, ColIdx, RowIdx};
+
+    use super::{ErrorMenuItem, ScanFound, ScanKind, runs_in_background};
     use crate::actions::{ConvertToNumber, IgnoreError};
+
+    #[test]
+    fn cancelling_an_ignore_has_its_own_text() {
+        assert_ne!(
+            ScanKind::Ignore.cancelled_text(),
+            ScanKind::Convert.cancelled_text()
+        );
+    }
+
+    #[test]
+    fn ten_thousand_cells_stay_inline_and_one_more_runs_in_the_background() {
+        assert!(!runs_in_background(10_000));
+        assert!(runs_in_background(10_001));
+    }
+
+    #[test]
+    fn a_scan_that_found_nothing_is_told_apart_from_one_that_skipped_cells() {
+        assert!(ScanFound::Flagged(Vec::new()).finds_nothing());
+        let at = CellPos::new(RowIdx::clamped(0), ColIdx::clamped(0));
+        assert!(!ScanFound::Flagged(vec![at]).finds_nothing());
+        assert!(ScanFound::Numbers(NumberTextScan::default()).finds_nothing());
+        let kept = NumberTextScan {
+            kept_zeros: 1,
+            ..NumberTextScan::default()
+        };
+        assert!(!ScanFound::Numbers(kept).finds_nothing());
+        let merged = NumberTextScan {
+            merged: 1,
+            ..NumberTextScan::default()
+        };
+        assert!(!ScanFound::Numbers(merged).finds_nothing());
+    }
 
     #[test]
     fn the_menu_opens_on_convert_to_number() {

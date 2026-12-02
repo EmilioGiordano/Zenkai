@@ -3,17 +3,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 
-use zenkai_engine::{Engine, EngineError, NumberTextOutcome, NumberTextScan, Workbook};
+use zenkai_engine::{Engine, EngineError, NumberTextOutcome, NumberTextScan};
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
 
-use super::error_convert::{Conversion, ConversionOutcome, ConversionPhase, ConversionSlot};
+use super::error_convert::{
+    Conversion, ConversionOutcome, ConversionPhase, ConversionSlot, ScanFound, ScanKind,
+    runs_in_background,
+};
 use super::error_convert_report::{Settled, conversion_report, ignore_report, settle};
 use super::{Severity, Workspace};
 use crate::document::{self, Document};
 use crate::job_pill::{LongJob, SHOW_AFTER};
-
-const BACKGROUND_CELLS: u64 = 10_000;
 
 impl Workspace {
     pub(super) fn start_conversion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -35,8 +36,8 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         }
-        if range.cell_count() > BACKGROUND_CELLS {
-            self.start_background_conversion(document, sheet, range, window, cx);
+        if runs_in_background(range.cell_count()) {
+            self.start_background_scan(ScanKind::Convert, document, sheet, range, window, cx);
         } else {
             self.queue_conversion(document, sheet, range, window, cx);
         }
@@ -80,12 +81,14 @@ impl Workspace {
             cancel: Arc::new(AtomicBool::new(false)),
             request: self.conversion_requests,
             phase: ConversionPhase::Applying,
+            kind: ScanKind::Convert,
         });
         self.start_long_job(LongJob::ConvertingNumbers, cx);
     }
 
-    fn start_background_conversion(
+    pub(super) fn start_background_scan(
         &mut self,
+        kind: ScanKind,
         document: WorkbookId,
         sheet: SheetId,
         range: Range,
@@ -114,6 +117,7 @@ impl Workspace {
             cancel: Arc::clone(&cancel),
             request,
             phase: ConversionPhase::Scanning,
+            kind,
         });
         self.start_long_job(LongJob::ConvertingNumbers, cx);
         let label = t!("busy.searching").to_string();
@@ -139,7 +143,14 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     let workbook = document::read_shared(&shared);
-                    workbook.scan_number_text(sheet, range, &cancel)
+                    match kind {
+                        ScanKind::Convert => workbook
+                            .scan_number_text(sheet, range, &cancel)
+                            .map(ScanFound::Numbers),
+                        ScanKind::Ignore => workbook
+                            .flagged_number_text(sheet, range)
+                            .map(ScanFound::Flagged),
+                    }
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
@@ -155,7 +166,7 @@ impl Workspace {
     fn finish_scanning(
         &mut self,
         request: u64,
-        scanned: Result<NumberTextScan, EngineError>,
+        scanned: Result<ScanFound, EngineError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -167,20 +178,25 @@ impl Workspace {
         if !fresh {
             return;
         }
+        let kind = self.conversion.as_ref().map(|conversion| conversion.kind);
         let cancelled = self
             .conversion
             .as_ref()
             .is_some_and(|conversion| conversion.cancel.load(Ordering::Relaxed));
-        if cancelled {
+        if cancelled && let Some(kind) = kind {
             self.abandon_scanning(cx);
-            self.notify(Severity::Info, t!("error_checking.cancelled"), cx);
+            self.notify(Severity::Info, kind.cancelled_text(), cx);
             return;
         }
-        let scan = match scanned {
-            Ok(scan) => scan,
+        let found = match scanned {
+            Ok(found) => found,
             Err(EngineError::Cancelled) => {
                 self.abandon_scanning(cx);
-                self.notify(Severity::Info, t!("error_checking.cancelled"), cx);
+                self.notify(
+                    Severity::Info,
+                    kind.map_or(t!("error_checking.cancelled"), ScanKind::cancelled_text),
+                    cx,
+                );
                 return;
             }
             Err(error) => {
@@ -189,17 +205,31 @@ impl Workspace {
                 return;
             }
         };
-        if scan.cells.is_empty()
-            && scan.kept_zeros == 0
-            && scan.kept_long == 0
-            && scan.ambiguous == 0
-            && scan.merged == 0
-        {
+        if found.finds_nothing() {
             self.abandon_scanning(cx);
-            let (severity, text) = conversion_report(&NumberTextOutcome::default());
-            self.notify(severity, text, cx);
+            match found {
+                ScanFound::Numbers(_) => {
+                    let (severity, text) = conversion_report(&NumberTextOutcome::default());
+                    self.notify(severity, text, cx);
+                }
+                ScanFound::Flagged(_) => {
+                    self.notify(Severity::Info, t!("error_checking.none_found"), cx);
+                }
+            }
             return;
         }
+        match found {
+            ScanFound::Numbers(scan) => self.apply_scanned_numbers(scan, window, cx),
+            ScanFound::Flagged(cells) => self.apply_flagged_ignore(cells, window, cx),
+        }
+    }
+
+    fn apply_scanned_numbers(
+        &mut self,
+        scan: NumberTextScan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(conversion) = self.conversion.as_mut() else {
             return;
         };
@@ -228,97 +258,16 @@ impl Workspace {
         }
     }
 
-    fn abandon_scanning(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn abandon_scanning(&mut self, cx: &mut Context<Self>) {
         self.conversion = None;
-        self.clear_busy(t!("busy.searching"), cx);
-        self.clear_busy(t!("busy.converting_numbers"), cx);
-        self.end_long_job(LongJob::ConvertingNumbers, cx);
+        self.end_conversion_job(cx);
     }
 
-    pub(super) fn start_ignore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.user_is_editing(cx) {
-            return;
-        }
-        if self.prompts.blocks_input() || self.editing_blocked() {
-            return;
-        }
-        let Some((document, sheet, range)) = self.conversion_origin(cx) else {
-            return;
-        };
-        let Some(active) = self.documents.get(document) else {
-            return;
-        };
-        if active.read_only {
-            self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
-            return;
-        }
-        if self.conversion.is_some() {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        }
-        let persistent = active.csv.is_none();
-        let mark = active.edit_mark();
-        let slot = ConversionSlot::new();
-        let filler = slot.clone();
-        let queued = if persistent {
-            self.edit_document(document, window, cx, move |wb| {
-                let outcome = wb
-                    .flagged_number_text(sheet, range)
-                    .and_then(|cells| wb.ignore_number_text(sheet, &cells, true))
-                    .map(ConversionOutcome::Ignored);
-                match outcome {
-                    Ok(outcome) => {
-                        filler.fill(outcome);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        filler.fill(ConversionOutcome::Failed);
-                        Err(error)
-                    }
-                }
-            })
-        } else {
-            let Some(active) = self.documents.get_mut(document) else {
-                return;
-            };
-            if active
-                .queue_transient(Box::new(move |wb: &mut Workbook| {
-                    let outcome = wb
-                        .flagged_number_text(sheet, range)
-                        .and_then(|cells| wb.ignore_number_text(sheet, &cells, false))
-                        .map(ConversionOutcome::Ignored);
-                    match outcome {
-                        Ok(outcome) => {
-                            filler.fill(outcome);
-                            Ok(())
-                        }
-                        Err(error) => {
-                            filler.fill(ConversionOutcome::Failed);
-                            Err(error)
-                        }
-                    }
-                }))
-                .is_err()
-            {
-                self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
-                return;
-            }
-            self.flush_edits(document, cx);
-            true
-        };
-        if !queued {
-            return;
-        }
-        self.conversion = Some(Conversion {
-            document,
-            sheet,
-            slot,
-            mark,
-            cancel: Arc::new(AtomicBool::new(false)),
-            request: self.conversion_requests,
-            phase: ConversionPhase::Applying,
-        });
-        self.start_long_job(LongJob::ConvertingNumbers, cx);
+    pub(super) fn end_conversion_job(&mut self, cx: &mut Context<Self>) {
+        self.clear_busy(t!("busy.searching"), cx);
+        self.clear_busy(t!("busy.converting_numbers"), cx);
+        self.clear_busy(t!("busy.ignoring_errors"), cx);
+        self.end_long_job(LongJob::ConvertingNumbers, cx);
     }
 
     // Called when a batch of `id` ends: the conversion reports once its own batch has.
@@ -338,8 +287,7 @@ impl Workspace {
         let Some(conversion) = self.conversion.take() else {
             return;
         };
-        self.clear_busy(t!("busy.converting_numbers"), cx);
-        self.end_long_job(LongJob::ConvertingNumbers, cx);
+        self.end_conversion_job(cx);
         if settled.wrote_nothing()
             && let Some(document) = self.documents.get_mut(id)
             && document.forget_unchanged_edit(conversion.mark)
@@ -370,9 +318,7 @@ impl Workspace {
             .is_some_and(|conversion| conversion.document == id)
         {
             self.conversion = None;
-            self.clear_busy(t!("busy.searching"), cx);
-            self.clear_busy(t!("busy.converting_numbers"), cx);
-            self.end_long_job(LongJob::ConvertingNumbers, cx);
+            self.end_conversion_job(cx);
         }
     }
 
