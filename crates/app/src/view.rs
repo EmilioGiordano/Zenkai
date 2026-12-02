@@ -4393,6 +4393,13 @@ impl Render for Workspace {
                 if self.filter_job.is_some() {
                     context.add("Filtering");
                 }
+                if self
+                    .conversion
+                    .as_ref()
+                    .is_some_and(error_convert::Conversion::cancellable)
+                {
+                    context.add("Converting");
+                }
                 context
             })
             // A file dropped on the window opens like File > Open.

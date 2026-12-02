@@ -494,6 +494,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("alt-up", DismissFilterList, Some("FilterList")),
         bind("alt-up", DismissFilterList, Some("FilterList > Input")),
         bind("escape", CancelFilter, Some("Workspace && Filtering")),
+        bind("escape", CancelConvert, Some("Workspace && Converting")),
         bind("up", FilterListUp, Some("FilterList")),
         bind("up", FilterListUp, Some("FilterList > Input")),
         bind("down", FilterListDown, Some("FilterList")),
@@ -1291,13 +1292,36 @@ mod tests {
             assert_eq!(chords("ErrorMenu", action), keys, "{action}");
         }
         let model = crate::keymap::Model::build();
-        for name in [
-            <OpenErrorOptions as Action>::name_for_type(),
-            <CancelConvert as Action>::name_for_type(),
-        ] {
-            let command = model.command(name).unwrap();
-            assert!(command.home().is_some(), "{name} can be bound in Settings");
-        }
+        let command = model
+            .command(<OpenErrorOptions as Action>::name_for_type())
+            .unwrap();
+        assert!(
+            command.home().is_some(),
+            "the chord can be bound in Settings"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_running_conversion_only_in_the_converting_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Converting"),
+            Some(<CancelConvert as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("escape", "Workspace"),
+            Some(<DismissNotice as Action>::name_for_type())
+        );
+        let model = crate::keymap::Model::build();
+        let command = model
+            .command(<CancelConvert as Action>::name_for_type())
+            .unwrap();
+        assert!(command.home().is_none());
+        let keys: Vec<String> = model
+            .default_keys(command)
+            .iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        assert_eq!(keys, ["escape"]);
     }
 
     #[test]
