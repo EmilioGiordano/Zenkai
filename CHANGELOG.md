@@ -14,6 +14,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   value and Stop value. It asks before replacing cells, shows the busy pill on large fills,
   which Esc or Cancel filling stops, and is one undo step
   ([#420](https://github.com/EmilioGiordano/Zenkai/issues/420)).
+- Numbers stored as text show a green triangle, and Alt+Shift+F10 or the cell's error button
+  offers Convert to Number and Ignore Error, also in the palette. Conversion keeps as text
+  the numbers that would lose digits, and ignored errors are saved in xlsx as Excel does
+  ([#422](https://github.com/EmilioGiordano/Zenkai/issues/422)).
 - Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
   centred over the adjacent empty cells that share the alignment, with a toolbar button
   after Align right and a command palette entry in the Format group (no default chord),

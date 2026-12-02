@@ -590,6 +590,16 @@ impl<'a> UserModel<'a> {
         !self.history.redo_stack.is_empty()
     }
 
+    /// Forgets the steps [UserModel::redo] could take, for a change kept outside the history
+    pub fn clear_redo(&mut self) {
+        self.history.redo_stack.clear();
+    }
+
+    /// Returns how many steps [UserModel::undo] can take
+    pub fn undo_depth(&self) -> usize {
+        self.history.undo_stack.len()
+    }
+
     /// Returns the cells the next [UserModel::undo] can change, or `None` when it adds,
     /// removes, renames or reorders sheets or changes something every sheet depends on.
     ///

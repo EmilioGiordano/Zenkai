@@ -28,6 +28,10 @@ impl Workspace {
             paste_special_running: self.paste_special_running(),
             filter: self.filter_commands(cx),
             cancel_fill: self.fill_series_running(),
+            converting: self
+                .conversion
+                .as_ref()
+                .is_some_and(|conversion| conversion.cancellable()),
         }
     }
 

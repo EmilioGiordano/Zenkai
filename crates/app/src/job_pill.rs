@@ -10,15 +10,17 @@ pub enum LongJob {
     Filtering,
     RemovingDuplicates,
     PastingSpecial,
+    ConvertingNumbers,
     Saving,
 }
 
-const JOBS: [LongJob; 6] = [
+const JOBS: [LongJob; 7] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
     LongJob::RemovingDuplicates,
     LongJob::PastingSpecial,
+    LongJob::ConvertingNumbers,
     LongJob::Saving,
 ];
 
@@ -30,7 +32,7 @@ struct Running {
 
 #[derive(Default)]
 pub struct JobPill {
-    running: [Running; 6],
+    running: [Running; JOBS.len()],
 }
 
 impl JobPill {
@@ -128,6 +130,21 @@ mod tests {
         pill.end(LongJob::Saving);
         pill.end(LongJob::RemovingDuplicates);
         assert_eq!(pill.shown(later), Some(LongJob::Calculating));
+    }
+
+    #[test]
+    fn converting_numbers_outranks_duplicates_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::RemovingDuplicates, start);
+        pill.start(LongJob::ConvertingNumbers, start);
+        let later = after(start, 400);
+        assert_eq!(pill.shown(later), Some(LongJob::ConvertingNumbers));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::ConvertingNumbers);
+        assert_eq!(pill.shown(later), Some(LongJob::RemovingDuplicates));
     }
 
     #[test]
