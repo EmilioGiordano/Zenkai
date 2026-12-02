@@ -22,6 +22,17 @@ use rules::{RuleShape, other_kind, shaped_format};
 // A preview reads the shown cells one by one; this is a screen of 512 by 512 cells, far
 // more than any window shows.
 pub const MAX_PREVIEW_CELLS: u64 = 512 * 512;
+// Duplicate Values reads every cell of its selection inside the sheet's used range, twice,
+// whatever is shown; the design skips its preview past this many.
+pub const MAX_DUPLICATE_PREVIEW_CELLS: u64 = 100_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RulePreview {
+    Cells(Vec<(CellPos, CellStyle)>),
+    // Duplicate Values over more than `MAX_DUPLICATE_PREVIEW_CELLS` cells: the dialog says
+    // so and the grid changes at OK.
+    TooManyCells,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleAdded {
@@ -104,7 +115,7 @@ impl Workbook {
 
     // The cells of `shown` the rule would format and how each would look, the rule drawn
     // over every other one as the newest rule is. Nothing is stored. Duplicate Values
-    // reads the whole selection; every other rule only the shown cells.
+    // reads the selection inside the used range; every other rule only the shown cells.
     pub fn preview_highlight_rule(
         &mut self,
         sheet: SheetId,
@@ -112,7 +123,7 @@ impl Workbook {
         rule: &HighlightRule,
         preset: Preset,
         shown: Range,
-    ) -> Result<Vec<(CellPos, CellStyle)>, EngineError> {
+    ) -> Result<RulePreview, EngineError> {
         if shown.cell_count() > MAX_PREVIEW_CELLS {
             return Err(rejected(format!(
                 "a preview shows at most {MAX_PREVIEW_CELLS} cells"
@@ -120,9 +131,30 @@ impl Workbook {
         }
         self.rules_sheet(sheet)?;
         let areas = areas::disjoint(selection)?;
-        let range = areas::sqref(&areas);
+        let anchor = areas::anchor(&areas);
+        let read = match rule {
+            // A cell past the used range holds no value, which is neither duplicate nor
+            // unique, so leaving it out changes no result.
+            HighlightRule::Duplicates(_) => {
+                let used = Range::new(CellPos::default(), self.model.used_end(sheet));
+                let read: Vec<Range> = areas
+                    .iter()
+                    .filter_map(|area| area.intersection(&used))
+                    .collect();
+                let cells: u64 = read.iter().map(Range::cell_count).sum();
+                if cells > MAX_DUPLICATE_PREVIEW_CELLS {
+                    return Ok(RulePreview::TooManyCells);
+                }
+                if read.is_empty() {
+                    return Ok(RulePreview::Cells(Vec::new()));
+                }
+                read
+            }
+            _ => areas,
+        };
+        let range = areas::sqref(&read);
         let stored = self
-            .stored_shape(sheet, rule, areas::anchor(&areas))
+            .stored_shape(sheet, rule, anchor)
             .map_err(refusal_error)?
             .with_format(0);
         let rectangle = (
@@ -138,13 +170,14 @@ impl Workbook {
             })
             .map_err(rejected)?;
         let format = preset.format();
-        matches
+        let cells = matches
             .into_iter()
             .map(|(row, col)| {
                 let style = self.style_with(sheet, row, col, &format)?;
                 Ok((position(row, col), style))
             })
-            .collect()
+            .collect::<Result<_, EngineError>>()?;
+        Ok(RulePreview::Cells(cells))
     }
 
     // How the grid draws the cell: its own style with what its conditional formats give

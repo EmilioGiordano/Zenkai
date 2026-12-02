@@ -134,8 +134,9 @@ Two findings of the round changed the picture beyond the review: the real bar ne
   sheet inserts its reference while the field is empty or starts with `=`, and the hint says so.
   Sheet tabs are inert while the dialog is open; another sheet is typed.
 - Live preview: the rule is evaluated for the visible cells only, never stored, dropped by
-  Cancel or `Esc`. Without engine support, or for Duplicate Values over 100,000 used cells, the
-  dialog says so in its own line above the buttons and the grid changes at OK.
+  Cancel or `Esc`. Without engine support, or for Duplicate Values over 100,000 cells of the
+  selection inside the sheet's used range (the cells it reads), the dialog says so in its own
+  line above the buttons and the grid changes at OK.
 - Strictness as Excel: Greater Than and Less Than are strict, Between includes both ends,
   Equal To and Text That Contains ignore case, duplicates ignore case, blank cells are neither
   duplicate nor unique. Between with the first value above the second is allowed, matches

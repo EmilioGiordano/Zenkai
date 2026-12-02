@@ -48,6 +48,21 @@ fn filled(book: &Workbook, a1: &str) -> bool {
     book.shown_style(SHEET, pos(a1)).fill == LIGHT_RED
 }
 
+fn preview_cells(
+    book: &mut Workbook,
+    sqref: &str,
+    rule: &HighlightRule,
+    shown: Range,
+) -> Vec<(CellPos, CellStyle)> {
+    let preview = book
+        .preview_highlight_rule(SHEET, &areas(sqref), rule, Preset::LightRedFill, shown)
+        .unwrap();
+    let RulePreview::Cells(cells) = preview else {
+        panic!("the preview was skipped: {preview:?}");
+    };
+    cells
+}
+
 fn stored_rules(book: &Workbook) -> String {
     let sheet = &book.model.get_model().workbook.worksheets[0];
     format!("{:?}", sheet.conditional_formatting)
@@ -236,9 +251,7 @@ fn a_preview_stores_nothing_and_draws_the_rule_on_top() {
     let can_undo = book.model.can_undo();
     let rule = HighlightRule::LessThan(text("25"));
     let shown = Range::new(pos("A1"), pos("C3"));
-    let preview = book
-        .preview_highlight_rule(SHEET, &areas("A:A"), &rule, Preset::LightRedFill, shown)
-        .unwrap();
+    let preview = preview_cells(&mut book, "A:A", &rule, shown);
     let cells: Vec<CellPos> = preview.iter().map(|(at, _)| *at).collect();
     assert_eq!(cells, [pos("A1"), pos("A2"), pos("A3")]);
     let (_, style) = &preview[1];
@@ -257,6 +270,57 @@ fn a_preview_stores_nothing_and_draws_the_rule_on_top() {
         book.preview_highlight_rule(SHEET, &areas("A:A"), &rule, Preset::RedText, too_big)
             .is_err()
     );
+}
+
+#[test]
+fn a_duplicate_preview_finds_what_the_stored_rule_formats() {
+    let shown = Range::new(pos("A1"), pos("C12"));
+    for repeats in [Repeats::Duplicate, Repeats::Unique] {
+        let mut book = column_a(&["x", "y", "", "X", "z"]);
+        book.set_input(SHEET, pos("C9"), "y").unwrap();
+        let rule = HighlightRule::Duplicates(repeats);
+        let previewed: Vec<CellPos> = preview_cells(&mut book, "A:C", &rule, shown)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect();
+        assert!(
+            preview_cells(&mut book, "E:E", &rule, shown).is_empty(),
+            "no used cell"
+        );
+        add(&mut book, "A:C", rule);
+        let formatted: Vec<CellPos> = shown
+            .positions()
+            .filter(|at| filled(&book, &at.to_string()))
+            .collect();
+        assert_eq!(previewed, formatted, "{repeats:?}");
+        assert!(!previewed.is_empty());
+    }
+}
+
+#[test]
+fn a_duplicate_preview_past_its_cells_is_skipped() {
+    let mut book = column_a(&["x", "x"]);
+    let last = MAX_DUPLICATE_PREVIEW_CELLS;
+    book.set_input(SHEET, pos(&format!("B{last}")), "x")
+        .unwrap();
+    let rule = HighlightRule::Duplicates(Repeats::Duplicate);
+    let shown = Range::new(pos("A1"), pos("B10"));
+    let cells = preview_cells(&mut book, "A:A", &rule, shown);
+    assert_eq!(cells.len(), 2, "exactly the cap is still previewed");
+    let skipped = book
+        .preview_highlight_rule(SHEET, &areas("A:B"), &rule, Preset::RedText, shown)
+        .unwrap();
+    assert_eq!(skipped, RulePreview::TooManyCells);
+    let past = format!("A1:A{} C1", last + 1);
+    book.set_input(SHEET, pos(&format!("A{}", last + 1)), "x")
+        .unwrap();
+    let skipped = book
+        .preview_highlight_rule(SHEET, &areas(&past), &rule, Preset::RedText, shown)
+        .unwrap();
+    assert_eq!(skipped, RulePreview::TooManyCells);
+    let rule = HighlightRule::EqualTo(text("x"));
+    let cells = preview_cells(&mut book, "A:B", &rule, shown);
+    assert_eq!(cells.len(), 2, "other rules read only the shown cells");
 }
 
 #[test]
