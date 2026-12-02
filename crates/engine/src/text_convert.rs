@@ -1,6 +1,7 @@
 // Excel's Convert Text to Columns, step 3: what each piece becomes under its column's data
 // format, as the text a cell is given.
 
+use crate::date_system::DateSystem;
 use crate::text_numbers::{CalendarDate, read_date, read_number};
 use crate::text_split::Spaces;
 
@@ -129,6 +130,17 @@ pub fn convert(
     marks: NumberMarks,
     spaces: Spaces,
 ) -> Option<Converted> {
+    convert_within(piece, format, marks, spaces, DateSystem::Date1900)
+}
+
+// A date that `days` has no serial for stays the text it is.
+pub(crate) fn convert_within(
+    piece: &str,
+    format: ColumnFormat,
+    marks: NumberMarks,
+    spaces: Spaces,
+    days: DateSystem,
+) -> Option<Converted> {
     let kept = kept_text(piece, format, spaces);
     if kept.is_empty() {
         return (format != ColumnFormat::Skip).then_some(Converted::Empty);
@@ -138,7 +150,8 @@ pub fn convert(
         ColumnFormat::Text => Converted::Text(kept.to_string()),
         ColumnFormat::General => general(kept, marks),
         ColumnFormat::Date(order) => match read_date(kept.trim(), order) {
-            Some(date) => Converted::Date(date),
+            Some(date) if date.fits(days) => Converted::Date(date),
+            Some(_) => Converted::Text(kept.to_string()),
             None => read_number(kept, marks)
                 .map_or_else(|| Converted::Text(kept.to_string()), Converted::Number),
         },
@@ -153,9 +166,10 @@ pub(crate) fn cell_input(
     format: ColumnFormat,
     marks: NumberMarks,
     spaces: Spaces,
+    days: DateSystem,
     target: TargetFormat,
 ) -> Option<String> {
-    let converted = convert(piece, format, marks, spaces)?;
+    let converted = convert_within(piece, format, marks, spaces, days)?;
     let input = match (converted, target) {
         (Converted::Empty, _) => String::new(),
         (Converted::Text(text) | Converted::Typed(text), TargetFormat::Text) => text,
@@ -198,7 +212,15 @@ mod tests {
     const ENGLISH: NumberMarks = NumberMarks::ENGLISH;
 
     fn input(piece: &str, format: ColumnFormat) -> String {
-        cell_input(piece, format, ENGLISH, Spaces::Kept, TargetFormat::Other).unwrap()
+        cell_input(
+            piece,
+            format,
+            ENGLISH,
+            Spaces::Kept,
+            DateSystem::Date1900,
+            TargetFormat::Other,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -246,6 +268,7 @@ mod tests {
                 ColumnFormat::General,
                 off,
                 Spaces::Kept,
+                DateSystem::Date1900,
                 TargetFormat::Other
             ),
             Some("5-".to_string())
@@ -262,6 +285,7 @@ mod tests {
                 ColumnFormat::General,
                 comma,
                 Spaces::Kept,
+                DateSystem::Date1900,
                 TargetFormat::Other,
             )
             .unwrap()
@@ -310,6 +334,7 @@ mod tests {
                     ColumnFormat::Text,
                     ENGLISH,
                     Spaces::Trimmed,
+                    DateSystem::Date1900,
                     TargetFormat::Text
                 ),
                 Some(piece.to_string())
@@ -320,7 +345,15 @@ mod tests {
     #[test]
     fn a_cell_formatted_as_text_gets_the_piece_as_written() {
         let into_text = |piece, format, spaces| {
-            cell_input(piece, format, ENGLISH, spaces, TargetFormat::Text).unwrap()
+            cell_input(
+                piece,
+                format,
+                ENGLISH,
+                spaces,
+                DateSystem::Date1900,
+                TargetFormat::Text,
+            )
+            .unwrap()
         };
         assert_eq!(into_text("007", ColumnFormat::General, Spaces::Kept), "007");
         assert_eq!(
@@ -360,12 +393,33 @@ mod tests {
     #[test]
     fn fixed_width_pieces_lose_their_padding_except_as_text() {
         let fixed = |piece, format| {
-            cell_input(piece, format, ENGLISH, Spaces::Trimmed, TargetFormat::Other).unwrap()
+            cell_input(
+                piece,
+                format,
+                ENGLISH,
+                Spaces::Trimmed,
+                DateSystem::Date1900,
+                TargetFormat::Other,
+            )
+            .unwrap()
         };
         assert_eq!(fixed("John      ", ColumnFormat::General), "John");
         assert_eq!(fixed("   42", ColumnFormat::General), "42");
         assert_eq!(fixed("John      ", ColumnFormat::Text), "'John      ");
         assert_eq!(input(" John", ColumnFormat::General), " John");
+    }
+
+    #[test]
+    fn a_day_the_workbook_has_no_serial_for_keeps_its_piece_as_text() {
+        let dmy = ColumnFormat::Date(ImportDateOrder::Dmy);
+        let days = DateSystem::Date1904;
+        for (piece, written) in [("31/12/1903", "'31/12/1903"), ("1/1/1904", "1904-01-01")] {
+            for (target, expected) in [(TargetFormat::Other, written), (TargetFormat::Text, piece)]
+            {
+                let input = cell_input(piece, dmy, ENGLISH, Spaces::Kept, days, target);
+                assert_eq!(input.as_deref(), Some(expected));
+            }
+        }
     }
 
     #[test]
@@ -415,12 +469,12 @@ mod no_panic {
             let thousands = if decimal == '.' { ',' } else { '.' };
             let marks = NumberMarks::new(decimal, thousands, TrailingMinus::Negative).unwrap();
             let spaces = if trimmed { Spaces::Trimmed } else { Spaces::Kept };
-            let _ = cell_input(&piece, format, marks, spaces, TargetFormat::Other);
+            let _ = cell_input(&piece, format, marks, spaces, DateSystem::Date1900, TargetFormat::Other);
         }
 
         #[test]
         fn text_input_gives_back_the_piece_after_the_engines_apostrophe(piece in any::<String>()) {
-            let input = cell_input(&piece, ColumnFormat::Text, NumberMarks::default(), Spaces::Kept, TargetFormat::Other).unwrap();
+            let input = cell_input(&piece, ColumnFormat::Text, NumberMarks::default(), Spaces::Kept, DateSystem::Date1900, TargetFormat::Other).unwrap();
             if piece.is_empty() {
                 prop_assert_eq!(input, "");
             } else {

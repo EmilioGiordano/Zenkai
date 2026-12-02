@@ -48,6 +48,7 @@ impl Workbook {
         let ws = worksheet(self.model.get_model(), sheet)?;
         let targets = TargetFormats::of(self, ws, plan.block);
         let spaces = job.split.spaces();
+        let days = self.date_system();
         let kept = kept_pieces(job, rows.widest);
         let mut writes = Vec::new();
         for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
@@ -69,7 +70,7 @@ impl Workbook {
                             let text = source_row.pieces.get(*piece).map_or("", String::as_str);
                             let col = plan.block.start.col.offset(packed as i64);
                             let target = targets.at(ws, CellPos::new(row, col));
-                            cell_input(text, job.format(*piece), job.marks, spaces, target)
+                            cell_input(text, job.format(*piece), job.marks, spaces, days, target)
                         })
                         .collect())
                 })
@@ -183,7 +184,14 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::atomic::AtomicU32;
 
+    use ironcalc::base::{Model, UserModel};
+
     use super::*;
+    use crate::date_system::DateSystem;
+    use crate::saved::SavedSlot;
+    use crate::sheet_settings::Carried;
+    use crate::text_convert::{ColumnFormat, ImportDateOrder};
+    use crate::workbook::evaluated_user_model;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -235,6 +243,29 @@ mod tests {
             .into_iter()
             .map(|at| format!("{at}|{}|{:?}", book.input(SHEET, at), book.cell(SHEET, at)))
             .collect()
+    }
+
+    #[test]
+    fn a_date_before_1904_stays_its_text_in_a_1904_workbook() {
+        let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+        model.workbook.settings.date_system = DateSystem::Date1904.into();
+        let mut book = evaluated_user_model(
+            UserModel::from_model(model),
+            Carried::default(),
+            SavedSlot::default(),
+            Vec::new(),
+        );
+        book.set_input(SHEET, pos("A1"), "'31/12/1903\t2/1/1904")
+            .unwrap();
+        let mut job = TextToColumns::new(Range::parse_a1("A1").unwrap());
+        job.formats = vec![ColumnFormat::Date(ImportDateOrder::Dmy); 2];
+        let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
+        let done = book
+            .text_to_columns(SHEET, &job, &cancel, &rows_read)
+            .unwrap();
+        assert_eq!(done.plan.date_unparsed, 1);
+        assert_eq!(book.cell(SHEET, pos("A1")).text, "31/12/1903");
+        assert_eq!(book.cell(SHEET, pos("B1")).number, Some(1.0));
     }
 
     #[test]

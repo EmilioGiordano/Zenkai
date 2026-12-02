@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicBool;
 
 use crate::date_system::DateSystem;
 use crate::error::EngineError;
-use crate::text_convert::{ColumnFormat, Converted, NumberMarks, convert, general, kept_text};
+use crate::text_convert::{
+    ColumnFormat, Converted, NumberMarks, convert_within, general, kept_text,
+};
 use crate::text_numbers::{CalendarDate, read_number, read_typed_date};
 use crate::text_source::{SourceRows, unless_cancelled};
 use crate::text_to_columns::TextToColumns;
@@ -33,11 +35,8 @@ impl Losses {
                     u64::from(general_date(text, job.marks).is_some_and(|date| date.fits(days)));
             }
             ColumnFormat::Date(_) => {
-                self.unparsed += match convert(piece, format, job.marks, spaces) {
-                    Some(Converted::Text(_)) => 1,
-                    Some(Converted::Date(date)) => u64::from(!date.fits(days)),
-                    _ => 0,
-                };
+                let converted = convert_within(piece, format, job.marks, spaces, days);
+                self.unparsed += u64::from(matches!(converted, Some(Converted::Text(_))));
             }
             ColumnFormat::Text | ColumnFormat::Skip => {}
         }
