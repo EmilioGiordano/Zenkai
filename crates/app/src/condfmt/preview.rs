@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use zenkai_grid::GridCell;
-use zenkai_types::{CellPos, CellStyle};
+use zenkai_types::{CellPos, CellStyle, ValueKind};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StylePreview {
@@ -9,11 +9,18 @@ pub struct StylePreview {
 }
 
 impl StylePreview {
+    // A blank cell the rule matches is not in the map, so it is added: Less Than on a
+    // whole column highlights every empty cell down it.
     pub fn apply(&self, cells: &mut HashMap<CellPos, GridCell>) {
         for (pos, style) in &self.cells {
-            if let Some(cell) = cells.get_mut(pos) {
-                cell.style = style.clone();
-            }
+            cells
+                .entry(*pos)
+                .or_insert_with(|| GridCell {
+                    text: "".into(),
+                    kind: ValueKind::Empty,
+                    style: CellStyle::default(),
+                })
+                .style = style.clone();
         }
     }
 }
@@ -49,7 +56,7 @@ mod tests {
     }
 
     #[test]
-    fn cells_outside_the_cache_are_ignored() {
+    fn a_blank_cell_the_rule_matches_is_added_with_its_style() {
         let a1 = CellPos::parse_a1("A1").unwrap();
         let z9 = CellPos::parse_a1("Z9").unwrap();
         let mut cells = HashMap::from([(a1, cell())]);
@@ -62,5 +69,7 @@ mod tests {
         }
         .apply(&mut cells);
         assert!(!cells[&a1].style.border_top);
+        assert!(cells[&z9].style.border_top);
+        assert!(cells[&z9].text.is_empty());
     }
 }
