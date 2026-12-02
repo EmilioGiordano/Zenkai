@@ -522,7 +522,8 @@ fn clearing_whole_columns_gives_the_ignores_back_with_the_contents() {
 
 #[test]
 fn a_command_over_filtered_rows_keeps_the_ignores_of_those_it_skips() {
-    let commands: [(&str, fn(&mut Workbook), [bool; 3]); 4] = [
+    type Command = fn(&mut Workbook);
+    let commands: [(&str, Command, [bool; 3]); 4] = [
         (
             "clear",
             |book| book.clear(SHEET, range("B2:B4")).unwrap(),
