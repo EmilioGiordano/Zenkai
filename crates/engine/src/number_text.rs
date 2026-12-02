@@ -269,13 +269,11 @@ fn parse_amount(body: &str, separators: Separators) -> Option<Amount> {
 
 fn canonical_input(amount: &Amount, negative: bool, shape: &AffixShape) -> String {
     let mut out = String::new();
-    if negative {
-        out.push('-');
-    }
     if let Some(prefix) = shape.currency_prefix {
         out.push_str(prefix);
     }
-    if amount.negative {
+    // After the currency: IronCalc drops a sign before it when there is an exponent.
+    if negative || amount.negative {
         out.push('-');
     }
     if amount.decimals > 0 {
@@ -425,7 +423,7 @@ mod tests {
         let parsed = parse_number_text("12,5%", SPANISH).unwrap();
         assert_eq!(parsed.canonical, "12.5%");
         let parsed = parse_number_text("-$100", ENGLISH).unwrap();
-        assert_eq!(parsed.canonical, "-$100");
+        assert_eq!(parsed.canonical, "$-100");
         let parsed = parse_number_text("$-345", ENGLISH).unwrap();
         assert_eq!(parsed.canonical, "$-345");
         let parsed = parse_number_text("(120)", ENGLISH).unwrap();

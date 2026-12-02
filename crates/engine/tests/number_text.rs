@@ -126,9 +126,10 @@ fn parenthesized_negatives_convert() {
 
 #[test]
 fn a_sign_before_or_after_the_currency_converts_to_a_negative() {
-    let mut book = text_rows(&[&["$-345", "-$100"]]);
-    let outcome = book.convert_number_text(SHEET, range("A1:B1")).unwrap();
-    assert_eq!(outcome.converted, 2);
+    let mut book = text_rows(&[&["$-345", "-$100", "-$1E3"]]);
+    let outcome = book.convert_number_text(SHEET, range("A1:C1")).unwrap();
+    assert_eq!(outcome.converted, 3);
+    assert_eq!(book.cell(SHEET, pos(0, 2)).number, Some(-1000.0));
     assert_eq!(book.cell(SHEET, pos(0, 0)).number, Some(-345.0));
     assert_eq!(book.cell(SHEET, pos(0, 1)).number, Some(-100.0));
 }
