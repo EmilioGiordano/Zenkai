@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
-use zenkai_engine::Engine;
+use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{MAX_COLS, MAX_ROWS, Range, Rotation, SheetId, StyleChange, WorkbookId};
 
@@ -28,6 +28,31 @@ pub(super) struct RotationJob {
 // Only a rotation that was stopped before it wrote, or took its write back, says so.
 fn was_cancelled(ended: Ended) -> bool {
     matches!(ended, Ended::Skipped | Ended::Undone)
+}
+
+// The steps of a background rotation: nothing is written once it is cancelled, and a cancel
+// that arrives while it writes takes the write back.
+fn apply_rotation(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    range: Range,
+    change: StyleChange,
+    cancelled: impl Fn() -> bool,
+) -> Result<Ended, EngineError> {
+    if cancelled() {
+        return Ok(Ended::Skipped);
+    }
+    wb.apply_style(sheet, range, change)?;
+    if !cancelled() {
+        return Ok(Ended::Applied);
+    }
+    Ok(match wb.undo() {
+        Ok(()) => Ended::Undone,
+        Err(error) => {
+            tracing::warn!(%error, "a canceled rotation could not be taken back");
+            Ended::Applied
+        }
+    })
 }
 
 fn runs_in_background(range: Range) -> bool {
@@ -127,26 +152,17 @@ impl Workspace {
         let outcome = Arc::new(JobOutcome::default());
         let (job_cancel, job_outcome) = (cancel.clone(), outcome.clone());
         let queued = self.edit_document(id, window, cx, move |wb| {
-            if job_cancel.load(Ordering::SeqCst) {
-                job_outcome.set(Ended::Skipped);
-                return Ok(());
-            }
-            let ended = match wb.apply_style(sheet, range, change) {
+            let cancelled = || job_cancel.load(Ordering::SeqCst);
+            match apply_rotation(wb, sheet, range, change, cancelled) {
+                Ok(ended) => {
+                    job_outcome.set(ended);
+                    Ok(())
+                }
                 Err(error) => {
                     job_outcome.set(Ended::Failed);
-                    return Err(error);
+                    Err(error)
                 }
-                Ok(()) if job_cancel.load(Ordering::SeqCst) => match wb.undo() {
-                    Ok(()) => Ended::Undone,
-                    Err(error) => {
-                        tracing::warn!(%error, "a canceled rotation could not be taken back");
-                        Ended::Applied
-                    }
-                },
-                Ok(()) => Ended::Applied,
-            };
-            job_outcome.set(ended);
-            Ok(())
+            }
         });
         if queued {
             self.busy = Some(label.clone());
@@ -212,9 +228,14 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_types::Range;
+    use std::cell::Cell;
 
-    use super::{BACKGROUND_CELLS, rotation_label, runs_in_background, was_cancelled};
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, Range, Rotation, SheetId, StyleChange};
+
+    use super::{
+        BACKGROUND_CELLS, apply_rotation, rotation_label, runs_in_background, was_cancelled,
+    };
     use crate::filter::apply::Ended;
 
     fn range(text: &str) -> Range {
@@ -259,5 +280,80 @@ mod tests {
         assert!(!runs_in_background(range("A1:XFD12")));
         assert!(runs_in_background(range("A1:XFD13")));
         assert!(runs_in_background(range("B1:B1048576")));
+    }
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn at(text: &str) -> CellPos {
+        CellPos::parse_a1(text).unwrap()
+    }
+
+    fn column_with_text() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, at("B2"), "text").unwrap();
+        book
+    }
+
+    fn turn() -> StyleChange {
+        StyleChange::Rotation(Rotation::Degrees(45))
+    }
+
+    fn whole_column() -> Range {
+        range("B1:B1048576")
+    }
+
+    fn rotation_of_b2(book: &Workbook) -> Rotation {
+        book.cell(SHEET, at("B2")).style.rotation
+    }
+
+    #[test]
+    fn a_large_selection_rotates_and_undoes_in_one_step() {
+        let mut book = column_with_text();
+        let ended = apply_rotation(&mut book, SHEET, whole_column(), turn(), || false).unwrap();
+        assert_eq!(ended, Ended::Applied);
+        assert_eq!(rotation_of_b2(&book), Rotation::Degrees(45));
+        book.undo().unwrap();
+        assert_eq!(rotation_of_b2(&book), Rotation::Off);
+        assert_eq!(book.input(SHEET, at("B2")), "text");
+    }
+
+    #[test]
+    fn a_rotation_cancelled_before_it_starts_writes_nothing_and_leaves_no_step() {
+        let mut book = column_with_text();
+        let ended = apply_rotation(&mut book, SHEET, whole_column(), turn(), || true).unwrap();
+        assert_eq!(ended, Ended::Skipped);
+        assert_eq!(rotation_of_b2(&book), Rotation::Off);
+        book.undo().unwrap();
+        assert_eq!(
+            book.input(SHEET, at("B2")),
+            "",
+            "the next undo is the earlier edit"
+        );
+    }
+
+    #[test]
+    fn a_rotation_cancelled_while_it_writes_is_taken_back_without_an_undo_step() {
+        let mut book = column_with_text();
+        let checks = Cell::new(0);
+        let cancelled_after_the_write = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 1
+        };
+        let ended = apply_rotation(
+            &mut book,
+            SHEET,
+            whole_column(),
+            turn(),
+            cancelled_after_the_write,
+        )
+        .unwrap();
+        assert_eq!(ended, Ended::Undone);
+        assert_eq!(rotation_of_b2(&book), Rotation::Off);
+        book.undo().unwrap();
+        assert_eq!(
+            book.input(SHEET, at("B2")),
+            "",
+            "the next undo is the earlier edit"
+        );
     }
 }
