@@ -254,3 +254,228 @@ fn inverted_ranges() {
         "row 4 (8 cores) should not match NotEqual 8"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Values other than numbers, compared as Excel's comparison operators compare them
+// ---------------------------------------------------------------------------
+
+fn red_at(model: &crate::Model<'static>, row: i32, column: i32) -> bool {
+    model
+        .get_extended_style_for_cell(0, row, column)
+        .unwrap()
+        .style
+        .fill
+        .color
+        == Color::Rgb("#FF0000".to_string())
+}
+
+#[test]
+fn text_is_greater_than_any_number() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "Name".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "5".to_string()).unwrap();
+    model.set_user_input(0, 3, 1, "50".to_string()).unwrap();
+    model.set_user_input(0, 4, 1, "TRUE".to_string()).unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A4", cell_is(ValueOperator::GreaterThan, "10", None))
+        .unwrap();
+    model.evaluate();
+
+    assert!(red_at(&model, 1, 1), "a header is above 10, as in Excel");
+    assert!(!red_at(&model, 2, 1));
+    assert!(red_at(&model, 3, 1));
+    assert!(red_at(&model, 4, 1), "a boolean is above every number");
+}
+
+#[test]
+fn blanks_count_as_zero_against_a_number() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "10".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "".to_string()).unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A5", cell_is(ValueOperator::LessThan, "5", None))
+        .unwrap();
+    model.evaluate();
+
+    assert!(!red_at(&model, 1, 1));
+    for row in 2..=5 {
+        assert!(red_at(&model, row, 1), "blank row {row} is 0, below 5");
+    }
+    assert!(!red_at(&model, 6, 1), "outside the range");
+    assert!(!red_at(&model, 2, 2), "outside the range");
+}
+
+#[test]
+fn equal_to_zero_formats_blanks() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "0".to_string()).unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A2", cell_is(ValueOperator::Equal, "0", None))
+        .unwrap();
+    model.evaluate();
+
+    assert!(red_at(&model, 1, 1));
+    assert!(red_at(&model, 2, 1));
+}
+
+#[test]
+fn a_blank_is_below_any_text() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "b".to_string()).unwrap();
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A2",
+            cell_is(ValueOperator::GreaterThan, "\"a\"", None),
+        )
+        .unwrap();
+    model.evaluate();
+
+    assert!(red_at(&model, 1, 1));
+    assert!(!red_at(&model, 2, 1), "a blank is \"\", not above \"a\"");
+}
+
+#[test]
+fn text_compares_without_case() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "ABC".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "abd".to_string()).unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A2", cell_is(ValueOperator::Equal, "\"abc\"", None))
+        .unwrap();
+    model.evaluate();
+
+    assert!(red_at(&model, 1, 1));
+    assert!(!red_at(&model, 2, 1));
+}
+
+#[test]
+fn errors_match_nothing() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "=1/0".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "#N/A".to_string()).unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A2", cell_is(ValueOperator::NotEqual, "5", None))
+        .unwrap();
+    model.evaluate();
+
+    assert!(!red_at(&model, 1, 1));
+    assert!(!red_at(&model, 2, 1));
+}
+
+#[test]
+fn an_error_bound_matches_nothing() {
+    let mut model = model_with_cores();
+    model
+        .add_conditional_formatting(0, "A1:A9", cell_is(ValueOperator::LessThan, "=1/0", None))
+        .unwrap();
+    model.evaluate();
+
+    for row in 1..=9 {
+        assert!(!red_at(&model, row, 1));
+    }
+}
+
+#[test]
+fn between_takes_its_bounds_in_either_order() {
+    let mut model = model_with_cores();
+    model
+        .add_conditional_formatting(0, "A1:A7", cell_is(ValueOperator::Between, "16", Some("4")))
+        .unwrap();
+    model.evaluate();
+
+    for row in [3, 4, 5] {
+        assert!(is_red(&model, row), "row {row} is between 4 and 16");
+    }
+    for row in [1, 2, 6, 7] {
+        assert!(!is_red(&model, row));
+    }
+}
+
+#[test]
+fn a_bound_on_an_empty_cell_is_zero() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "-1".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "1".to_string()).unwrap();
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A2",
+            cell_is(ValueOperator::GreaterThan, "=$C$1", None),
+        )
+        .unwrap();
+    model.evaluate();
+
+    assert!(!red_at(&model, 1, 1));
+    assert!(red_at(&model, 2, 1));
+}
+
+#[test]
+fn blanks_of_whole_columns_are_kept_once_for_the_rule() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "10".to_string()).unwrap();
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A1048576",
+            cell_is(ValueOperator::LessThan, "5", None),
+        )
+        .unwrap();
+    model.evaluate();
+
+    assert!(!red_at(&model, 1, 1));
+    assert!(red_at(&model, 2, 1));
+    assert!(red_at(&model, 1_048_576, 1));
+    assert!(model.cf_results(0, 1, 1).is_empty());
+
+    // A value typed into a blank takes its own result.
+    model.set_user_input(0, 7, 1, "6".to_string()).unwrap();
+    model.evaluate();
+    assert!(!red_at(&model, 7, 1));
+    assert!(red_at(&model, 8, 1));
+}
+
+#[test]
+fn a_rule_over_many_areas_formats_no_blank() {
+    let mut model = new_empty_model();
+    let areas: Vec<String> = (1..=65).map(|row| format!("A{row}")).collect();
+    model
+        .add_conditional_formatting(
+            0,
+            &areas.join(" "),
+            cell_is(ValueOperator::LessThan, "5", None),
+        )
+        .unwrap();
+    model.set_user_input(0, 1, 1, "1".to_string()).unwrap();
+    model.evaluate();
+
+    assert!(red_at(&model, 1, 1));
+    assert!(!red_at(&model, 2, 1));
+}
+
+#[test]
+fn a_cell_kept_only_for_its_style_is_a_blank_after_an_incremental_update() {
+    let mut model = new_empty_model();
+    model
+        .add_conditional_formatting(0, "A1:A3", cell_is(ValueOperator::LessThan, "5", None))
+        .unwrap();
+    model.evaluate_indexed();
+    assert!(red_at(&model, 2, 1));
+
+    // A style change, such as the one a cut leaves at its source, is no edited cell.
+    model
+        .workbook
+        .worksheet_mut(0)
+        .unwrap()
+        .set_cell_style(2, 1, 0)
+        .unwrap();
+    model.evaluate_incremental(&[]);
+    assert_eq!(
+        model.last_recalculation(),
+        crate::Recalculation::Incremental
+    );
+    assert!(red_at(&model, 2, 1));
+
+    model.evaluate_indexed();
+    assert!(red_at(&model, 2, 1));
+}
