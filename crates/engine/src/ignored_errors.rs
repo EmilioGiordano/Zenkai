@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use zenkai_types::{CellPos, LineAxis, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, LineAxis, Range, RowIdx, SheetId};
 
-const MAX_INITIAL_CELLS: u64 = 1_048_576;
+const MAX_IGNORED_RANGES: usize = 65_536;
 
 #[derive(Clone, Debug)]
 pub struct IgnoreOp {
@@ -17,7 +17,8 @@ pub struct IgnoreOp {
 
 #[derive(Clone, Debug, Default)]
 pub struct IgnoredNumbers {
-    file: HashMap<u32, BTreeSet<(u32, u32)>>,
+    file: HashMap<u32, Vec<Range>>,
+    carried: HashMap<u32, Vec<String>>,
     session: HashSet<(u32, CellPos)>,
     undo: Vec<IgnoreOp>,
     redo: Vec<IgnoreOp>,
@@ -26,26 +27,44 @@ pub struct IgnoredNumbers {
 }
 
 impl IgnoredNumbers {
-    pub fn from_ranges(ranges: impl IntoIterator<Item = (u32, Vec<Range>)>) -> IgnoredNumbers {
+    pub fn from_parts(parts: impl IntoIterator<Item = (u32, Vec<String>)>) -> IgnoredNumbers {
         let mut ignored = IgnoredNumbers::default();
-        for (id, list) in ranges {
-            let mut cells = BTreeSet::new();
-            let mut count = 0;
-            for range in list {
-                for pos in range.positions() {
-                    if count >= MAX_INITIAL_CELLS {
-                        tracing::warn!(
-                            sheet = id,
-                            "too many ignored errors to keep; the flags stay until ignored again"
-                        );
-                        break;
+        let mut total = 0;
+        for (id, sqrefs) in parts {
+            let mut ranges = Vec::new();
+            let mut carry = Vec::new();
+            for sqref in &sqrefs {
+                for token in sqref.split_ascii_whitespace() {
+                    match Range::parse_a1(token) {
+                        Some(range) if !token.contains('$') => ranges.push(range),
+                        Some(range) => {
+                            ranges.push(range);
+                            carry.push(token.to_string());
+                        }
+                        None => carry.push(token.to_string()),
                     }
-                    cells.insert((pos.row.get(), u32::from(pos.col.get())));
-                    count += 1;
                 }
             }
-            if !cells.is_empty() {
-                ignored.file.insert(id, cells);
+            let mut merged = merge_ranges(ranges);
+            if total + merged.len() > MAX_IGNORED_RANGES {
+                let keep = MAX_IGNORED_RANGES.saturating_sub(total);
+                if keep < merged.len() {
+                    tracing::warn!(
+                        sheet = id,
+                        kept = keep,
+                        "too many ignored errors to keep; the rest stay until ignored again"
+                    );
+                    for extra in merged.drain(keep..) {
+                        carry.push(extra.to_string());
+                    }
+                }
+            }
+            total += merged.len();
+            if !merged.is_empty() {
+                ignored.file.insert(id, merged);
+            }
+            if !carry.is_empty() {
+                ignored.carried.insert(id, carry);
             }
         }
         ignored
@@ -57,7 +76,7 @@ impl IgnoredNumbers {
         }
         self.file
             .get(&id)
-            .is_some_and(|cells| cells.contains(&(pos.row.get(), u32::from(pos.col.get()))))
+            .is_some_and(|ranges| ranges.iter().any(|range| range.contains(pos)))
     }
 
     // Ignores live beside the model's history, so each remembers how many model steps
@@ -84,9 +103,8 @@ impl IgnoredNumbers {
         self.sync(model_depth);
         if persistent {
             let entry = self.file.entry(id).or_default();
-            for pos in &cells {
-                entry.insert((pos.row.get(), u32::from(pos.col.get())));
-            }
+            entry.extend(cells.iter().map(|pos| Range::single(*pos)));
+            *entry = merge_ranges(std::mem::take(entry));
         } else {
             self.session.extend(cells.iter().map(|pos| (id, *pos)));
         }
@@ -125,54 +143,100 @@ impl IgnoredNumbers {
         Some(op)
     }
 
-    pub fn edited(&mut self, id: u32, range: Range) {
-        if let Some(cells) = self.file.get_mut(&id) {
-            cells.retain(|(row, col)| {
-                let Some(pos) = cell_at(*row, *col) else {
-                    return false;
-                };
-                !range.contains(pos)
-            });
+    pub fn edited(&mut self, id: u32, range: Range) -> bool {
+        let mut changed = false;
+        if let Some(ranges) = self.file.remove(&id) {
+            let mut kept = Vec::new();
+            for area in ranges {
+                let pieces = subtract(area, range);
+                if pieces.len() != 1 || pieces.first() != Some(&area) {
+                    changed = true;
+                }
+                kept.extend(pieces);
+            }
+            if !kept.is_empty() {
+                self.file.insert(id, kept);
+            } else {
+                changed = true;
+            }
         }
+        let before = self.session.len();
         self.session
             .retain(|(cell_id, pos)| *cell_id != id || !range.contains(*pos));
+        changed = changed || self.session.len() != before;
         // A cleared ignore leaves no stale undo behind: an undo past it would pop a
         // side step that changes nothing instead of the edit it should replay.
         for op in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             if op.id == id {
+                let before = op.cells.len();
                 op.cells.retain(|pos| !range.contains(*pos));
+                changed = changed || op.cells.len() != before;
             }
         }
+        let before = self.undo.len() + self.redo.len();
         self.undo.retain(|op| !op.cells.is_empty());
         self.redo.retain(|op| !op.cells.is_empty());
+        changed || self.undo.len() + self.redo.len() != before
     }
 
     pub fn clear_sheet(&mut self, id: u32) {
         self.file.remove(&id);
+        self.carried.remove(&id);
         self.session.retain(|(cell_id, _)| *cell_id != id);
     }
 
-    pub fn prune(&mut self, id: u32, cells: &[CellPos]) {
+    pub fn prune(&mut self, id: u32, cells: &[CellPos]) -> bool {
         if cells.is_empty() {
-            return;
+            return false;
         }
-        if let Some(kept) = self.file.get_mut(&id) {
+        let mut changed = false;
+        if let Some(ranges) = self.file.remove(&id) {
+            let mut kept = ranges;
             for pos in cells {
-                kept.remove(&(pos.row.get(), u32::from(pos.col.get())));
+                let cut = Range::single(*pos);
+                let mut next = Vec::new();
+                for area in kept {
+                    let pieces = subtract(area, cut);
+                    if pieces.len() != 1 || pieces.first() != Some(&area) {
+                        changed = true;
+                    }
+                    next.extend(pieces);
+                }
+                kept = next;
+                if kept.is_empty() {
+                    break;
+                }
+            }
+            if !kept.is_empty() {
+                self.file.insert(id, kept);
+            } else {
+                changed = true;
             }
         }
         for pos in cells {
-            self.session.remove(&(id, *pos));
+            changed = self.session.remove(&(id, *pos)) || changed;
         }
+        changed
     }
 
     pub fn shift_lines(&mut self, id: u32, axis: LineAxis, from: u32, count: u32, insert: bool) {
+        if let Some(ranges) = self.file.remove(&id) {
+            let moved: Vec<Range> = ranges
+                .into_iter()
+                .flat_map(|area| shift_range(area, axis, from, count, insert))
+                .collect();
+            if !moved.is_empty() {
+                self.file.insert(id, merge_ranges(moved));
+            }
+        }
+        // `from` is the 1-based Excel row or column the move starts at.
         let shift = |value: u32| -> Option<u32> {
+            let one = value + 1;
             if insert {
-                (value >= from).then(|| value + count)
-            } else if value >= from && value < from + count {
+                (one >= from).then(|| value + count)
+            } else if one >= from && one < from + count {
                 None
-            } else if value >= from + count {
+            } else if one >= from + count {
                 Some(value - count)
             } else {
                 Some(value)
@@ -182,22 +246,13 @@ impl IgnoredNumbers {
             let (row, col) = (pos.row.get(), u32::from(pos.col.get()));
             match axis {
                 LineAxis::Row => shift(row)
-                    .and_then(zenkai_types::RowIdx::new)
+                    .and_then(RowIdx::new)
                     .map(|row| CellPos::new(row, pos.col)),
                 LineAxis::Column => shift(col)
-                    .and_then(|col| zenkai_types::ColIdx::new(u16::try_from(col).ok()?))
+                    .and_then(|col| ColIdx::new(u16::try_from(col).ok()?))
                     .map(|col| CellPos::new(pos.row, col)),
             }
         };
-        if let Some(cells) = self.file.get_mut(&id) {
-            let moved: BTreeSet<(u32, u32)> = cells
-                .iter()
-                .filter_map(|(row, col)| cell_at(*row, *col))
-                .filter_map(shift_cell)
-                .map(|pos| (pos.row.get(), u32::from(pos.col.get())))
-                .collect();
-            *cells = moved;
-        }
         let kept: HashSet<(u32, CellPos)> = self
             .session
             .iter()
@@ -225,28 +280,44 @@ impl IgnoredNumbers {
         self.transient_step = false;
     }
 
-    pub fn file_cells(&self, id: u32) -> Vec<CellPos> {
-        self.file
+    pub fn sqref_for(&self, id: u32) -> String {
+        let mut sqref = self
+            .file
             .get(&id)
-            .map(|cells| {
-                cells
-                    .iter()
-                    .filter_map(|(row, col)| cell_at(*row, *col))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map(|ranges| sqref_of_ranges(ranges))
+            .unwrap_or_default();
+        if let Some(raw) = self.carried.get(&id) {
+            for token in raw {
+                if !sqref.is_empty() {
+                    sqref.push(' ');
+                }
+                sqref.push_str(token);
+            }
+        }
+        sqref
     }
 
     fn remove(&mut self, op: &IgnoreOp) {
         if op.persistent {
-            if let Some(cells) = self.file.get_mut(&op.id) {
+            if let Some(ranges) = self.file.remove(&op.id) {
+                let mut kept = ranges;
                 for pos in &op.cells {
-                    cells.remove(&(pos.row.get(), u32::from(pos.col.get())));
+                    let cut = Range::single(*pos);
+                    kept = kept
+                        .into_iter()
+                        .flat_map(|area| subtract(area, cut))
+                        .collect();
+                    if kept.is_empty() {
+                        break;
+                    }
+                }
+                if !kept.is_empty() {
+                    self.file.insert(op.id, kept);
                 }
             }
         } else {
             for pos in &op.cells {
-                self.session.remove(&(op.sheet, *pos));
+                self.session.remove(&(op.id, *pos));
             }
         }
     }
@@ -254,21 +325,156 @@ impl IgnoredNumbers {
     fn apply(&mut self, op: &IgnoreOp) {
         if op.persistent {
             let entry = self.file.entry(op.id).or_default();
-            for pos in &op.cells {
-                entry.insert((pos.row.get(), u32::from(pos.col.get())));
-            }
+            entry.extend(op.cells.iter().map(|pos| Range::single(*pos)));
+            *entry = merge_ranges(std::mem::take(entry));
         } else {
             self.session
-                .extend(op.cells.iter().map(|pos| (op.sheet, *pos)));
+                .extend(op.cells.iter().map(|pos| (op.id, *pos)));
         }
     }
 }
 
-fn cell_at(row: u32, col: u32) -> Option<CellPos> {
-    Some(CellPos::new(
-        zenkai_types::RowIdx::new(row)?,
-        zenkai_types::ColIdx::new(u16::try_from(col).ok()?)?,
+fn rect(r1: u32, c1: u32, r2: u32, c2: u32) -> Option<Range> {
+    if r1 > r2 || c1 > c2 {
+        return None;
+    }
+    Some(Range::new(
+        CellPos::new(RowIdx::new(r1)?, ColIdx::new(u16::try_from(c1).ok()?)?),
+        CellPos::new(RowIdx::new(r2)?, ColIdx::new(u16::try_from(c2).ok()?)?),
     ))
+}
+
+fn merge_ranges(mut ranges: Vec<Range>) -> Vec<Range> {
+    ranges.sort_by_key(|range| {
+        (
+            range.start.row,
+            range.start.col,
+            range.end.row,
+            range.end.col,
+        )
+    });
+    ranges.dedup();
+    let mut merged: Vec<Range> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut() {
+            if let Some(joined) = exact_union(*last, range) {
+                *last = joined;
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+fn exact_union(a: Range, b: Range) -> Option<Range> {
+    if a == b {
+        return Some(a);
+    }
+    if a.contains(b.start) && a.contains(b.end) {
+        return Some(a);
+    }
+    if b.contains(a.start) && b.contains(a.end) {
+        return Some(b);
+    }
+    if a.start.col == b.start.col && a.end.col == b.end.col {
+        let (r1, r2) = (a.start.row.get(), a.end.row.get());
+        let (r3, r4) = (b.start.row.get(), b.end.row.get());
+        if r1 <= r4.saturating_add(1) && r3 <= r2.saturating_add(1) {
+            let col = u32::from(a.start.col.get());
+            let end_col = u32::from(a.end.col.get());
+            return rect(r1.min(r3), col, r2.max(r4), end_col);
+        }
+        return None;
+    }
+    if a.start.row == b.start.row && a.end.row == b.end.row {
+        let (c1, c2) = (u32::from(a.start.col.get()), u32::from(a.end.col.get()));
+        let (c3, c4) = (u32::from(b.start.col.get()), u32::from(b.end.col.get()));
+        if c1 <= c4.saturating_add(1) && c3 <= c2.saturating_add(1) {
+            let row = a.start.row.get();
+            let end_row = a.end.row.get();
+            return rect(row, c1.min(c3), end_row, c2.max(c4));
+        }
+        return None;
+    }
+    None
+}
+
+fn subtract(area: Range, cut: Range) -> Vec<Range> {
+    let Some(hit) = area.intersection(&cut) else {
+        return vec![area];
+    };
+    let (r1, c1) = (area.start.row.get(), u32::from(area.start.col.get()));
+    let (r2, c2) = (area.end.row.get(), u32::from(area.end.col.get()));
+    let (h1, k1) = (hit.start.row.get(), u32::from(hit.start.col.get()));
+    let (h2, k2) = (hit.end.row.get(), u32::from(hit.end.col.get()));
+    let mut out = Vec::new();
+    if r1 < h1 {
+        out.push(rect(r1, c1, h1 - 1, c2));
+    }
+    if h2 < r2 {
+        out.push(rect(h2 + 1, c1, r2, c2));
+    }
+    if c1 < k1 {
+        out.push(rect(h1, c1, h2, k1 - 1));
+    }
+    if k2 < c2 {
+        out.push(rect(h1, k2 + 1, h2, c2));
+    }
+    out.into_iter().flatten().collect()
+}
+
+fn shift_range(area: Range, axis: LineAxis, from: u32, count: u32, insert: bool) -> Vec<Range> {
+    let (start, end) = match axis {
+        LineAxis::Row => (area.start.row.get(), area.end.row.get()),
+        LineAxis::Column => (
+            u32::from(area.start.col.get()),
+            u32::from(area.end.col.get()),
+        ),
+    };
+    let place = |s: u32, e: u32| -> Option<Range> {
+        match axis {
+            LineAxis::Row => Some(Range::new(
+                CellPos::new(RowIdx::new(s)?, area.start.col),
+                CellPos::new(RowIdx::new(e)?, area.end.col),
+            )),
+            LineAxis::Column => Some(Range::new(
+                CellPos::new(area.start.row, ColIdx::new(u16::try_from(s).ok()?)?),
+                CellPos::new(area.end.row, ColIdx::new(u16::try_from(e).ok()?)?),
+            )),
+        }
+    };
+    let first = start + 1;
+    let last = end + 1;
+    if insert {
+        if last < from {
+            return vec![area];
+        }
+        if first >= from {
+            return place(start + count, end + count).into_iter().collect();
+        }
+        let mut out = Vec::new();
+        if start + 1 < from {
+            out.extend(place(start, from - 2));
+        }
+        out.extend(place(from - 1 + count, end + count));
+        return out;
+    }
+    if last < from {
+        return vec![area];
+    }
+    if first >= from + count {
+        return place(start - count, end - count).into_iter().collect();
+    }
+    let mut out = Vec::new();
+    if first < from {
+        out.extend(place(start, from - 2));
+    }
+    let after = from + count;
+    if after <= last {
+        out.extend(place(after - 1 - count, end - count));
+    }
+    out
 }
 
 pub fn sqref_of(cells: &[CellPos]) -> String {
@@ -283,7 +489,7 @@ pub fn sqref_of(cells: &[CellPos]) -> String {
     for (col, mut rows) in by_column {
         rows.sort_unstable();
         rows.dedup();
-        let Some(column) = zenkai_types::ColIdx::new(col) else {
+        let Some(column) = ColIdx::new(col) else {
             continue;
         };
         let mut start = rows[0];
@@ -303,14 +509,31 @@ pub fn sqref_of(cells: &[CellPos]) -> String {
     parts.join(" ")
 }
 
-fn column_range(column: zenkai_types::ColIdx, start: u32, end: u32) -> String {
-    let Some(first) = zenkai_types::RowIdx::new(start).map(|row| CellPos::new(row, column)) else {
+fn sqref_of_ranges(ranges: &[Range]) -> String {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_by_key(|range| {
+        (
+            range.start.row,
+            range.start.col,
+            range.end.row,
+            range.end.col,
+        )
+    });
+    sorted
+        .iter()
+        .map(|range| range.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn column_range(column: ColIdx, start: u32, end: u32) -> String {
+    let Some(first) = RowIdx::new(start).map(|row| CellPos::new(row, column)) else {
         return String::new();
     };
     if start == end {
         return first.to_string();
     }
-    let Some(last) = zenkai_types::RowIdx::new(end).map(|row| CellPos::new(row, column)) else {
+    let Some(last) = RowIdx::new(end).map(|row| CellPos::new(row, column)) else {
         return first.to_string();
     };
     format!("{first}:{last}")
@@ -342,12 +565,27 @@ mod tests {
     }
 
     #[test]
+    fn session_ignores_follow_the_sheet_id_on_undo_and_redo() {
+        let mut ignored = IgnoredNumbers::default();
+        ignored.add(SheetId(7), 1, vec![pos("A1"), pos("B2")], false, 0);
+        assert!(ignored.is_ignored(1, pos("A1")));
+        assert!(!ignored.is_ignored(7, pos("A1")));
+        assert!(!ignored.pop_undo(0).unwrap().persistent);
+        assert!(!ignored.is_ignored(1, pos("A1")));
+        assert!(!ignored.pop_redo(0).unwrap().persistent);
+        assert!(ignored.is_ignored(1, pos("B2")));
+        assert!(ignored.take_transient_step());
+        assert!(!ignored.take_transient_step());
+    }
+
+    #[test]
     fn edits_clear_only_the_cells_they_cover() {
         let mut ignored = IgnoredNumbers::default();
         ignored.add(SheetId(0), 1, vec![pos("A1"), pos("B2")], true, 0);
-        ignored.edited(1, Range::parse_a1("A1").unwrap());
+        assert!(ignored.edited(1, Range::parse_a1("A1").unwrap()));
         assert!(!ignored.is_ignored(1, pos("A1")));
         assert!(ignored.is_ignored(1, pos("B2")));
+        assert!(!ignored.edited(1, Range::parse_a1("C3").unwrap()));
     }
 
     #[test]
@@ -396,5 +634,49 @@ mod tests {
         ignored.shift_lines(1, LineAxis::Row, 1, 1, false);
         assert!(ignored.is_ignored(1, pos("A3")));
         assert!(!ignored.is_ignored(1, pos("B1")));
+    }
+
+    #[test]
+    fn ranges_merge_and_edits_split_them() {
+        let ignored = IgnoredNumbers::from_parts([(1, vec!["A1:A3 A2 B2".to_string()])]);
+        assert!(ignored.is_ignored(1, pos("A2")));
+        assert!(ignored.is_ignored(1, pos("B2")));
+        assert!(!ignored.is_ignored(1, pos("B1")));
+        assert_eq!(ignored.sqref_for(1), "A1:A3 B2");
+        let mut split = ignored;
+        assert!(split.edited(1, Range::parse_a1("A2").unwrap()));
+        assert!(!split.is_ignored(1, pos("A2")));
+        assert!(split.is_ignored(1, pos("A1")));
+        assert!(split.is_ignored(1, pos("A3")));
+        assert!(split.is_ignored(1, pos("B2")));
+    }
+
+    #[test]
+    fn unparsable_tokens_are_carried_unchanged() {
+        let ignored = IgnoredNumbers::from_parts([(1, vec!["A1 $A$2 A:A 1:1 nope".to_string()])]);
+        assert!(ignored.is_ignored(1, pos("A1")));
+        assert!(ignored.is_ignored(1, pos("A2")));
+        let sqref = ignored.sqref_for(1);
+        for token in ["A1", "A2", "$A$2", "A:A", "1:1", "nope"] {
+            assert!(sqref.split(' ').any(|held| held == token), "{sqref}");
+        }
+    }
+
+    #[test]
+    fn the_workbook_wide_cap_carries_the_rest_as_text() {
+        let mut tokens = Vec::new();
+        for index in 0..MAX_IGNORED_RANGES + 8 {
+            tokens.push(format!("A{}", 2 * index + 1));
+        }
+        let ignored = IgnoredNumbers::from_parts([(1, vec![tokens.join(" ")])]);
+        assert!(ignored.is_ignored(1, pos("A1")));
+        assert!(!ignored.is_ignored(1, pos(&format!("A{}", 2 * (MAX_IGNORED_RANGES + 8) - 1))));
+        let sqref = ignored.sqref_for(1);
+        assert!(sqref.split(' ').any(|held| held == "A1"));
+        assert!(
+            sqref
+                .split(' ')
+                .any(|held| { held == format!("A{}", 2 * (MAX_IGNORED_RANGES + 8) - 1) })
+        );
     }
 }

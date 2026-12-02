@@ -23,7 +23,7 @@ use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
 use crate::fonts::underline_of;
-use crate::ignored_errors::{IgnoredNumbers, parse_sqref, sqref_of};
+use crate::ignored_errors::IgnoredNumbers;
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
@@ -659,20 +659,10 @@ pub(crate) fn area(sheet: SheetId, range: Range) -> Area {
     }
 }
 
-fn bounding_range(cells: &[CellPos]) -> Range {
+fn bounding_range(cells: impl IntoIterator<Item = CellPos>) -> Range {
     let mut start = CellPos::new(RowIdx::LAST, ColIdx::LAST);
     let mut end = CellPos::default();
     for pos in cells {
-        start = CellPos::new(start.row.min(pos.row), start.col.min(pos.col));
-        end = CellPos::new(end.row.max(pos.row), end.col.max(pos.col));
-    }
-    Range::new(start, end)
-}
-
-fn bounding_range_of(cells: &[(CellPos, String)]) -> Range {
-    let mut start = CellPos::new(RowIdx::LAST, ColIdx::LAST);
-    let mut end = CellPos::default();
-    for (pos, _) in cells {
         start = CellPos::new(start.row.min(pos.row), start.col.min(pos.col));
         end = CellPos::new(end.row.max(pos.row), end.col.max(pos.col));
     }
@@ -755,7 +745,9 @@ impl Workbook {
     // changed, which is written as shown, never lost.
     pub(crate) fn log_content(&mut self, sheet: SheetId, range: Range) {
         if let Some(id) = self.sheet_key(sheet) {
-            self.ignored.edited(id, range);
+            if self.ignored.edited(id, range) {
+                self.rebuild_ignored_xml(sheet);
+            }
         }
         self.log_bookkeeping(sheet, range);
     }
@@ -849,8 +841,7 @@ impl Workbook {
 
     fn rebuild_ignored_xml(&mut self, sheet: SheetId) {
         if let Some(id) = self.sheet_key(sheet) {
-            let cells = self.ignored.file_cells(id);
-            let sqref = sqref_of(&cells);
+            let sqref = self.ignored.sqref_for(id);
             self.carried
                 .set_number_text_ignores(id, (!sqref.is_empty()).then_some(&sqref));
         }
@@ -2852,7 +2843,7 @@ impl Engine for Workbook {
         self.ignored.clear_transient_step();
         if let Some(op) = self.ignored.pop_undo(self.model.undo_depth()) {
             if op.persistent {
-                let range = bounding_range(&op.cells);
+                let range = bounding_range(op.cells.iter().copied());
                 self.log_bookkeeping(op.sheet, range);
                 self.rebuild_ignored_xml(op.sheet);
             }
@@ -2865,7 +2856,7 @@ impl Engine for Workbook {
         self.ignored.clear_transient_step();
         if let Some(op) = self.ignored.pop_redo(self.model.undo_depth()) {
             if op.persistent {
-                let range = bounding_range(&op.cells);
+                let range = bounding_range(op.cells.iter().copied());
                 self.log_bookkeeping(op.sheet, range);
                 self.rebuild_ignored_xml(op.sheet);
             }
@@ -3350,20 +3341,33 @@ impl Engine for Workbook {
         range: Range,
         cancel: &AtomicBool,
     ) -> Result<NumberTextScan, EngineError> {
-        let cells = self.content_cells_in(sheet, range)?;
+        let mut cells = self.content_cells_in(sheet, range)?;
+        cells.sort_by_key(|pos| (pos.row, pos.col));
         let Some(id) = self.sheet_key(sheet) else {
             return Err(EngineError::UnknownSheet(sheet));
         };
-        let merged = self.merged(sheet);
+        let mut merged = self.merged(sheet);
+        merged.sort_by_key(|area| (area.start.row, area.start.col, area.end.row, area.end.col));
         let hidden: HashSet<u32> = self
             .model
             .with_hidden_rows(sheet, |rows| rows.iter().copied().collect())?;
         let mut scan = NumberTextScan::default();
+        let mut active: Vec<Range> = Vec::new();
+        let mut merge_at = 0;
         for (index, pos) in cells.into_iter().enumerate() {
             if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
             }
             if self.ignored.is_ignored(id, pos) {
+                continue;
+            }
+            while merge_at < merged.len() && merged[merge_at].start.row <= pos.row {
+                active.push(merged[merge_at]);
+                merge_at += 1;
+            }
+            active.retain(|area| area.end.row >= pos.row);
+            if active.iter().any(|area| area.contains(pos)) {
+                scan.merged += 1;
                 continue;
             }
             let Some(text) = self.cell_text(sheet, pos) else {
@@ -3372,10 +3376,6 @@ impl Engine for Workbook {
             let Some(parsed) = parse_number_text(&text, self.number_separators) else {
                 continue;
             };
-            if merged.iter().any(|area| area.contains(pos)) {
-                scan.merged += 1;
-                continue;
-            }
             if hidden.contains(&pos.row.get()) {
                 scan.hidden = true;
             }
@@ -3412,7 +3412,10 @@ impl Engine for Workbook {
         let Some(id) = self.sheet_key(sheet) else {
             return Err(EngineError::UnknownSheet(sheet));
         };
-        self.log_bookkeeping(sheet, bounding_range_of(&scan.cells));
+        self.log_bookkeeping(
+            sheet,
+            bounding_range(scan.cells.iter().map(|(pos, _)| *pos)),
+        );
         self.convert_cells(sheet, &scan.cells)?;
         let converted: Vec<CellPos> = scan.cells.iter().map(|(pos, _)| *pos).collect();
         let failed = self.unconverted_cells(sheet, &converted);
@@ -3427,7 +3430,9 @@ impl Engine for Workbook {
         } else {
             outcome.converted = scan.cells.len() as u64;
         }
-        self.ignored.prune(id, &converted);
+        if self.ignored.prune(id, &converted) {
+            self.rebuild_ignored_xml(sheet);
+        }
         Ok(outcome)
     }
 
@@ -3471,7 +3476,7 @@ impl Engine for Workbook {
         let count = flagged.len();
         self.model.clear_redo();
         if persistent {
-            self.log_bookkeeping(sheet, bounding_range(&flagged));
+            self.log_bookkeeping(sheet, bounding_range(flagged.iter().copied()));
             self.ignored
                 .add(sheet, id, flagged, true, self.model.undo_depth());
             self.rebuild_ignored_xml(sheet);
@@ -4074,22 +4079,16 @@ fn warmed(
 }
 
 fn ignored_from_carried(model: &UserModel<'static>, carried: &Carried) -> IgnoredNumbers {
-    let ranges = model
+    let parts = model
         .get_model()
         .workbook
         .worksheets
         .iter()
         .filter_map(|sheet| {
             let (numbers, _) = carried.get(sheet.sheet_id)?.elements.ignored_error_parts();
-            (!numbers.is_empty()).then(|| {
-                let ranges: Vec<Range> = numbers
-                    .iter()
-                    .flat_map(|sqref| parse_sqref(sqref))
-                    .collect();
-                (sheet.sheet_id, ranges)
-            })
+            (!numbers.is_empty()).then_some((sheet.sheet_id, numbers))
         });
-    IgnoredNumbers::from_ranges(ranges)
+    IgnoredNumbers::from_parts(parts)
 }
 
 fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carried {
@@ -4720,5 +4719,79 @@ mod tests {
         assert!(book.cell(sheet, at(0, 0)).style.bold);
         assert!(book.cell(sheet, at(50, 50)).style.bold);
         assert_nothing_queued(&mut book);
+    }
+
+    #[test]
+    fn a_session_ignore_undoes_and_redoes() {
+        let sheet = SheetId(0);
+        let a1 = CellPos::default();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, a1, "'49").unwrap();
+        assert!(book.number_text_flag(sheet, a1));
+        let cells = book.flagged_number_text(sheet, Range::single(a1)).unwrap();
+        assert_eq!(cells, vec![a1]);
+        assert_eq!(book.ignore_number_text(sheet, &cells, false).unwrap(), 1);
+        assert!(book.number_text_ignored(sheet, a1));
+        assert!(!book.number_text_flag(sheet, a1));
+        book.undo().unwrap();
+        assert!(!book.number_text_ignored(sheet, a1));
+        assert!(book.number_text_flag(sheet, a1));
+        book.redo().unwrap();
+        assert!(book.number_text_ignored(sheet, a1));
+        assert!(!book.number_text_flag(sheet, a1));
+    }
+
+    #[test]
+    fn a_combined_ignore_survives_and_an_edited_cell_is_forgotten_through_save_and_reopen() {
+        use std::collections::HashMap;
+
+        let sheet = SheetId(0);
+        let id = Workbook::new_empty().unwrap().sheet_key(sheet).unwrap();
+        let a1 = CellPos::default();
+        let b2 = CellPos::new(RowIdx::clamped(1), ColIdx::clamped(1));
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, a1, "'49").unwrap();
+        book.set_input(sheet, b2, "'12").unwrap();
+        let part = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<sheetData/>"#,
+            r#"<ignoredErrors><ignoredError sqref="A1 B2" numberStoredAsText="1" evaluatedFormula="1"/>"#,
+            r#"</ignoredErrors></worksheet>"#
+        );
+        let mut budget = crate::sheet_elements::ElementBudget::workbook();
+        let settings = crate::sheet_settings::read(part, &mut budget);
+        book.carried = crate::sheet_settings::Carried::new(HashMap::from([(id, settings)]));
+        let (numbers, _) = book
+            .carried
+            .get(id)
+            .map(|kept| kept.elements.ignored_error_parts())
+            .unwrap();
+        book.ignored = IgnoredNumbers::from_parts([(id, numbers)]);
+        assert!(book.number_text_ignored(sheet, a1));
+        assert!(book.number_text_ignored(sheet, b2));
+        book.set_input(sheet, a1, "50").unwrap();
+        assert!(!book.number_text_ignored(sheet, a1));
+        assert!(book.number_text_ignored(sheet, b2));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        crate::save::save_xlsx(
+            book.save_snapshot(&path, crate::save::SaveTarget::Document)
+                .unwrap(),
+        )
+        .unwrap();
+        let reopened = crate::file::open_xlsx(&path).unwrap().workbook;
+        let sheet = reopened.sheets()[0].id;
+        let id = reopened.sheet_key(sheet).unwrap();
+        assert!(!reopened.number_text_ignored(sheet, a1));
+        assert!(reopened.number_text_ignored(sheet, b2));
+        let (_, others) = reopened
+            .carried
+            .get(id)
+            .map(|kept| kept.elements.ignored_error_parts())
+            .unwrap();
+        assert!(
+            others.iter().any(|rule| rule.contains("evaluatedFormula")),
+            "{others:?}"
+        );
     }
 }

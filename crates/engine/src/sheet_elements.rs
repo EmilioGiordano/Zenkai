@@ -347,6 +347,8 @@ impl Elements {
 
     // The sqref lists of the sheet's numberStoredAsText entries, and the kept text of
     // every other ignored-error rule; entries of other rules stay byte-identical.
+    // A rule that mixes numberStoredAsText with other flags keeps those flags: only
+    // the number part moves into the numbers entry.
     pub(crate) fn ignored_error_parts(&self) -> (Vec<String>, Vec<String>) {
         let Some(element) = self.all().find(|element| element.name == "ignoredErrors") else {
             return (Vec::new(), Vec::new());
@@ -364,6 +366,9 @@ impl Elements {
             if child.attribute("numberStoredAsText") == Some("1") {
                 if let Some(sqref) = child.attribute("sqref") {
                     numbers.push(sqref.to_string());
+                }
+                if let Some(xml) = without_number_flag(child) {
+                    others.push(xml);
                 }
                 continue;
             }
@@ -633,6 +638,34 @@ enum Visit<'a, 'input> {
     Close(Node<'a, 'input>),
 }
 
+// A mixed ignored-error rule with numberStoredAsText removed: a rule with no other
+// flag says nothing, so it goes; anything rebuild cannot express stays whole.
+fn without_number_flag(node: Node) -> Option<String> {
+    if has_content(node) || node.attributes().any(|held| held.namespace().is_some()) {
+        return rebuild(node, MAX_ELEMENT_BYTES).ok();
+    }
+    let mut xml = String::from("<ignoredError");
+    let mut kept = false;
+    for held in node.attributes() {
+        if held.name() == "numberStoredAsText" {
+            continue;
+        }
+        xml.push(' ');
+        xml.push_str(held.name());
+        xml.push_str("=\"");
+        if push_escaped(&mut xml, held.value(), attribute_entity, MAX_ELEMENT_BYTES).is_err() {
+            return None;
+        }
+        xml.push('"');
+        kept = kept || held.name() != "sqref";
+    }
+    if !kept {
+        return None;
+    }
+    xml.push_str("/>");
+    Some(xml)
+}
+
 // Walks the tree with its own stack instead of recursion, however deep the file nests it,
 // and stops once the text passes `limit`.
 fn rebuild(node: Node, limit: usize) -> Result<String, Unbuildable> {
@@ -900,6 +933,31 @@ mod tests {
         assert_eq!(
             at(&kept, Place::AfterBreaks),
             r#"<ignoredErrors><ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        );
+    }
+
+    #[test]
+    fn a_combined_rule_keeps_its_other_attributes() {
+        let mut kept = elements(concat!(
+            r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1" evaluatedFormula="1"/>"#,
+            r#"</ignoredErrors>"#
+        ));
+        let (numbers, others) = kept.ignored_error_parts();
+        assert_eq!(numbers, vec!["A1".to_string()]);
+        assert_eq!(others.len(), 1);
+        assert!(others[0].contains("evaluatedFormula=\"1\""));
+        assert!(!others[0].contains("numberStoredAsText"));
+        kept.set_number_text_ignores(Some("A1"));
+        let xml = at(&kept, Place::AfterBreaks);
+        assert!(
+            xml.contains(r#"sqref="A1" numberStoredAsText="1""#),
+            "{xml}"
+        );
+        assert!(xml.contains("evaluatedFormula=\"1\""), "{xml}");
+        kept.set_number_text_ignores(None);
+        assert_eq!(
+            at(&kept, Place::AfterBreaks),
+            format!("<ignoredErrors>{}</ignoredErrors>", others[0])
         );
     }
 

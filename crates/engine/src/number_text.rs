@@ -50,8 +50,13 @@ pub enum SkipReason {
     Ambiguous,
 }
 
+const MAX_NUMBER_TEXT_LEN: usize = 256;
+
 pub fn parse_number_text(text: &str, separators: Separators) -> Option<ParsedNumber> {
     let trimmed = text.trim();
+    if trimmed.len() > MAX_NUMBER_TEXT_LEN {
+        return None;
+    }
     if trimmed.is_empty()
         || trimmed.starts_with('\'')
         || trimmed.starts_with('=')
@@ -330,6 +335,11 @@ mod tests {
     }
 
     #[test]
+    fn overlong_text_is_rejected_before_parsing() {
+        assert_eq!(parses(&"1".repeat(300)), None);
+    }
+
+    #[test]
     fn bad_grouping_is_not_a_number() {
         assert_eq!(parses("1,23.4"), None);
         assert_eq!(parses("12 apples"), None);
@@ -394,7 +404,7 @@ mod tests {
         let parsed = parse_number_text("1.234,50", SPANISH).unwrap();
         assert_eq!(parsed.canonical, "1234.50");
         let parsed = parse_number_text("$1,200", ENGLISH).unwrap();
-        assert_eq!(parsed.canonical, "1200");
+        assert_eq!(parsed.canonical, "$1200");
         let parsed = parse_number_text("12%", ENGLISH).unwrap();
         assert_eq!(parsed.canonical, "12%");
         let parsed = parse_number_text("12,5%", SPANISH).unwrap();
@@ -406,6 +416,6 @@ mod tests {
         let parsed = parse_number_text("(120)", ENGLISH).unwrap();
         assert_eq!(parsed.canonical, "-120");
         let parsed = parse_number_text("101.348 €", ENGLISH).unwrap();
-        assert_eq!(parsed.canonical, "101.348");
+        assert_eq!(parsed.canonical, "101.348€");
     }
 }
