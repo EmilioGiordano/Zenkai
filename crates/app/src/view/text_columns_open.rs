@@ -142,7 +142,7 @@ impl Workspace {
         wizard._subscriptions.push(cx.subscribe_in(
             &other_entity,
             window,
-            |this, _, event: &InputEvent, window, cx| {
+            |this, _, event: &InputEvent, _, cx| {
                 if !matches!(this.text_columns, Session::Open(_)) {
                     return;
                 }
