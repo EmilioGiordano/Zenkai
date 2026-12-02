@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
@@ -6,7 +6,7 @@ use zenkai_engine::ClearedRules;
 use zenkai_i18n::t;
 use zenkai_types::{Range, WorkbookId};
 
-use super::condfmt::{CondFmt, MarkUnchanged};
+use super::condfmt::CondFmt;
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
 use crate::document::{Document, EditMark};
@@ -14,7 +14,7 @@ use crate::job_pill::LongJob;
 
 pub(super) struct Alert {
     pub(super) origin: Origin,
-    pub(super) selection: Vec<Range>,
+    pub(super) selection: [Range; 1],
     pub(super) outlook: ClearedRules,
     pub(super) focus: FocusHandle,
     pub(super) cancel_focus: FocusHandle,
@@ -53,13 +53,7 @@ pub(super) struct Clearing {
     pub(super) document: WorkbookId,
     pub(super) slot: ClearSlot,
     pub(super) mark: EditMark,
-    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl MarkUnchanged for Clearing {
-    fn mark_unchanged(&self, id: WorkbookId, workspace: &mut Workspace) -> bool {
-        self.mark.mark_unchanged(id, workspace)
-    }
+    pub(super) cancel: Arc<AtomicBool>,
 }
 
 impl Workspace {
@@ -87,13 +81,17 @@ impl Workspace {
             return;
         }
         let selection = self.grid.read(cx).selection();
-        let ranges = vec![selection.range()];
+        let ranges = [selection.range()];
         let sheet = document.sheet;
-        let outlook = match document
+        let read = document
             .workbook()
-            .and_then(|book| book.clear_rules_outlook(sheet, &ranges).ok())
-        {
-            Some(outlook) => outlook,
+            .map(|book| book.clear_rules_outlook(sheet, &ranges));
+        let outlook = match read {
+            Some(Ok(outlook)) => outlook,
+            Some(Err(error)) => {
+                self.notify(Severity::Error, error.to_string(), cx);
+                return;
+            }
             None => {
                 self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
                 return;
@@ -120,27 +118,22 @@ impl Workspace {
             cancel_focus: cx.focus_handle().tab_stop(true),
             ok_focus: cx.focus_handle().tab_stop(true),
         }));
-        if let CondFmt::Alert(alert) = &self.condfmt {
-            window.focus(&alert.cancel_focus, cx);
-        }
-        cx.notify();
+        self.focus_condfmt_first(window, cx);
     }
 
     fn start_clear_condfmt(
         &mut self,
-        selection: Vec<Range>,
+        selection: [Range; 1],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mark_document) = self.documents.active() else {
+        let Some(document) = self.documents.active() else {
             return;
         };
-        let mark = mark_document.edit_mark();
-        let document_id = mark_document.id;
-        let sheet = mark_document.sheet;
+        let (document_id, sheet, mark) = (document.id, document.sheet, document.edit_mark());
         let slot = ClearSlot::new();
         let left_by_edit = slot.clone();
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
         let queued = self.edit(window, cx, move |workbook| {
             if stop.load(Ordering::Relaxed) {
@@ -158,64 +151,61 @@ impl Workspace {
                 }
             }
         });
-        if !queued {
-            return;
+        if queued {
+            self.condfmt = CondFmt::Clearing(Box::new(Clearing {
+                document: document_id,
+                slot,
+                mark,
+                cancel,
+            }));
+            self.start_long_job(LongJob::ClearingRules, cx);
         }
-        self.condfmt = CondFmt::Clearing(Box::new(Clearing {
-            document: document_id,
-            slot,
-            mark,
-            cancel,
-        }));
-        self.start_long_job(LongJob::CondFmt, cx);
         self.focus_grid(window, cx);
     }
 
     pub(super) fn confirm_clear_condfmt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let CondFmt::Alert(alert) = std::mem::take(&mut self.condfmt) else {
+        let CondFmt::Alert(alert) = &self.condfmt else {
             return;
         };
-        self.start_clear_condfmt(alert.selection.clone(), window, cx);
+        let (origin, selection) = (alert.origin, alert.selection);
+        self.condfmt = CondFmt::Idle;
+        let current = self
+            .documents
+            .active()
+            .is_some_and(|document| origin.is_current(document));
+        if current {
+            self.start_clear_condfmt(selection, window, cx);
+        } else {
+            self.focus_grid(window, cx);
+            self.notify(Severity::Warning, t!("condfmt.clear_stale"), cx);
+        }
     }
 
     pub(super) fn finish_clear_condfmt(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        let clearing = match &self.condfmt {
+        let outcome = match &self.condfmt {
             CondFmt::Clearing(clearing) if clearing.document == id => clearing.slot.read(),
             _ => return,
         };
         let queued = self.documents.get(id).is_some_and(Document::has_pending);
-        if clearing == ClearOutcome::Waiting && queued {
+        if outcome == ClearOutcome::Waiting && queued {
             return;
         }
-        let Some(clearing) = std::mem::take(&mut self.condfmt) else {
+        let CondFmt::Clearing(clearing) = std::mem::take(&mut self.condfmt) else {
             return;
         };
-        let CondFmt::Clearing(clearing) = clearing else {
-            return;
-        };
-        self.end_long_job(LongJob::CondFmt, cx);
-        let cancelled = clearing.cancel.load(Ordering::Relaxed);
-        match clearing.slot.read() {
-            ClearOutcome::Cleared(outlook) => {
-                if cancelled {
-                    self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
-                } else {
-                    let removed = t!("condfmt.clear_removed", count = outlook.removed);
-                    let trimmed = t!("condfmt.clear_trimmed", count = outlook.trimmed);
-                    self.notify(
-                        Severity::Info,
-                        t!("condfmt.cleared", removed = removed, trimmed = trimmed),
-                        cx,
-                    );
-                }
-                if clearing.mark_unchanged(id, self) {
-                    self.retitle = true;
-                }
+        self.end_long_job(LongJob::ClearingRules, cx);
+        match outcome {
+            ClearOutcome::Cleared(cleared) => {
+                let removed = t!("condfmt.clear_removed", count = cleared.removed);
+                let trimmed = t!("condfmt.clear_trimmed", count = cleared.trimmed);
+                self.notify(
+                    Severity::Info,
+                    t!("condfmt.cleared", removed = removed, trimmed = trimmed),
+                    cx,
+                );
             }
             ClearOutcome::Cancelled => {
-                if clearing.mark_unchanged(id, self) {
-                    self.retitle = true;
-                }
+                self.forget_unchanged_condfmt(id, clearing.mark);
                 self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
             }
             ClearOutcome::Failed | ClearOutcome::Waiting => {}
@@ -225,7 +215,7 @@ impl Workspace {
     pub(super) fn abandon_clear_condfmt(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         if matches!(&self.condfmt, CondFmt::Clearing(clearing) if clearing.document == id) {
             self.condfmt = CondFmt::Idle;
-            self.end_long_job(LongJob::CondFmt, cx);
+            self.end_long_job(LongJob::ClearingRules, cx);
         }
     }
 }

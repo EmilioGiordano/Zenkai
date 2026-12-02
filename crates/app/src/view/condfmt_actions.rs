@@ -1,4 +1,3 @@
-use gpui_kit::InteractiveElement;
 use gpui_kit::*;
 
 use super::Workspace;

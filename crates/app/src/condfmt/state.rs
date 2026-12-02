@@ -1,4 +1,4 @@
-use zenkai_engine::{HighlightRule, Preset, Repeats};
+use zenkai_engine::{HighlightRule, OtherRule, Preset, Repeats};
 use zenkai_i18n::t;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,17 @@ pub fn preset_name(preset: Preset) -> &'static str {
         Preset::LightRedFill => t!("condfmt.preset_light_red"),
         Preset::RedText => t!("condfmt.preset_red_text"),
         Preset::RedBorder => t!("condfmt.preset_red_border"),
+    }
+}
+
+pub fn other_rule_text(kind: OtherRule, count: usize) -> String {
+    match kind {
+        OtherRule::Formula => t!("condfmt.clear_kind_formula", count = count),
+        OtherRule::Top10 => t!("condfmt.clear_kind_top10", count = count),
+        OtherRule::CustomFormat => t!("condfmt.clear_kind_custom", count = count),
+        OtherRule::DataBar => t!("condfmt.clear_kind_databar", count = count),
+        OtherRule::IconSet => t!("condfmt.clear_kind_iconset", count = count),
+        OtherRule::ColorScale => t!("condfmt.clear_kind_colorscale", count = count),
     }
 }
 
