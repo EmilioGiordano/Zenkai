@@ -14,8 +14,6 @@ use crate::series::{SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 use crate::watch::Watch;
 use crate::workbook::{Engine, Workbook};
 
-// Where a fill ends, for the notice after it: how many rows or columns got cells, the last
-// cell of the longest one, and whether the Stop value ended that one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeriesReach {
     pub lines: u32,
@@ -23,8 +21,6 @@ pub struct SeriesReach {
     pub stopped: bool,
 }
 
-// What a Series request would write, worked out without writing: the replace warning reads
-// `occupied` and `written`, the progress reads `cells`.
 #[derive(Clone, Debug)]
 pub struct SeriesPlan {
     work: Work,
@@ -39,12 +35,10 @@ impl SeriesPlan {
         self.cells
     }
 
-    // Cells holding something that the fill would replace; seeds are never replaced.
     pub fn occupied(&self) -> u64 {
         self.occupied
     }
 
-    // The smallest range holding every cell the fill writes.
     pub fn written(&self) -> Option<Range> {
         self.written
     }
@@ -69,7 +63,6 @@ impl SeriesPlan {
 
 #[derive(Clone, Debug)]
 enum Work {
-    // Each line is a column of the sheet when `columns`, else a row.
     Values {
         lines: Vec<PlannedLine>,
         columns: bool,
@@ -80,8 +73,7 @@ enum Work {
     },
 }
 
-// The values of one row or column, in the order of its runs; rows a filter hides lie
-// between runs. Planning computes them, so writing cannot meet a value it refused.
+// Planning computes every value, so writing cannot meet a value it would refuse.
 #[derive(Clone, Debug)]
 struct PlannedLine {
     runs: Vec<Range>,
@@ -91,7 +83,6 @@ struct PlannedLine {
 
 struct Seed {
     pos: CellPos,
-    // None for a seed only AutoFill continues.
     value: Option<f64>,
     format: String,
 }
@@ -120,7 +111,6 @@ fn bounding(runs: impl Iterator<Item = Range>) -> Option<Range> {
 }
 
 impl Workbook {
-    // Merged cells or part of an array formula a fill writing all of `range` would cut.
     pub fn fill_blocker(
         &self,
         sheet: SheetId,
@@ -130,7 +120,6 @@ impl Workbook {
         Ok(blocker(&merges, self.sheet_data(sheet)?, range))
     }
 
-    // Read only; `cancel` stops it between cells with `EngineError::Cancelled`.
     pub fn plan_series(
         &self,
         sheet: SheetId,
@@ -173,8 +162,8 @@ impl Workbook {
         self.plan_values(sheet, request, columns, extent == 1, seeds, &mut watch)
     }
 
-    // Plans, then builds every value before writing them as one undo step, so a cancel
-    // leaves the sheet untouched. `progress` counts the cells built.
+    // Every value is built before anything is written, so a cancel leaves the sheet
+    // untouched and adds no undo step.
     pub fn fill_series(
         &mut self,
         sheet: SheetId,

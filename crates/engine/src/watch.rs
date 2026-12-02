@@ -5,7 +5,6 @@ use crate::error::EngineError;
 // Cells worked between two looks at the cancel flag: a few milliseconds of work.
 const CHECK_EVERY: u64 = 4096;
 
-// The cancel flag and progress count of a long fill, which the app reads while it runs.
 // Work is only ever cancelled before anything is written.
 pub(crate) struct Watch<'a> {
     cancel: &'a AtomicBool,

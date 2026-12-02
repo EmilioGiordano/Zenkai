@@ -9,8 +9,8 @@ use crate::watch::Watch;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
 
 impl Workbook {
-    // AutoFill does what a drag of the fill handle over the selection does, from the cells
-    // filled at the start of every row or column, so 1 and 2 continue as 3, 4, 5.
+    // As in Excel, AutoFill drags the fill handle from the filled cells every line starts
+    // with, so 1 and 2 continue as 3, 4, 5.
     pub(super) fn plan_auto_fill(
         &self,
         sheet: SheetId,

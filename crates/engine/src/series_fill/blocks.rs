@@ -4,11 +4,8 @@ use super::PlannedLine;
 use crate::error::EngineError;
 use crate::watch::Watch;
 
-// Values written from one top-left cell, row by row.
 pub(super) type Block = (CellPos, Vec<Vec<String>>);
 
-// When the runs fill `written` whole (every line as long as the others, no rows hidden
-// between them), the values go in as one block; otherwise run by run.
 fn covers_whole(written: Range, cells: u64) -> bool {
     written.cell_count() == cells
 }
@@ -17,8 +14,7 @@ fn value_text(value: f64) -> String {
     format!("{value}")
 }
 
-// The texts of every planned value, built before anything is written so `watch` can still
-// cancel.
+// Built before anything is written, so `watch` can still cancel.
 pub(super) fn built(
     lines: &[PlannedLine],
     columns: bool,
@@ -68,8 +64,8 @@ pub(super) fn built(
         .collect())
 }
 
-// A seed's number format goes to its series. A General seed writes none: every styled cell
-// costs about 1.5 KB of undo history, and General is what an unstyled cell shows already.
+// A General seed writes no format: every styled cell costs about 1.5 KB of undo history,
+// and General is what an unstyled cell shows already.
 pub(super) fn number_formats(
     lines: &[PlannedLine],
     written: Range,

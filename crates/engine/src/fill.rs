@@ -43,12 +43,10 @@ impl FillDirection {
         }
     }
 
-    // Down and up fill each source column; right and left each source row.
     pub(crate) fn fills_columns(self) -> bool {
         matches!(self, FillDirection::Down | FillDirection::Up)
     }
 
-    // The cells of `target` past the source in this direction, which the fill writes.
     pub(crate) fn past(self, source: Range, target: Range) -> Range {
         match self {
             FillDirection::Down => Range::new(

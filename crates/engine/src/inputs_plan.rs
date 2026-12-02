@@ -89,7 +89,6 @@ pub(crate) fn holds_cached_array(sheet_data: &CellStore, area: Range) -> bool {
     holds
 }
 
-// The first array that writing every cell of `area` would split, as the range it covers.
 pub(crate) fn array_split_by(sheet_data: &CellStore, area: Range) -> Option<Range> {
     let mut split = None;
     for_each_within(sheet_data, area, |row, col, cell| {

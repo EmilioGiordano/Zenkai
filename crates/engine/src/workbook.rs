@@ -809,9 +809,8 @@ impl Workbook {
             .select_without_invalidation(|model| select(model, sheet, rest))
     }
 
-    // The fill handle: the cells of `target` past `source`, on whichever side it grew,
-    // repeat the source pattern, formulas shifted, in one undo step. Above or left of the
-    // source a series runs backwards and copies repeat the pattern backwards, as in Excel.
+    // Above or left of the source a series runs backwards and copies repeat the pattern
+    // backwards, as in Excel.
     pub(crate) fn extend_watched(
         &mut self,
         sheet: SheetId,
@@ -836,7 +835,6 @@ impl Workbook {
         } else {
             u32::from(source.cols())
         };
-        // The cells of `rest` that the `index`th source line fills.
         let rest_line = |index: u32| {
             if columns {
                 let col = source.start.col.offset(i64::from(index));

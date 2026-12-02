@@ -69,8 +69,8 @@ pub(crate) struct Progression {
 }
 
 impl Progression {
-    // The `index`th value, the seed being the 0th; None once the value is not a number a
-    // cell can hold, or for a date, falls outside Excel's calendar.
+    // Index 0 is the seed. None once the value is not a number a cell can hold or, for a
+    // date, falls outside Excel's calendar.
     pub(crate) fn at(&self, index: u32) -> Option<f64> {
         let whole_steps = || (self.step.trunc() as i64).saturating_mul(i64::from(index));
         let value = match self.kind {
@@ -133,9 +133,8 @@ fn is_weekend(day: i64, date_system: DateSystem) -> bool {
     matches!(weekday(day, date_system), 0 | 6)
 }
 
-// `count` weekdays after `serial` (before it when negative), Saturdays and Sundays
-// skipped. A weekend seed counts from the weekday next to it, as Excel's Weekday series
-// steps from a Saturday to Monday.
+// A weekend seed counts from the weekday next to it, as Excel's Weekday series steps from
+// a Saturday to Monday.
 fn add_weekdays(serial: f64, count: i64, date_system: DateSystem) -> f64 {
     let time = serial - serial.floor();
     let mut day = serial.floor() as i64;
@@ -159,8 +158,8 @@ fn add_weekdays(serial: f64, count: i64, date_system: DateSystem) -> f64 {
     day as f64 + time
 }
 
-// Moves a date by whole months from the seed, the day kept and cut to the end of a short
-// month, as EDATE does: 31 January gives 28 February, then 31 March.
+// The day is cut to the end of a short month, as EDATE does: 31 January gives 28 February,
+// then 31 March.
 fn add_months(serial: f64, months: i64, date_system: DateSystem) -> Option<f64> {
     let time = serial - serial.floor();
     let (year, month, day) = serial_to_ymd(serial.floor() as i64, date_system)?;

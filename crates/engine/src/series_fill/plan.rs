@@ -35,7 +35,7 @@ fn next_value(
 
 // Linear and Date by day add a fixed step, so the cells a line fills before its Stop value
 // are known without walking it. One less than the quotient, so rounding at the Stop value
-// never overstates it; None for the other types and for a step that moves away.
+// never overstates it.
 fn cells_before_stop(request: &SeriesRequest, seed: f64, last_serial: f64) -> Option<u64> {
     let calendar = 0.0..=last_serial;
     let stop = match request.kind {
@@ -61,8 +61,6 @@ impl Workbook {
         watch: &mut Watch,
     ) -> Result<SeriesPlan, EngineError> {
         let range = request.range;
-        // Along the series, as row or column numbers: from the cell after the seeds to the
-        // end of the selection, or to the edge of the sheet when it is a single cell.
         let (first, last) = match (columns, open) {
             (true, false) => (range.start.row.get() + 1, range.end.row.get()),
             (true, true) => (range.start.row.get() + 1, RowIdx::LAST.get()),
