@@ -1,20 +1,23 @@
 use std::sync::atomic::Ordering;
 
-use gpui_kit::base::v_flex;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::base::{Selectable, v_flex};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, FocusableExt};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
 use zenkai_grid::{Grid, HighContrast};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
-use super::error_convert::{ActiveError, ErrorState};
+use super::error_convert::{ActiveError, ErrorMenuItem, ErrorState};
 use super::{Severity, Workspace};
 use crate::actions::{
-    CancelConvert, CloseErrorOptions, ConvertToNumber, IgnoreError, OpenErrorOptions,
+    ActivateErrorItem, CancelConvert, CloseErrorOptions, ConvertToNumber, ErrorMenuDown,
+    ErrorMenuEnd, ErrorMenuHome, ErrorMenuUp, IgnoreError, OpenErrorOptions,
 };
+use crate::focus_ring::inset_focus_ring;
 use crate::keymap;
 
 const TAG_SIZE: f32 = 14.0;
@@ -115,6 +118,7 @@ impl Workspace {
             return;
         }
         self.error_menu = self.error_tag_cell(cx);
+        self.error_item = ErrorMenuItem::default();
         window.focus(&self.error_focus, cx);
         cx.notify();
     }
@@ -125,6 +129,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_error_menu(window, cx);
+    }
+
+    fn close_error_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.error_menu.take().is_some() {
             let focus = self.grid.focus_handle(cx);
             window.focus(&focus, cx);
@@ -132,9 +140,20 @@ impl Workspace {
         }
     }
 
-    fn close_error_menu(&mut self, cx: &mut Context<Self>) {
-        if self.error_menu.take().is_some() {
+    fn move_error_item(
+        &mut self,
+        to: impl FnOnce(ErrorMenuItem) -> ErrorMenuItem,
+        cx: &mut Context<Self>,
+    ) {
+        if self.error_menu.is_some() {
+            self.error_item = to(self.error_item);
             cx.notify();
+        }
+    }
+
+    fn activate_error_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.error_menu.is_some() {
+            window.dispatch_action(self.error_item.command(), cx);
         }
     }
 
@@ -144,7 +163,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_error_menu(cx);
+        self.close_error_menu(window, cx);
         self.start_conversion(window, cx);
     }
 
@@ -154,7 +173,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_error_menu(cx);
+        self.close_error_menu(window, cx);
         self.start_ignore(window, cx);
     }
 
@@ -248,6 +267,8 @@ impl Workspace {
             cell = selection,
             flag = t!("error_checking.number_as_text")
         );
+        let ring = inset_focus_ring(cx.theme());
+        let focused = self.error_item;
         let theme = cx.theme();
         Some(
             v_flex()
@@ -282,6 +303,11 @@ impl Workspace {
                             t!("menu.convert_to_number"),
                             &ConvertToNumber,
                         ))
+                        .focus_ring(false)
+                        .selected(focused == ErrorMenuItem::Convert)
+                        .when(focused == ErrorMenuItem::Convert, |button| {
+                            button.shadow(ring.clone())
+                        })
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(ConvertToNumber), cx)
                         }),
@@ -290,6 +316,11 @@ impl Workspace {
                     Button::new("error-ignore")
                         .label(t!("menu.ignore_error"))
                         .tooltip(keymap::labeled(cx, t!("menu.ignore_error"), &IgnoreError))
+                        .focus_ring(false)
+                        .selected(focused == ErrorMenuItem::Ignore)
+                        .when(focused == ErrorMenuItem::Ignore, |button| {
+                            button.shadow(ring)
+                        })
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(IgnoreError), cx)
                         }),
@@ -303,6 +334,21 @@ impl Workspace {
         }))
         .on_action(cx.listener(|this, _: &CloseErrorOptions, window, cx| {
             this.close_error_options(&CloseErrorOptions, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ErrorMenuUp, _, cx| {
+            this.move_error_item(ErrorMenuItem::above, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ErrorMenuDown, _, cx| {
+            this.move_error_item(ErrorMenuItem::below, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ErrorMenuHome, _, cx| {
+            this.move_error_item(|_| ErrorMenuItem::default(), cx)
+        }))
+        .on_action(cx.listener(|this, _: &ErrorMenuEnd, _, cx| {
+            this.move_error_item(|_| ErrorMenuItem::last(), cx)
+        }))
+        .on_action(cx.listener(|this, _: &ActivateErrorItem, window, cx| {
+            this.activate_error_item(window, cx)
         }))
         .on_action(cx.listener(|this, _: &ConvertToNumber, window, cx| {
             this.convert_to_number(&ConvertToNumber, window, cx)

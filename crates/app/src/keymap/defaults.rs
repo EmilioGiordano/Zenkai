@@ -259,6 +259,11 @@ pub fn defaults() -> Vec<Binding> {
         bind("i", IgnoreError, Some("ErrorMenu")),
         bind("o", IgnoreError, Some("ErrorMenu")),
         bind("escape", CloseErrorOptions, Some("ErrorMenu")),
+        bind("up", ErrorMenuUp, Some("ErrorMenu")),
+        bind("down", ErrorMenuDown, Some("ErrorMenu")),
+        bind("home", ErrorMenuHome, Some("ErrorMenu")),
+        bind("end", ErrorMenuEnd, Some("ErrorMenu")),
+        bind("enter", ActivateErrorItem, Some("ErrorMenu")),
         bind("escape", CancelCloseDialog, Some("CloseDialog")),
         bind("tab", FocusNextControl, Some("CloseDialog")),
         bind("shift-tab", FocusPreviousControl, Some("CloseDialog")),
@@ -1287,6 +1292,26 @@ mod tests {
             (
                 <CloseErrorOptions as Action>::name_for_type(),
                 vec!["escape".to_string()],
+            ),
+            (
+                <ErrorMenuUp as Action>::name_for_type(),
+                vec!["up".to_string()],
+            ),
+            (
+                <ErrorMenuDown as Action>::name_for_type(),
+                vec!["down".to_string()],
+            ),
+            (
+                <ErrorMenuHome as Action>::name_for_type(),
+                vec!["home".to_string()],
+            ),
+            (
+                <ErrorMenuEnd as Action>::name_for_type(),
+                vec!["end".to_string()],
+            ),
+            (
+                <ActivateErrorItem as Action>::name_for_type(),
+                vec!["enter".to_string()],
             ),
         ] {
             assert_eq!(chords("ErrorMenu", action), keys, "{action}");

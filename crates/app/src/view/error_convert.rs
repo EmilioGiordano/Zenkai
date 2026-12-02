@@ -1,9 +1,11 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use gpui_kit::Action;
 use zenkai_grid::Selection;
 use zenkai_types::{SheetId, WorkbookId};
 
+use crate::actions::{ConvertToNumber, IgnoreError};
 use crate::document::EditMark;
 
 pub(super) use super::error_convert_render::error_tag_at;
@@ -34,6 +36,36 @@ impl Conversion {
 pub(super) enum ActiveError {
     Flagged,
     Ignored,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum ErrorMenuItem {
+    #[default]
+    Convert = 0,
+    Ignore = 1,
+}
+
+impl ErrorMenuItem {
+    const ALL: [ErrorMenuItem; 2] = [ErrorMenuItem::Convert, ErrorMenuItem::Ignore];
+
+    pub(super) fn below(self) -> ErrorMenuItem {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub(super) fn above(self) -> ErrorMenuItem {
+        Self::ALL[(self as usize + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub(super) fn last() -> ErrorMenuItem {
+        ErrorMenuItem::Ignore
+    }
+
+    pub(super) fn command(self) -> Box<dyn Action> {
+        match self {
+            ErrorMenuItem::Convert => Box::new(ConvertToNumber),
+            ErrorMenuItem::Ignore => Box::new(IgnoreError),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,5 +118,41 @@ impl UndoSlot {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Action;
+
+    use super::ErrorMenuItem;
+    use crate::actions::{ConvertToNumber, IgnoreError};
+
+    #[test]
+    fn the_menu_opens_on_convert_to_number() {
+        assert_eq!(ErrorMenuItem::default(), ErrorMenuItem::Convert);
+    }
+
+    #[test]
+    fn arrows_move_between_the_two_items_and_wrap() {
+        let first = ErrorMenuItem::default();
+        assert_eq!(first.below(), ErrorMenuItem::Ignore);
+        assert_eq!(first.below().below(), ErrorMenuItem::Convert);
+        assert_eq!(first.above(), ErrorMenuItem::Ignore);
+        assert_eq!(first.above().above(), ErrorMenuItem::Convert);
+    }
+
+    #[test]
+    fn end_goes_to_ignore_error() {
+        assert_eq!(ErrorMenuItem::last(), ErrorMenuItem::Ignore);
+    }
+
+    #[test]
+    fn enter_applies_the_focused_item() {
+        assert_eq!(
+            ErrorMenuItem::Convert.command().name(),
+            ConvertToNumber.name()
+        );
+        assert_eq!(ErrorMenuItem::Ignore.command().name(), IgnoreError.name());
     }
 }
