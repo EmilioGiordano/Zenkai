@@ -134,6 +134,25 @@ fn a_sign_before_or_after_the_currency_converts_to_a_negative() {
 }
 
 #[test]
+fn currency_and_percent_text_converts_to_its_value() {
+    let mut book = text_rows(&[&["$1,200", "12%", "101.348 €", "-5€", "$12%"]]);
+    assert_eq!(
+        flags(&book, &["A1", "B1", "C1", "D1", "E1"]),
+        [true, true, true, true, false]
+    );
+    let outcome = book.convert_number_text(SHEET, range("A1:E1")).unwrap();
+    assert_eq!(outcome.converted, 4);
+    assert_eq!(outcome.skipped(), 0);
+    let numbers: Vec<Option<f64>> = (0..5)
+        .map(|col| book.cell(SHEET, pos(0, col)).number)
+        .collect();
+    assert_eq!(
+        numbers,
+        [Some(1200.0), Some(0.12), Some(101.348), Some(-5.0), None]
+    );
+}
+
+#[test]
 fn convert_skips_merged_cells_and_counts_them() {
     let mut source = rust_xlsxwriter::Workbook::new();
     let sheet = source.add_worksheet();

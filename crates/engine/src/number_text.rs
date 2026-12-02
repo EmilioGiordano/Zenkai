@@ -68,6 +68,9 @@ pub fn parse_number_text(text: &str, separators: Separators) -> Option<ParsedNum
     }
     let (body, shape, negative) = strip_affixes(trimmed)?;
     let amount = parse_amount(body, separators)?;
+    if negative && amount.negative {
+        return None;
+    }
     let mut value = match shape.affix {
         Affix::Plain | Affix::Currency => amount.value,
         Affix::Percent => amount.value / 100.0,
@@ -110,6 +113,10 @@ fn strip_affixes(text: &str) -> Option<(&str, AffixShape, bool)> {
     };
     let (body, prefix, suffix, currency_negative) = strip_currency(body.trim());
     if body.trim().is_empty() {
+        return None;
+    }
+    // Excel reads no number in text with both a currency and a percent sign.
+    if percent && (prefix.is_some() || suffix.is_some()) {
         return None;
     }
     let negative = negative || currency_negative;
@@ -357,6 +364,13 @@ mod tests {
         assert_eq!(parses("-$100"), Some(-100.0));
         assert_eq!(parses("$-345"), Some(-345.0));
         assert_eq!(parses("101.348 €"), Some(101.348));
+    }
+
+    #[test]
+    fn text_typing_would_not_read_as_a_number_does_not_parse() {
+        for text in ["$12%", "12€%", "-$12%", "($12%)", "-$-5", "($-5)"] {
+            assert_eq!(parses(text), None, "{text}");
+        }
     }
 
     #[test]
