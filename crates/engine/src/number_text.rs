@@ -262,12 +262,13 @@ fn parse_amount(body: &str, separators: Separators) -> Option<Amount> {
 
 fn canonical_input(amount: &Amount, negative: bool, shape: &AffixShape) -> String {
     let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
     if let Some(prefix) = shape.currency_prefix {
-        if amount.negative || negative {
-            out.push('-');
-        }
         out.push_str(prefix);
-    } else if amount.negative || negative {
+    }
+    if amount.negative {
         out.push('-');
     }
     if amount.decimals > 0 {

@@ -116,6 +116,15 @@ fn parenthesized_negatives_convert() {
 }
 
 #[test]
+fn a_sign_before_or_after_the_currency_converts_to_a_negative() {
+    let mut book = text_rows(&[&["$-345", "-$100"]]);
+    let outcome = book.convert_number_text(SHEET, range("A1:B1")).unwrap();
+    assert_eq!(outcome.converted, 2);
+    assert_eq!(book.cell(SHEET, pos(0, 0)).number, Some(-345.0));
+    assert_eq!(book.cell(SHEET, pos(0, 1)).number, Some(-100.0));
+}
+
+#[test]
 fn convert_skips_merged_cells_and_counts_them() {
     let mut source = rust_xlsxwriter::Workbook::new();
     let sheet = source.add_worksheet();
