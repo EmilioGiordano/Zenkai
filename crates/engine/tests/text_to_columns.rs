@@ -513,6 +513,28 @@ fn the_finish_scan_counts_every_general_loss_separately() {
 }
 
 #[test]
+fn padded_fixed_width_pieces_are_counted_as_they_are_written() {
+    let mut book = book_with(&[
+        ("A1", "'  2026-01-02  x"),
+        ("A2", "'      007     x"),
+        ("A3", "'  1234567890123456789 x"),
+        ("A4", "'  1.10        x"),
+        ("A5", "'  13/45/2026  x"),
+    ]);
+    let fixed = |source: &str, at: u32| job(source, Split::FixedWidth(Breaks::new([at])));
+    let dates = fixed("A1", 14);
+    assert_eq!(plan(&book, &dates).unwrap().general_dates, 1);
+    run(&mut book, &dates).unwrap();
+    assert_eq!(number(&book, "A1"), Some(46_024.0));
+    assert_eq!(plan(&book, &fixed("A2", 14)).unwrap().general_zeros, 1);
+    assert_eq!(plan(&book, &fixed("A3", 22)).unwrap().general_digits, 1);
+    assert_eq!(plan(&book, &fixed("A4", 14)).unwrap().general_changed, 1);
+    let mut unparsed = fixed("A5", 14);
+    unparsed.formats = vec![ColumnFormat::Date(ImportDateOrder::Mdy)];
+    assert_eq!(plan(&book, &unparsed).unwrap().date_unparsed, 1);
+}
+
+#[test]
 fn general_writes_dates_logicals_and_errors_as_values_and_the_rest_as_text() {
     let source = "'10/8/2026,2/29/1900,TRUE,false,#N/A,1:30,1-2,MAR1,Apt 4,-1-2,@1-2";
     let mut book = book_with(&[("A1", source)]);

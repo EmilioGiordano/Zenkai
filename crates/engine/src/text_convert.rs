@@ -115,6 +115,13 @@ pub(crate) enum TargetFormat {
     Other,
 }
 
+pub(crate) fn kept_text(piece: &str, format: ColumnFormat, spaces: Spaces) -> &str {
+    match (format, spaces) {
+        (ColumnFormat::Text, _) | (_, Spaces::Kept) => piece,
+        (_, Spaces::Trimmed) => piece.trim_matches(' '),
+    }
+}
+
 // `None` for a skipped column, whose cells are left as they are.
 pub fn convert(
     piece: &str,
@@ -122,10 +129,7 @@ pub fn convert(
     marks: NumberMarks,
     spaces: Spaces,
 ) -> Option<Converted> {
-    let kept = match (format, spaces) {
-        (ColumnFormat::Text, _) | (_, Spaces::Kept) => piece,
-        (_, Spaces::Trimmed) => piece.trim_matches(' '),
-    };
+    let kept = kept_text(piece, format, spaces);
     if kept.is_empty() {
         return (format != ColumnFormat::Skip).then_some(Converted::Empty);
     }
@@ -155,10 +159,9 @@ pub(crate) fn cell_input(
     let input = match (converted, target) {
         (Converted::Empty, _) => String::new(),
         (Converted::Text(text) | Converted::Typed(text), TargetFormat::Text) => text,
-        (Converted::Number(_) | Converted::Date(_), TargetFormat::Text) => match spaces {
-            Spaces::Kept => piece.to_string(),
-            Spaces::Trimmed => piece.trim_matches(' ').to_string(),
-        },
+        (Converted::Number(_) | Converted::Date(_), TargetFormat::Text) => {
+            kept_text(piece, format, spaces).to_string()
+        }
         (Converted::Number(number), TargetFormat::Other) => number,
         (Converted::Date(date), TargetFormat::Other) => date.iso(),
         (Converted::Text(text), TargetFormat::Other) => format!("'{text}"),
