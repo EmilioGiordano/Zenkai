@@ -383,6 +383,7 @@ impl Workspace {
         self.unhide = None;
         self.size_dialog = None;
         self.paste_special = None;
+        self.reset_paste_special_run(cx);
         self.duplicates = Duplicates::Idle;
         self.close_condfmt_dialog();
         self.reset_goal_seek(cx);
