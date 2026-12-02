@@ -22,8 +22,8 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline,
-    VAlign, WorkbookId,
+    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline, VAlign,
+    WorkbookId,
 };
 
 mod agent_access;
@@ -40,8 +40,8 @@ mod duplicate_actions;
 mod duplicate_removal;
 mod fill_handle;
 mod filters;
-mod format_cells;
 mod format_alignment_tab;
+mod format_cells;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;

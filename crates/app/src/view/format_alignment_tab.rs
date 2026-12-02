@@ -1,7 +1,7 @@
 use std::f32::consts::PI;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -9,12 +9,12 @@ use zenkai_types::{HAlign, VAlign};
 
 use super::Workspace;
 use super::format_dialog_view::secondary_text;
-use crate::format_alignment::{AlignList, parse_degrees};
-use crate::format_dialog::FormatDialog;
 use super::format_font_tab::ClickCheck;
 use crate::contrast::readable;
 use crate::focus_ring::focus_ring;
 use crate::font_draft::Check;
+use crate::format_alignment::{AlignList, parse_degrees};
+use crate::format_dialog::FormatDialog;
 use crate::format_font::Move;
 use crate::interface_scale::rem_px;
 
@@ -48,19 +48,11 @@ fn v_align_label(align: VAlign) -> &'static str {
 }
 
 fn group_title(text: &'static str, color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .text_sm()
-        .text_color(color)
-        .child(text)
+    div().flex_none().text_sm().text_color(color).child(text)
 }
 
 fn field_label(text: &'static str, color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .text_sm()
-        .text_color(color)
-        .child(text)
+    div().flex_none().text_sm().text_color(color).child(text)
 }
 
 impl Workspace {
@@ -167,9 +159,9 @@ impl Workspace {
                             false,
                             theme,
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.choose_horizontal(align, window, cx)
-                        }))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.choose_horizontal(align, window, cx),
+                        ))
                     })
                     .collect::<Vec<_>>();
                 let value = dialog
@@ -205,9 +197,9 @@ impl Workspace {
                             false,
                             theme,
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.choose_vertical(align, window, cx)
-                        }))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.choose_vertical(align, window, cx),
+                        ))
                     })
                     .collect::<Vec<_>>();
                 let value = dialog
@@ -256,54 +248,59 @@ impl Workspace {
         } else {
             format!("{label}: {value}")
         };
-        v_flex().flex_1().gap_1().child(field_label(label, secondary)).child(
-            h_flex()
-                .id(id)
-                .key_context("FormatAlignList")
-                .track_focus(focus)
-                .role(Role::Button)
-                .aria_label(name)
-                .aria_expanded(open)
-                .h(rem_px(FIELD_HEIGHT))
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .px(rem_px(8.0))
-                .rounded_md()
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .bg(theme.background)
-                .cursor_pointer()
-                .when(focused, |row| row.shadow(focus_ring(theme)))
-                .on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_sm()
-                        .child(value),
-                )
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .size_3p5()
-                        .text_color(theme.muted_foreground),
-                ),
-        )
-        .children(open.then(|| {
-            div()
-                .role(Role::ListBox)
-                .aria_label(label)
-                .flex_none()
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .rounded_md()
-                .bg(theme.background)
-                .py_1()
-                .children(rows)
-        }))
+        v_flex()
+            .flex_1()
+            .gap_1()
+            .child(field_label(label, secondary))
+            .child(
+                h_flex()
+                    .id(id)
+                    .key_context("FormatAlignList")
+                    .track_focus(focus)
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .aria_expanded(open)
+                    .h(rem_px(FIELD_HEIGHT))
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px(rem_px(8.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.muted_foreground)
+                    .bg(theme.background)
+                    .cursor_pointer()
+                    .when(focused, |row| row.shadow(focus_ring(theme)))
+                    .on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_sm()
+                            .child(value),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size_3p5()
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .children(open.then(|| {
+                div()
+                    .id("format-align-list")
+                    .role(Role::ListBox)
+                    .aria_label(label)
+                    .flex_none()
+                    .border_1()
+                    .border_color(theme.muted_foreground)
+                    .rounded_md()
+                    .bg(theme.background)
+                    .py_1()
+                    .children(rows)
+            }))
     }
 
     fn dial(&self, dialog: &FormatDialog, window: &Window, cx: &Context<Self>) -> impl IntoElement {
@@ -319,8 +316,7 @@ impl Workspace {
             Some(angle) => format!("{}: {angle}°", t!("format.align.dial")),
             None => t!("format.align.dial").to_string(),
         };
-        let focused =
-            !stacked && dialog.align.dial_focus.is_focused(window);
+        let focused = !stacked && dialog.align.dial_focus.is_focused(window);
         let mut face = div()
             .id("format-dial")
             .key_context("FormatDial")
@@ -374,7 +370,7 @@ impl Workspace {
                 .rounded_md()
                 .bg(secondary),
         )
-        .children(degrees.map(|angle| {
+        .children(degrees.into_iter().flat_map(|angle| {
             let radians = f32::from(angle) * PI / 180.0;
             let dot = div()
                 .absolute()
@@ -386,10 +382,10 @@ impl Workspace {
             let sample = div()
                 .absolute()
                 .left(px(
-                    (PIVOT_X + SAMPLE_RADIUS * radians.cos()).clamp(2.0, DIAL_WIDTH - 36.0),
+                    (PIVOT_X + SAMPLE_RADIUS * radians.cos()).clamp(2.0, DIAL_WIDTH - 36.0)
                 ))
                 .top(px(
-                    (PIVOT_Y - SAMPLE_RADIUS * radians.sin()).clamp(2.0, DIAL_HEIGHT - 14.0),
+                    (PIVOT_Y - SAMPLE_RADIUS * radians.sin()).clamp(2.0, DIAL_HEIGHT - 14.0)
                 ))
                 .text_sm()
                 .child(t!("format.align.dial_sample"));
@@ -443,47 +439,48 @@ impl Workspace {
             )
             .into_any_element()
         };
-        v_flex().flex_1().gap_1().child(field_label(t!("format.align.degrees"), secondary)).child(field).children(pane.degrees_refused.then(|| {
-            let danger = readable(
-                theme.danger,
-                theme.background,
-                theme.foreground,
-                DANGER_CONTRAST,
-            );
-            h_flex()
-                .role(Role::Alert)
-                .gap_1()
-                .items_start()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size_3p5()
-                        .text_color(danger),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .text_color(danger)
-                        .child(t!("notice.invalid_degrees")),
-                )
-        }))
-        .child(self.render_check(
-            "format-vertical-text",
-            t!("format.align.vertical_text"),
-            pane.draft.vertical_check(),
-            &pane.vertical_text_focus,
-            Workspace::click_vertical_text,
-            window,
-            cx,
-        ))
+        v_flex()
+            .flex_1()
+            .gap_1()
+            .child(field_label(t!("format.align.degrees"), secondary))
+            .child(field)
+            .children(pane.degrees_refused.then(|| {
+                let danger = readable(
+                    theme.danger,
+                    theme.background,
+                    theme.foreground,
+                    DANGER_CONTRAST,
+                );
+                h_flex()
+                    .id("format-align-degrees-refused")
+                    .role(Role::Alert)
+                    .gap_1()
+                    .items_start()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size_3p5()
+                            .text_color(danger),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(danger)
+                            .child(t!("notice.invalid_degrees")),
+                    )
+            }))
+            .child(self.render_check(
+                "format-vertical-text",
+                t!("format.align.vertical_text"),
+                pane.draft.vertical_check(),
+                &pane.vertical_text_focus,
+                Workspace::click_vertical_text,
+                window,
+                cx,
+            ))
     }
 
-    pub(super) fn step_align_list(
-        &mut self,
-        horizontal: bool,
-        key: Move,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn step_align_list(&mut self, horizontal: bool, key: Move, cx: &mut Context<Self>) {
         let Some(dialog) = self.format_dialog.as_mut() else {
             return;
         };

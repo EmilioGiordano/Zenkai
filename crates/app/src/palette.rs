@@ -547,16 +547,14 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{
-        Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table,
-    };
+    use super::{Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table};
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
         AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
         FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat,
-        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
-        RotateDown, RotateUp, RotateVerticalText, TabColor, ToggleAutoFilter, ToggleFormulaBar,
-        ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
+        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW, RotateDown,
+        RotateUp, RotateVerticalText, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas,
+        ToggleGridlines, ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -678,10 +676,7 @@ mod tests {
     fn cancel_rotation_is_enabled_only_while_a_rotation_runs() {
         let idle = RotationCommands { cancel: false };
         let running = RotationCommands { cancel: true };
-        let toggles = |rotation| Toggles {
-            rotation,
-            ..SHOWN
-        };
+        let toggles = |rotation| Toggles { rotation, ..SHOWN };
         assert!(!toggles(idle).enabled(Availability::Rotation));
         assert!(toggles(running).enabled(Availability::Rotation));
     }

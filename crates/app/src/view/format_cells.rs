@@ -12,8 +12,8 @@ use zenkai_types::{
 use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
-use crate::format_alignment::{AlignmentDraft, AlignmentPane, parse_degrees};
 use crate::font_names::{self, SystemFonts};
+use crate::format_alignment::{AlignmentDraft, AlignmentPane, parse_degrees};
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::format_font::{ColorAt, ColorCard, FontPane, Move, stepped_row};
 use crate::line_size::Separator;
@@ -417,8 +417,7 @@ impl Workspace {
         } else if dialog.align.shrink_focus.is_focused(window) {
             dialog.align.draft.toggle_shrink();
         } else if dialog.align.vertical_text_focus.is_focused(window) {
-            let previous =
-                parse_degrees(&dialog.align.degrees.read(cx).value().to_string());
+            let previous = parse_degrees(&dialog.align.degrees.read(cx).value().to_string());
             dialog.align.draft.toggle_stacked(previous);
             if !dialog.align.draft.stacked() {
                 let restored = dialog
@@ -427,9 +426,10 @@ impl Workspace {
                     .previous_degrees
                     .map(|angle| angle.to_string())
                     .unwrap_or_default();
-                dialog.align.degrees.update(cx, |state, cx| {
-                    state.set_value(restored, window, cx)
-                });
+                dialog
+                    .align
+                    .degrees
+                    .update(cx, |state, cx| state.set_value(restored, window, cx));
             }
             dialog.align.degrees_refused = false;
         }
@@ -527,8 +527,7 @@ impl Workspace {
             && dialog.align.vertical_focus.is_focused(window)
         {
             Focused::VAlign
-        } else if dialog.tab == FormatTab::Alignment && dialog.align.dial_focus.is_focused(window)
-        {
+        } else if dialog.tab == FormatTab::Alignment && dialog.align.dial_focus.is_focused(window) {
             Focused::Dial
         } else {
             Focused::Elsewhere
@@ -725,9 +724,10 @@ impl Workspace {
                     .previous_degrees
                     .map(|angle| angle.to_string())
                     .unwrap_or_default();
-                dialog.align.degrees.update(cx, |state, cx| {
-                    state.set_value(restored, window, cx)
-                });
+                dialog
+                    .align
+                    .degrees
+                    .update(cx, |state, cx| state.set_value(restored, window, cx));
             }
             dialog.align.degrees_refused = false;
             let focus = dialog.align.vertical_text_focus.clone();

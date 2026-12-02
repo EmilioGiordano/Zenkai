@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use zenkai_engine::Engine;
@@ -159,18 +159,14 @@ impl Workspace {
     }
 
     pub(super) fn rotation_is_running(&self) -> bool {
-        self.rotation_job.as_ref().is_some_and(|job| {
-            Some(job.document) == self.documents.active_id()
-        })
+        self.rotation_job
+            .as_ref()
+            .is_some_and(|job| Some(job.document) == self.documents.active_id())
     }
 
     // Called when a batch of edits ends: the job's answer is read here, on the UI thread.
     pub(super) fn finish_rotation_job(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        let Some(job) = self
-            .rotation_job
-            .as_ref()
-            .filter(|job| job.document == id)
-        else {
+        let Some(job) = self.rotation_job.as_ref().filter(|job| job.document == id) else {
             return;
         };
         if job.outcome.get() == Ended::Pending && self.documents.get(id).is_some() {

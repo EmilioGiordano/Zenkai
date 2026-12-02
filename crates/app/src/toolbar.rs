@@ -321,6 +321,7 @@ pub fn render(
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let rotation = style.rotation;
     h_flex()
         .h(rem_px(36.0))
         .px_2()
@@ -499,11 +500,11 @@ pub fn render(
                 .icon(IconName::ArrowUpRight)
                 .accessibility_label(t!("toolbar.orientation"))
                 .tooltip(t!("toolbar.orientation"))
-                .dropdown_menu(|menu, _, _| {
+                .selected(matches!(rotation, Rotation::Degrees(_) | Rotation::Stacked))
+                .dropdown_menu(move |menu, _, _| {
                     // The check follows the active cell; a mixed selection checks nothing.
                     // Rows carry a click handler and no action, so the menu draws no
                     // shortcut hint, like the AutoSum menu.
-                    let rotation = style.rotation;
                     let label = |text: &'static str, current: Rotation| {
                         if rotation == current {
                             format!("✓ {text}")
@@ -541,11 +542,7 @@ pub fn render(
                         t!("orientation.format_alignment").to_string(),
                         Box::new(FormatCellsAlignment),
                     ))
-                })
-                .selected(matches!(
-                    style.rotation,
-                    Rotation::Degrees(_) | Rotation::Stacked
-                )),
+                }),
         )
         .child(separator(cx))
         .child(tool(

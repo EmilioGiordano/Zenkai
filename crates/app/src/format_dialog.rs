@@ -21,7 +21,8 @@ pub(crate) enum FormatTab {
 
 impl FormatTab {
     // Excel's order.
-    pub(crate) const ALL: [FormatTab; 3] = [FormatTab::Number, FormatTab::Alignment, FormatTab::Font];
+    pub(crate) const ALL: [FormatTab; 3] =
+        [FormatTab::Number, FormatTab::Alignment, FormatTab::Font];
 
     pub(crate) fn label(self) -> &'static str {
         match self {

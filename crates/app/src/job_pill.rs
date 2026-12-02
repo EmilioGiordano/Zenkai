@@ -116,7 +116,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn rotating_outranks_filtering_and_yields_to_saving() {
         let start = Instant::now();
         let mut pill = JobPill::default();

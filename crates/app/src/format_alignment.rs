@@ -259,7 +259,10 @@ pub(crate) struct AlignmentPane {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use zenkai_types::{AlignmentSummary, Rotation, Uniform};
+
+    use super::{AlignmentDraft, parse_degrees};
+    use crate::font_draft::Check;
 
     #[test]
     fn degrees_parse_both_separators_and_round() {
@@ -295,9 +298,11 @@ mod tests {
     fn stacked_applies() {
         let mut draft = AlignmentDraft::open(None);
         draft.toggle_stacked(Some(45));
-        assert!(draft
-            .changes(Some(45))
-            .contains(&zenkai_types::StyleChange::Rotation(Rotation::Stacked)));
+        assert!(
+            draft
+                .changes(Some(45))
+                .contains(&zenkai_types::StyleChange::Rotation(Rotation::Stacked))
+        );
     }
 
     #[test]
@@ -319,8 +324,10 @@ mod tests {
         };
         let mut draft = AlignmentDraft::open(Some(summary));
         draft.toggle_stacked(None);
-        assert!(draft
-            .changes(None)
-            .contains(&zenkai_types::StyleChange::Rotation(Rotation::Off)));
+        assert!(
+            draft
+                .changes(None)
+                .contains(&zenkai_types::StyleChange::Rotation(Rotation::Off))
+        );
     }
 }
