@@ -641,8 +641,13 @@ mod tests {
 
     use std::collections::HashSet;
 
-    use super::MAX_PARTIAL_CELLS;
-    use crate::cf_types::{CfCellResult, CfRuleInput, PeriodType, TextOperator, ValueOperator};
+    use super::{cell_with_value, inside, MAX_CHECKED_RANGES, MAX_PARTIAL_CELLS};
+    use crate::cf_index::checks;
+    use crate::cf_types::{
+        CfCellResult, CfRule, CfRuleInput, ConditionalFormatting, PeriodType, TextOperator,
+        ValueOperator,
+    };
+    use crate::expressions::utils::number_to_column;
     use crate::test::util::new_empty_model;
     use crate::types::Dxf;
     use crate::{Model, Recalculation};
@@ -806,5 +811,272 @@ mod tests {
             model.reevaluate_conditional_formatting(&changed);
             assert_eq!(survives(&model, last_row), kept, "{edited} cells");
         }
+    }
+
+    const ROWS: i32 = 14;
+    const COLUMNS: i32 = 8;
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) % bound
+        }
+
+        fn row(&mut self) -> i32 {
+            1 + i32::try_from(self.below(14)).unwrap()
+        }
+
+        fn column(&mut self) -> i32 {
+            1 + i32::try_from(self.below(8)).unwrap()
+        }
+
+        fn area(&mut self) -> String {
+            let (row1, row2) = (self.row(), self.row());
+            let (column1, column2) = (self.column(), self.column());
+            format!("{}:{}", name(row1, column1), name(row2, column2))
+        }
+
+        fn range(&mut self) -> String {
+            let areas = match self.below(8) {
+                // One more than the areas a rule may have to format blanks.
+                0 => MAX_CHECKED_RANGES + 1,
+                1 | 2 => 3,
+                _ => 1,
+            };
+            let areas: Vec<String> = (0..areas).map(|_| self.area()).collect();
+            areas.join(" ")
+        }
+
+        fn rule(&mut self, dxf_id: u32) -> CfRule {
+            let stop_if_true = self.below(4) == 0;
+            let cell_is = |operator, formula: &str| CfRule::CellIs {
+                operator,
+                formula: formula.to_string(),
+                formula2: None,
+                dxf_id,
+                stop_if_true,
+            };
+            match self.below(8) {
+                0 => cell_is(ValueOperator::LessThan, "5"),
+                1 => cell_is(ValueOperator::GreaterThan, "5"),
+                // Formats blanks or not, depending on H1.
+                2 | 3 => cell_is(ValueOperator::LessThan, "$H$1"),
+                4 => CfRule::Text {
+                    operator: TextOperator::DoesNotContain,
+                    value: "a".to_string(),
+                    dxf_id,
+                    stop_if_true,
+                },
+                5 => CfRule::Formula {
+                    formula: "$A1<3".to_string(),
+                    dxf_id,
+                    stop_if_true,
+                },
+                6 => CfRule::Blanks {
+                    dxf_id,
+                    stop_if_true,
+                },
+                _ => CfRule::DuplicateValues {
+                    dxf_id,
+                    stop_if_true,
+                },
+            }
+        }
+
+        fn input(&mut self) -> String {
+            match self.below(6) {
+                0 | 1 => String::new(),
+                2 => "a".to_string(),
+                _ => self.below(10).to_string(),
+            }
+        }
+    }
+
+    fn name(row: i32, column: i32) -> String {
+        format!("{}{row}", number_to_column(column).unwrap())
+    }
+
+    fn random_rules(random: &mut Random) -> Model<'static> {
+        let mut model = new_empty_model();
+        for _ in 0..40 {
+            let cell = name(random.row(), random.column());
+            let input = random.input();
+            model._set(&cell, &input);
+        }
+        let rules = (0..30)
+            .map(|dxf_id| ConditionalFormatting {
+                range: random.range(),
+                cf_rule: random.rule(dxf_id),
+                priority: u32::try_from(random.below(12)).unwrap(),
+            })
+            .collect();
+        model.workbook.worksheets[0].conditional_formatting = rules;
+        model.evaluate_indexed();
+        model
+    }
+
+    // What the rules give to a cell, found by looking at every rule of the sheet.
+    fn walked(model: &Model, row: i32, column: i32) -> String {
+        let sheet_data = &model.workbook.worksheets[0].sheet_data;
+        let blank = cell_with_value(sheet_data, row, column).is_none();
+        let mut merged = Vec::new();
+        for run in &model.cf_runs[0].runs {
+            let results = match run.results.get(&(row, column)) {
+                Some(results) => results,
+                None if blank
+                    && run.formats_blanks()
+                    && run.ranges.iter().any(|&rect| inside(rect, row, column)) =>
+                {
+                    &run.blanks
+                }
+                None => continue,
+            };
+            for (result, stop_if_true) in results {
+                if *stop_if_true {
+                    merged.clear();
+                }
+                merged.push(result);
+            }
+        }
+        format!("{merged:?}")
+    }
+
+    // Every cell of the grid, and one row and one column past it.
+    fn cells() -> impl Iterator<Item = (i32, i32)> {
+        (1..=ROWS + 1).flat_map(|row| (1..=COLUMNS + 1).map(move |column| (row, column)))
+    }
+
+    fn looked_up(model: &Model) -> Vec<String> {
+        cells()
+            .map(|(row, column)| format!("{:?}", model.cf_results(0, row, column)))
+            .collect()
+    }
+
+    fn all_walked(model: &Model) -> Vec<String> {
+        cells()
+            .map(|(row, column)| walked(model, row, column))
+            .collect()
+    }
+
+    #[test]
+    fn the_indexed_lookup_gives_what_looking_at_every_rule_gives() {
+        for seed in 0..200 {
+            let model = random_rules(&mut Random(seed));
+            let found = looked_up(&model);
+            assert_eq!(found, all_walked(&model), "seed {seed}");
+            assert!(found.iter().any(|cell| cell != "[]"), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn the_index_after_an_edit_is_the_one_of_a_full_evaluation() {
+        let (mut steps, mut incremental) = (0, 0);
+        for seed in 0..20 {
+            let mut random = Random(seed);
+            let mut model = random_rules(&mut random);
+            for _ in 0..25 {
+                // H1 decides whether some rules format blanks.
+                let (row, column) = match random.below(4) {
+                    0 => (1, 8),
+                    _ => (random.row(), random.column()),
+                };
+                let input = random.input();
+                model._set(&name(row, column), &input);
+                model.evaluate_incremental(&[(0, row, column)]);
+                steps += 1;
+                if model.last_recalculation() == Recalculation::Incremental {
+                    incremental += 1;
+                }
+                let found = looked_up(&model);
+                assert_eq!(found, all_walked(&model), "seed {seed}");
+                let mut full = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+                full.evaluate();
+                assert_eq!(found, looked_up(&full), "seed {seed}");
+            }
+        }
+        assert!(
+            incremental * 2 > steps,
+            "only {incremental} of {steps} steps were incremental"
+        );
+    }
+
+    #[test]
+    fn a_rule_that_starts_or_stops_formatting_blanks_is_looked_up_so() {
+        let rule = CfRuleInput::CellIs {
+            operator: ValueOperator::LessThan,
+            formula: "=$C$1".to_string(),
+            formula2: None,
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        let mut model = new_empty_model();
+        model.add_conditional_formatting(0, "A1:A9", rule).unwrap();
+        model.evaluate_indexed();
+        assert!(model.cf_results(0, 5, 1).is_empty());
+        edit(&mut model, "C1", "3");
+        assert_eq!(model.cf_results(0, 5, 1).len(), 1);
+        edit(&mut model, "C1", "-3");
+        assert!(model.cf_results(0, 5, 1).is_empty());
+    }
+
+    #[test]
+    fn a_lookup_does_not_grow_with_the_rules_that_do_not_reach_the_cell() {
+        // Each rule formats the blanks of a block of two cells, in a square of 64 by 64
+        // blocks, and the whole sheet holds one value.
+        let mut model = new_empty_model();
+        let rules = (0..4096)
+            .map(|block| {
+                let (row, column) = (1 + block / 64, 1 + 2 * (block % 64));
+                ConditionalFormatting {
+                    range: format!("{}:{}", name(row, column), name(row, column + 1)),
+                    cf_rule: CfRule::CellIs {
+                        operator: ValueOperator::LessThan,
+                        formula: "5".to_string(),
+                        formula2: None,
+                        dxf_id: u32::try_from(block).unwrap(),
+                        stop_if_true: false,
+                    },
+                    priority: 1,
+                }
+            })
+            .collect();
+        model.workbook.worksheets[0].conditional_formatting = rules;
+        model._set("A1", "1");
+        model.evaluate();
+        for (row, column) in [(1, 2), (2, 1), (33, 64), (64, 128), (40, 77)] {
+            checks::take();
+            assert_eq!(model.cf_results(0, row, column).len(), 1);
+            let checked = checks::take();
+            assert!(
+                checked <= 128,
+                "{checked} checks at a blank, for 4096 rules"
+            );
+        }
+        assert_eq!(model.cf_results(0, 1, 1).len(), 1);
+        assert_eq!(
+            checks::take(),
+            1,
+            "a value reads only the rules formatting it"
+        );
+        assert!(model.cf_results(0, 65, 1).is_empty());
+        assert_eq!(
+            checks::take(),
+            1,
+            "a blank outside every area checks one box"
+        );
+    }
+
+    #[test]
+    fn a_rule_that_formats_a_cell_no_more_leaves_no_entry_in_the_index() {
+        let mut model = planted("A1:A10", text_contains_a(), 9);
+        edit(&mut model, "A2", "a");
+        assert_eq!(model.cf_runs[0].index.runs_at(2, 1, false), [0]);
+        edit(&mut model, "A2", "b");
+        assert!(model.cf_runs[0].index.runs_at(2, 1, false).is_empty());
     }
 }
