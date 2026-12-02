@@ -9,13 +9,22 @@ use crate::workbook::rejected;
 // (`MAX_CHECKED_RANGES` in `vendor/ironcalc_base/src/cf_runs.rs`), so a rule made here never
 // has more and Less Than formats its blanks as Excel does.
 pub(crate) const MAX_AREAS: usize = 64;
-// An area is 16 bytes, so trimming one rule never holds more than 256 KiB of them, whatever
-// a file's rule holds.
+// An area is 16 bytes, so reading or trimming one rule never holds more than 256 KiB of
+// them, whatever a file's rule holds.
 const MAX_TRIMMED_AREAS: usize = 16_384;
 
-// `None` when one of the areas is not a reference, which leaves the rule unread.
+// `None` when one of the areas is not a reference or there are more than
+// `MAX_TRIMMED_AREAS` of them, which leaves the rule unread. It stops at the first area
+// past the cap, so a hostile file's range costs no more than that.
 pub(crate) fn parse_sqref(sqref: &str) -> Option<Vec<Range>> {
-    sqref.split_whitespace().map(parse_area).collect()
+    let mut areas = Vec::new();
+    for text in sqref.split_whitespace() {
+        if areas.len() == MAX_TRIMMED_AREAS {
+            return None;
+        }
+        areas.push(parse_area(text)?);
+    }
+    Some(areas)
 }
 
 // `A1`, `A1:C3`, and the whole columns `A:C` and whole rows `1:3` Excel writes.
@@ -172,6 +181,19 @@ mod tests {
         assert_eq!(parse_sqref("A1 Sheet2!B2"), None);
         assert_eq!(parse_sqref("A1:"), None);
         assert_eq!(parse_sqref("A:1"), None);
+    }
+
+    #[test]
+    fn a_range_past_the_area_cap_is_left_unread() {
+        let at_cap = "A1 ".repeat(MAX_TRIMMED_AREAS);
+        assert_eq!(
+            parse_sqref(&at_cap).map(|areas| areas.len()),
+            Some(MAX_TRIMMED_AREAS)
+        );
+        let past_cap = format!("{at_cap}A1");
+        assert_eq!(parse_sqref(&past_cap), None);
+        let hostile = "A1 ".repeat(1_000_000);
+        assert_eq!(parse_sqref(&hostile), None);
     }
 
     #[test]
