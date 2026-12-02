@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::goal_seek_dialog::{dialog_panel, scrim};
+use super::goal_seek_dialog::{dialog_panel, scrim_with_click};
 use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::{Phase, Session, Step, Wizard};
 use super::{Workspace, activates_button};
@@ -75,7 +75,12 @@ impl Workspace {
             )
             .child(body)
             .child(footer);
-        let mut root = div().child(scrim(panel));
+        let mut root = div().child(scrim_with_click(
+            panel,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.text_pick_destination(event.position, window, cx)
+            }),
+        ));
         if inert {
             root = root.child(
                 div()

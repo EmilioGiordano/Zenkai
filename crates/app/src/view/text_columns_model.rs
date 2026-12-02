@@ -1,6 +1,6 @@
 use zenkai_engine::{Breaks, Consecutive, Delimiter, PreviewRow, Qualifier, Split};
 
-use super::text_columns::Step;
+use super::text_columns::{Phase, Step};
 use super::text_columns_widgets::MAX_SHOWN_COLUMNS;
 
 // A fixed-width line is cut at this many characters in the preview, the ruler and the break
@@ -200,13 +200,22 @@ pub(super) fn first_control(step: Step, kind: Kind) -> Control {
     }
 }
 
+pub(super) fn picks_destination(
+    step: Step,
+    phase: Phase,
+    advanced_open: bool,
+    field_focused: bool,
+) -> bool {
+    step == Step::Three && phase == Phase::Editing && !advanced_open && field_focused
+}
+
 #[cfg(test)]
 mod tests {
     use zenkai_engine::{Breaks, Consecutive, Delimiter, PreviewRow, Qualifier, Split};
 
     use super::{
-        Control, Kind, RULER_COLUMNS, Separators, cap_preview, first_control, propose_breaks,
-        split_of,
+        Control, Kind, RULER_COLUMNS, Separators, cap_preview, first_control, picks_destination,
+        propose_breaks, split_of,
     };
     use crate::view::text_columns::Step;
 
@@ -216,6 +225,33 @@ mod tests {
             is_text: true,
             pieces: pieces.iter().map(|piece| piece.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_grid_click_picks_the_destination_only_on_step_three_while_editing_with_the_field_focused()
+    {
+        use crate::view::text_columns::Phase;
+        assert!(picks_destination(Step::Three, Phase::Editing, false, true));
+        assert!(!picks_destination(Step::Two, Phase::Editing, false, true));
+        assert!(!picks_destination(
+            Step::Three,
+            Phase::Scanning,
+            false,
+            true
+        ));
+        assert!(!picks_destination(
+            Step::Three,
+            Phase::Confirming,
+            false,
+            true
+        ));
+        assert!(!picks_destination(Step::Three, Phase::Editing, true, true));
+        assert!(!picks_destination(
+            Step::Three,
+            Phase::Editing,
+            false,
+            false
+        ));
     }
 
     #[test]

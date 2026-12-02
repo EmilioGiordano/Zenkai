@@ -8,7 +8,7 @@ use zenkai_engine::{NumberMarks, Qualifier};
 use super::Workspace;
 use super::text_columns::{Phase, Session, Step, Wizard, absolute, field_text, input_state};
 use super::text_columns_checks::{Source, check_selection};
-use super::text_columns_model::{Kind, Preview, Separators, first_control};
+use super::text_columns_model::{Kind, Preview, Separators, first_control, picks_destination};
 
 impl Workspace {
     pub(super) fn text_columns_is_running(&self) -> bool {
@@ -267,6 +267,33 @@ impl Workspace {
         }
         cx.notify();
         self.refresh_text_preview(cx);
+    }
+
+    pub(super) fn text_pick_destination(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Session::Open(wizard) = &self.text_columns else {
+            return;
+        };
+        let field = wizard.destination_text.clone();
+        let focus = field.focus_handle(cx);
+        if !picks_destination(
+            wizard.step,
+            wizard.phase,
+            wizard.advanced_open,
+            focus.is_focused(window),
+        ) {
+            return;
+        }
+        let Some(cell) = self.grid.read(cx).cell_at(position) else {
+            return;
+        };
+        field.update(cx, |state, cx| state.set_value(absolute(cell), window, cx));
+        focus.focus(window, cx);
+        self.text_destination_changed(cx);
     }
 
     fn text_destination_changed(&mut self, cx: &mut Context<Self>) {
