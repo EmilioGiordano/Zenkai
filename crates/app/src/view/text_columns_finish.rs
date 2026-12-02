@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use gpui_kit::*;
-use zenkai_engine::{ColumnFormat, EngineError, SplitPlan, SplitRefusal, TextToColumns};
+use zenkai_engine::{ColumnFormat, EngineError, SplitPlan, SplitRefusal, TextToColumns, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range};
+use zenkai_types::{Range, SheetId};
 
 use super::remove_duplicates::Origin;
-use super::text_columns::{Phase, Session, Step, absolute, field_text};
-use super::text_columns_report::plan_is_clean;
+use super::text_columns::{Phase, Session, Step, field_text};
+use super::text_columns_report::{overlap_text, past_end_text, past_rows_text, plan_is_clean};
 use super::{Severity, Workspace};
 use crate::document::{self, SharedWorkbook};
 use crate::job_pill::SHOW_AFTER;
@@ -39,8 +39,7 @@ impl Workspace {
             .sheets
             .iter()
             .find(|info| info.id == sheet)
-            .map(|info| info.name.clone())
-            .unwrap_or_default();
+            .map(|info| info.name.clone());
         let Some(shared) = document.begin_read() else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
@@ -54,11 +53,11 @@ impl Workspace {
             match workbook.text_to_columns_destination(sheet, typed.trim()) {
                 Ok(destination) => destination,
                 Err(SplitRefusal::OtherSheet) => {
-                    self.fail_text_destination(
-                        t!("ttc.dest.other_sheet", sheet = sheet_name).to_string(),
-                        window,
-                        cx,
-                    );
+                    let error = match sheet_name {
+                        Some(name) => t!("ttc.dest.other_sheet", sheet = name).to_string(),
+                        None => t!("ttc.dest.invalid").to_string(),
+                    };
+                    self.fail_text_destination(error, window, cx);
                     return;
                 }
                 Err(_) => {
@@ -140,6 +139,7 @@ impl Workspace {
         let stop = Arc::clone(&cancel);
         if let Session::Open(wizard) = &mut self.text_columns {
             wizard.phase = Phase::Scanning;
+            wizard.scan_request = request;
             wizard.cancel = Arc::clone(&cancel);
             wizard.plan = None;
             wizard.job = Some(job.clone());
@@ -162,15 +162,18 @@ impl Workspace {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let planned = cx
+            let (planned, columns) = cx
                 .background_executor()
                 .spawn(async move {
                     let workbook = document::read_shared(&shared);
-                    workbook.plan_text_to_columns(sheet, &job, &stop, &AtomicU32::new(0))
+                    let planned =
+                        workbook.plan_text_to_columns(sheet, &job, &stop, &AtomicU32::new(0));
+                    let columns = refused_width(&workbook, sheet, &job, &stop, &planned);
+                    (planned, columns)
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
-                this.finish_text_scan(request, label, planned, window, cx);
+                this.finish_text_scan(request, label, (planned, columns), window, cx);
             });
             if let Err(error) = update {
                 tracing::debug!(%error, "workspace closed while Text to Columns scanned");
@@ -184,17 +187,19 @@ impl Workspace {
         &mut self,
         request: u64,
         label: &str,
-        planned: Result<SplitPlan, EngineError>,
+        (planned, columns): (Result<SplitPlan, EngineError>, Option<usize>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.clear_busy(label, cx);
-        if request != self.text_columns_requests {
-            return;
-        }
-        let Session::Open(_) = &self.text_columns else {
+        let Session::Open(wizard) = &self.text_columns else {
             return;
         };
+        if !scan_is_current(wizard.phase, wizard.scan_request, request)
+            || request != self.text_columns_requests
+        {
+            return;
+        }
         let Some(document) = self.documents.active() else {
             self.text_columns = Session::Idle;
             return;
@@ -217,7 +222,9 @@ impl Workspace {
                 }
                 self.notify(Severity::Info, t!("ttc.cancelled"), cx);
             }
-            Err(EngineError::TextToColumns(refusal)) => self.fail_text_scan(refusal, window, cx),
+            Err(EngineError::TextToColumns(refusal)) => {
+                self.fail_text_scan(refusal, columns, window, cx)
+            }
             Err(error) => {
                 tracing::warn!(%error, "Text to Columns scan failed");
                 if let Session::Open(wizard) = &mut self.text_columns {
@@ -248,9 +255,15 @@ impl Workspace {
     fn fail_text_scan(
         &mut self,
         refusal: SplitRefusal,
+        columns: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Session::Open(wizard) = &self.text_columns else {
+            return;
+        };
+        let (destination, source) = (wizard.destination, wizard.source);
+        let columns = columns.unwrap_or_else(|| wizard.widest());
         let name = |range: Range| range.to_string();
         match refusal {
             SplitRefusal::EverySkipped => self.fail_text_all_skipped(window, cx),
@@ -279,28 +292,16 @@ impl Workspace {
                 self.focus_text_destination(window, cx);
             }
             SplitRefusal::Overlap => {
-                let error = self.text_overlap_text();
-                self.fail_text_destination(error, window, cx);
-                if let Session::Open(wizard) = &mut self.text_columns {
-                    wizard.phase = Phase::Editing;
-                }
-                cx.notify();
+                let error = overlap_text(destination, source, columns);
+                self.refuse_text_destination(error, window, cx);
             }
             SplitRefusal::PastLastColumn => {
-                let error = self.text_past_end_text();
-                self.fail_text_destination(error, window, cx);
-                if let Session::Open(wizard) = &mut self.text_columns {
-                    wizard.phase = Phase::Editing;
-                }
-                cx.notify();
+                let error = past_end_text(destination, columns);
+                self.refuse_text_destination(error, window, cx);
             }
             SplitRefusal::PastLastRow => {
-                let error = self.text_past_rows_text();
-                self.fail_text_destination(error, window, cx);
-                if let Session::Open(wizard) = &mut self.text_columns {
-                    wizard.phase = Phase::Editing;
-                }
-                cx.notify();
+                let error = past_rows_text(destination, source.rows());
+                self.refuse_text_destination(error, window, cx);
             }
             SplitRefusal::TooLarge => {
                 if let Session::Open(wizard) = &mut self.text_columns {
@@ -311,11 +312,8 @@ impl Workspace {
                 self.notify(Severity::Warning, t!("ttc.refuse.too_large"), cx);
             }
             SplitRefusal::OtherSheet | SplitRefusal::InvalidDestination => {
-                self.fail_text_destination(t!("ttc.dest.invalid").to_string(), window, cx);
-                if let Session::Open(wizard) = &mut self.text_columns {
-                    wizard.phase = Phase::Editing;
-                }
-                cx.notify();
+                let error = t!("ttc.dest.invalid").to_string();
+                self.refuse_text_destination(error, window, cx);
             }
             SplitRefusal::SeveralColumns | SplitRefusal::Nothing | SplitRefusal::Filtered => {
                 self.text_columns = Session::Idle;
@@ -323,6 +321,19 @@ impl Workspace {
                 self.focus_grid(window, cx);
             }
         }
+    }
+
+    fn refuse_text_destination(
+        &mut self,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fail_text_destination(error, window, cx);
+        if let Session::Open(wizard) = &mut self.text_columns {
+            wizard.phase = Phase::Editing;
+        }
+        cx.notify();
     }
 
     fn focus_text_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,66 +344,90 @@ impl Workspace {
         window.focus(&focus, cx);
         cx.notify();
     }
+}
 
-    fn text_overlap_text(&self) -> String {
-        let (destination, source, widest) = match &self.text_columns {
-            Session::Open(wizard) => (wizard.destination, wizard.source, wizard.widest().max(1)),
-            Session::Idle => return t!("ttc.dest.invalid").to_string(),
-        };
-        let written = Range::new(
-            destination,
-            CellPos::new(
-                destination.row.offset(i64::from(source.rows()) - 1),
-                destination.col.offset(widest as i64 - 1),
-            ),
-        );
-        let meeting = Range::new(
-            CellPos::new(
-                written.start.row.max(source.start.row),
-                written.start.col.max(source.start.col),
-            ),
-            CellPos::new(
-                written.end.row.min(source.end.row),
-                written.end.col.min(source.end.col),
-            ),
-        );
-        t!(
-            "ttc.dest.overlap",
-            dest = absolute(destination),
-            written = meeting.to_string(),
-            src = source.to_string(),
-            def = absolute(source.start)
-        )
-        .to_string()
+// A scan result lands only on the wizard that is still waiting for that very scan.
+fn scan_is_current(phase: Phase, waiting_for: u64, request: u64) -> bool {
+    phase == Phase::Scanning && waiting_for == request
+}
+
+// The refusals that quote a column count need the whole selection's, not the preview's. The
+// scan stopped before it could report them, so the same selection is planned in place, where
+// nothing overlaps and the destination cannot run out of columns.
+fn refused_width(
+    workbook: &Workbook,
+    sheet: SheetId,
+    job: &TextToColumns,
+    stop: &AtomicBool,
+    planned: &Result<SplitPlan, EngineError>,
+) -> Option<usize> {
+    let quotes_columns = matches!(
+        planned,
+        Err(EngineError::TextToColumns(
+            SplitRefusal::Overlap | SplitRefusal::PastLastColumn
+        ))
+    );
+    if !quotes_columns {
+        return None;
+    }
+    let mut in_place = job.clone();
+    in_place.destination = job.source.start;
+    workbook
+        .plan_text_to_columns(sheet, &in_place, stop, &AtomicU32::new(0))
+        .ok()
+        .map(|plan| usize::from(plan.widest))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use zenkai_engine::{
+        Consecutive, Delimiter, Engine, EngineError, Qualifier, Split, SplitRefusal, TextToColumns,
+        Workbook,
+    };
+    use zenkai_types::{CellPos, Range};
+
+    use super::{refused_width, scan_is_current};
+    use crate::view::text_columns::Phase;
+
+    #[test]
+    fn a_scan_result_lands_only_on_the_wizard_still_waiting_for_it() {
+        assert!(scan_is_current(Phase::Scanning, 4, 4));
+        assert!(!scan_is_current(Phase::Scanning, 5, 4));
+        assert!(!scan_is_current(Phase::Editing, 4, 4));
+        assert!(!scan_is_current(Phase::Confirming, 4, 4));
     }
 
-    fn text_past_end_text(&self) -> String {
-        let (destination, widest) = match &self.text_columns {
-            Session::Open(wizard) => (wizard.destination, wizard.widest().max(1)),
-            Session::Idle => return t!("ttc.dest.invalid").to_string(),
+    #[test]
+    fn a_refusal_that_quotes_columns_gets_the_width_of_the_whole_selection() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let sheet = workbook.sheets().remove(0).id;
+        for (row, text) in ["a;b", "c;d;e;f"].iter().enumerate() {
+            let at = CellPos::parse_a1(&format!("A{}", row + 1)).unwrap();
+            workbook.set_input(sheet, at, text).unwrap();
+        }
+        let mut job = TextToColumns::new(Range::parse_a1("A1:A2").unwrap());
+        job.destination = CellPos::parse_a1("A2").unwrap();
+        job.split = Split::Delimited {
+            delimiters: vec![Delimiter::Semicolon],
+            consecutive: Consecutive::EachSplits,
+            qualifier: Qualifier::None,
         };
-        let fit = u32::from(MAX_COLS).saturating_sub(u32::from(destination.col.get()));
-        t!(
-            "ttc.dest.past_end",
-            n = widest as u64,
-            m = u64::from(fit),
-            dest = absolute(destination)
-        )
-        .to_string()
-    }
-
-    fn text_past_rows_text(&self) -> String {
-        let (destination, rows) = match &self.text_columns {
-            Session::Open(wizard) => (wizard.destination, wizard.source.rows()),
-            Session::Idle => return t!("ttc.dest.invalid").to_string(),
-        };
-        let fit = MAX_ROWS.saturating_sub(destination.row.get());
-        t!(
-            "ttc.dest.past_rows",
-            n = u64::from(rows),
-            m = u64::from(fit),
-            dest = absolute(destination)
-        )
-        .to_string()
+        let stop = AtomicBool::new(false);
+        let planned = workbook.plan_text_to_columns(sheet, &job, &stop, &Default::default());
+        assert!(matches!(
+            planned,
+            Err(EngineError::TextToColumns(SplitRefusal::Overlap))
+        ));
+        assert_eq!(
+            refused_width(&workbook, sheet, &job, &stop, &planned),
+            Some(4)
+        );
+        let refused_elsewhere = Err(EngineError::TextToColumns(SplitRefusal::TooLarge));
+        assert_eq!(
+            refused_width(&workbook, sheet, &job, &stop, &refused_elsewhere),
+            None
+        );
     }
 }

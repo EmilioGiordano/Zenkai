@@ -1,5 +1,8 @@
 use zenkai_engine::SplitPlan;
 use zenkai_i18n::t;
+use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range};
+
+use super::text_columns::absolute;
 
 pub(super) fn confirm_lines(plan: &SplitPlan) -> Vec<String> {
     let mut lines = vec![if plan.overwritten > 0 {
@@ -73,6 +76,57 @@ pub(super) fn result_text(plan: &SplitPlan) -> String {
     }
 }
 
+// `columns` is what the full scan found, not what the first 100 rows show.
+pub(super) fn overlap_text(destination: CellPos, source: Range, columns: usize) -> String {
+    let written = Range::new(
+        destination,
+        CellPos::new(
+            destination.row.offset(i64::from(source.rows()) - 1),
+            destination.col.offset(columns.max(1) as i64 - 1),
+        ),
+    );
+    let meeting = Range::new(
+        CellPos::new(
+            written.start.row.max(source.start.row),
+            written.start.col.max(source.start.col),
+        ),
+        CellPos::new(
+            written.end.row.min(source.end.row),
+            written.end.col.min(source.end.col),
+        ),
+    );
+    t!(
+        "ttc.dest.overlap",
+        dest = absolute(destination),
+        written = meeting.to_string(),
+        src = source.to_string(),
+        def = absolute(source.start)
+    )
+    .to_string()
+}
+
+pub(super) fn past_end_text(destination: CellPos, columns: usize) -> String {
+    let fit = MAX_COLS.saturating_sub(destination.col.get());
+    t!(
+        "ttc.dest.past_end",
+        n = columns.max(1) as u64,
+        m = u64::from(fit),
+        dest = absolute(destination)
+    )
+    .to_string()
+}
+
+pub(super) fn past_rows_text(destination: CellPos, rows: u32) -> String {
+    let fit = MAX_ROWS.saturating_sub(destination.row.get());
+    t!(
+        "ttc.dest.past_rows",
+        n = u64::from(rows),
+        m = u64::from(fit),
+        dest = absolute(destination)
+    )
+    .to_string()
+}
+
 pub(super) fn plan_is_clean(plan: &SplitPlan) -> bool {
     plan.overwritten == 0
         && plan.formulas == 0
@@ -85,9 +139,11 @@ pub(super) fn plan_is_clean(plan: &SplitPlan) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_types::Range;
+    use zenkai_types::{CellPos, Range};
 
-    use super::{confirm_lines, plan_is_clean, result_text};
+    use super::{
+        confirm_lines, overlap_text, past_end_text, past_rows_text, plan_is_clean, result_text,
+    };
     use zenkai_engine::SplitPlan;
 
     fn plan() -> SplitPlan {
@@ -184,6 +240,39 @@ mod tests {
         assert_eq!(
             lines[2],
             "The counts include the rows past row 100, which hold more fields."
+        );
+    }
+
+    fn cell(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    #[test]
+    fn the_overlap_names_the_cells_the_full_scan_would_write_into_the_source() {
+        let source = Range::parse_a1("A1:A5").unwrap();
+        let text = overlap_text(cell("A2"), source, 2);
+        assert!(
+            text.starts_with("$A$2 would write into the source (A2:A5 meets A1:A5)."),
+            "{text}"
+        );
+        assert!(text.contains("the default ($A$1)"), "{text}");
+    }
+
+    #[test]
+    fn the_past_the_end_counts_come_from_the_columns_given() {
+        assert_eq!(
+            past_end_text(cell("XFC1"), 3),
+            "The split needs 3 columns but only 2 fit from $XFC$1. Pick a destination further left."
+        );
+        assert!(past_end_text(cell("A1"), 0).contains("needs 1 columns"));
+    }
+
+    #[test]
+    fn the_past_the_last_row_counts_rows_from_the_destination() {
+        let text = past_rows_text(cell("B1048575"), 5);
+        assert_eq!(
+            text,
+            "The split needs 5 rows but only 2 fit below $B$1048575. Pick a destination further up."
         );
     }
 }

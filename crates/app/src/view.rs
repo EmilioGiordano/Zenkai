@@ -75,9 +75,12 @@ mod text_columns_dialog;
 mod text_columns_finish;
 mod text_columns_format_group;
 mod text_columns_modals;
+mod text_columns_model;
 mod text_columns_open;
 mod text_columns_preview;
+mod text_columns_preview_run;
 mod text_columns_report;
+mod text_columns_ruler;
 mod text_columns_split;
 mod text_columns_step_one;
 mod text_columns_step_three;
@@ -297,6 +300,7 @@ pub struct Workspace {
     removal: Option<duplicate_removal::Removal>,
     text_columns: text_columns::Session,
     text_columns_requests: u64,
+    text_preview_requests: u64,
     text_splitting: Option<text_columns::Splitting>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
@@ -551,6 +555,7 @@ impl Workspace {
             duplicates_requests: 0,
             text_columns: text_columns::Session::default(),
             text_columns_requests: 0,
+            text_preview_requests: 0,
             text_splitting: None,
             removal: None,
             goal_seek: goal_seek::Session::default(),
@@ -1387,7 +1392,6 @@ impl Workspace {
                 self.visible_mark.clear();
                 self.refresh_stats(cx);
                 self.follow_review(cx);
-                self.pick_text_destination(window, cx);
             }
             GridEvent::ViewportChanged => self.schedule_cell_refresh(window, cx),
             GridEvent::EditChanged => {
@@ -3059,7 +3063,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
-        self.text_columns = text_columns::Session::Idle;
+        self.reset_text_columns();
         self.reset_goal_seek(cx);
         self.reset_grid(window, cx);
     }
@@ -5043,6 +5047,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &zenkai_grid::Cancel, window, cx| {
+                if this.cancel_text_split(cx) {
+                    return;
+                }
                 if this.notices.card().is_none() && !this.escape_cancelled_open {
                     this.escape_cancelled_open = this.cancel_open(window, cx);
                     if this.escape_cancelled_open {
