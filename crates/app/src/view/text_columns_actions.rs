@@ -40,30 +40,32 @@ impl Workspace {
                 this.apply_text_advanced(window, cx)
             }),
         )
-        .on_action(cx.listener(|this, _: &TextToColumnsDelimited, window, cx| {
-            this.text_toggle_delimited(true, window, cx)
+        .on_action(cx.listener(|this, _: &TextToColumnsDelimited, _, cx| {
+            this.text_toggle_delimited(true, cx)
         }))
-        .on_action(cx.listener(|this, _: &TextToColumnsFixed, window, cx| {
-            this.text_toggle_delimited(false, window, cx)
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsFixed, _, cx| {
+                this.text_toggle_delimited(false, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &TextToColumnsTab, _, cx| {
+            this.text_toggle_delimiter(zenkai_engine::Delimiter::Tab, cx)
         }))
-        .on_action(cx.listener(|this, _: &TextToColumnsTab, window, cx| {
-            this.text_toggle_delimiter(zenkai_engine::Delimiter::Tab, window, cx)
+        .on_action(cx.listener(|this, _: &TextToColumnsSemicolon, _, cx| {
+            this.text_toggle_delimiter(zenkai_engine::Delimiter::Semicolon, cx)
         }))
-        .on_action(cx.listener(|this, _: &TextToColumnsSemicolon, window, cx| {
-            this.text_toggle_delimiter(zenkai_engine::Delimiter::Semicolon, window, cx)
+        .on_action(cx.listener(|this, _: &TextToColumnsComma, _, cx| {
+            this.text_toggle_delimiter(zenkai_engine::Delimiter::Comma, cx)
         }))
-        .on_action(cx.listener(|this, _: &TextToColumnsComma, window, cx| {
-            this.text_toggle_delimiter(zenkai_engine::Delimiter::Comma, window, cx)
-        }))
-        .on_action(cx.listener(|this, _: &TextToColumnsSpace, window, cx| {
-            this.text_toggle_delimiter(zenkai_engine::Delimiter::Space, window, cx)
+        .on_action(cx.listener(|this, _: &TextToColumnsSpace, _, cx| {
+            this.text_toggle_delimiter(zenkai_engine::Delimiter::Space, cx)
         }))
         .on_action(cx.listener(|this, _: &TextToColumnsOther, window, cx| {
             this.text_toggle_other(window, cx)
         }))
         .on_action(
-            cx.listener(|this, _: &TextToColumnsConsecutive, window, cx| {
-                this.text_toggle_consecutive(window, cx)
+            cx.listener(|this, _: &TextToColumnsConsecutive, _, cx| {
+                this.text_toggle_consecutive(cx)
             }),
         )
         .on_action(
@@ -86,7 +88,7 @@ impl Workspace {
             this.text_set_format(ColumnFormat::Text, cx)
         }))
         .on_action(cx.listener(|this, _: &TextToColumnsFormatDate, _, cx| {
-            this.text_set_format(ColumnFormat::Date(this.text_date_order(cx)), cx)
+            this.text_set_format(ColumnFormat::Date(this.text_date_order()), cx)
         }))
         .on_action(cx.listener(|this, _: &TextToColumnsFormatSkip, _, cx| {
             this.text_set_format(ColumnFormat::Skip, cx)

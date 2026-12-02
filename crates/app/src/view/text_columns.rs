@@ -8,13 +8,14 @@ use zenkai_engine::{
     NumberMarks, PreviewRow, Qualifier, Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns,
     TrailingMinus,
 };
+use zenkai_grid::Selection;
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range, WorkbookId};
 
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
-use crate::document::{self, SharedWorkbook};
-use crate::job_pill::SHOW_AFTER;
+use crate::document::{self, Document, SharedWorkbook};
+use crate::job_pill::{LongJob, SHOW_AFTER};
 
 pub(super) const PREVIEW_ROWS: usize = 100;
 
@@ -89,7 +90,6 @@ pub(super) struct Wizard {
     pub(super) date_order_focus: FocusHandle,
     pub(super) advanced_focus: FocusHandle,
     pub(super) decimal_focus: FocusHandle,
-    pub(super) thousands_focus: FocusHandle,
     pub(super) trailing_focus: FocusHandle,
     pub(super) advanced_ok_focus: FocusHandle,
     pub(super) advanced_cancel_focus: FocusHandle,
@@ -110,11 +110,10 @@ pub(super) struct Splitting {
     pub(super) slot: SplitSlot,
     pub(super) mark: crate::document::EditMark,
     pub(super) origin: Origin,
-    pub(super) block: Range,
     pub(super) cancel: Arc<AtomicBool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SplitOutcome {
     Waiting,
     Done(SplitDone),
@@ -138,10 +137,10 @@ impl SplitSlot {
     }
 
     pub(super) fn read(&self) -> SplitOutcome {
-        *self
-            .0
+        self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -393,12 +392,11 @@ fn propose_breaks(rows: &[PreviewRow]) -> Vec<u32> {
 }
 
 pub(super) fn confirm_lines(plan: &SplitPlan) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.push(if plan.overwritten > 0 {
+    let mut lines = vec![if plan.overwritten > 0 {
         t!("ttc.replace.head").to_string()
     } else {
         t!("ttc.replace.head_change").to_string()
-    });
+    }];
     if plan.overwritten > 0 {
         let range = overwrite_range_text(plan);
         lines.push(t!("ttc.replace.cells", count = plan.overwritten, range = range).to_string());
@@ -465,6 +463,79 @@ pub(super) fn result_text(plan: &SplitPlan) -> String {
     }
 }
 
+struct Source {
+    range: Range,
+    whole_column: bool,
+    origin: Origin,
+}
+
+struct Refusal {
+    severity: Severity,
+    text: String,
+}
+
+fn refuse(severity: Severity, text: impl Into<String>) -> Refusal {
+    Refusal {
+        severity,
+        text: text.into(),
+    }
+}
+
+fn check_selection(document: &Document, selection: Selection) -> Result<Source, Refusal> {
+    if document.read_only {
+        return Err(refuse(Severity::Warning, t!("notice.read_only_refused")));
+    }
+    let Some(workbook) = document.workbook().filter(|_| !document.has_pending()) else {
+        return Err(refuse(Severity::Warning, t!("notice.still_calculating")));
+    };
+    let chosen = selection.range();
+    if chosen.cols() != 1 {
+        let text = if chosen.cols() == MAX_COLS {
+            t!("ttc.refuse.whole_row")
+        } else {
+            t!("ttc.refuse.multi_column")
+        };
+        return Err(refuse(Severity::Warning, text));
+    }
+    let sheet = document.sheet;
+    let Some(range) = chosen.clip_to(workbook.used_end(sheet)) else {
+        return Err(refuse(Severity::Info, t!("ttc.refuse.empty")));
+    };
+    let whole_column = chosen.rows() == MAX_ROWS;
+    if workbook.filled_cells_within(sheet, range, 1).is_empty() {
+        return Err(refuse(Severity::Info, t!("ttc.refuse.empty")));
+    }
+    if let Some(merged) = workbook
+        .merged(sheet)
+        .into_iter()
+        .find(|merged| merged.intersects(&range))
+    {
+        return Err(refuse(
+            Severity::Warning,
+            t!("ttc.refuse.merged", range = merged.to_string()),
+        ));
+    }
+    match workbook.text_to_columns_filtered(sheet, range) {
+        Ok(false) => {}
+        Ok(true) if whole_column => {
+            return Err(refuse(
+                Severity::Warning,
+                t!(
+                    "ttc.refuse.hidden_in_column",
+                    col = range.start.col.letters(),
+                    range = range.to_string()
+                ),
+            ));
+        }
+        _ => return Err(refuse(Severity::Warning, t!("ttc.refuse.filtered"))),
+    }
+    Ok(Source {
+        range,
+        whole_column,
+        origin: Origin::of(document, selection),
+    })
+}
+
 impl Workspace {
     pub(super) fn text_columns_is_running(&self) -> bool {
         match &self.text_columns {
@@ -517,66 +588,19 @@ impl Workspace {
         let Some(document) = self.documents.sheet_on_screen() else {
             return;
         };
-        if document.read_only {
-            self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
-            return;
-        }
-        let Some(workbook) = document.workbook().filter(|_| !document.has_pending()) else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
-        let selection = self.grid.read(cx).selection().range();
-        if selection.cols() != 1 {
-            if selection.cols() == MAX_COLS {
-                self.notify(Severity::Warning, t!("ttc.refuse.whole_row"), cx);
-            } else {
-                self.notify(Severity::Warning, t!("ttc.refuse.multi_column"), cx);
-            }
-            return;
-        }
-        let sheet = document.sheet;
-        let used_end = workbook.used_end(sheet);
-        let Some(source) = selection.clip_to(used_end) else {
-            self.notify(Severity::Info, t!("ttc.refuse.empty"), cx);
-            return;
-        };
-        let whole_column = selection.rows() == MAX_ROWS;
-        if workbook.filled_cells_within(sheet, source, 1).is_empty() {
-            self.notify(Severity::Info, t!("ttc.refuse.empty"), cx);
-            return;
-        }
-        if let Some(merged) = workbook
-            .merged(sheet)
-            .into_iter()
-            .find(|merged| merged.intersects(&source))
-        {
-            self.notify(
-                Severity::Warning,
-                t!("ttc.refuse.merged", range = merged.to_string()),
-                cx,
-            );
-            return;
-        }
-        match workbook.text_to_columns_filtered(sheet, source) {
-            Ok(false) => {}
-            Ok(true) if whole_column => {
-                self.notify(
-                    Severity::Warning,
-                    t!(
-                        "ttc.refuse.hidden_in_column",
-                        col = source.start.col.letters(),
-                        range = source.to_string()
-                    ),
-                    cx,
-                );
+        let selection = self.grid.read(cx).selection();
+        let checked = check_selection(document, selection);
+        let Source {
+            range: source,
+            whole_column,
+            origin,
+        } = match checked {
+            Ok(source) => source,
+            Err(refusal) => {
+                self.notify(refusal.severity, refusal.text, cx);
                 return;
             }
-            _ => {
-                self.notify(Severity::Warning, t!("ttc.refuse.filtered"), cx);
-                return;
-            }
-        }
-        let origin = Origin::of(document, self.grid.read(cx).selection());
+        };
         let destination = absolute(source.start);
         let mut wizard = Wizard {
             origin,
@@ -635,7 +659,6 @@ impl Workspace {
             date_order_focus: cx.focus_handle().tab_stop(true),
             advanced_focus: cx.focus_handle().tab_stop(true),
             decimal_focus: cx.focus_handle().tab_stop(true),
-            thousands_focus: cx.focus_handle().tab_stop(true),
             trailing_focus: cx.focus_handle().tab_stop(true),
             advanced_ok_focus: cx.focus_handle().tab_stop(true),
             advanced_cancel_focus: cx.focus_handle().tab_stop(true),
@@ -871,12 +894,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn text_toggle_delimited(
-        &mut self,
-        delimited: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn text_toggle_delimited(&mut self, delimited: bool, cx: &mut Context<Self>) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
@@ -887,15 +905,9 @@ impl Workspace {
         wizard.destination_error = None;
         cx.notify();
         self.refresh_text_preview(cx);
-        let _ = window;
     }
 
-    pub(super) fn text_toggle_delimiter(
-        &mut self,
-        delimiter: Delimiter,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn text_toggle_delimiter(&mut self, delimiter: Delimiter, cx: &mut Context<Self>) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
@@ -913,10 +925,9 @@ impl Workspace {
         wizard.destination_error = None;
         cx.notify();
         self.refresh_text_preview(cx);
-        let _ = window;
     }
 
-    pub(super) fn text_toggle_consecutive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn text_toggle_consecutive(&mut self, cx: &mut Context<Self>) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
@@ -926,7 +937,6 @@ impl Workspace {
         wizard.consecutive = !wizard.consecutive;
         cx.notify();
         self.refresh_text_preview(cx);
-        let _ = window;
     }
 
     pub(super) fn text_set_qualifier(&mut self, qualifier: Qualifier, cx: &mut Context<Self>) {
@@ -1193,8 +1203,7 @@ impl Workspace {
         self.refresh_text_preview(cx);
     }
 
-    pub(super) fn text_date_order(&self, cx: &mut Context<Self>) -> ImportDateOrder {
-        let _ = cx;
+    pub(super) fn text_date_order(&self) -> ImportDateOrder {
         match &self.text_columns {
             Session::Open(wizard) => wizard.order(wizard.selected_column),
             Session::Idle => default_order(),
@@ -1226,7 +1235,10 @@ impl Workspace {
         let job = wizard.job();
         match workbook.text_to_columns_preview(document.sheet, &job, PREVIEW_ROWS) {
             Ok(preview) => wizard.preview = preview,
-            Err(_) => wizard.preview = Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, "Text to Columns preview failed");
+                wizard.preview = Vec::new();
+            }
         }
         let widest = wizard.widest();
         if widest > 0 {
@@ -1666,7 +1678,6 @@ impl Workspace {
         let sheet = origin.sheet;
         let id = origin.document;
         let mark = document.edit_mark();
-        let block = plan.block;
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
         let slot = SplitSlot::new();
@@ -1699,7 +1710,6 @@ impl Workspace {
             slot,
             mark,
             origin,
-            block,
             cancel,
         });
         self.start_long_job(LongJob::SplittingColumns, cx);
@@ -1718,7 +1728,7 @@ impl Workspace {
             .documents
             .get(id)
             .is_some_and(|document| document.has_pending());
-        if splitting.slot.read() == SplitOutcome::Waiting && queued {
+        if matches!(splitting.slot.read(), SplitOutcome::Waiting) && queued {
             return;
         }
         let Some(splitting) = self.text_splitting.take() else {
@@ -1779,7 +1789,7 @@ fn plan_is_clean(plan: &SplitPlan) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_types::{CellPos, Range};
+    use zenkai_types::Range;
 
     use super::{confirm_lines, plan_is_clean, result_text};
     use zenkai_engine::SplitPlan;
@@ -1879,6 +1889,5 @@ mod tests {
             lines[2],
             "The counts include the rows past row 100, which hold more fields."
         );
-        assert_eq!(CellPos::parse_a1("A1").unwrap().to_string(), "A1");
     }
 }
