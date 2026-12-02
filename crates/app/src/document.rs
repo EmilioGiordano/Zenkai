@@ -736,13 +736,20 @@ pub fn read_cell(
     formulas: bool,
 ) -> Option<GridCell> {
     let view = workbook.cell(sheet, pos);
+    let shown = match workbook.shown_style(sheet, pos) {
+        Ok(shown) => shown,
+        Err(error) => {
+            tracing::warn!(%error, "conditional style unread; showing the cell's own style");
+            view.style
+        }
+    };
     let blank = view.text.is_empty()
-        && view.style.fill.is_none()
-        && !view.style.border_top
-        && !view.style.border_left
-        && !view.style.border_bottom
-        && !view.style.border_right
-        && view.style.align != HAlign::CenterContinuous;
+        && shown.fill.is_none()
+        && !shown.border_top
+        && !shown.border_left
+        && !shown.border_bottom
+        && !shown.border_right
+        && shown.align != HAlign::CenterContinuous;
     if blank {
         return None;
     }
@@ -753,12 +760,12 @@ pub fn read_cell(
         Some(formula) => GridCell {
             text: formula.into(),
             kind: zenkai_types::ValueKind::Text,
-            style: view.style,
+            style: shown,
         },
         None => GridCell {
             text: view.text.into(),
             kind: view.kind,
-            style: view.style,
+            style: shown,
         },
     })
 }
