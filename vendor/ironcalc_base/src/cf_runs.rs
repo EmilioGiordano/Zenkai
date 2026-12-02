@@ -1072,6 +1072,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_is_conditionally_formatted_where_a_rule_gave_something() {
+        let mut model = new_empty_model();
+        model._set("A2", "a");
+        model
+            .add_conditional_formatting(0, "A1:A3", text_contains_a())
+            .unwrap();
+        model.evaluate();
+        assert!(model.is_conditionally_formatted(0, 2, 1));
+        assert!(!model.is_conditionally_formatted(0, 1, 1));
+        assert!(!model.is_conditionally_formatted(1, 2, 1));
+    }
+
+    #[test]
     fn a_rule_that_formats_a_cell_no_more_leaves_no_entry_in_the_index() {
         let mut model = planted("A1:A10", text_contains_a(), 9);
         edit(&mut model, "A2", "a");

@@ -953,6 +953,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
   conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
   the end of `src/cf_runs.rs`.
+- `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
+  caller that already read the cell's own style reads no other for a cell no rule formats
+  (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
+  `a_cell_is_conditionally_formatted_where_a_rule_gave_something` in `src/cf_runs.rs`.
 
 Zenkai-only, not for upstream:
 
