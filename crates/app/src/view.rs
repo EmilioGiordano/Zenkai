@@ -287,6 +287,7 @@ pub struct Workspace {
     error_state: Option<error_convert::ErrorState>,
     error_menu: Option<CellPos>,
     error_item: error_convert::ErrorMenuItem,
+    error_tag_hovered: bool,
     error_focus: FocusHandle,
     undo_transient: Option<(WorkbookId, EditMark, error_convert::UndoSlot)>,
     goal_seek: goal_seek::Session,
@@ -546,6 +547,7 @@ impl Workspace {
             error_state: None,
             error_menu: None,
             error_item: error_convert::ErrorMenuItem::default(),
+            error_tag_hovered: false,
             error_focus: cx.focus_handle(),
             undo_transient: None,
             goal_seek: goal_seek::Session::default(),
@@ -1381,12 +1383,15 @@ impl Workspace {
         match event {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
-                self.error_menu = None;
+                self.dismiss_error_menu(window, cx);
                 self.refresh_error_state(cx);
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
-            GridEvent::ViewportChanged => self.schedule_cell_refresh(window, cx),
+            GridEvent::ViewportChanged => {
+                self.dismiss_error_menu(window, cx);
+                self.schedule_cell_refresh(window, cx)
+            }
             GridEvent::EditChanged => {
                 let read_only = self.documents.active().is_some_and(|d| d.read_only);
                 if read_only && self.grid.read(cx).editor().is_some() {

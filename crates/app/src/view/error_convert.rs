@@ -47,6 +47,7 @@ pub(super) enum ErrorMenuItem {
 
 impl ErrorMenuItem {
     const ALL: [ErrorMenuItem; 2] = [ErrorMenuItem::Convert, ErrorMenuItem::Ignore];
+    pub(super) const COUNT: usize = Self::ALL.len();
 
     pub(super) fn below(self) -> ErrorMenuItem {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
@@ -140,6 +141,11 @@ mod tests {
         assert_eq!(first.below().below(), ErrorMenuItem::Convert);
         assert_eq!(first.above(), ErrorMenuItem::Ignore);
         assert_eq!(first.above().above(), ErrorMenuItem::Convert);
+    }
+
+    #[test]
+    fn the_menu_counts_its_two_items_for_screen_readers() {
+        assert_eq!(ErrorMenuItem::COUNT, 2);
     }
 
     #[test]

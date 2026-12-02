@@ -1,9 +1,8 @@
 use std::sync::atomic::Ordering;
 
-use gpui_kit::base::{Selectable, v_flex};
-use gpui_kit::component::button::Button;
+use gpui_kit::base::v_flex;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, FocusableExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
@@ -35,6 +34,13 @@ pub(super) fn error_tag_at(grid: &Grid) -> Option<CellPos> {
         .iter()
         .flat_map(Range::positions)
         .find(|pos| range.contains(*pos) && grid.number_as_text_at(*pos))
+}
+
+fn status_text(sheet: Option<&str>, active: CellPos, flag: &str) -> String {
+    match sheet {
+        Some(name) => format!("{name}   {active}   {flag}"),
+        None => format!("{active}   {flag}"),
+    }
 }
 
 impl Workspace {
@@ -90,14 +96,12 @@ impl Workspace {
             .sheets
             .iter()
             .find(|info| info.id == cached.sheet)
-            .map(|info| info.name.clone())
-            .unwrap_or_default();
+            .map(|info| info.name.as_str());
         let flag = match cached.state {
             ActiveError::Flagged => t!("error_checking.number_as_text"),
             ActiveError::Ignored => t!("error_checking.number_as_text_ignored"),
         };
-        let active = cached.selection.active;
-        Some(format!("{name}   {active}   {flag}"))
+        Some(status_text(name, cached.selection.active, flag))
     }
 
     pub(super) fn open_error_options(
@@ -129,6 +133,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_error_menu(window, cx);
+    }
+
+    pub(super) fn dismiss_error_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error_tag_hovered = false;
         self.close_error_menu(window, cx);
     }
 
@@ -244,6 +253,9 @@ impl Workspace {
                 .cursor_pointer()
                 .child("!")
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                    this.error_tag_hovered = *hovered;
+                }))
                 .on_click(cx.listener(|this, _, window, cx| this.open_error_tag_menu(window, cx))),
         )
     }
@@ -267,16 +279,19 @@ impl Workspace {
             cell = selection,
             flag = t!("error_checking.number_as_text")
         );
-        let ring = inset_focus_ring(cx.theme());
-        let focused = self.error_item;
         let theme = cx.theme();
         Some(
             v_flex()
                 .id("error-menu")
-                .role(Role::Dialog)
+                .role(Role::Menu)
                 .aria_label(label)
                 .key_context("ErrorMenu")
                 .track_focus(&self.error_focus)
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    if !this.error_tag_hovered {
+                        this.close_error_menu(window, cx);
+                    }
+                }))
                 .absolute()
                 .left(left)
                 .top(top)
@@ -295,37 +310,40 @@ impl Workspace {
                         .child(t!("error_checking.number_as_text")),
                 )
                 .child(div().h(px(1.0)).mx_2().bg(theme.border))
-                .child(
-                    Button::new("error-convert")
-                        .label(t!("menu.convert_to_number"))
-                        .tooltip(keymap::labeled(
-                            cx,
-                            t!("menu.convert_to_number"),
-                            &ConvertToNumber,
-                        ))
-                        .focus_ring(false)
-                        .selected(focused == ErrorMenuItem::Convert)
-                        .when(focused == ErrorMenuItem::Convert, |button| {
-                            button.shadow(ring.clone())
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ConvertToNumber), cx)
-                        }),
-                )
-                .child(
-                    Button::new("error-ignore")
-                        .label(t!("menu.ignore_error"))
-                        .tooltip(keymap::labeled(cx, t!("menu.ignore_error"), &IgnoreError))
-                        .focus_ring(false)
-                        .selected(focused == ErrorMenuItem::Ignore)
-                        .when(focused == ErrorMenuItem::Ignore, |button| {
-                            button.shadow(ring)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(IgnoreError), cx)
-                        }),
-                ),
+                .child(self.error_menu_row(ErrorMenuItem::Convert, cx))
+                .child(self.error_menu_row(ErrorMenuItem::Ignore, cx)),
         )
+    }
+
+    fn error_menu_row(&self, item: ErrorMenuItem, cx: &App) -> Stateful<Div> {
+        let (id, label, position) = match item {
+            ErrorMenuItem::Convert => ("error-convert", t!("menu.convert_to_number"), 1),
+            ErrorMenuItem::Ignore => ("error-ignore", t!("menu.ignore_error"), 2),
+        };
+        let focused = self.error_item == item;
+        let theme = cx.theme();
+        let tip = keymap::labeled(cx, label, &*item.command());
+        div()
+            .id(id)
+            .role(Role::MenuItem)
+            .aria_label(label)
+            .aria_selected(focused)
+            .aria_position_in_set(position)
+            .aria_size_of_set(ErrorMenuItem::COUNT)
+            .mx_1()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|row| row.bg(theme.accent))
+            .when(focused, |row| {
+                row.bg(theme.accent)
+                    .text_color(theme.accent_foreground)
+                    .shadow(inset_focus_ring(theme))
+            })
+            .child(label)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(move |_, window, cx| window.dispatch_action(item.command(), cx))
     }
 
     pub(super) fn with_error_actions<E: InteractiveElement>(root: E, cx: &mut Context<Self>) -> E {
@@ -359,5 +377,30 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &CancelConvert, window, cx| {
             this.cancel_convert(&CancelConvert, window, cx)
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_types::{CellPos, ColIdx, RowIdx};
+
+    use super::status_text;
+
+    #[test]
+    fn the_status_line_names_the_sheet_when_it_is_known() {
+        let at = CellPos::new(RowIdx::clamped(1), ColIdx::clamped(1));
+        assert_eq!(
+            status_text(Some("Sales"), at, "Number stored as text"),
+            format!("Sales   {at}   Number stored as text")
+        );
+    }
+
+    #[test]
+    fn the_status_line_drops_the_sheet_instead_of_leaving_it_empty() {
+        let at = CellPos::new(RowIdx::clamped(1), ColIdx::clamped(1));
+        assert_eq!(
+            status_text(None, at, "Number stored as text"),
+            format!("{at}   Number stored as text")
+        );
     }
 }
