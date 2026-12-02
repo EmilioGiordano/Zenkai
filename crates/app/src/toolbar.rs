@@ -778,13 +778,13 @@ pub fn render(
             if *is_gap {
                 let left = items[..index]
                     .iter()
-                    .any(|(left, _, gap)| !gap && show(left));
+                    .any(|(left, _, gap)| !gap && show(*left));
                 let right = items[index + 1..]
                     .iter()
-                    .any(|(right, _, gap)| !gap && show(right));
+                    .any(|(right, _, gap)| !gap && show(*right));
                 left && right
             } else {
-                show(id)
+                show(*id)
             }
         })
         .collect();
