@@ -12,9 +12,11 @@ mod grid;
 mod layout;
 mod paint;
 mod paint_failure;
+mod rotated_cache;
 mod rotated_text;
 mod scrollbar;
 mod suggestion_placement;
+mod svg_text;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;

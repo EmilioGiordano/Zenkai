@@ -1,16 +1,16 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::ops::Range;
 
 use gpui_kit::*;
 
-const MAX_ENTRIES: usize = 256;
-// GPUI rasterises an SVG at twice its size and shrinks anything past 8192 pixels, which
-// would draw the text smaller than the cell's font, so larger blocks are cut first.
+use crate::rotated_cache::SpriteCache;
+use crate::svg_text::{self, Block, MARGIN, anchor};
+
 const MAX_DEVICE_SIDE: f32 = 4_000.0;
-const MARGIN: u32 = 2;
+// A picture is rasterised at twice its size, so this is a few megabytes of transient pixels
+// at most, however many lines a cell holds.
+const MAX_DEVICE_AREA: f32 = 1_500_000.0;
 
 pub(crate) struct Face<'a> {
     pub family: &'a str,
@@ -23,6 +23,22 @@ pub(crate) struct Face<'a> {
     pub strike: bool,
 }
 
+// Where the text turns: the centre of its cell, and the cell, since nothing outside the
+// cell shows.
+pub(crate) struct Placement {
+    pub center: Point<Pixels>,
+    pub cell: Size<Pixels>,
+    pub degrees: i16,
+}
+
+// `Flat` means the text was not drawn because the sprite budget is spent: the caller
+// draws it upright instead.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Drawn {
+    Rotated,
+    Flat,
+}
+
 // Text broken at `width` by the grid's own wrapping, so the lines match upright wrapped text.
 pub(crate) struct Wrapped<'a> {
     pub lines: &'a [WrappedLine],
@@ -31,122 +47,184 @@ pub(crate) struct Wrapped<'a> {
     pub align: TextAlign,
 }
 
-struct Block {
-    lines: Vec<String>,
-    width: f32,
-    align: TextAlign,
-    ascent: f32,
-    descent: f32,
-}
-
-#[derive(Clone)]
-struct Rendered {
-    path: SharedString,
-    data: Arc<[u8]>,
-    width: u32,
-    height: u32,
-}
-
-// The SVG bytes are built once per distinct text and face; GPUI then rasterises them into
-// its sprite atlas under the same path, so a frame only looks both up.
-#[derive(Default)]
-struct RenderedTexts(RefCell<HashMap<u64, Rendered>>);
-
-impl Global for RenderedTexts {}
-
 // Text is drawn as an SVG `<text>` through GPUI's SVG renderer, which has no glyph
 // rotation of its own: the sprite is rotated about the centre of the text instead.
 pub(crate) fn paint_line(
     line: &ShapedLine,
     face: &Face,
-    center: Point<Pixels>,
-    degrees: i16,
+    at: &Placement,
     window: &mut Window,
     cx: &mut App,
-) -> gpui_kit::Result<()> {
-    let max_side = MAX_DEVICE_SIDE / window.scale_factor();
-    let (text, width) = fitted(&line.text, f32::from(line.width), max_side);
+) -> gpui_kit::Result<Drawn> {
+    let scale = window.scale_factor();
+    let (reach_width, _) = reach(at, scale);
+    let (text, width) = centered_slice(&line.text, f32::from(line.width), reach_width);
     if text.is_empty() {
-        return Ok(());
+        return Ok(Drawn::Rotated);
     }
-    let key = cache_key(text, face, None);
+    let extent = width.min(reach_width);
+    let key = cache_key(text, face, None, extent, &(0..1), scale);
     let build = || Block {
         lines: vec![text.to_string()],
-        width,
+        extent,
+        wrap_width: width,
         align: TextAlign::Left,
         ascent: f32::from(line.ascent),
         descent: f32::from(line.descent),
     };
-    draw(key, build, face, center, degrees, window, cx)
+    draw(key, build, face, at, window, cx)
 }
 
 // The whole block turns as one piece about its own centre, like the mockup's wrapped cell.
+// Only the lines that can reach the cell are drawn, so a cell holding hundreds of lines
+// makes a picture no bigger than the cell shows.
 pub(crate) fn paint_wrapped(
     wrapped: &Wrapped,
     face: &Face,
-    center: Point<Pixels>,
-    degrees: i16,
+    at: &Placement,
     window: &mut Window,
     cx: &mut App,
-) -> gpui_kit::Result<()> {
-    let max_side = MAX_DEVICE_SIDE / window.scale_factor();
-    let width = f32::from(wrapped.width).min(max_side);
-    let key = cache_key(wrapped.text, face, Some((width, wrapped.align)));
+) -> gpui_kit::Result<Drawn> {
+    let scale = window.scale_factor();
+    let (reach_width, reach_height) = reach(at, scale);
+    let wrap_width = f32::from(wrapped.width).max(1.0);
+    let extent = wrap_width.min(reach_width);
+    let line_height = f32::from(face.line_height).max(1.0);
+    let by_area = MAX_DEVICE_AREA / (scale * scale * (extent + 2.0 * MARGIN as f32) * line_height);
+    let max_lines = ((reach_height / line_height) as usize + 2).min(by_area as usize);
+    let rows = kept_range(line_count(wrapped.lines), max_lines);
+    let wrap = Some((wrap_width, wrapped.align));
+    let key = cache_key(wrapped.text, face, wrap, extent, &rows, scale);
     let build = || {
-        let line_height = f32::from(face.line_height).max(1.0);
         let first = wrapped.lines.first();
         Block {
-            lines: wrapped_lines(wrapped.lines, (max_side / line_height) as usize),
-            width,
+            lines: wrapped_lines(wrapped.lines, &rows),
+            extent,
+            wrap_width,
             align: wrapped.align,
             ascent: first.map_or(0.0, |line| f32::from(line.ascent())),
             descent: first.map_or(0.0, |line| f32::from(line.descent())),
         }
     };
-    draw(key, build, face, center, degrees, window, cx)
+    draw(key, build, face, at, window, cx)
 }
 
 fn draw(
     key: u64,
     build: impl FnOnce() -> Block,
     face: &Face,
-    center: Point<Pixels>,
-    degrees: i16,
+    at: &Placement,
     window: &mut Window,
     cx: &mut App,
-) -> gpui_kit::Result<()> {
-    if !cx.has_global::<RenderedTexts>() {
-        cx.set_global(RenderedTexts::default());
+) -> gpui_kit::Result<Drawn> {
+    if !cx.has_global::<SpriteCache>() {
+        cx.set_global(SpriteCache::default());
     }
+    let scale = window.scale_factor();
     let rendered = {
-        let mut texts = cx.global::<RenderedTexts>().0.borrow_mut();
-        match texts.get(&key) {
-            Some(found) => found.clone(),
+        let mut sprites = cx.global::<SpriteCache>().state();
+        match sprites.get(key) {
+            Some(known) => known,
             None => {
-                if texts.len() >= MAX_ENTRIES {
-                    texts.clear();
-                }
-                let rendered = render(key, &build(), face);
-                texts.insert(key, rendered.clone());
+                let block = build();
+                let (width, height) = svg_text::dimensions(&block, face.line_height);
+                let atlas_pixels = (width as f32 * height as f32 * scale * scale * 4.0) as u64;
+                let rendered = sprites
+                    .admit(key, atlas_pixels)
+                    .then(|| svg_text::render(key, &block, face));
+                sprites.put(key, rendered.clone());
                 rendered
             }
         }
     };
+    let Some(rendered) = rendered else {
+        return Ok(Drawn::Flat);
+    };
     let extent = size(px(rendered.width as f32), px(rendered.height as f32));
-    window.paint_svg(
-        Bounds::centered_at(center, extent),
+    let painted = window.paint_svg(
+        Bounds::centered_at(at.center, extent),
         rendered.path.clone(),
         Some(&rendered.data[..]),
-        rotation_about(center, degrees, window.scale_factor()),
+        rotation_about(at.center, at.degrees, scale),
         face.color,
         cx,
+    );
+    if painted.is_err() {
+        cx.global::<SpriteCache>().state().put(key, None);
+    }
+    painted.map(|()| Drawn::Rotated)
+}
+
+// What of an unrotated block can show once the cell turns: the cell's own bounding box in
+// the block's frame, capped to what GPUI rasterises without shrinking the text.
+fn reach(at: &Placement, scale: f32) -> (f32, f32) {
+    let (width, height) = visible_extent(
+        f32::from(at.cell.width),
+        f32::from(at.cell.height),
+        at.degrees,
+    );
+    let side = MAX_DEVICE_SIDE / scale;
+    (width.min(side), height.min(side))
+}
+
+fn visible_extent(cell_width: f32, cell_height: f32, degrees: i16) -> (f32, f32) {
+    let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    (
+        cell_width * cos + cell_height * sin,
+        cell_width * sin + cell_height * cos,
     )
+}
+
+// The middle of a line wider than `reach`, by character count: the text turns about its
+// centre, so the ends are what falls outside. Returns the slice and its estimated width.
+fn centered_slice(text: &str, width: f32, reach: f32) -> (&str, f32) {
+    if width <= reach {
+        return (text, width);
+    }
+    let total = text.chars().count();
+    let wanted = ((total as f32) * reach / width).ceil() as usize + 8;
+    let mut kept = wanted.min(total);
+    if (total - kept) & 1 == 1 {
+        kept += 1;
+    }
+    let skip = (total - kept) / 2;
+    let start = text
+        .char_indices()
+        .nth(skip)
+        .map_or(text.len(), |(at, _)| at);
+    let end = text
+        .char_indices()
+        .nth(skip + kept)
+        .map_or(text.len(), |(at, _)| at);
+    (&text[start..end], width * (kept as f32) / (total as f32))
+}
+
+// The same number of lines is dropped above and below, so the block keeps its centre.
+fn kept_range(total: usize, max: usize) -> Range<usize> {
+    if total <= max {
+        return 0..total;
+    }
+    let mut kept = max.max(1);
+    if (total - kept) & 1 == 1 {
+        kept += 1;
+    }
+    let start = (total - kept) / 2;
+    start..start + kept
+}
+
+fn line_count(paragraphs: &[WrappedLine]) -> usize {
+    paragraphs
+        .iter()
+        .map(|paragraph| paragraph.wrap_boundaries().len() + 1)
+        .sum()
 }
 
 // Each line of a wrapped paragraph starts at the glyph its wrap boundary names; a space
 // left at the end of a line is not part of what is drawn.
-fn wrapped_lines(paragraphs: &[WrappedLine], max_lines: usize) -> Vec<String> {
-    let mut lines = Vec::new();
+fn wrapped_lines(paragraphs: &[WrappedLine], rows: &Range<usize>) -> Vec<String> {
+    let mut lines = Vec::with_capacity(rows.len());
+    let mut index = 0;
     for paragraph in paragraphs {
         let mut starts = vec![0];
         starts.extend(paragraph.wrap_boundaries().iter().filter_map(|boundary| {
@@ -154,94 +232,40 @@ fn wrapped_lines(paragraphs: &[WrappedLine], max_lines: usize) -> Vec<String> {
             Some(run.glyphs.get(boundary.glyph_ix)?.index)
         }));
         for (at, start) in starts.iter().enumerate() {
-            let end = starts.get(at + 1).copied().unwrap_or(paragraph.text.len());
-            let line = paragraph.text.get(*start..end).unwrap_or("");
-            lines.push(line.trim_end().to_string());
+            if rows.contains(&index) {
+                let end = starts.get(at + 1).copied().unwrap_or(paragraph.text.len());
+                let line = paragraph.text.get(*start..end).unwrap_or("");
+                lines.push(line.trim_end().to_string());
+            }
+            index += 1;
         }
-        if lines.len() >= max_lines {
-            lines.truncate(max_lines);
+        if index >= rows.end {
             break;
         }
     }
     lines
 }
 
-fn cache_key(text: &str, face: &Face, wrapped: Option<(f32, TextAlign)>) -> u64 {
+// Everything that changes the picture, and nothing that does not: the angle is not in it,
+// so turning the text reuses the sprite.
+fn cache_key(
+    text: &str,
+    face: &Face,
+    wrap: Option<(f32, TextAlign)>,
+    extent: f32,
+    rows: &Range<usize>,
+    scale: f32,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     face.family.hash(&mut hasher);
     f32::from(face.font_size).to_bits().hash(&mut hasher);
     f32::from(face.line_height).to_bits().hash(&mut hasher);
     (face.bold, face.italic, face.underline, face.strike).hash(&mut hasher);
-    wrapped
-        .map(|(width, align)| (width.to_bits(), anchor(align)))
+    wrap.map(|(width, align)| (width.to_bits(), anchor(align)))
         .hash(&mut hasher);
+    (extent.to_bits(), rows.start, rows.end, scale.to_bits()).hash(&mut hasher);
     hasher.finish()
-}
-
-fn anchor(align: TextAlign) -> &'static str {
-    match align {
-        TextAlign::Left => "start",
-        TextAlign::Center => "middle",
-        TextAlign::Right => "end",
-    }
-}
-
-fn render(key: u64, block: &Block, face: &Face) -> Rendered {
-    let width = block.width.ceil() as u32 + 2 * MARGIN;
-    let line_height = f32::from(face.line_height).max(1.0);
-    let height = (line_height * block.lines.len() as f32).ceil().max(1.0) as u32;
-    let x = match block.align {
-        TextAlign::Left => MARGIN as f32,
-        TextAlign::Center => width as f32 / 2.0,
-        TextAlign::Right => (width - MARGIN) as f32,
-    };
-    let weight = if face.bold { 700 } else { 400 };
-    let style = if face.italic { "italic" } else { "normal" };
-    let decoration = match (face.underline, face.strike) {
-        (false, false) => "none",
-        (true, false) => "underline",
-        (false, true) => "line-through",
-        (true, true) => "underline line-through",
-    };
-    let attributes = format!(
-        r##"text-anchor="{anchor}" font-family="{family}" font-size="{size:.2}" font-weight="{weight}" font-style="{style}" text-decoration="{decoration}" xml:space="preserve" fill="#000000""##,
-        anchor = anchor(block.align),
-        family = svg_family(face.family),
-        size = f32::from(face.font_size),
-    );
-    let first_baseline = (line_height - block.ascent - block.descent) / 2.0 + block.ascent;
-    let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#
-    );
-    for (at, line) in block.lines.iter().enumerate() {
-        let y = first_baseline + line_height * at as f32;
-        svg.push_str(&format!(
-            r#"<text x="{x:.2}" y="{y:.2}" {attributes}>{}</text>"#,
-            escape_xml(line)
-        ));
-    }
-    svg.push_str("</svg>");
-    Rendered {
-        path: format!("zenkai-rotated-text-{key:016x}").into(),
-        data: svg.into_bytes().into(),
-        width,
-        height,
-    }
-}
-
-// The longest prefix whose estimated width fits `max_width`; the width of that prefix.
-fn fitted(text: &str, width: f32, max_width: f32) -> (&str, f32) {
-    if width <= max_width {
-        return (text, width);
-    }
-    let total = text.chars().count().max(1);
-    let kept = ((total as f32) * max_width / width) as usize;
-    let cut = text
-        .char_indices()
-        .nth(kept)
-        .map_or(text.len(), |(at, _)| at);
-    (&text[..cut], width * (kept as f32) / (total as f32))
 }
 
 fn rotation_about(center: Point<Pixels>, degrees: i16, scale: f32) -> TransformationMatrix {
@@ -252,96 +276,14 @@ fn rotation_about(center: Point<Pixels>, degrees: i16, scale: f32) -> Transforma
         .translate(center.scale(-scale))
 }
 
-// ".SystemUIFont" is GPUI's own name for the platform font and means nothing to the SVG
-// renderer, which looks fonts up by family name. The name comes from a settings file, so
-// only plain family characters get through.
-fn svg_family(family: &str) -> String {
-    let named = match family {
-        ".SystemUIFont" if cfg!(target_os = "windows") => "Segoe UI",
-        ".SystemUIFont" if cfg!(target_os = "macos") => "Helvetica Neue",
-        ".SystemUIFont" => "sans-serif",
-        other => other,
-    };
-    let plain: String = named
-        .chars()
-        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')'))
-        .collect();
-    format!("'{plain}', sans-serif")
-}
-
-// Cell text is untrusted: markup characters are escaped, and characters XML 1.0 cannot
-// carry become spaces or are dropped.
-fn escape_xml(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            '\u{FFFE}' | '\u{FFFF}' => {}
-            control if control.is_control() => escaped.push(' '),
-            other => escaped.push(other),
-        }
-    }
-    escaped
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Block, Face, cache_key, escape_xml, fitted, render, rotation_about, svg_family};
-    use gpui_kit::{TextAlign, black, point, px};
+    use gpui_kit::{TextAlign, black, point, px, size};
 
-    #[test]
-    fn markup_characters_are_escaped() {
-        assert_eq!(
-            escape_xml(r#"<a href="x">&'</a>"#),
-            "&lt;a href=&quot;x&quot;&gt;&amp;&apos;&lt;/a&gt;"
-        );
-    }
-
-    #[test]
-    fn control_characters_become_spaces_and_noncharacters_vanish() {
-        assert_eq!(escape_xml("a\u{0}b\nc\u{7f}d\u{FFFE}e"), "a b c de");
-    }
-
-    #[test]
-    fn a_line_that_fits_is_kept_whole() {
-        assert_eq!(fitted("hello", 50.0, 100.0), ("hello", 50.0));
-    }
-
-    #[test]
-    fn a_line_too_wide_is_cut_by_characters_at_a_char_boundary() {
-        let (text, width) = fitted("ééééé", 100.0, 40.0);
-        assert_eq!(text, "éé");
-        assert_eq!(width, 40.0);
-    }
-
-    #[test]
-    fn family_names_cannot_break_out_of_the_attribute() {
-        assert_eq!(
-            svg_family("Evil\" onload='x'<script>"),
-            "'Evil onloadxscript', sans-serif"
-        );
-        assert_eq!(svg_family("Calibri"), "'Calibri', sans-serif");
-    }
-
-    #[test]
-    fn the_system_font_is_named_for_the_svg_renderer() {
-        assert!(!svg_family(".SystemUIFont").contains('.'));
-    }
-
-    #[test]
-    fn positive_excel_degrees_turn_text_counterclockwise_about_the_centre() {
-        let matrix = rotation_about(point(px(10.0), px(10.0)), 90, 1.0);
-        let turned = matrix.apply(point(px(20.0), px(10.0)));
-        assert!((f32::from(turned.x) - 10.0).abs() < 1e-3);
-        assert!((f32::from(turned.y) - 0.0).abs() < 1e-3);
-        let unmoved = matrix.apply(point(px(10.0), px(10.0)));
-        assert!((f32::from(unmoved.x) - 10.0).abs() < 1e-3);
-        assert!((f32::from(unmoved.y) - 10.0).abs() < 1e-3);
-    }
+    use super::{
+        Face, Placement, cache_key, centered_slice, kept_range, reach, rotation_about,
+        visible_extent,
+    };
 
     fn face() -> Face<'static> {
         Face {
@@ -357,34 +299,110 @@ mod tests {
     }
 
     #[test]
-    fn the_wrap_width_and_alignment_are_part_of_the_cache_key() {
-        let flat = cache_key("text", &face(), None);
-        let wrapped = cache_key("text", &face(), Some((80.0, TextAlign::Left)));
+    fn a_line_that_fits_is_kept_whole() {
+        assert_eq!(centered_slice("hello", 50.0, 100.0), ("hello", 50.0));
+    }
+
+    #[test]
+    fn a_wide_line_keeps_its_middle_at_char_boundaries() {
+        let text = "é".repeat(100);
+        let (slice, width) = centered_slice(&text, 1000.0, 100.0);
+        assert_eq!(slice.chars().count(), 18);
+        assert!(slice.chars().all(|character| character == 'é'));
+        assert_eq!(width, 180.0);
+        let (middle, _) = centered_slice("abcdefghijklmnopqrstuvwxyz", 260.0, 10.0);
+        assert_eq!(middle, "ijklmnopqr");
+    }
+
+    #[test]
+    fn the_slice_is_symmetric_about_the_original_centre() {
+        let text: String = (0..200u32)
+            .filter_map(|at| char::from_u32(0x4E00 + at))
+            .collect();
+        let (slice, _) = centered_slice(&text, 2000.0, 100.0);
+        let from = text.find(slice).unwrap();
+        assert_eq!(from, text.len() - from - slice.len());
+    }
+
+    #[test]
+    fn a_cell_shows_its_bounding_box_in_the_block_frame() {
+        let (width, height) = visible_extent(100.0, 20.0, 90);
+        assert!((width - 20.0).abs() < 1e-3 && (height - 100.0).abs() < 1e-3);
+        let (width, height) = visible_extent(100.0, 20.0, 0);
+        assert!((width - 100.0).abs() < 1e-3 && (height - 20.0).abs() < 1e-3);
+        let (width, height) = visible_extent(100.0, 20.0, -45);
+        assert!((width - 84.85).abs() < 0.01 && (height - 84.85).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_huge_cell_is_capped_at_what_gpui_rasterises() {
+        let placement = |width, height| Placement {
+            center: point(px(0.0), px(0.0)),
+            cell: size(px(width), px(height)),
+            degrees: 0,
+        };
+        assert_eq!(reach(&placement(5000.0, 5000.0), 1.0), (4000.0, 4000.0));
+        assert_eq!(reach(&placement(5000.0, 100.0), 2.0), (2000.0, 100.0));
+    }
+
+    #[test]
+    fn lines_are_dropped_evenly_above_and_below() {
+        assert_eq!(kept_range(10, 20), 0..10);
+        assert_eq!(kept_range(300, 4), 148..152);
+        assert_eq!(kept_range(301, 4), 148..153);
+        assert_eq!(kept_range(300, 0), 149..151);
+        for total in 1..60 {
+            for max in 0..60 {
+                let kept = kept_range(total, max);
+                assert!(kept.end <= total);
+                assert_eq!(kept.start, total - kept.end, "{total} {max}");
+                assert!(kept.len() <= max.max(1) + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn what_changes_the_picture_changes_the_key_and_the_angle_does_not() {
+        let flat = cache_key("text", &face(), None, 50.0, &(0..1), 1.0);
+        let wide = Some((80.0, TextAlign::Left));
+        let wrapped = cache_key("text", &face(), wide, 50.0, &(0..1), 1.0);
         assert_ne!(flat, wrapped);
+        let other_width = Some((90.0, TextAlign::Left));
         assert_ne!(
             wrapped,
-            cache_key("text", &face(), Some((90.0, TextAlign::Left)))
+            cache_key("text", &face(), other_width, 50.0, &(0..1), 1.0)
+        );
+        let centered = Some((80.0, TextAlign::Center));
+        assert_ne!(
+            wrapped,
+            cache_key("text", &face(), centered, 50.0, &(0..1), 1.0)
         );
         assert_ne!(
             wrapped,
-            cache_key("text", &face(), Some((80.0, TextAlign::Center)))
+            cache_key("text", &face(), wide, 40.0, &(0..1), 1.0)
+        );
+        assert_ne!(
+            wrapped,
+            cache_key("text", &face(), wide, 50.0, &(0..2), 1.0)
+        );
+        assert_ne!(
+            wrapped,
+            cache_key("text", &face(), wide, 50.0, &(0..1), 2.0)
+        );
+        assert_eq!(
+            wrapped,
+            cache_key("text", &face(), wide, 50.0, &(0..1), 1.0)
         );
     }
 
     #[test]
-    fn a_block_draws_one_escaped_text_element_per_line() {
-        let block = Block {
-            lines: vec!["a<b".into(), "c&d".into(), String::new()],
-            width: 60.0,
-            align: TextAlign::Center,
-            ascent: 10.0,
-            descent: 3.0,
-        };
-        let rendered = render(7, &block, &face());
-        let svg = String::from_utf8(rendered.data.to_vec()).unwrap();
-        assert_eq!(svg.matches("<text ").count(), 3);
-        assert!(svg.contains(">a&lt;b</text>") && svg.contains(">c&amp;d</text>"));
-        assert!(svg.contains(r#"text-anchor="middle""#));
-        assert_eq!((rendered.width, rendered.height), (64, 51));
+    fn positive_excel_degrees_turn_text_counterclockwise_about_the_centre() {
+        let matrix = rotation_about(point(px(10.0), px(10.0)), 90, 1.0);
+        let turned = matrix.apply(point(px(20.0), px(10.0)));
+        assert!((f32::from(turned.x) - 10.0).abs() < 1e-3);
+        assert!((f32::from(turned.y) - 0.0).abs() < 1e-3);
+        let unmoved = matrix.apply(point(px(10.0), px(10.0)));
+        assert!((f32::from(unmoved.x) - 10.0).abs() < 1e-3);
+        assert!((f32::from(unmoved.y) - 10.0).abs() < 1e-3);
     }
 }
