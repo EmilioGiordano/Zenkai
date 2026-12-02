@@ -477,38 +477,6 @@ fn shift_range(area: Range, axis: LineAxis, from: u32, count: u32, insert: bool)
     out
 }
 
-pub fn sqref_of(cells: &[CellPos]) -> String {
-    let mut by_column: HashMap<u16, Vec<u32>> = HashMap::new();
-    for pos in cells {
-        by_column
-            .entry(pos.col.get())
-            .or_default()
-            .push(pos.row.get());
-    }
-    let mut parts = Vec::new();
-    for (col, mut rows) in by_column {
-        rows.sort_unstable();
-        rows.dedup();
-        let Some(column) = ColIdx::new(col) else {
-            continue;
-        };
-        let mut start = rows[0];
-        let mut previous = rows[0];
-        for row in rows.into_iter().skip(1) {
-            if row == previous + 1 {
-                previous = row;
-                continue;
-            }
-            parts.push(column_range(column, start, previous));
-            start = row;
-            previous = row;
-        }
-        parts.push(column_range(column, start, previous));
-    }
-    parts.sort();
-    parts.join(" ")
-}
-
 fn sqref_of_ranges(ranges: &[Range]) -> String {
     let mut sorted = ranges.to_vec();
     sorted.sort_by_key(|range| {
@@ -526,26 +494,6 @@ fn sqref_of_ranges(ranges: &[Range]) -> String {
         .join(" ")
 }
 
-fn column_range(column: ColIdx, start: u32, end: u32) -> String {
-    let Some(first) = RowIdx::new(start).map(|row| CellPos::new(row, column)) else {
-        return String::new();
-    };
-    if start == end {
-        return first.to_string();
-    }
-    let Some(last) = RowIdx::new(end).map(|row| CellPos::new(row, column)) else {
-        return first.to_string();
-    };
-    format!("{first}:{last}")
-}
-
-pub fn parse_sqref(sqref: &str) -> Vec<Range> {
-    sqref
-        .split_ascii_whitespace()
-        .filter_map(Range::parse_a1)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,12 +504,15 @@ mod tests {
 
     #[test]
     fn sqref_round_trips_through_ranges() {
-        let cells = vec![pos("A1"), pos("A2"), pos("A3"), pos("C1")];
-        assert_eq!(sqref_of(&cells), "A1:A3 C1");
-        let ranges = parse_sqref(&sqref_of(&cells));
-        let mut back: Vec<CellPos> = ranges.iter().flat_map(Range::positions).collect();
-        back.sort_by_key(|cell| (cell.row.get(), cell.col.get()));
-        assert_eq!(back, cells);
+        let ignored = IgnoredNumbers::from_parts([(1, vec!["C1 A1:A3".to_string()])]);
+        let sqref = ignored.sqref_for(1);
+        assert_eq!(sqref, "A1:A3 C1");
+        let again = IgnoredNumbers::from_parts([(1, vec![sqref.clone()])]);
+        assert_eq!(again.sqref_for(1), sqref);
+        for cell in ["A1", "A2", "A3", "C1"] {
+            assert!(again.is_ignored(1, pos(cell)));
+        }
+        assert!(!again.is_ignored(1, pos("B1")));
     }
 
     #[test]
