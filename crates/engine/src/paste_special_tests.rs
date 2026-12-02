@@ -5,7 +5,7 @@ use zenkai_types::{
 };
 
 use crate::error::EngineError;
-use crate::paste_special::{Orientation, PasteContent};
+use crate::paste_special::{Blanks, Orientation, PasteContent};
 use crate::workbook::{Copied, Engine, Workbook};
 
 const SHEET: SheetId = SheetId(0);
@@ -58,7 +58,14 @@ fn paste(
     content: PasteContent,
     orientation: Orientation,
 ) -> Result<(), EngineError> {
-    book.paste_special(SHEET, pos(at), copied, content, orientation)
+    book.paste_special(
+        SHEET,
+        Range::single(pos(at)),
+        copied,
+        content,
+        orientation,
+        Blanks::Paste,
+    )
 }
 
 fn inputs(book: &Workbook, cells: &[&str]) -> Vec<String> {
@@ -315,6 +322,31 @@ fn each_option_is_one_undo_step_and_redo_brings_it_back() {
 }
 
 #[test]
+fn skipping_blanks_in_a_single_block_is_one_undo_step() {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, input) in [("B1", "1"), ("C1", "2"), ("F1", "old")] {
+        book.set_input(SHEET, pos(cell), input).unwrap();
+    }
+    let copied = book.copy(SHEET, range("A1:C1")).unwrap();
+    let before = snapshot(&book);
+    book.paste_special(
+        SHEET,
+        Range::single(pos("E1")),
+        &copied,
+        PasteContent::All,
+        Orientation::AsCopied,
+        Blanks::Skip,
+    )
+    .unwrap();
+    assert_eq!(inputs(&book, &["E1", "F1", "G1"]), ["", "1", "2"]);
+    let after = snapshot(&book);
+    book.undo().unwrap();
+    assert_eq!(snapshot(&book), before);
+    book.redo().unwrap();
+    assert_eq!(snapshot(&book), after);
+}
+
+#[test]
 fn a_paste_past_the_sheet_edge_is_refused_and_writes_nothing() {
     let mut book = order_book();
     let copied = book.copy(SHEET, range("B2:C3")).unwrap();
@@ -390,6 +422,7 @@ proptest! {
         at_row in 1u32..=8,
         at_col in 1u16..=8,
         which in 0usize..6,
+        skip in any::<bool>(),
     ) {
         let mut book = Workbook::new_empty().unwrap();
         for (origin, cells) in [(cell_at(0, 0), &source), (cell_at(6, 5), &target)] {
@@ -410,10 +443,12 @@ proptest! {
         let content = [PasteContent::All, PasteContent::Formulas, PasteContent::Formats][which % 3];
         let orientation = if which < 3 { Orientation::AsCopied } else { Orientation::Transposed };
         let before = snapshot(&book);
-        let pasted = book.paste_special(SHEET, cell_at(at_row - 1, at_col - 1), &copied, content, orientation);
+        let pasted = book.paste_special(SHEET, Range::single(cell_at(at_row - 1, at_col - 1)), &copied, content, orientation, if skip { Blanks::Skip } else { Blanks::Paste });
         prop_assert!(pasted.is_ok(), "{pasted:?}");
-        book.undo().unwrap();
-        prop_assert_eq!(snapshot(&book), before);
+        if snapshot(&book) != before {
+            book.undo().unwrap();
+            prop_assert_eq!(snapshot(&book), before);
+        }
     }
 }
 

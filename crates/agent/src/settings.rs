@@ -7,14 +7,16 @@ use zenkai_i18n::t;
 use zenkai_types::Language;
 
 use crate::preferences::{AdvancedSettings, AppearanceSettings, GeneralSettings};
+use crate::unknown_fields::{self, UnknownField};
 
 pub const SCHEMA_FILE: &str = "settings.schema.json";
 const SCHEMA_REFERENCE: &str = "./settings.schema.json";
 const MAX_SECRET_NAME: usize = 128;
 
+// Only the schema rejects unknown names, so an editor flags a typo; reading the file keeps
+// them (see `Settings::parse`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(title = "Zenkai settings")]
+#[schemars(title = "Zenkai settings", deny_unknown_fields)]
 pub struct Settings {
     #[serde(rename = "$schema", default = "schema_reference")]
     #[schemars(description = "Path of the JSON Schema that Zenkai writes next to this file.")]
@@ -38,6 +40,8 @@ pub struct Settings {
         description = "Keyboard shortcuts that differ from the defaults. The key is the command name, such as \"zenkai::ToggleBold\"; the value lists its shortcuts, such as [\"ctrl-shift-b\"], or is null to leave the command without one. Commands not listed keep their default shortcuts."
     )]
     pub keymap: BTreeMap<String, serde_json::Value>,
+    #[serde(skip)]
+    unknown: Vec<UnknownField>,
 }
 
 fn schema_reference() -> String {
@@ -54,12 +58,13 @@ impl Default for Settings {
             agents: AgentSettings::default(),
             advanced: AdvancedSettings::default(),
             keymap: BTreeMap::new(),
+            unknown: Vec::new(),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct AgentSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Key in `servers` of the agent the chat starts with.")]
@@ -129,7 +134,7 @@ impl fmt::Display for AgentId {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct AgentServer {
     #[schemars(description = "Name shown in Zenkai.")]
     pub name: String,
@@ -281,18 +286,25 @@ pub enum SettingsError {
     Encode(String),
 }
 
+fn parse_error(error: serde_json::Error) -> SettingsError {
+    SettingsError::Parse {
+        line: error.line(),
+        column: error.column(),
+        message: error.to_string(),
+    }
+}
+
 // A raw value under a name like these is most likely a key that belongs in Credential
 // Manager, not in a file other programs can read.
 const SECRET_LIKE_SUFFIXES: [&str; 5] = ["_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_PAT"];
 
 impl Settings {
+    // A name this version does not know never fails the file: it may come from a newer
+    // Zenkai, or be a typo. It is kept for `to_json`, and `unknown_field_names` reports it.
     pub fn parse(text: &str) -> Result<Settings, SettingsError> {
-        let settings: Settings =
-            serde_json::from_str(text).map_err(|error| SettingsError::Parse {
-                line: error.line(),
-                column: error.column(),
-                message: error.to_string(),
-            })?;
+        let mut settings: Settings = serde_json::from_str(text).map_err(parse_error)?;
+        let document: serde_json::Value = serde_json::from_str(text).map_err(parse_error)?;
+        settings.unknown = unknown_fields::find(&document);
         if let Some(default) = &settings.agents.default
             && !settings.agents.servers.contains_key(default)
         {
@@ -301,10 +313,17 @@ impl Settings {
         Ok(settings)
     }
 
+    pub fn unknown_field_names(&self) -> Vec<String> {
+        self.unknown.iter().map(UnknownField::path).collect()
+    }
+
     pub fn to_json(&self) -> Result<String, SettingsError> {
-        serde_json::to_string_pretty(self)
+        let encode = |error: serde_json::Error| SettingsError::Encode(error.to_string());
+        let mut document = serde_json::to_value(self).map_err(encode)?;
+        unknown_fields::restore(&mut document, &self.unknown);
+        serde_json::to_string_pretty(&document)
             .map(|json| json + "\n")
-            .map_err(|error| SettingsError::Encode(error.to_string()))
+            .map_err(encode)
     }
 
     pub fn schema_json() -> Result<String, SettingsError> {
@@ -608,8 +627,9 @@ mod tests {
     }
 
     #[test]
-    fn typos_and_bad_secret_names_are_rejected() {
-        assert!(Settings::parse(r#"{ "agent": {} }"#).is_err());
+    fn a_typo_is_reported_by_name_and_a_bad_secret_name_is_rejected() {
+        let typo = Settings::parse(r#"{ "agent": {} }"#).unwrap();
+        assert_eq!(typo.unknown_field_names(), ["agent"]);
         let bad_secret = r#"{ "agents": { "servers": { "a": { "name": "A", "command": "a",
             "env": { "K": { "secret": "has space" } } } } } }"#;
         assert!(Settings::parse(bad_secret).is_err());

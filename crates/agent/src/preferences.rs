@@ -14,7 +14,7 @@ pub const REST_STEP_MINUTES: u32 = 5;
 const DEFAULT_REST_MINUTES: u32 = 15;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct GeneralSettings {
     #[serde(default = "on_by_default")]
     #[schemars(
@@ -195,7 +195,7 @@ pub enum XlsxReaderChoice {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct AdvancedSettings {
     #[serde(default)]
     #[schemars(
@@ -349,7 +349,7 @@ impl ThemeChoice {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct AppearanceSettings {
     #[serde(default)]
     #[schemars(description = "Light, dark, or follow the system setting.")]
