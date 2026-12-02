@@ -356,11 +356,11 @@ fn merge_ranges(mut ranges: Vec<Range>) -> Vec<Range> {
     ranges.dedup();
     let mut merged: Vec<Range> = Vec::new();
     for range in ranges {
-        if let Some(last) = merged.last_mut() {
-            if let Some(joined) = exact_union(*last, range) {
-                *last = joined;
-                continue;
-            }
+        if let Some(last) = merged.last_mut()
+            && let Some(joined) = exact_union(*last, range)
+        {
+            *last = joined;
+            continue;
         }
         merged.push(range);
     }

@@ -744,10 +744,10 @@ impl Workbook {
     // user's. Logged before the write: a command that fails leaves a cell marked that was not
     // changed, which is written as shown, never lost.
     pub(crate) fn log_content(&mut self, sheet: SheetId, range: Range) {
-        if let Some(id) = self.sheet_key(sheet) {
-            if self.ignored.edited(id, range) {
-                self.rebuild_ignored_xml(sheet);
-            }
+        if let Some(id) = self.sheet_key(sheet)
+            && self.ignored.edited(id, range)
+        {
+            self.rebuild_ignored_xml(sheet);
         }
         self.log_bookkeeping(sheet, range);
     }

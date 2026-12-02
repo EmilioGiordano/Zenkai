@@ -193,7 +193,7 @@ fn parse_amount(body: &str, separators: Separators) -> Option<Amount> {
         return None;
     }
     for index in &groups {
-        if (digits.len() - index) % 3 != 0 {
+        if !(digits.len() - index).is_multiple_of(3) {
             return None;
         }
     }
