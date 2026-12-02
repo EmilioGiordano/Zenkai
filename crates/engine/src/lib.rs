@@ -3,6 +3,7 @@
 mod auto_filter;
 mod carried_moves;
 mod column_units;
+mod conditional_format;
 #[cfg(test)]
 mod content_cells_property;
 mod date_system;
@@ -49,6 +50,10 @@ mod used_end_property;
 mod workbook;
 mod xlsx_read;
 
+pub use conditional_format::{
+    HighlightRule, MAX_VALUE_CHARS, OtherRule, Preset, Repeats, RuleAdded, ValueField,
+    ValueProblem, ValueRefused,
+};
 pub use date_system::DateSystem;
 pub use duplicates::{HeaderRow, RemovedRows};
 pub use edit_profile::{EditProfile, RecalcMode};

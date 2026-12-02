@@ -1,0 +1,142 @@
+// Home > Conditional Formatting: the Highlight Cells Rules added over a selection, each as
+// one undo step.
+
+mod areas;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+use ironcalc::base::types::{Dxf, Worksheet};
+use zenkai_types::{CellPos, CellStyle, Range, SheetId};
+
+use crate::error::EngineError;
+use crate::workbook::{Workbook, col_i32, rejected, row_i32};
+
+pub use rules::{
+    HighlightRule, MAX_VALUE_CHARS, OtherRule, Preset, Repeats, ValueField, ValueProblem,
+    ValueRefused,
+};
+use rules::{RuleShape, shaped_format};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleAdded {
+    Added,
+    // A rule of the same kind, values, preset and range is already on the sheet; adding it
+    // again would only pile up rules.
+    AlreadyThere,
+}
+
+fn refusal_error(refusal: ValueRefused) -> EngineError {
+    rejected(match refusal.problem {
+        ValueProblem::Empty => "type a value for the rule".to_string(),
+        ValueProblem::TooLong => {
+            format!("a rule's value is limited to {MAX_VALUE_CHARS} characters")
+        }
+        ValueProblem::NotAFormula => {
+            "the rule's value is not a formula Zenkai can read".to_string()
+        }
+    })
+}
+
+impl Workbook {
+    // `None` when the dialog's values make a rule; otherwise which field is wrong and why.
+    pub fn highlight_rule_refusal(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+        rule: &HighlightRule,
+    ) -> Option<ValueRefused> {
+        self.stored_shape(sheet, rule, areas::anchor(selection))
+            .err()
+    }
+
+    pub fn add_highlight_rule(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+        rule: &HighlightRule,
+        preset: Preset,
+    ) -> Result<RuleAdded, EngineError> {
+        self.rules_sheet(sheet)?;
+        let areas = areas::disjoint(selection)?;
+        let range = areas::sqref(&areas);
+        let shape = self
+            .stored_shape(sheet, rule, areas::anchor(&areas))
+            .map_err(refusal_error)?;
+        let format = preset.format();
+        if self.holds_rule(sheet, &range, &shape, &format)? {
+            return Ok(RuleAdded::AlreadyThere);
+        }
+        self.model
+            .edit_keeping_cells(|model| {
+                model.add_conditional_formatting(sheet.0, &range, shape.input(format))
+            })
+            .map_err(rejected)?;
+        self.model.count_style_edit();
+        Ok(RuleAdded::Added)
+    }
+
+    // How the grid draws the cell: its own style with what its conditional formats give
+    // over it. Format Cells and the toolbar read the cell's own style from `cell`.
+    pub fn shown_style(&self, sheet: SheetId, pos: CellPos) -> CellStyle {
+        self.model
+            .get_extended_cell_style(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .map(|extended| self.style_view(&extended.style))
+            .unwrap_or_default()
+    }
+
+    fn rules_sheet(&self, sheet: SheetId) -> Result<&Worksheet, EngineError> {
+        self.model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))
+    }
+
+    // The rule with its formulas in the form IronCalc stores, so it compares with the
+    // stored rules and evaluates as they do.
+    fn stored_shape(
+        &mut self,
+        sheet: SheetId,
+        rule: &HighlightRule,
+        anchor: CellPos,
+    ) -> Result<RuleShape, ValueRefused> {
+        let mut shape = rule.shape(anchor)?;
+        let fields = [ValueField::First, ValueField::Second];
+        for (formula, field) in shape.formulas_mut().into_iter().zip(fields) {
+            let typed: &str = formula;
+            let stored = self
+                .model
+                .edit_keeping_cells(|model| {
+                    model.conditional_formatting_formula_to_internal(sheet.0, typed)
+                })
+                .map_err(|_| ValueRefused {
+                    field,
+                    problem: ValueProblem::NotAFormula,
+                })?;
+            *formula = stored;
+        }
+        Ok(shape)
+    }
+
+    fn holds_rule(
+        &self,
+        sheet: SheetId,
+        range: &str,
+        shape: &RuleShape,
+        format: &Dxf,
+    ) -> Result<bool, EngineError> {
+        let worksheet = self.rules_sheet(sheet)?;
+        let dxfs = &self.model.get_model().workbook.styles.dxfs;
+        Ok(worksheet.conditional_formatting.iter().any(|stored| {
+            shaped_format(&stored.cf_rule).is_some_and(|dxf_id| {
+                stored.range == range
+                    && stored.cf_rule == shape.with_format(dxf_id)
+                    && usize::try_from(dxf_id)
+                        .ok()
+                        .and_then(|id| dxfs.get(id))
+                        .is_some_and(|dxf| dxf == format)
+            })
+        }))
+    }
+}

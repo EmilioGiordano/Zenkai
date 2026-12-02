@@ -1,0 +1,256 @@
+#![allow(clippy::unwrap_used)]
+
+use zenkai_types::{CellPos, Range, Rgb, SheetId};
+
+use super::*;
+use crate::workbook::Engine;
+
+const SHEET: SheetId = SheetId(0);
+const LIGHT_RED: Option<Rgb> = Some(Rgb(0xFF_C7_CE));
+
+fn pos(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn areas(sqref: &str) -> Vec<Range> {
+    areas::parse_sqref(sqref).unwrap()
+}
+
+fn column_a(values: &[&str]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = values.iter().map(|v| vec![v.to_string()]).collect();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    book
+}
+
+fn text(value: &str) -> String {
+    value.to_string()
+}
+
+fn add(book: &mut Workbook, sqref: &str, rule: HighlightRule) -> RuleAdded {
+    book.add_highlight_rule(SHEET, &areas(sqref), &rule, Preset::LightRedFill)
+        .unwrap()
+}
+
+fn filled(book: &Workbook, a1: &str) -> bool {
+    book.shown_style(SHEET, pos(a1)).fill == LIGHT_RED
+}
+
+fn stored_rules(book: &Workbook) -> String {
+    let sheet = &book.model.get_model().workbook.worksheets[0];
+    format!("{:?}", sheet.conditional_formatting)
+}
+
+#[test]
+fn greater_than_puts_text_above_every_number() {
+    let mut book = column_a(&["Name", "5", "50", ""]);
+    add(&mut book, "A1:A4", HighlightRule::GreaterThan(text("10")));
+    // Deliberate: Excel compares text as greater than any number, so a header is formatted.
+    assert!(filled(&book, "A1"));
+    assert!(!filled(&book, "A2"));
+    assert!(filled(&book, "A3"));
+    assert!(!filled(&book, "A4"), "a blank is 0, below 10");
+}
+
+#[test]
+fn less_than_counts_blanks_as_zero_down_a_whole_column() {
+    let mut book = column_a(&["Name", "5", "50"]);
+    add(&mut book, "A:A", HighlightRule::LessThan(text("10")));
+    // Deliberate: Excel reads an empty cell as 0, so every blank of the column is formatted.
+    assert!(!filled(&book, "A1"), "text is above every number");
+    assert!(filled(&book, "A2"));
+    assert!(!filled(&book, "A3"));
+    assert!(filled(&book, "A4"));
+    assert!(filled(&book, "A1048576"));
+    assert!(!filled(&book, "B4"));
+}
+
+#[test]
+fn between_includes_both_ends_in_either_order() {
+    let mut book = column_a(&["2", "3", "4", "5", "6"]);
+    add(
+        &mut book,
+        "A1:A5",
+        HighlightRule::Between(text("5"), text("3")),
+    );
+    let shown: Vec<bool> = ["A1", "A2", "A3", "A4", "A5"]
+        .iter()
+        .map(|a1| filled(&book, a1))
+        .collect();
+    assert_eq!(shown, [false, true, true, true, false]);
+}
+
+#[test]
+fn equal_to_compares_text_without_case() {
+    let mut book = column_a(&["Apple", "apple pie", "APPLE", "0"]);
+    add(&mut book, "A1:A5", HighlightRule::EqualTo(text("apple")));
+    assert!(filled(&book, "A1") && filled(&book, "A3"));
+    assert!(!filled(&book, "A2") && !filled(&book, "A4") && !filled(&book, "A5"));
+}
+
+#[test]
+fn equal_to_zero_formats_blanks() {
+    let mut book = column_a(&["0", "1"]);
+    add(&mut book, "A1:A3", HighlightRule::EqualTo(text("0")));
+    // Deliberate: a blank equals 0 in Excel's comparison.
+    assert!(filled(&book, "A1") && filled(&book, "A3"));
+    assert!(!filled(&book, "A2"));
+}
+
+#[test]
+fn text_that_contains_ignores_case_and_reads_numbers_as_text() {
+    let mut book = column_a(&["North", "south", "1234", "=1/0", ""]);
+    add(&mut book, "A1:A5", HighlightRule::TextContains(text("OR")));
+    add(&mut book, "A1:A5", HighlightRule::TextContains(text("23")));
+    assert!(filled(&book, "A1"));
+    assert!(!filled(&book, "A2"));
+    // Deliberate: Excel's SEARCH reads 1234 as the text "1234".
+    assert!(filled(&book, "A3"));
+    assert!(!filled(&book, "A4"), "an error contains nothing");
+    assert!(!filled(&book, "A5"));
+}
+
+#[test]
+fn text_that_contains_a_reference_searches_for_its_value() {
+    let mut book = column_a(&["ab", "cd", "abc"]);
+    book.set_input(SHEET, pos("B1"), "b").unwrap();
+    add(
+        &mut book,
+        "A1:A3",
+        HighlightRule::TextContains(text("=$B$1")),
+    );
+    assert!(filled(&book, "A1") && filled(&book, "A3"));
+    assert!(!filled(&book, "A2"));
+
+    book.set_input(SHEET, pos("B1"), "d").unwrap();
+    assert!(!filled(&book, "A1") && filled(&book, "A2"));
+}
+
+#[test]
+fn duplicates_are_counted_across_every_area() {
+    let mut book = column_a(&["x", "y", "", "x"]);
+    book.set_inputs(SHEET, pos("C1"), &[vec![text("Y")], vec![text("z")]])
+        .unwrap();
+    add(
+        &mut book,
+        "A1:A3 C1:C2",
+        HighlightRule::Duplicates(Repeats::Duplicate),
+    );
+    // Deliberate: "y" in A and "Y" in C are one value counted across the two areas; A4 is
+    // outside the selection, so A1's "x" is unique there.
+    assert!(filled(&book, "A2") && filled(&book, "C1"));
+    assert!(!filled(&book, "A1") && !filled(&book, "C2"));
+    assert!(
+        !filled(&book, "A3"),
+        "a blank is neither duplicate nor unique"
+    );
+
+    let mut book = column_a(&["x", "y", "", "x"]);
+    add(
+        &mut book,
+        "A1:A4",
+        HighlightRule::Duplicates(Repeats::Unique),
+    );
+    assert!(filled(&book, "A2"));
+    assert!(!filled(&book, "A1") && !filled(&book, "A3") && !filled(&book, "A4"));
+}
+
+#[test]
+fn each_preset_draws_excels_format() {
+    let expected = [
+        (Some(0xFF_C7_CE), Some(0x9C_00_06), false),
+        (Some(0xFF_EB_9C), Some(0x9C_57_00), false),
+        (Some(0xC6_EF_CE), Some(0x00_61_00), false),
+        (Some(0xFF_C7_CE), None, false),
+        (None, Some(0x9C_00_06), false),
+        (None, None, true),
+    ];
+    for (preset, (fill, font, border)) in Preset::ALL.into_iter().zip(expected) {
+        let mut book = column_a(&["1"]);
+        let rule = HighlightRule::GreaterThan(text("0"));
+        book.add_highlight_rule(SHEET, &areas("A1"), &rule, preset)
+            .unwrap();
+        let style = book.shown_style(SHEET, pos("A1"));
+        assert_eq!(style.fill, fill.map(Rgb), "{preset:?}");
+        assert_eq!(style.font_color.filter(|_| font.is_some()), font.map(Rgb));
+        assert_eq!(style.border_top && style.border_left, border, "{preset:?}");
+        assert!(
+            book.cell(SHEET, pos("A1")).style.fill.is_none(),
+            "own style"
+        );
+    }
+}
+
+#[test]
+fn a_rule_already_on_the_sheet_is_not_added_again() {
+    let mut book = column_a(&["1", "20"]);
+    let rule = HighlightRule::GreaterThan(text("10"));
+    assert_eq!(add(&mut book, "A1:A2", rule.clone()), RuleAdded::Added);
+    let once = stored_rules(&book);
+    assert_eq!(
+        add(&mut book, "A1:A2", rule.clone()),
+        RuleAdded::AlreadyThere
+    );
+    assert_eq!(stored_rules(&book), once);
+    assert_eq!(add(&mut book, "A1:A3", rule.clone()), RuleAdded::Added);
+    let other = book
+        .add_highlight_rule(SHEET, &areas("A1:A2"), &rule, Preset::RedText)
+        .unwrap();
+    assert_eq!(other, RuleAdded::Added);
+}
+
+#[test]
+fn adding_a_rule_is_one_undo_step() {
+    let mut book = column_a(&["1", "20"]);
+    let before = stored_rules(&book);
+    add(&mut book, "A:A", HighlightRule::GreaterThan(text("10")));
+    let after = stored_rules(&book);
+    assert!(filled(&book, "A2"));
+    book.undo().unwrap();
+    assert_eq!(stored_rules(&book), before);
+    assert!(!filled(&book, "A2"));
+    book.redo().unwrap();
+    assert_eq!(stored_rules(&book), after);
+    assert!(filled(&book, "A2"));
+}
+
+#[test]
+fn values_that_make_no_rule_are_refused_by_field() {
+    let mut book = column_a(&["1"]);
+    let selection = areas("A1:A5");
+    let refusal = |book: &mut Workbook, rule: HighlightRule| {
+        book.highlight_rule_refusal(SHEET, &selection, &rule)
+    };
+    assert_eq!(
+        refusal(&mut book, HighlightRule::Between(text("1"), text("=SUM("))),
+        Some(ValueRefused {
+            field: ValueField::Second,
+            problem: ValueProblem::NotAFormula
+        })
+    );
+    assert_eq!(
+        refusal(&mut book, HighlightRule::EqualTo(text(""))),
+        Some(ValueRefused {
+            field: ValueField::First,
+            problem: ValueProblem::Empty
+        })
+    );
+    assert_eq!(
+        refusal(&mut book, HighlightRule::TextContains("x".repeat(256))),
+        Some(ValueRefused {
+            field: ValueField::First,
+            problem: ValueProblem::TooLong
+        })
+    );
+    assert_eq!(
+        refusal(&mut book, HighlightRule::GreaterThan(text("=$A$1"))),
+        None
+    );
+    let before = stored_rules(&book);
+    let rule = HighlightRule::GreaterThan(text("=SUM("));
+    assert!(
+        book.add_highlight_rule(SHEET, &selection, &rule, Preset::RedText)
+            .is_err()
+    );
+    assert_eq!(stored_rules(&book), before);
+}
