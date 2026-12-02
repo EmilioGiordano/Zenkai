@@ -69,6 +69,7 @@ impl Workspace {
 
     fn another_dialog_is_open(&self) -> bool {
         self.paste_run.is_some()
+            || self.fill_series_is_open()
             || self.format_dialog.is_some()
             || self.size_dialog.is_some()
             || self.unhide.is_some()
