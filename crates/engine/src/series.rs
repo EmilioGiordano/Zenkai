@@ -60,8 +60,6 @@ pub enum SeriesRefusal {
     Array(Range),
 }
 
-// The values of one series from its seed: Linear and Date by day add the step, Growth
-// multiplies by it, and Weekday, Month and Year move the seed's date by whole units.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Progression {
     pub(crate) seed: f64,
@@ -114,7 +112,6 @@ pub(crate) fn rounded(value: f64) -> f64 {
     }
 }
 
-// Whether `value` lies between the seed and the stop value, both included.
 pub(crate) fn within(value: f64, seed: f64, stop: f64) -> bool {
     if stop >= seed {
         (seed..=stop).contains(&value)
@@ -186,7 +183,6 @@ fn days_in_month(year: i64, month: u32, date_system: DateSystem) -> u32 {
     }
 }
 
-// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
