@@ -215,6 +215,39 @@ fn adding_a_rule_is_one_undo_step() {
 }
 
 #[test]
+fn a_preview_stores_nothing_and_draws_the_rule_on_top() {
+    let mut book = column_a(&["1", "20", "", "30"]);
+    let red_text = HighlightRule::GreaterThan(text("0"));
+    book.add_highlight_rule(SHEET, &areas("A1:A4"), &red_text, Preset::RedText)
+        .unwrap();
+    let before = stored_rules(&book);
+    let can_undo = book.model.can_undo();
+    let rule = HighlightRule::LessThan(text("25"));
+    let shown = Range::new(pos("A1"), pos("C3"));
+    let preview = book
+        .preview_highlight_rule(SHEET, &areas("A:A"), &rule, Preset::LightRedFill, shown)
+        .unwrap();
+    let cells: Vec<CellPos> = preview.iter().map(|(at, _)| *at).collect();
+    assert_eq!(cells, [pos("A1"), pos("A2"), pos("A3")]);
+    let (_, style) = &preview[1];
+    assert_eq!(style.fill, LIGHT_RED);
+    assert_eq!(
+        style.font_color,
+        Some(Rgb(0x9C_00_06)),
+        "the older rule shows under"
+    );
+    assert_eq!(stored_rules(&book), before);
+    assert_eq!(book.model.can_undo(), can_undo);
+    assert!(!filled(&book, "A3"));
+
+    let too_big = Range::new(pos("A1"), pos("ZZ1000"));
+    assert!(
+        book.preview_highlight_rule(SHEET, &areas("A:A"), &rule, Preset::RedText, too_big)
+            .is_err()
+    );
+}
+
+#[test]
 fn values_that_make_no_rule_are_refused_by_field() {
     let mut book = column_a(&["1"]);
     let selection = areas("A1:A5");

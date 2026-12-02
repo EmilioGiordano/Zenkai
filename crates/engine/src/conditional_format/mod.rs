@@ -1,5 +1,5 @@
 // Home > Conditional Formatting: the Highlight Cells Rules added over a selection, each as
-// one undo step.
+// one undo step, and their live preview.
 
 mod areas;
 mod rules;
@@ -10,6 +10,7 @@ use ironcalc::base::types::{Dxf, Worksheet};
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
 use crate::error::EngineError;
+use crate::model::position;
 use crate::workbook::{Workbook, col_i32, rejected, row_i32};
 
 pub use rules::{
@@ -17,6 +18,10 @@ pub use rules::{
     ValueRefused,
 };
 use rules::{RuleShape, shaped_format};
+
+// A preview reads the shown cells one by one; this is a screen of 512 by 512 cells, far
+// more than any window shows.
+pub const MAX_PREVIEW_CELLS: u64 = 512 * 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleAdded {
@@ -74,6 +79,51 @@ impl Workbook {
             .map_err(rejected)?;
         self.model.count_style_edit();
         Ok(RuleAdded::Added)
+    }
+
+    // The cells of `shown` the rule would format and how each would look, the rule drawn
+    // over every other one as the newest rule is. Nothing is stored. Duplicate Values
+    // reads the whole selection; every other rule only the shown cells.
+    pub fn preview_highlight_rule(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+        rule: &HighlightRule,
+        preset: Preset,
+        shown: Range,
+    ) -> Result<Vec<(CellPos, CellStyle)>, EngineError> {
+        if shown.cell_count() > MAX_PREVIEW_CELLS {
+            return Err(rejected(format!(
+                "a preview shows at most {MAX_PREVIEW_CELLS} cells"
+            )));
+        }
+        self.rules_sheet(sheet)?;
+        let areas = areas::disjoint(selection)?;
+        let range = areas::sqref(&areas);
+        let stored = self
+            .stored_shape(sheet, rule, areas::anchor(&areas))
+            .map_err(refusal_error)?
+            .with_format(0);
+        let rectangle = (
+            row_i32(shown.start.row),
+            col_i32(shown.start.col),
+            row_i32(shown.end.row),
+            col_i32(shown.end.col),
+        );
+        let matches = self
+            .model
+            .edit_keeping_cells(|model| {
+                model.conditional_formatting_matches(sheet.0, &range, &stored, rectangle)
+            })
+            .map_err(rejected)?;
+        let format = preset.format();
+        matches
+            .into_iter()
+            .map(|(row, col)| {
+                let style = self.style_with(sheet, row, col, &format)?;
+                Ok((position(row, col), style))
+            })
+            .collect()
     }
 
     // How the grid draws the cell: its own style with what its conditional formats give
@@ -138,5 +188,19 @@ impl Workbook {
                         .is_some_and(|dxf| dxf == format)
             })
         }))
+    }
+
+    fn style_with(
+        &self,
+        sheet: SheetId,
+        row: i32,
+        col: i32,
+        format: &Dxf,
+    ) -> Result<CellStyle, EngineError> {
+        let extended = self
+            .model
+            .get_extended_cell_style(sheet.0, row, col)
+            .map_err(rejected)?;
+        Ok(self.style_view(&format.apply_to(&extended.style)))
     }
 }

@@ -51,8 +51,8 @@ mod workbook;
 mod xlsx_read;
 
 pub use conditional_format::{
-    HighlightRule, MAX_VALUE_CHARS, OtherRule, Preset, Repeats, RuleAdded, ValueField,
-    ValueProblem, ValueRefused,
+    HighlightRule, MAX_PREVIEW_CELLS, MAX_VALUE_CHARS, OtherRule, Preset, Repeats, RuleAdded,
+    ValueField, ValueProblem, ValueRefused,
 };
 pub use date_system::DateSystem;
 pub use duplicates::{HeaderRow, RemovedRows};
