@@ -1,6 +1,6 @@
 use zenkai_engine::{DateUnit, SeriesIn, SeriesType};
 use zenkai_formats::{DateOrder, date_serial};
-use zenkai_types::{Language, Range};
+use zenkai_types::{CellPos, Language, Range};
 
 use crate::goal_seek::number_of;
 use crate::line_size::Separator;
@@ -144,11 +144,23 @@ pub fn stepped<T: Copy + PartialEq>(order: &[T], current: T, delta: i8) -> T {
     order.get(next).copied().unwrap_or(current)
 }
 
+// The corner that, with the active cell, spans the old selection and the filled range. The
+// active cell must stay a corner, so a selection made backwards keeps only its filled side.
+pub fn expanded_corner(active: CellPos, before: Range, written: Range) -> CellPos {
+    let top = before.start.row.min(written.start.row);
+    let bottom = before.end.row.max(written.end.row);
+    let left = before.start.col.min(written.start.col);
+    let right = before.end.col.max(written.end.col);
+    let row = if active.row == bottom { top } else { bottom };
+    let col = if active.col == right { left } else { right };
+    CellPos::new(row, col)
+}
+
 #[cfg(test)]
 mod tests {
     use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx};
 
-    use super::{Axis, FieldError, Kind, StopError, Unit, parse_fields, stepped};
+    use super::{Axis, FieldError, Kind, StopError, Unit, expanded_corner, parse_fields, stepped};
 
     fn at(row: i64, col: i64) -> CellPos {
         CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
@@ -189,9 +201,9 @@ mod tests {
     #[test]
     fn a_date_stop_follows_the_language_order() {
         let english = parse_fields("1", "2/12/2026", Kind::Date, Language::English);
+        assert_eq!(english, Ok((1.0, Some(46_065.0))));
         let spanish = parse_fields("1", "2/12/2026", Kind::Date, Language::Spanish);
-        assert_ne!(english, spanish);
-        assert!(english.is_ok() && spanish.is_ok());
+        assert_eq!(spanish, Ok((1.0, Some(46_358.0))));
     }
 
     #[test]
@@ -209,5 +221,23 @@ mod tests {
         let units = [Unit::Day, Unit::Weekday, Unit::Month, Unit::Year];
         assert_eq!(stepped(&units, Unit::Month, 1), Unit::Year);
         assert_eq!(stepped(&units, Unit::Month, -1), Unit::Weekday);
+    }
+
+    #[test]
+    fn the_corner_is_derived_on_each_axis_from_the_active_cell() {
+        let before = Range::new(at(0, 0), at(2, 1));
+        let written = Range::new(at(1, 0), at(9, 1));
+        assert_eq!(expanded_corner(at(0, 0), before, written), at(9, 1));
+        assert_eq!(expanded_corner(at(0, 1), before, written), at(9, 0));
+        assert_eq!(expanded_corner(at(2, 0), before, written), at(9, 1));
+        assert_eq!(expanded_corner(at(2, 1), before, written), at(9, 0));
+    }
+
+    #[test]
+    fn a_series_in_rows_extends_the_columns_only() {
+        let before = Range::new(at(3, 0), at(3, 2));
+        let written = Range::new(at(3, 1), at(3, 8));
+        assert_eq!(expanded_corner(at(3, 0), before, written), at(3, 8));
+        assert_eq!(expanded_corner(at(3, 2), before, written), at(3, 8));
     }
 }
