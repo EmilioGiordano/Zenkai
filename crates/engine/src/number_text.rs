@@ -115,7 +115,7 @@ fn strip_affixes(text: &str) -> Option<(&str, AffixShape, bool)> {
     if body.trim().is_empty() {
         return None;
     }
-    // Excel reads no number in text with both a currency and a percent sign.
+    // Typed into a cell it stays text, so a conversion could not turn it into a number.
     if percent && (prefix.is_some() || suffix.is_some()) {
         return None;
     }
