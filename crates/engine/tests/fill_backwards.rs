@@ -144,3 +144,15 @@ fn a_fill_up_is_one_undo_step_and_redo_brings_it_back() {
     book.redo().unwrap();
     assert_eq!(book.input(SHEET, pos("A2")), "-2");
 }
+
+#[test]
+fn a_diagonal_target_fills_along_the_axis_it_passes_most_as_the_drag_does() {
+    let mut book = Workbook::new_empty().unwrap();
+    column(&mut book, "A1", &["1", "2"]);
+    book.extend(SHEET, range("A1:A2"), range("A1:D3"), FillMode::Auto)
+        .unwrap();
+    assert_eq!(
+        inputs(&book, &["B1", "D1", "B2", "D2", "A3"]),
+        ["1", "1", "2", "2", ""]
+    );
+}

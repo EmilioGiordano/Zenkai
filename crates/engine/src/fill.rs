@@ -19,18 +19,27 @@ pub enum FillDirection {
 }
 
 impl FillDirection {
-    // `target` is the source grown along one edge; the edge it passes is the direction.
+    // The grid's `target_for` grows a drag by the same rule: the axis the target passes the
+    // source by more cells, vertical on a tie.
     pub fn between(source: Range, target: Range) -> Option<FillDirection> {
-        if target.end.row > source.end.row {
-            Some(FillDirection::Down)
-        } else if target.end.col > source.end.col {
-            Some(FillDirection::Right)
-        } else if target.start.row < source.start.row {
-            Some(FillDirection::Up)
-        } else if target.start.col < source.start.col {
-            Some(FillDirection::Left)
-        } else {
+        let below = i64::from(target.end.row.get()) - i64::from(source.end.row.get());
+        let above = i64::from(source.start.row.get()) - i64::from(target.start.row.get());
+        let right = i64::from(target.end.col.get()) - i64::from(source.end.col.get());
+        let left = i64::from(source.start.col.get()) - i64::from(target.start.col.get());
+        let vertical = below.max(above);
+        let horizontal = right.max(left);
+        if vertical <= 0 && horizontal <= 0 {
             None
+        } else if vertical >= horizontal {
+            Some(if below > 0 {
+                FillDirection::Down
+            } else {
+                FillDirection::Up
+            })
+        } else if right > 0 {
+            Some(FillDirection::Right)
+        } else {
+            Some(FillDirection::Left)
         }
     }
 
@@ -303,6 +312,36 @@ mod tests {
         assert_eq!(
             FillDirection::Left.past(source, left),
             Range::new(at(4, 1), at(5, 3))
+        );
+    }
+
+    #[test]
+    fn a_diagonal_target_fills_along_the_axis_it_passes_most_and_down_or_up_on_a_tie() {
+        let source = Range::new(at(4, 4), at(5, 5));
+        let more_right = Range::new(at(4, 4), at(7, 9));
+        let more_down = Range::new(at(4, 4), at(9, 7));
+        let tie_down_right = Range::new(at(4, 4), at(8, 8));
+        let more_left = Range::new(at(2, 0), at(5, 5));
+        let tie_up_left = Range::new(at(1, 1), at(5, 5));
+        assert_eq!(
+            FillDirection::between(source, more_right),
+            Some(FillDirection::Right)
+        );
+        assert_eq!(
+            FillDirection::between(source, more_down),
+            Some(FillDirection::Down)
+        );
+        assert_eq!(
+            FillDirection::between(source, tie_down_right),
+            Some(FillDirection::Down)
+        );
+        assert_eq!(
+            FillDirection::between(source, more_left),
+            Some(FillDirection::Left)
+        );
+        assert_eq!(
+            FillDirection::between(source, tie_up_left),
+            Some(FillDirection::Up)
         );
     }
 
