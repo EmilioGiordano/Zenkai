@@ -228,3 +228,64 @@ fn test_equals_no_partial_match() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Values other than text, read as the formula Excel writes for the rule reads them
+// ---------------------------------------------------------------------------
+
+fn model_with_inputs(inputs: &[&str]) -> crate::Model<'static> {
+    let mut model = new_empty_model();
+    for (row, input) in (1..).zip(inputs) {
+        model.set_user_input(0, row, 1, input.to_string()).unwrap();
+    }
+    model.evaluate();
+    model
+}
+
+#[test]
+fn contains_searches_numbers_and_booleans_as_their_text() {
+    let mut model = model_with_inputs(&["1234", "567", "TRUE", "=1/0", "#DIV/0!"]);
+    model
+        .add_conditional_formatting(0, "A1:A6", text_rule(TextOperator::Contains, "2"))
+        .unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A6", text_rule(TextOperator::Contains, "ru"))
+        .unwrap();
+    model.evaluate();
+
+    assert!(is_red(&model, 1), "SEARCH reads 1234 as \"1234\"");
+    assert!(!is_red(&model, 2));
+    assert!(is_red(&model, 3), "SEARCH reads TRUE as \"TRUE\"");
+    assert!(!is_red(&model, 4), "an error is never searched in");
+    assert!(!is_red(&model, 5));
+    assert!(!is_red(&model, 6), "a blank holds no \"2\"");
+}
+
+#[test]
+fn does_not_contain_formats_errors_and_blanks() {
+    let mut model = model_with_inputs(&["Script", "=1/0"]);
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:A3",
+            text_rule(TextOperator::DoesNotContain, "Script"),
+        )
+        .unwrap();
+    model.evaluate();
+
+    assert!(!is_red(&model, 1));
+    assert!(is_red(&model, 2), "ISERROR of an error is TRUE in Excel");
+    assert!(is_red(&model, 3), "a blank does not contain the text");
+}
+
+#[test]
+fn equals_compares_text_only() {
+    let mut model = model_with_inputs(&["5", "five"]);
+    model
+        .add_conditional_formatting(0, "A1:A2", text_rule(TextOperator::Equals, "5"))
+        .unwrap();
+    model.evaluate();
+
+    assert!(!is_red(&model, 1), "5 is a number, not the text \"5\"");
+    assert!(!is_red(&model, 2));
+}

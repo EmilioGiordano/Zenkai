@@ -7,12 +7,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
-    constants::{LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MIN_FONT_SIZE},
+    constants::{
+        LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
+    },
     expressions::{
         parser::CompletionContext,
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
+    incremental::Recalculation,
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
@@ -142,7 +145,7 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let new_size: f64 = value
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
-            if !new_size.is_finite() || new_size < 1.0 {
+            if !new_size.is_finite() || !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&new_size) {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
             style.font.sz = new_size;
@@ -680,6 +683,14 @@ impl<'a> UserModel<'a> {
         ) {
             PendingRecalculation::Workbook => self.model.evaluate_indexed(),
             PendingRecalculation::Cells(cells) => self.model.evaluate_incremental(&cells),
+            PendingRecalculation::CellsAndRules(cells) => {
+                self.model.evaluate_incremental(&cells);
+                // A full evaluation, which the incremental one may fall back to, already
+                // applied every rule.
+                if self.model.last_recalculation() == Recalculation::Incremental {
+                    self.model.evaluate_conditional_formatting();
+                }
+            }
         }
     }
 
@@ -791,7 +802,9 @@ impl<'a> UserModel<'a> {
         // This is in sync with the front-end auto fit row
         let font_size = style.font.sz;
         let line_height = font_size * 1.5;
-        let cell_height = (line_count - 1.0) * line_height + 8.0 + font_size;
+        // `get_row_height` reports points times the factor, so the cap is in those units.
+        let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
+            .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
             let old_row = self.model.workbook.worksheet(sheet)?.row_entry(row);
             diff_list.push(Diff::SetRowHeight {

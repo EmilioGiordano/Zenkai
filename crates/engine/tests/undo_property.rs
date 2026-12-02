@@ -2,11 +2,12 @@
 // and as many redos brings back the edited state.
 #![allow(clippy::unwrap_used)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use proptest::prelude::*;
 use zenkai_engine::{
-    Consecutive, Delimiter, Engine, FillMode, FilledDown, HeaderRow, Qualifier, Split,
+    Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, HighlightRule,
+    Preset, Qualifier, Repeats, RuleAdded, SeriesIn, SeriesRequest, SeriesType, Split,
     TextToColumns, Workbook,
 };
 use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
@@ -22,7 +23,9 @@ enum Op {
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
     FillWith(i64, i64, i64, i64, String),
-    Extend(i64, i64, i64, i64, bool, i64, FillMode),
+    // The last but one field picks down, right, up or left.
+    Extend(i64, i64, i64, i64, u8, i64, FillMode),
+    Series(i64, i64, i64, i64, bool, usize, i64, Option<i64>),
     FillDownToData(i64, i64, i64, i64, FillMode),
     Bold(i64, i64, i64, i64, bool),
     // What one OK of Format Cells' Font tab writes: a name, a size in half points and an
@@ -37,6 +40,8 @@ enum Op {
     // Column, first and last row, and whether the pieces go to the next column instead of
     // replacing the source.
     TextToColumns(i64, i64, i64, bool),
+    AddHighlightRule(i64, i64, i64, i64, usize, usize),
+    ClearRules(i64, i64, i64, i64),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -60,6 +65,16 @@ fn value() -> impl Strategy<Value = String> {
         Just("=SEQUENCE(MAX(1,MIN(4,A1)))".to_string()),
     ]
 }
+
+const SERIES_TYPES: [SeriesType; 7] = [
+    SeriesType::Linear,
+    SeriesType::Growth,
+    SeriesType::Date(DateUnit::Day),
+    SeriesType::Date(DateUnit::Weekday),
+    SeriesType::Date(DateUnit::Month),
+    SeriesType::Date(DateUnit::Year),
+    SeriesType::AutoFill,
+];
 
 fn fill_mode() -> impl Strategy<Value = FillMode> {
     prop::sample::select(vec![FillMode::Auto, FillMode::Copy, FillMode::Series])
@@ -127,12 +142,22 @@ fn op() -> impl Strategy<Value = Op> {
             at.clone(),
             at.clone(),
             at.clone(),
-            at,
-            any::<bool>(),
+            at.clone(),
+            0..4u8,
             1..3i64,
             fill_mode()
         )
-            .prop_map(|(a, b, c, d, down, extra, mode)| Op::Extend(a, b, c, d, down, extra, mode)),
+            .prop_map(|(a, b, c, d, side, extra, mode)| Op::Extend(a, b, c, d, side, extra, mode)),
+        (
+            (at.clone(), at.clone(), at.clone(), at),
+            any::<bool>(),
+            0..SERIES_TYPES.len(),
+            -2..3i64,
+            prop::option::of(-5..8i64)
+        )
+            .prop_map(|((a, b, c, d), rows, kind, step, stop)| {
+                Op::Series(a, b, c, d, rows, kind, step, stop)
+            }),
         (0..SIDE, 1..SIDE, 0..SIDE, 1..SIDE, fill_mode())
             .prop_map(|(a, b, c, d, mode)| Op::FillDownToData(a, b, c, d, mode)),
         style,
@@ -142,7 +167,31 @@ fn op() -> impl Strategy<Value = Op> {
         ),
         (0..SIDE, 0..SIDE, 0..SIDE, any::<bool>())
             .prop_map(|(c, a, b, beside)| Op::TextToColumns(c, a, b, beside)),
+        (
+            (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE),
+            0..HIGHLIGHT_RULES,
+            0..Preset::ALL.len()
+        )
+            .prop_map(|((a, b, c, d), rule, preset)| Op::AddHighlightRule(
+                a, b, c, d, rule, preset
+            )),
+        (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE).prop_map(|(a, b, c, d)| Op::ClearRules(a, b, c, d)),
     ]
+}
+
+const HIGHLIGHT_RULES: usize = 7;
+
+fn highlight_rule(kind: usize) -> HighlightRule {
+    let value = |text: &str| text.to_string();
+    match kind {
+        0 => HighlightRule::GreaterThan(value("2")),
+        1 => HighlightRule::LessThan(value("2")),
+        2 => HighlightRule::Between(value("=$A$1"), value("10")),
+        3 => HighlightRule::EqualTo(value("x")),
+        4 => HighlightRule::TextContains(value("1")),
+        5 => HighlightRule::Duplicates(Repeats::Duplicate),
+        _ => HighlightRule::Duplicates(Repeats::Unique),
+    }
 }
 
 fn apply(book: &mut Workbook, op: &Op) -> bool {
@@ -166,14 +215,37 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             let target = range(*a, *b, *c, *d);
             book.fill_with(SHEET, target.start, text, target)
         }
-        Op::Extend(a, b, c, d, down, extra, mode) => {
+        Op::Extend(a, b, c, d, side, extra, mode) => {
             let source = range(*a, *b, *c, *d);
-            let end = if *down {
-                CellPos::new(source.end.row.offset(*extra), source.end.col)
-            } else {
-                CellPos::new(source.end.row, source.end.col.offset(*extra))
+            let (start, end) = (source.start, source.end);
+            let target = match side {
+                0 => Range::new(start, CellPos::new(end.row.offset(*extra), end.col)),
+                1 => Range::new(start, CellPos::new(end.row, end.col.offset(*extra))),
+                2 => Range::new(CellPos::new(start.row.offset(-extra), start.col), end),
+                _ => Range::new(CellPos::new(start.row, start.col.offset(-extra)), end),
             };
-            book.extend(SHEET, source, Range::new(source.start, end), *mode)
+            // A drag that cannot grow past the first row or column fills nothing.
+            if target == source {
+                return false;
+            }
+            book.extend(SHEET, source, target, *mode)
+        }
+        // A refusal or a series that writes nothing records no undo step.
+        Op::Series(a, b, c, d, rows, kind, step, stop) => {
+            let request = SeriesRequest {
+                range: range(*a, *b, *c, *d),
+                series_in: if *rows {
+                    SeriesIn::Rows
+                } else {
+                    SeriesIn::Columns
+                },
+                kind: SERIES_TYPES[*kind],
+                step: *step as f64,
+                stop: stop.map(|stop| stop as f64),
+            };
+            return book
+                .fill_series(SHEET, request, &AtomicBool::new(false), &AtomicU64::new(0))
+                .is_ok_and(|plan| plan.cells() > 0);
         }
         // Nothing to fill records no undo step, as in Excel.
         Op::FillDownToData(a, b, c, d, mode) => {
@@ -229,6 +301,23 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
                 .text_to_columns(SHEET, &job, &AtomicBool::new(false), &AtomicU32::new(0))
                 .is_ok();
         }
+        // A rule already on the sheet is not added again, and records no undo step.
+        Op::AddHighlightRule(a, b, c, d, rule, preset) => {
+            return book
+                .add_highlight_rule(
+                    SHEET,
+                    &[range(*a, *b, *c, *d)],
+                    &highlight_rule(*rule),
+                    Preset::ALL[*preset],
+                )
+                .is_ok_and(|added| added == RuleAdded::Added);
+        }
+        // Clearing where no rule reaches records no undo step.
+        Op::ClearRules(a, b, c, d) => {
+            return book
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)])
+                .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
+        }
     };
     result.is_ok()
 }
@@ -242,9 +331,10 @@ fn snapshot(book: &Workbook) -> Vec<String> {
         for col in 0..SIDE + 2 {
             let at = pos(row, col);
             cells.push(format!(
-                "{}|{:?}",
+                "{}|{:?}|{:?}",
                 book.input(SHEET, at),
-                book.cell(SHEET, at)
+                book.cell(SHEET, at),
+                book.shown_style(SHEET, at).unwrap()
             ));
         }
     }

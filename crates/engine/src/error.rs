@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use zenkai_types::{ColIdx, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, SheetId};
+
+use crate::series::SeriesRefusal;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -28,6 +30,8 @@ pub enum EngineError {
     BaseUnusable { path: PathBuf, reason: String },
     #[error("sheet {} does not exist", .0.0)]
     UnknownSheet(SheetId),
+    #[error("the style of {pos} cannot be read: {reason}")]
+    UnreadableStyle { pos: CellPos, reason: String },
     #[error("the memory dump of a workbook is unusable: {0}")]
     BadDump(String),
     #[error("{0}")]
@@ -56,6 +60,8 @@ pub enum EngineError {
     FillTooManyCells,
     #[error(transparent)]
     TextToColumns(#[from] crate::text_to_columns::SplitRefusal),
+    #[error("{0}")]
+    Series(SeriesRefusal),
 }
 
 impl EngineError {

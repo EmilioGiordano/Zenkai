@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
-use crate::types::Color;
+use crate::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold, ValueOperator};
+use crate::types::{Color, Dxf, Fill};
 use crate::user_model::recalculation::PendingRecalculation;
 use crate::UserModel;
 
@@ -135,20 +135,76 @@ fn locale_and_timezone() {
         .unwrap()));
 }
 
+// A rule changes no value, so only the rules are evaluated again.
+fn evaluates_the_rules_only(change: impl FnOnce(&mut UserModel)) -> bool {
+    let mut model = evaluated_model();
+    change(&mut model);
+    matches!(
+        model.pending_recalculation,
+        PendingRecalculation::CellsAndRules(_)
+    )
+}
+
 #[test]
 fn conditional_formatting_rules() {
-    assert!(recalculates_everything(|m| m
+    assert!(evaluates_the_rules_only(|m| m
         .add_conditional_formatting(0, "C1:C5", color_scale())
         .unwrap()));
-    assert!(recalculates_everything(|m| m
+    assert!(evaluates_the_rules_only(|m| m
         .delete_conditional_formatting(0, 0)
         .unwrap()));
-    assert!(recalculates_everything(|m| m
+    assert!(evaluates_the_rules_only(|m| m
         .update_conditional_formatting(0, 0, "A1:A9", color_scale())
         .unwrap()));
-    assert!(recalculates_everything(|m| m
+    assert!(evaluates_the_rules_only(|m| m
         .raise_conditional_formatting_priority(0, 0)
         .unwrap()));
+    assert!(evaluates_the_rules_only(|m| {
+        m.set_user_input(0, 2, 1, "5").unwrap();
+        m.add_conditional_formatting(0, "C1:C5", color_scale())
+            .unwrap();
+    }));
+    assert!(recalculates_everything(|m| {
+        m.add_conditional_formatting(0, "C1:C5", color_scale())
+            .unwrap();
+        m.insert_rows(0, 1, 1).unwrap();
+    }));
+}
+
+#[test]
+fn a_rule_change_evaluates_the_rules_without_the_formulas() {
+    let mut model = evaluated_model();
+    model.resume_evaluation();
+    let full = model.get_model().full_evaluations();
+    let green = Color::Rgb("#00FF00".to_string());
+    let below_five = CfRuleInput::CellIs {
+        operator: ValueOperator::LessThan,
+        formula: "5".to_string(),
+        formula2: None,
+        format: Dxf {
+            fill: Some(Fill {
+                color: green.clone(),
+            }),
+            ..Dxf::default()
+        },
+        stop_if_true: false,
+    };
+    let fill = |model: &UserModel| model.get_extended_cell_style(0, 1, 3).unwrap().style.fill;
+    model
+        .add_conditional_formatting(0, "C1:C5", below_five)
+        .unwrap();
+    assert_eq!(model.get_model().full_evaluations(), full);
+    assert_eq!(
+        model.get_model().last_recalculation(),
+        crate::Recalculation::Incremental
+    );
+    assert_eq!(fill(&model).color, green);
+
+    model.undo().unwrap();
+    assert!(fill(&model).color.is_none());
+    model.redo().unwrap();
+    assert_eq!(fill(&model).color, green);
+    assert_eq!(model.get_model().full_evaluations(), full);
 }
 
 #[test]

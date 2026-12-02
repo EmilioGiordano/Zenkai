@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
+    cell_store::CellStore,
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
         precedent_rects, precedents_by_offset, CellKey, OffsetPrecedent, PrecedentRect,
     },
     expressions::{parser::Node, types::CellReferenceRC},
+    types::Cell,
     Model,
 };
 
@@ -91,6 +93,17 @@ pub(crate) struct CfRun {
     // The day of the last evaluation, for the rules that depend on today.
     day: Option<i64>,
     results: HashMap<(i32, i32), Vec<(CfCellResult, bool)>>,
+    // What the rule gives to every position of its range that holds no cell.
+    blanks: Vec<(CfCellResult, bool)>,
+}
+
+// A cell kept only for its style holds nothing a rule reads, so it counts as a position
+// without a cell and takes the rule's blank result: a style change, which an incremental
+// update does not see, then changes no result.
+pub(crate) fn cell_with_value(sheet_data: &CellStore, row: i32, column: i32) -> Option<&Cell> {
+    sheet_data
+        .get(row, column)
+        .filter(|cell| !matches!(cell, Cell::EmptyCell { .. }))
 }
 
 fn inside((row1, column1, row2, column2): Rect, row: i32, column: i32) -> bool {
@@ -172,6 +185,14 @@ impl CfRun {
 
     fn many_ranges(&self) -> bool {
         self.ranges.len() > MAX_CHECKED_RANGES
+    }
+
+    // Past `MAX_CHECKED_RANGES` areas a blank position is not looked for in each of them,
+    // so such a rule formats no blank.
+    fn formats_blank_at(&self, row: i32, column: i32) -> bool {
+        !self.blanks.is_empty()
+            && !self.many_ranges()
+            && self.ranges.iter().any(|&rect| inside(rect, row, column))
     }
 
     fn holds(&self, row: i32, column: i32) -> bool {
@@ -267,6 +288,7 @@ impl Model<'_> {
                     readers,
                     day: None,
                     results: HashMap::new(),
+                    blanks: Vec::new(),
                 };
                 self.evaluate_cf_run(sheet, &mut run, today);
                 runs.push(run);
@@ -356,6 +378,7 @@ impl Model<'_> {
     fn evaluate_cf_run(&mut self, sheet: u32, run: &mut CfRun, today: Option<i64>) {
         run.results = HashMap::new();
         run.day = today;
+        run.blanks = self.cf_blank_results(sheet, &run.rule);
         self.apply_cf_rule(sheet, &run.rule, &run.ranges, &run.ranges);
         self.keep_cf_results(run);
     }
@@ -387,6 +410,61 @@ impl Model<'_> {
         }
     }
 
+    /// Returns the cells inside `shown` (first row, first column, last row, last column)
+    /// that `rule` would format if it applied to `range` on `sheet`, sorted by row, without
+    /// storing the rule or touching what the stored rules gave. A rule that compares each
+    /// cell with the whole range, such as duplicate values, still reads all of `range`;
+    /// any other reads only what is shown, so the cost follows `shown`. The formulas of
+    /// `rule` must be in the internal form the stored rules hold, and its `dxf_id` is not
+    /// read.
+    pub fn conditional_formatting_matches(
+        &mut self,
+        sheet: u32,
+        range: &str,
+        rule: &CfRule,
+        shown: (i32, i32, i32, i32),
+    ) -> Result<Vec<(i32, i32)>, String> {
+        self.workbook.worksheet(sheet)?;
+        let mut ranges = parse_sqref(range);
+        let mut seen = HashSet::new();
+        ranges.retain(|rect| seen.insert(*rect));
+        if ranges.is_empty() {
+            return Err(format!("Invalid conditional formatting range: '{range}'"));
+        }
+        let shown_parts: Vec<Rect> = ranges
+            .iter()
+            .filter_map(|&rect| intersection(rect, shown))
+            .collect();
+        let visits = match scope(rule) {
+            Scope::Range => ranges.clone(),
+            Scope::Cell | Scope::Formula => shown_parts.clone(),
+        };
+        let stored = std::mem::take(&mut self.cf_sink);
+        self.apply_cf_rule(sheet, rule, &visits, &ranges);
+        let found = std::mem::replace(&mut self.cf_sink, stored);
+        let mut cells: HashSet<(i32, i32)> = found
+            .into_iter()
+            .map(|(row, column, _, _)| (row, column))
+            .filter(|&(row, column)| inside(shown, row, column))
+            .collect();
+        // As `CfRun::formats_blank_at` decides for a stored rule.
+        if ranges.len() <= MAX_CHECKED_RANGES && !self.cf_blank_results(sheet, rule).is_empty() {
+            let sheet_data = &self.workbook.worksheets[sheet as usize].sheet_data;
+            for &(row1, column1, row2, column2) in &shown_parts {
+                for row in row1..=row2 {
+                    for column in column1..=column2 {
+                        if cell_with_value(sheet_data, row, column).is_none() {
+                            cells.insert((row, column));
+                        }
+                    }
+                }
+            }
+        }
+        let mut cells: Vec<(i32, i32)> = cells.into_iter().collect();
+        cells.sort_unstable();
+        Ok(cells)
+    }
+
     pub(crate) fn cf_today(&self) -> Option<i64> {
         crate::tz::excel_serial_for_now(&self.tz, self.evaluation_milliseconds)
             .map(|serial| serial.floor() as i64)
@@ -396,12 +474,18 @@ impl Model<'_> {
     // stops the others leaves only its own and the ones after it.
     pub(crate) fn cf_results(&self, sheet: u32, row: i32, column: i32) -> Vec<&CfCellResult> {
         let mut merged = Vec::new();
-        let Some(runs) = self.cf_runs.get(sheet as usize) else {
+        let (Some(runs), Some(worksheet)) = (
+            self.cf_runs.get(sheet as usize),
+            self.workbook.worksheets.get(sheet as usize),
+        ) else {
             return merged;
         };
+        let blank = cell_with_value(&worksheet.sheet_data, row, column).is_none();
         for run in runs {
-            let Some(results) = run.results.get(&(row, column)) else {
-                continue;
+            let results = match run.results.get(&(row, column)) {
+                Some(results) => results,
+                None if blank && run.formats_blank_at(row, column) => &run.blanks,
+                None => continue,
             };
             for (result, stop_if_true) in results {
                 if *stop_if_true {

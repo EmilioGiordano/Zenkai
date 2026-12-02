@@ -18,6 +18,7 @@ pub enum Availability {
     Always,
     Toggle(Toggle),
     FormatPainterActive,
+    PasteSpecialRunning,
     Filter(Applies),
 }
 
@@ -63,6 +64,7 @@ pub struct Toggles {
     pub headings: Option<bool>,
     pub formula_bar: bool,
     pub format_painter_active: bool,
+    pub paste_special_running: bool,
     pub filter: FilterCommands,
 }
 
@@ -93,6 +95,7 @@ impl Toggles {
             Availability::Always => true,
             Availability::Toggle(toggle) => self.row(toggle).enabled,
             Availability::FormatPainterActive => self.format_painter_active,
+            Availability::PasteSpecialRunning => self.paste_special_running,
             Availability::Filter(applies) => self.filter.enabled(applies),
         }
     }
@@ -189,7 +192,9 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
                 .checked(row.checked)
                 .disabled(!enabled)
         }
-        Availability::FormatPainterActive | Availability::Filter(_) => command.disabled(!enabled),
+        Availability::FormatPainterActive
+        | Availability::PasteSpecialRunning
+        | Availability::Filter(_) => command.disabled(!enabled),
         Availability::Always => command,
     };
     command.action(entry.action)
@@ -234,6 +239,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.paste"), Paste),
                 item(t!("palette.paste_values"), PasteValues),
                 item(t!("palette.paste_special"), PasteSpecial),
+                Entry {
+                    availability: Availability::PasteSpecialRunning,
+                    ..item(t!("palette.cancel_paste_special"), CancelPasteSpecial)
+                },
                 item(t!("palette.find"), Find),
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
@@ -562,6 +571,7 @@ mod tests {
         headings: Some(true),
         formula_bar: true,
         format_painter_active: false,
+        paste_special_running: false,
         filter: FilterCommands {
             clear_all: false,
             open_list: false,
@@ -576,6 +586,7 @@ mod tests {
             headings: Some(true),
             formula_bar: false,
             format_painter_active: false,
+            paste_special_running: false,
             filter: FilterCommands::default(),
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
@@ -644,6 +655,7 @@ mod tests {
             headings: None,
             formula_bar: false,
             format_painter_active: false,
+            paste_special_running: false,
             filter: FilterCommands::default(),
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
@@ -896,10 +908,12 @@ mod tests {
 
         let off = Toggles {
             format_painter_active: false,
+            paste_special_running: false,
             ..SHOWN
         };
         let on = Toggles {
             format_painter_active: true,
+            paste_special_running: false,
             ..SHOWN
         };
         assert!(!off.enabled(paint.availability));

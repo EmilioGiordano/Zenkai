@@ -170,6 +170,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   end of it, so a size such as `1e308` no longer overflows the automatic row height to
   infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
   `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
+- The xlsx import reads a row height (`ht`) that is not finite or is negative as the
+  default height, and one past Excel's tallest row as 409.5 points, so a file that makes
+  one up no longer stores a height Excel repairs (`src/import/worksheets.rs`, sharing the
+  `ironcalc_base` `MAX_ROW_HEIGHT`). Tests:
+  `test_row_heights_outside_excels_range_are_bounded` and
+  `a_zero_height_hidden_row_stays_hidden` in `tests/test.rs`.
 - The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
   returns an error for one that holds cells, instead of opening its cells and row entry
   under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
@@ -182,6 +188,24 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
   `shrink_to_fit_and_every_vertical_alignment_round_trip` in
   `src/export/test/test_export.rs`.
+- The export doubles a quote in the text of every text rule's formula (contains, does not
+  contain, begins with, ends with), as it already did for equals, so a text such as
+  `say "hi"` writes a formula Excel parses instead of one it repairs
+  (`src/export/conditional_formatting.rs`). Stands on its own. Test:
+  `quotes_in_the_text_are_doubled_in_every_text_formula` there.
+- The export writes the formulas of a cellIs rule without the leading `=` a rule added
+  through the API may hold, as it already did for a formula rule, since a `<formula>` with
+  one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
+  Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
+- The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
+  1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
+  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
+  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
+  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
+  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  `test_array_formula_of_exactly_one_million_cells_is_accepted`,
+  `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
+  `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -363,6 +387,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The answers are the ones the scan gave, as styles are only appended while a fill runs.
   Depends on the `fill_formula` patch above (`src/model.rs` `UnitsStyles`,
   `apply_formula_units`). Tests: `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::can_fill_formula` says, changing nothing, whether `fill_formula` would fill an
+  area by sharing, so a caller can build the texts of an area it has to fill as text before
+  it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch
+  above. Test: `can_fill_formula_answers_as_fill_formula_does_and_changes_nothing` in
+  `src/test/user_model/test_fill_formula.rs`.
 - The full evaluation lists the cells holding a formula instead of every cell, so a
   workbook of millions of values no longer builds a 12-byte index of each one first
   (`src/model.rs`, `get_formula_cells`). Stands on its own. Tests:
@@ -832,9 +861,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
 - `Font::sz` is an `f64`, so a size such as 10.5 points is kept; the `font.size` style path
-  takes one and refuses a size that is not a finite number of at least 1 (`src/types.rs`,
-  `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own. Tests:
-  `fractional_font_size` and `font_size_errors` in `src/test/user_model/test_styles.rs`.
+  takes one and refuses a size outside Excel's 1 to 409 points, as the other font size paths
+  do (`src/types.rs`, `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own.
+  Tests: `fractional_font_size` and `font_size_errors` in `src/test/user_model/test_styles.rs`.
 - `Font::u` is a `FontUnderline` (none, single, double, single accounting, double
   accounting) instead of a flag, so a style change that does not touch the underline keeps
   its kind; the `font.u` style path takes the kind names, and `true` and `false` still mean
@@ -849,6 +878,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   409, which overflowed the automatic row height (`src/constants.rs`,
   `src/user_model/common.rs`). Needs the fractional font size patch. Test:
   `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
+- Typing a multi-line cell in a huge font grows its row to Excel's tallest row, 409.5
+  points, and no further, instead of a height Excel repairs (`src/user_model/common.rs`,
+  `set_user_input`, capped at `MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR` in the units
+  `get_row_height` reports; `MAX_ROW_HEIGHT` in `src/constants.rs`). Test:
+  `an_automatic_height_never_passes_excels_tallest_row` in `crates/engine/src/workbook.rs`.
 - `Worksheet::set_row_height` refuses a height that is not finite, as it refuses a negative
   one, so no infinite or NaN height is stored and saved (`src/worksheet.rs`). Stands on its
   own. Test: `test_set_row_height` in `src/test/test_general.rs`.
@@ -863,6 +897,52 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `alignment.shrink_to_fit` and omitted when false (`src/types.rs`,
   `src/user_model/common.rs`). Stands on its own. Tests: `basic_shrink_to_fit` in
   `src/test/user_model/test_styles.rs`, `alignment_default` in `src/test/test_types.rs`.
+- A cellIs rule compares as Excel's comparison operators: text is above every number and
+  booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
+  5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound
+  may be text or a boolean; Between takes its bounds in either order, as before. A position
+  of the range without a cell, or with one kept only for its style, is not recorded one by
+  one: each rule keeps one result for its blanks (`CfRun::blanks`, `cf_blank_results`),
+  which `cf_results` gives to an empty position inside its areas, so a rule over whole
+  columns keeps no entry per row, and a style change (a cut leaves one at its source),
+  which an incremental update does not see, changes no result. A rule
+  past `MAX_CHECKED_RANGES` areas formats no blank (`src/conditional_formatting.rs`,
+  `src/cf_runs.rs`, `Model::evaluate_formula_value` in `src/model.rs`). Needs the
+  conditional formatting runs patch. Tests: the end of
+  `src/test/conditional_formatting/cell_is.rs`.
+- A text rule reads cells as the formula Excel writes for it does: contains, does not
+  contain, begins with and ends with read a number or a boolean as its text, every text rule
+  reads a blank as "" (so does not contain formats empty cells, through the rule's blank
+  result), an error matches only does not contain (ISERROR), and equals compares text only
+  (`text_rule_matches` in `src/conditional_formatting.rs`). Needs the cellIs comparison
+  patch above for the blank results. Tests: the end of
+  `src/test/conditional_formatting/text.rs`.
+- Adding, removing, changing or reordering a conditional formatting rule, and undoing or
+  redoing it, evaluates the edited cells incrementally and then every rule
+  (`PendingRecalculation::CellsAndRules`), instead of the whole workbook, since a rule
+  changes no value (`src/user_model/recalculation.rs`, `UserModel::evaluate` in
+  `src/user_model/common.rs`). Needs the incremental recalculation. Tests:
+  `conditional_formatting_rules` and
+  `a_rule_change_evaluates_the_rules_without_the_formulas` in
+  `src/test/test_recalculation_fallbacks.rs`.
+- `conditional_formatting_matches` (on `Model` and `UserModel`) returns the cells inside a
+  shown rectangle that a rule would format over a range, without storing the rule or
+  touching the stored results, for a live preview: a rule that looks at one cell at a time
+  visits only the shown cells, one that compares with the whole range (duplicates, top 10,
+  averages, scales) reads all of it. `conditional_formatting_formula_to_internal` puts a
+  typed formula in the stored form, so a caller can build a `CfRule` to preview or compare
+  with the stored ones (`src/cf_runs.rs`, `src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Needs the conditional formatting runs patch
+  and the cellIs comparison patch (blank results). Tests:
+  `src/test/conditional_formatting/preview.rs`.
+- `set_conditional_formatting_range` (on `Model` and `UserModel`, one
+  `UpdateConditionalFormatting` undo step) changes only the range of a rule, keeping its
+  format (no new dxf, unlike `update_conditional_formatting`) and priority; the relative
+  references of a formula or cellIs rule move with the top-left cell of its areas, so
+  every cell keeps reading what it read, for trimming a rule to the cells outside a
+  selection (`src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
+  `src/test/conditional_formatting/range.rs`.
 
 Zenkai-only, not for upstream:
 
