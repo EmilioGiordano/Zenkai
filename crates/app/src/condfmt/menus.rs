@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::Icon;
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
