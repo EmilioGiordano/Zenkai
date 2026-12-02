@@ -437,3 +437,102 @@ fn the_destination_is_a_cell_on_the_same_sheet() {
         );
     }
 }
+
+#[test]
+fn the_finish_scan_counts_every_general_loss_separately() {
+    let book = book_with(&[
+        ("A1", "'007"),
+        ("A2", "'12345678901234567890"),
+        ("A3", "'1.10"),
+        ("A4", "'1E5"),
+        ("A5", "'1-2"),
+        ("A6", "'abc"),
+    ]);
+    let planned = plan(&book, &job("A1:A6", comma_split())).unwrap();
+    assert_eq!(planned.general_zeros, 1);
+    assert_eq!(planned.general_digits, 1);
+    assert_eq!(planned.general_changed, 2);
+    assert_eq!(planned.general_dates, 1);
+    assert_eq!(planned.date_unparsed, 0);
+}
+
+#[test]
+fn date_pieces_that_do_not_fit_their_order_are_counted_and_stay_text() {
+    let mut book = book_with(&[("A1", "'13/45/2026")]);
+    let mut job = job("A1", comma_split());
+    job.formats = vec![ColumnFormat::Date(ImportDateOrder::Mdy)];
+    let planned = plan(&book, &job).unwrap();
+    assert_eq!(planned.date_unparsed, 1);
+    assert_eq!(planned.general_zeros, 0);
+    run(&mut book, &job).unwrap();
+    assert_eq!(text(&book, "A1"), "13/45/2026");
+}
+
+#[test]
+fn only_text_cells_split_and_blanks_are_never_counted() {
+    let mut book = book_with(&[
+        ("A1", "'a,b"),
+        ("A2", "42"),
+        ("A3", "TRUE"),
+        ("A4", "=1/0"),
+        ("A6", "'c,d"),
+    ]);
+    let planned = plan(&book, &job("A1:A6", comma_split())).unwrap();
+    assert_eq!(planned.rows, 2);
+    assert_eq!(planned.not_text, 3);
+    let done = run(&mut book, &job("A1:A6", comma_split())).unwrap();
+    assert_eq!(done.plan.not_text, 3);
+    assert_eq!(text(&book, "A2"), "42");
+    assert_eq!(text(&book, "B1"), "b");
+    assert_eq!(text(&book, "B6"), "d");
+}
+
+#[test]
+fn a_filter_hiding_rows_is_found_before_the_wizard_opens() {
+    let mut book = book_with(&[("A1", "a;b"), ("A2", "c;d")]);
+    book.toggle_auto_filter(SHEET, range("A1:A2")).unwrap();
+    assert!(!book.text_to_columns_filtered(SHEET, range("A1")).unwrap());
+    book.set_column_filter(
+        SHEET,
+        pos("A1").col,
+        Some(ShownValues {
+            values: vec!["a;b".to_string()],
+            blanks: true,
+        }),
+    )
+    .unwrap();
+    assert!(book.text_to_columns_filtered(SHEET, range("A1:A2")).unwrap());
+}
+
+#[test]
+fn the_preview_marks_cells_that_are_left_as_they_are() {
+    let book = book_with(&[
+        ("A1", "'a;b"),
+        ("A2", "42"),
+        ("A3", "'c"),
+        ("A5", "'d;e;f"),
+    ]);
+    let split = Split::Delimited {
+        delimiters: vec![Delimiter::Semicolon],
+        consecutive: Consecutive::EachSplits,
+        qualifier: Qualifier::DoubleQuote,
+    };
+    let preview = book
+        .text_to_columns_preview(SHEET, &job("A1:A5", split), 100)
+        .unwrap();
+    assert_eq!(preview.len(), 4);
+    assert_eq!(preview[0].pieces, ["a", "b"]);
+    assert!(preview[0].is_text);
+    assert!(!preview[1].is_text);
+    assert!(preview[1].pieces.is_empty());
+    assert_eq!(preview[2].pieces, ["c"]);
+    assert_eq!(preview[3].pieces, ["d", "e", "f"]);
+    let capped = book
+        .text_to_columns_preview(
+            SHEET,
+            &job("A1:A5", Split::default()),
+            2,
+        )
+        .unwrap();
+    assert_eq!(capped.len(), 2);
+}
