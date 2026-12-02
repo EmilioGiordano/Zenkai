@@ -1,11 +1,20 @@
 #![allow(clippy::unwrap_used)]
 
+use std::io::{Cursor, Read};
+
 use ironcalc::base::cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold};
 use ironcalc::base::types::Color;
 use proptest::prelude::*;
+use rust_xlsxwriter::{
+    ConditionalFormat3ColorScale, ConditionalFormatCell, ConditionalFormatCellRule,
+    ConditionalFormatDataBar, ConditionalFormatFormula, ConditionalFormatTop,
+    ConditionalFormatTopRule, Format,
+};
 use zenkai_types::{CellPos, ColIdx, Range, Rgb, RowIdx, SheetId};
 
 use super::*;
+use crate::file::open_xlsx;
+use crate::save::{SaveTarget, save_xlsx};
 use crate::workbook::Engine;
 
 const SHEET: SheetId = SheetId(0);
@@ -363,6 +372,113 @@ fn clearing_part_of_a_whole_column_rule_keeps_the_rest() {
     let cleared = book.clear_rules(SHEET, &areas("A:A")).unwrap();
     assert_eq!((cleared.removed, cleared.trimmed), (1, 0));
     assert!(!filled(&book, "A1") && !filled(&book, "A4"));
+}
+
+fn foreign_rules_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut workbook = rust_xlsxwriter::Workbook::new();
+    let sheet = workbook.add_worksheet();
+    for row in 0..10u32 {
+        sheet.write_number(row, 0, f64::from(row)).unwrap();
+        sheet.write_number(row, 1, f64::from(row * 3 % 7)).unwrap();
+    }
+    let purple = Format::new().set_background_color("#7030A0");
+    let custom = ConditionalFormatCell::new()
+        .set_rule(ConditionalFormatCellRule::GreaterThan(5))
+        .set_format(&purple);
+    sheet.add_conditional_format(0, 0, 9, 0, &custom).unwrap();
+    let formula = ConditionalFormatFormula::new()
+        .set_rule("=$B1>3")
+        .set_format(&purple);
+    sheet.add_conditional_format(0, 0, 9, 1, &formula).unwrap();
+    let top = ConditionalFormatTop::new()
+        .set_rule(ConditionalFormatTopRule::Top(3))
+        .set_format(&purple);
+    sheet.add_conditional_format(0, 1, 9, 1, &top).unwrap();
+    sheet
+        .add_conditional_format(0, 2, 9, 2, &ConditionalFormat3ColorScale::new())
+        .unwrap();
+    sheet
+        .add_conditional_format(0, 3, 9, 3, &ConditionalFormatDataBar::new())
+        .unwrap();
+    let path = dir.join("rules.xlsx");
+    std::fs::write(&path, workbook.save_to_buffer().unwrap()).unwrap();
+    path
+}
+
+fn part(xlsx: &[u8], name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(xlsx)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+// Each rule with its range, priority and format, in a fixed order.
+fn described_rules(book: &Workbook) -> Vec<String> {
+    let model = book.model.get_model();
+    let mut rules: Vec<String> = model.workbook.worksheets[0]
+        .conditional_formatting
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| {
+            let format = model.get_dxf_for_conditional_formatting(0, index).unwrap();
+            format!(
+                "{}|{}|{:?}|{format:?}",
+                rule.range, rule.priority, rule.cf_rule
+            )
+        })
+        .collect();
+    rules.sort();
+    rules
+}
+
+#[test]
+fn a_saved_rule_is_written_for_excel_and_foreign_rules_stay_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = foreign_rules_file(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let foreign = described_rules(&book);
+    assert_eq!(foreign.len(), 5);
+    book.add_highlight_rule(
+        SHEET,
+        &areas("E1:E9"),
+        &HighlightRule::GreaterThan(text("10")),
+        Preset::LightRedFillDarkRedText,
+    )
+    .unwrap();
+    let ours = described_rules(&book)
+        .into_iter()
+        .find(|rule| rule.starts_with("E1:E9"))
+        .unwrap();
+
+    let snapshot = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    save_xlsx(snapshot).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let sheet = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(
+        sheet.contains(r#"<conditionalFormatting sqref="E1:E9"><cfRule type="cellIs" dxfId="#),
+        "{sheet}"
+    );
+    assert!(
+        sheet.contains(r#"priority="1" operator="greaterThan"><formula>10</formula></cfRule>"#),
+        "{sheet}"
+    );
+    let styles = part(&saved, "xl/styles.xml");
+    assert!(
+        styles.contains(
+            r#"<color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/>"#
+        ),
+        "{styles}"
+    );
+
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    let mut expected = foreign;
+    expected.push(ours);
+    expected.sort();
+    assert_eq!(described_rules(&reopened), expected);
 }
 
 fn highlight_rule() -> impl Strategy<Value = HighlightRule> {
