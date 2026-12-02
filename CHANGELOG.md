@@ -10,7 +10,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Spreadsheet
 
 - Fill Series (palette, Edit group) fills rows or columns from the cells of the selection as
-  Excel's Home, Fill, Series does: Linear, Growth, Date and AutoFill, Date unit, Trend, Step
+  Excel's Home, Fill, Series does: Linear, Growth, Date and AutoFill, Date unit, Step
   value and Stop value. It asks before replacing cells, shows the busy pill on large fills,
   which Esc or Cancel filling stops, and is one undo step
   ([#420](https://github.com/EmilioGiordano/Zenkai/issues/420)).
