@@ -65,6 +65,7 @@ mod text_actions;
 mod text_columns;
 mod text_columns_actions;
 mod text_columns_checks;
+mod text_columns_choices;
 mod text_columns_dialog;
 mod text_columns_report;
 mod text_columns_steps;
