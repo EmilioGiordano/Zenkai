@@ -424,11 +424,11 @@ fn a_replace_that_stops_half_way_forgets_the_written_cells_only() {
     assert_eq!(flags(&book, &["D1", "A4"]), [true, true]);
 }
 
-// B1:B2 holds an array formula no command may split; D2 is ignored.
+// B2:B3 holds an array formula no command may split; D2 is ignored.
 fn book_with_an_array() -> Workbook {
     let mut source = rust_xlsxwriter::Workbook::new();
     let sheet = source.add_worksheet();
-    sheet.write_array_formula(0, 1, 1, 1, "{=A1:A2*2}").unwrap();
+    sheet.write_array_formula(1, 1, 2, 1, "{=A1:A2*2}").unwrap();
     sheet.write_string(0, 3, "5").unwrap();
     sheet.write_string(1, 3, "6").unwrap();
     let bytes = source.save_to_buffer().unwrap();
