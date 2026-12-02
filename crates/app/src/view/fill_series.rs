@@ -151,14 +151,14 @@ impl Workspace {
             return;
         }
         let (sheet, range) = (origin.sheet, origin.before.range());
-        let Some(workbook) = document.workbook() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
         if document.has_pending() {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         }
+        let Some(workbook) = document.workbook() else {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return;
+        };
         let blocker = workbook.fill_blocker(sheet, range);
         let first = workbook.cell(sheet, range.start);
         drop(workbook);
