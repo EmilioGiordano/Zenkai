@@ -72,7 +72,7 @@ impl Workspace {
 
     pub(super) fn error_tag_cell(&self, cx: &App) -> Option<CellPos> {
         self.documents.sheet_on_screen()?;
-        Some(error_tag_at(self.grid.read(cx)))
+        error_tag_at(self.grid.read(cx))
     }
 
     // What the status bar names after the sheet and selection: the cached state of the

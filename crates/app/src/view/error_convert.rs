@@ -6,7 +6,7 @@ use zenkai_types::{SheetId, WorkbookId};
 
 use crate::document::EditMark;
 
-pub(super) use super::error_convert_render::{error_tag_at, with_error_actions};
+pub(super) use super::error_convert_render::error_tag_at;
 
 pub(super) struct Conversion {
     pub(super) document: WorkbookId,

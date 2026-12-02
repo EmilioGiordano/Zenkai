@@ -4372,7 +4372,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
-        let root = error_convert::with_error_actions(root, cx);
+        let root = Self::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();

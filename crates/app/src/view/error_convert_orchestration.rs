@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zenkai_engine::{Engine, EngineError, NumberTextOutcome, NumberTextScan};
+use gpui_kit::*;
+
+use zenkai_engine::{Engine, EngineError, NumberTextOutcome, NumberTextScan, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
 
@@ -53,15 +55,16 @@ impl Workspace {
         };
         let mark = active.edit_mark();
         let slot = ConversionSlot::new();
+        let filler = slot.clone();
         let queued = self.edit_document(document, window, cx, move |wb| {
             let outcome = wb.convert_number_text(sheet, range);
             match outcome {
                 Ok(outcome) => {
-                    slot.fill(ConversionOutcome::Converted(outcome));
+                    filler.fill(ConversionOutcome::Converted(outcome));
                     Ok(())
                 }
                 Err(error) => {
-                    slot.fill(ConversionOutcome::Failed);
+                    filler.fill(ConversionOutcome::Failed);
                     Err(error)
                 }
             }
@@ -256,6 +259,7 @@ impl Workspace {
         let persistent = active.csv.is_none();
         let mark = active.edit_mark();
         let slot = ConversionSlot::new();
+        let filler = slot.clone();
         let queued = if persistent {
             self.edit_document(document, window, cx, move |wb| {
                 let outcome = wb
@@ -264,11 +268,11 @@ impl Workspace {
                     .map(ConversionOutcome::Ignored);
                 match outcome {
                     Ok(outcome) => {
-                        slot.fill(outcome);
+                        filler.fill(outcome);
                         Ok(())
                     }
                     Err(error) => {
-                        slot.fill(ConversionOutcome::Failed);
+                        filler.fill(ConversionOutcome::Failed);
                         Err(error)
                     }
                 }
@@ -278,22 +282,22 @@ impl Workspace {
                 return;
             };
             if active
-                .queue_transient(move |wb| {
+                .queue_transient(Box::new(move |wb: &mut Workbook| {
                     let outcome = wb
                         .flagged_number_text(sheet, range)
                         .and_then(|cells| wb.ignore_number_text(sheet, &cells, false))
                         .map(ConversionOutcome::Ignored);
                     match outcome {
                         Ok(outcome) => {
-                            slot.fill(outcome);
+                            filler.fill(outcome);
                             Ok(())
                         }
                         Err(error) => {
-                            slot.fill(ConversionOutcome::Failed);
+                            filler.fill(ConversionOutcome::Failed);
                             Err(error)
                         }
                     }
-                })
+                }))
                 .is_err()
             {
                 self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
