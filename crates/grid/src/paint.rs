@@ -759,11 +759,7 @@ fn paint_stacked_text(
         f32::from(shrunk.line_height),
     );
     y += shrunk.line_height * (first as f32);
-    let clip = Bounds::new(
-        bounds.origin,
-        size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
-    );
-    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+    window.with_content_mask(Some(cell_clip(bounds)), |window| {
         for character in chars.into_iter().skip(first) {
             if y > bounds.origin.y + bounds.size.height {
                 break;
