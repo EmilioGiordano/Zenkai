@@ -131,15 +131,25 @@ impl SplitSlot {
     }
 
     pub(super) fn fill(&self, outcome: SplitOutcome) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = outcome;
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = outcome;
     }
 
     pub(super) fn read(&self) -> SplitOutcome {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-fn input_state(initial: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Entity<InputState> {
+fn input_state(
+    initial: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).default_value(initial.to_string()))
 }
 
@@ -186,7 +196,12 @@ impl Wizard {
             Step::Three => 3,
         };
         if self.whole_column {
-            t!("ttc.title.step_range", step = step, range = self.source.to_string()).to_string()
+            t!(
+                "ttc.title.step_range",
+                step = step,
+                range = self.source.to_string()
+            )
+            .to_string()
         } else {
             t!("ttc.title.step", step = step).to_string()
         }
@@ -231,7 +246,10 @@ impl Wizard {
     }
 
     pub(super) fn order(&self, piece: usize) -> ImportDateOrder {
-        self.orders.get(piece).copied().unwrap_or_else(default_order)
+        self.orders
+            .get(piece)
+            .copied()
+            .unwrap_or_else(default_order)
     }
 
     pub(super) fn job(&self) -> TextToColumns {
@@ -309,7 +327,11 @@ pub(super) fn field_text(entity: &Entity<InputState>, cx: &App) -> String {
 }
 
 fn sniff_delimiters(rows: &[PreviewRow]) -> Vec<Delimiter> {
-    let mut counts = [(Delimiter::Semicolon, 0usize), (Delimiter::Comma, 0), (Delimiter::Tab, 0)];
+    let mut counts = [
+        (Delimiter::Semicolon, 0usize),
+        (Delimiter::Comma, 0),
+        (Delimiter::Tab, 0),
+    ];
     let mut spaces = 0usize;
     for row in rows.iter().filter(|row| row.is_text) {
         for c in row.text.chars() {
@@ -379,14 +401,7 @@ pub(super) fn confirm_lines(plan: &SplitPlan) -> Vec<String> {
     });
     if plan.overwritten > 0 {
         let range = overwrite_range_text(plan);
-        lines.push(
-            t!(
-                "ttc.replace.cells",
-                count = plan.overwritten,
-                range = range
-            )
-            .to_string(),
-        );
+        lines.push(t!("ttc.replace.cells", count = plan.overwritten, range = range).to_string());
     }
     if plan.formulas > 0 {
         lines.push(t!("ttc.replace.formulas", count = plan.formulas).to_string());
@@ -401,13 +416,7 @@ pub(super) fn confirm_lines(plan: &SplitPlan) -> Vec<String> {
         lines.push(t!("ttc.replace.reworded", count = plan.general_changed).to_string());
     }
     if plan.general_dates > 0 {
-        lines.push(
-            t!(
-                "ttc.replace.dates_general",
-                count = plan.general_dates
-            )
-            .to_string(),
-        );
+        lines.push(t!("ttc.replace.dates_general", count = plan.general_dates).to_string());
     }
     if plan.date_unparsed > 0 {
         lines.push(t!("ttc.replace.dates", count = plan.date_unparsed).to_string());
@@ -426,7 +435,10 @@ fn overwrite_range_text(plan: &SplitPlan) -> String {
     if plan.overwrite_areas <= 3 {
         return bound.to_string();
     }
-    let first = plan.overwrite_first.map(|range| range.to_string()).unwrap_or_default();
+    let first = plan
+        .overwrite_first
+        .map(|range| range.to_string())
+        .unwrap_or_default();
     t!(
         "ttc.replace.range.more",
         first = first,
@@ -509,10 +521,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return;
         }
-        let Some(workbook) = document
-            .workbook()
-            .filter(|_| !document.has_pending())
-        else {
+        let Some(workbook) = document.workbook().filter(|_| !document.has_pending()) else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
@@ -532,10 +541,7 @@ impl Workspace {
             return;
         };
         let whole_column = selection.rows() == MAX_ROWS;
-        if workbook
-            .filled_cells_within(sheet, source, 1)
-            .is_empty()
-        {
+        if workbook.filled_cells_within(sheet, source, 1).is_empty() {
             self.notify(Severity::Info, t!("ttc.refuse.empty"), cx);
             return;
         }
@@ -740,13 +746,17 @@ impl Workspace {
         if wizard.phase != Phase::Scanning {
             return;
         }
-        wizard.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        wizard
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         cx.notify();
     }
 
     fn cancel_text_split(&mut self, cx: &mut Context<Self>) {
         if let Some(splitting) = &self.text_splitting {
-            splitting.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            splitting
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         cx.notify();
     }
@@ -1303,9 +1313,7 @@ impl Workspace {
 
     fn text_wizard_busy_or_advanced(&self) -> bool {
         match &self.text_columns {
-            Session::Open(wizard) => {
-                wizard.phase != Phase::Editing || wizard.advanced_open
-            }
+            Session::Open(wizard) => wizard.phase != Phase::Editing || wizard.advanced_open,
             Session::Idle => true,
         }
     }
@@ -1380,12 +1388,7 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     let workbook = document::read_shared(&shared);
-                    workbook.plan_text_to_columns(
-                        sheet,
-                        &job,
-                        &stop,
-                        &AtomicU32::new(0),
-                    )
+                    workbook.plan_text_to_columns(sheet, &job, &stop, &AtomicU32::new(0))
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
@@ -1629,11 +1632,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn confirm_text_to_columns(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn confirm_text_to_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };

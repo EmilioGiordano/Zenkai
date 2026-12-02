@@ -252,7 +252,11 @@ pub fn defaults() -> Vec<Binding> {
         ),
         bind("escape", CloseTextToColumns, Some("TextColumnsConfirm")),
         bind("tab", FocusNextControl, Some("TextColumnsConfirm")),
-        bind("shift-tab", FocusPreviousControl, Some("TextColumnsConfirm")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("TextColumnsConfirm"),
+        ),
         bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
         bind("tab", FocusNextControl, Some("GoalSeekDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
@@ -1272,12 +1276,10 @@ mod tests {
                 .map(|binding| binding.chord.as_str().to_string())
                 .collect()
         };
-        assert!(
-            !defaults().iter().any(|binding| {
-                binding.action.name() == <TextToColumns as Action>::name_for_type()
-                    || binding.action.name() == <CancelTextToColumns as Action>::name_for_type()
-            })
-        );
+        assert!(!defaults().iter().any(|binding| {
+            binding.action.name() == <TextToColumns as Action>::name_for_type()
+                || binding.action.name() == <CancelTextToColumns as Action>::name_for_type()
+        }));
         for context in [
             "TextColumnsWizard",
             "TextColumnsAdvanced",
@@ -1289,18 +1291,12 @@ mod tests {
                 "CloseTextToColumns in {context}"
             );
             assert_eq!(
-                chords(
-                    context,
-                    <FocusNextControl as Action>::name_for_type()
-                ),
+                chords(context, <FocusNextControl as Action>::name_for_type()),
                 ["tab"],
                 "FocusNextControl in {context}"
             );
             assert_eq!(
-                chords(
-                    context,
-                    <FocusPreviousControl as Action>::name_for_type()
-                ),
+                chords(context, <FocusPreviousControl as Action>::name_for_type()),
                 ["shift-tab"],
                 "FocusPreviousControl in {context}"
             );

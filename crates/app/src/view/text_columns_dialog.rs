@@ -150,7 +150,9 @@ fn radio_row(
         .child(
             v_flex()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                .children(description.map(|text| div().text_color(muted(theme)).text_xs().child(text))),
+                .children(
+                    description.map(|text| div().text_color(muted(theme)).text_xs().child(text)),
+                ),
         )
 }
 
@@ -402,9 +404,9 @@ impl Workspace {
             .text_sm()
             .text_color(theme.foreground)
             .when(focused, |row| row.shadow(focus_ring(theme)))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.text_toggle_delimited(false, window, cx)
-            }))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.text_toggle_delimited(false, window, cx)),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if activates(event) {
                     this.text_toggle_delimited(false, window, cx);
@@ -452,27 +454,18 @@ impl Workspace {
         for row in wizard.preview.iter() {
             if !row.is_text {
                 rows = rows.child(
-                    h_flex()
-                        .gap_1()
-                        .child(div().child(row.text.clone()))
-                        .child(
-                            div()
-                                .text_color(muted(theme))
-                                .child(t!("ttc.preview.not_text_kept")),
-                        ),
+                    h_flex().gap_1().child(div().child(row.text.clone())).child(
+                        div()
+                            .text_color(muted(theme))
+                            .child(t!("ttc.preview.not_text_kept")),
+                    ),
                 );
                 continue;
             }
             let mut line = h_flex().items_center();
             for (index, piece) in row.pieces.iter().take(MAX_SHOWN_COLUMNS).enumerate() {
                 if index > 0 {
-                    line = line.child(
-                        div()
-                            .w(rem_px(1.0))
-                            .flex_none()
-                            .h_full()
-                            .bg(muted(theme)),
-                    );
+                    line = line.child(div().w(rem_px(1.0)).flex_none().h_full().bg(muted(theme)));
                 }
                 line = line.child(div().child(piece.clone()));
             }
@@ -601,12 +594,7 @@ impl Workspace {
                                 cx,
                                 || Box::new(crate::actions::TextToColumnsOther),
                             ))
-                            .child(field_row(
-                                t!("ttc.delim.other"),
-                                &wizard.other,
-                                window,
-                                cx,
-                            )),
+                            .child(field_row(t!("ttc.delim.other"), &wizard.other, window, cx)),
                     ),
             )
             .child(check_row(
@@ -786,25 +774,14 @@ impl Workspace {
                         |cell| cell.shadow(focus_ring(theme)),
                     )
                     .when(is_break, |cell| {
-                        cell.child(
-                            div()
-                                .w(rem_px(2.0))
-                                .h(rem_px(14.0))
-                                .bg(if selected {
-                                    theme.primary
-                                } else {
-                                    muted(theme)
-                                }),
-                        )
+                        cell.child(div().w(rem_px(2.0)).h(rem_px(14.0)).bg(if selected {
+                            theme.primary
+                        } else {
+                            muted(theme)
+                        }))
                     })
-                    .child(
-                        div()
-                            .text_color(muted(theme))
-                            .child(c.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.text_ruler_click(index, cx)
-                    })),
+                    .child(div().text_color(muted(theme)).child(c.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.text_ruler_click(index, cx))),
             );
         }
         v_flex()
@@ -869,12 +846,18 @@ impl Workspace {
             let selected = wizard.selected_column == piece;
             let format = wizard.format(piece);
             let header: AnyElement = match format {
-                ColumnFormat::General => div().child(t!("ttc.preview.header.general")).into_any_element(),
-                ColumnFormat::Text => div().child(t!("ttc.preview.header.text")).into_any_element(),
+                ColumnFormat::General => div()
+                    .child(t!("ttc.preview.header.general"))
+                    .into_any_element(),
+                ColumnFormat::Text => div()
+                    .child(t!("ttc.preview.header.text"))
+                    .into_any_element(),
                 ColumnFormat::Date(order) => div()
                     .child(t!("ttc.preview.header.date", order = order_label(order)))
                     .into_any_element(),
-                ColumnFormat::Skip => div().child(t!("ttc.preview.header.skip")).into_any_element(),
+                ColumnFormat::Skip => div()
+                    .child(t!("ttc.preview.header.skip"))
+                    .into_any_element(),
             };
             let dimmed = format == ColumnFormat::Skip;
             let mut values = h_flex().gap_2();
@@ -915,9 +898,7 @@ impl Workspace {
                     .when(selected, |row| row.aria_active_descendant())
                     .when(focused, |row| row.shadow(focus_ring(theme)))
                     .when(dimmed, |row| row.opacity(0.6))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.text_select_column(piece, cx)
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.text_select_column(piece, cx)))
                     .child(
                         div()
                             .text_xs()
@@ -1106,17 +1087,14 @@ impl Workspace {
             )
             .child(group)
             .child(date_row)
-            .when(selected == ColumnFormat::General && !examples.is_empty(), |formats| {
-                formats.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted(theme))
-                        .child(
-                            t!("ttc.format.general_note", examples = examples.join(", "))
-                                .to_string(),
-                        ),
-                )
-            })
+            .when(
+                selected == ColumnFormat::General && !examples.is_empty(),
+                |formats| {
+                    formats.child(div().text_xs().text_color(muted(theme)).child(
+                        t!("ttc.format.general_note", examples = examples.join(", ")).to_string(),
+                    ))
+                },
+            )
             .into_any_element()
     }
 
@@ -1152,12 +1130,7 @@ impl Workspace {
                             TEXT_CONTRAST,
                         ))
                         .role(Role::Alert)
-                        .child(
-                            wizard
-                                .destination_error
-                                .clone()
-                                .unwrap_or_default(),
-                        ),
+                        .child(wizard.destination_error.clone().unwrap_or_default()),
                 )
             })
             .when(wizard.destination_error.is_none(), |destination| {
@@ -1174,11 +1147,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_text_dest_valid(
-        &self,
-        wizard: &Wizard,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_text_dest_valid(&self, wizard: &Wizard, cx: &mut Context<Self>) -> AnyElement {
         let text = field_text(&wizard.destination_text, cx);
         let valid = self
             .documents
