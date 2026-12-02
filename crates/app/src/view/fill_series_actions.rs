@@ -3,37 +3,44 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::*;
-use zenkai_engine::{EngineError, SeriesIn, SeriesRefusal, SeriesRequest};
+use zenkai_engine::{Engine, EngineError, SeriesIn, SeriesPlan, SeriesRequest, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, Range, ValueKind, WorkbookId};
+use zenkai_types::{CellPos, Range, SheetId, ValueKind, WorkbookId};
 
-use crate::job_pill::SHOW_AFTER;
-
-const TICK: Duration = Duration::from_millis(120);
-const WARNING_STOPS: usize = 2;
-
-fn fill_stops(dialog: &Dialog) -> usize {
-    match dialog.kind {
-        Kind::AutoFill => 4,
-        Kind::Date => 7,
-        Kind::Linear | Kind::Growth => 6,
-    }
-}
-
-use super::fill_series::{Dialog, Planning, RunOutcome, Running, Session, Warning};
+use super::fill_series::{
+    Dialog, FilledStats, Planning, RunOutcome, Running, Session, Warning, seed_cells,
+};
 use super::{Severity, Workspace};
 use crate::document::{self, Document};
 use crate::fill_series::{
-    Axis, FocusTarget, Kind, KindOfSeed, Unit, busy_hint, busy_text, cancelled_text,
-    engine_refusal_text, field_message, parse_step, parse_stop, result_columns, result_down,
-    result_right, result_rows, seed_text, stop_needed_message, unreachable_text, warning_count,
+    Axis, FocusTarget, Kind, KindOfSeed, busy_hint, busy_text, cancelled_text, engine_refusal_text,
+    field_text, parse_fields, result_columns, result_down, result_right, result_rows, seed_text,
+    stop_needed_message, warning_count,
 };
+use crate::job_pill::SHOW_AFTER;
 
-fn texts_of(dialog: &Dialog, cx: &mut Context<Workspace>) -> (String, String) {
+const TICK: Duration = Duration::from_millis(120);
+
+fn texts_of(dialog: &Dialog, cx: &App) -> (String, String) {
     (
         dialog.step.read(cx).value().to_string(),
         dialog.stop.read(cx).value().to_string(),
     )
+}
+
+// The focus goes back to the control that had it when OK was pressed.
+fn focused_fill_target(dialog: &Dialog, window: &Window, cx: &App) -> FocusTarget {
+    if dialog.axis_focus.is_focused(window) {
+        FocusTarget::Axis
+    } else if dialog.kind_focus.is_focused(window) {
+        FocusTarget::Kind
+    } else if dialog.step.focus_handle(cx).is_focused(window) {
+        FocusTarget::Step
+    } else if dialog.kind == Kind::AutoFill {
+        FocusTarget::Kind
+    } else {
+        FocusTarget::Stop
+    }
 }
 
 // The seed order matches the engine: empty, formula, error value, text.
@@ -53,19 +60,40 @@ fn classify_seed(input: &str, kind: ValueKind, series: Kind) -> Option<KindOfSee
     None
 }
 
+// A single cell without a Stop value names a bad seed before it asks for the
+// Stop value. When the rows cannot be read the plan reports the same failure.
+fn stop_needed_refusal(
+    workbook: &Workbook,
+    sheet: SheetId,
+    range: Range,
+    axis: Axis,
+    kind: Kind,
+) -> (String, FocusTarget) {
+    let bad_seed = workbook
+        .skipped_rows(sheet, range)
+        .ok()
+        .and_then(|skipped| {
+            seed_cells(range, axis, &skipped)
+                .into_iter()
+                .find_map(|pos| {
+                    let view = workbook.cell(sheet, pos);
+                    classify_seed(&workbook.input(sheet, pos), view.kind, kind)
+                        .map(|seed| seed_text(seed, pos, &view.text))
+                })
+        });
+    bad_seed.unwrap_or_else(|| (stop_needed_message(), FocusTarget::Stop))
+}
+
 fn shown_step_text(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty() { "1" } else { trimmed }
 }
 
 impl Workspace {
-    fn focus_fill_target(
-        &self,
-        dialog: &Dialog,
-        target: FocusTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn focus_fill_target(&self, target: FocusTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Session::Entry(dialog) = &self.fill_series else {
+            return;
+        };
         match target {
             FocusTarget::Axis => window.focus(&dialog.axis_focus, cx),
             FocusTarget::Kind => window.focus(&dialog.kind_focus, cx),
@@ -86,16 +114,17 @@ impl Workspace {
 
     fn refuse_fill_entry(
         &mut self,
-        mut dialog: Box<Dialog>,
         message: String,
         target: FocusTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Session::Entry(dialog) = &mut self.fill_series else {
+            return;
+        };
         dialog.refused = Some(message);
         dialog.refused_target = Some(target);
-        self.focus_fill_target(&dialog, target, window, cx);
-        self.fill_series = Session::Entry(dialog);
+        self.focus_fill_target(target, window, cx);
         cx.notify();
     }
 
@@ -108,66 +137,45 @@ impl Workspace {
         let origin = dialog.origin;
         let (axis, kind, unit) = (dialog.axis, dialog.kind, dialog.unit);
         let (step_text, stop_text) = texts_of(dialog, cx);
+        let back_to = focused_fill_target(dialog, window, cx);
         let language = zenkai_i18n::active().language();
-        let step = parse_step(&step_text, language);
-        let stop = parse_stop(&stop_text, kind, language);
-        let back_to = self.fill_series_focused(dialog, window);
-        if step.is_none() {
-            let message =
-                field_message(true, Ok(())).expect("a bad Step value always has a message");
-            let dialog = self.take_fill_dialog().expect("Entry was checked");
-            self.refuse_fill_entry(dialog, message, FocusTarget::Step, window, cx);
-            return;
-        }
-        if let Err(error) = &stop {
-            let message =
-                field_message(false, Err(*error)).expect("a bad Stop value always has a message");
-            let dialog = self.take_fill_dialog().expect("Entry was checked");
-            self.refuse_fill_entry(dialog, message, FocusTarget::Stop, window, cx);
-            return;
-        }
-        let (step, stop) = (step.expect("Step parsed"), stop.expect("Stop parsed"));
+        let (step, stop) = match parse_fields(&step_text, &stop_text, kind, language) {
+            Ok(fields) => fields,
+            Err(error) => {
+                let (message, target) = field_text(error);
+                self.refuse_fill_entry(message, target, window, cx);
+                return;
+            }
+        };
         let range = origin.before.range();
         let extent = match axis {
             Axis::Columns => range.rows(),
             Axis::Rows => u32::from(range.cols()),
         };
-        let needs_stop = extent == 1 && stop.is_none() && kind != Kind::AutoFill;
-        let current = self
+        let Some(document) = self
             .documents
             .active()
-            .filter(|document| origin.is_current(document));
-        let Some(document) = current else {
+            .filter(|document| origin.is_current(document))
+        else {
             self.fill_series = Session::Idle;
             self.focus_grid(window, cx);
             return;
         };
         let sheet = document.sheet;
-        let Some(workbook) = document.workbook() else {
+        if extent == 1 && stop.is_none() && kind != Kind::AutoFill {
+            let Some(workbook) = document.workbook() else {
+                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+                return;
+            };
+            let (message, target) = stop_needed_refusal(&workbook, sheet, range, axis, kind);
+            drop(workbook);
+            self.refuse_fill_entry(message, target, window, cx);
+            return;
+        }
+        let Some(shared) = document.begin_read() else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        if needs_stop {
-            let skipped = workbook.skipped_rows(sheet, range).unwrap_or_default();
-            let seeds = super::fill_series::seed_cells(range, axis, &skipped);
-            let seed = seeds.into_iter().find_map(|pos| {
-                let view = workbook.cell(sheet, pos);
-                classify_seed(workbook.input(sheet, pos).as_str(), view.kind, kind)
-                    .map(|seed_kind| (pos, seed_kind))
-            });
-            drop(workbook);
-            if let Some((cell, seed_kind)) = seed {
-                let (message, target) =
-                    seed_text(seed_kind, cell, &self.fill_series_error_text(sheet, cell));
-                let dialog = self.take_fill_dialog().expect("Entry was checked");
-                self.refuse_fill_entry(dialog, message, target, window, cx);
-                return;
-            }
-            let dialog = self.take_fill_dialog().expect("Entry was checked");
-            self.refuse_fill_entry(dialog, stop_needed_message(), FocusTarget::Stop, window, cx);
-            return;
-        }
-        drop(workbook);
         let request = SeriesRequest {
             range,
             series_in: axis.engine(),
@@ -175,19 +183,17 @@ impl Workspace {
             step,
             stop,
         };
-        let Some(shared) = document.begin_read() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        let Session::Entry(dialog) = std::mem::take(&mut self.fill_series) else {
             return;
         };
-        let dialog = self.take_fill_dialog().expect("Entry was checked");
         self.fill_series_requests += 1;
-        let id_plan = self.fill_series_requests;
+        let id = self.fill_series_requests;
         let cancel = Arc::new(AtomicBool::new(false));
+        let stop_planning = Arc::clone(&cancel);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let stop_cancel = Arc::clone(&cancel);
         self.fill_series = Session::Planning(Planning {
-            id: id_plan,
+            id,
             dialog,
             request,
             cancel,
@@ -198,11 +204,11 @@ impl Workspace {
             let planned = cx
                 .background_executor()
                 .spawn(async move {
-                    document::read_shared(&shared).plan_series(sheet, request, &stop_cancel)
+                    document::read_shared(&shared).plan_series(sheet, request, &stop_planning)
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
-                this.finish_fill_plan(id_plan, back_to, request, planned, window, cx)
+                this.finish_fill_plan(id, back_to, planned, window, cx)
             });
             if let Err(error) = update {
                 tracing::debug!(%error, "workspace closed while a series was planned");
@@ -211,38 +217,11 @@ impl Workspace {
         .detach();
     }
 
-    fn take_fill_dialog(&mut self) -> Option<Box<Dialog>> {
-        match std::mem::take(&mut self.fill_series) {
-            Session::Entry(dialog) => Some(dialog),
-            _ => None,
-        }
-    }
-
-    fn fill_series_focused(&self, dialog: &Dialog, window: &Window) -> FocusTarget {
-        if dialog.axis_focus.is_focused(window) {
-            FocusTarget::Axis
-        } else if dialog.kind_focus.is_focused(window) {
-            FocusTarget::Kind
-        } else {
-            FocusTarget::Stop
-        }
-    }
-
-    fn fill_series_error_text(&self, sheet: zenkai_types::SheetId, cell: CellPos) -> String {
-        self.documents
-            .active()
-            .filter(|document| document.sheet == sheet)
-            .and_then(Document::workbook)
-            .map(|workbook| workbook.cell(sheet, cell).text.clone())
-            .unwrap_or_default()
-    }
-
     fn finish_fill_plan(
         &mut self,
         id: u64,
         back_to: FocusTarget,
-        request: SeriesRequest,
-        planned: Result<zenkai_engine::SeriesPlan, EngineError>,
+        planned: Result<SeriesPlan, EngineError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -252,30 +231,27 @@ impl Workspace {
         if planning.id != id {
             return;
         }
-        let Session::Planning(planning) = std::mem::replace(&mut self.fill_series, Session::Idle)
+        let Session::Planning(Planning {
+            dialog, request, ..
+        }) = std::mem::take(&mut self.fill_series)
         else {
             return;
         };
         let current = self
             .documents
             .active()
-            .is_some_and(|document| planning.dialog.origin.is_current(document));
+            .is_some_and(|document| dialog.origin.is_current(document));
         if !current {
             self.focus_grid(window, cx);
             return;
         }
         match planned {
-            Err(EngineError::Series(SeriesRefusal::Unreachable)) => {
-                let (step_text, stop_text) = texts_of(&planning.dialog, cx);
-                let message = unreachable_text(shown_step_text(&step_text), stop_text.trim());
-                self.refuse_fill_entry(planning.dialog, message, FocusTarget::Stop, window, cx);
-            }
             Err(EngineError::Series(refusal)) => {
-                if let Some((message, target)) = engine_refusal_text(&refusal) {
-                    self.refuse_fill_entry(planning.dialog, message, target, window, cx);
-                } else {
-                    self.focus_grid(window, cx);
-                }
+                let (step_text, stop_text) = texts_of(&dialog, cx);
+                let (message, target) =
+                    engine_refusal_text(&refusal, shown_step_text(&step_text), stop_text.trim());
+                self.fill_series = Session::Entry(dialog);
+                self.refuse_fill_entry(message, target, window, cx);
             }
             Err(EngineError::Cancelled) => self.focus_grid(window, cx),
             Err(error) => {
@@ -283,12 +259,8 @@ impl Workspace {
                 self.notify(Severity::Error, error.to_string(), cx);
                 self.focus_grid(window, cx);
             }
-            Ok(plan) => {
-                if plan.occupied() > 0 {
-                    let Some(written) = plan.written() else {
-                        self.focus_grid(window, cx);
-                        return;
-                    };
+            Ok(plan) => match plan.written() {
+                Some(written) if plan.occupied() > 0 => {
                     let warning = Warning {
                         count: warning_count(plan.occupied(), written),
                         request,
@@ -297,23 +269,24 @@ impl Workspace {
                         focus: cx.focus_handle(),
                         cancel_focus: cx.focus_handle().tab_stop(true),
                         replace_focus: cx.focus_handle().tab_stop(true),
-                        dialog: planning.dialog,
+                        dialog,
                     };
                     window.focus(&warning.cancel_focus, cx);
                     self.fill_series = Session::Warning(Box::new(warning));
                     cx.notify();
-                } else {
-                    self.fill_series = Session::Entry(planning.dialog);
+                }
+                _ => {
+                    self.fill_series = Session::Entry(dialog);
                     self.start_fill_write(request, plan.cells(), window, cx);
                 }
-            }
+            },
         }
     }
 
     // The fill runs in the same background edit as every other write, so
     // Cancel leaves no undo step: the engine computes off to the side and the
     // edit only lands when it ends.
-    fn start_fill_write(
+    pub(super) fn start_fill_write(
         &mut self,
         request: SeriesRequest,
         total: u64,
@@ -324,9 +297,12 @@ impl Workspace {
             return;
         };
         let origin = dialog.origin;
-        let id = origin.document;
         let sheet = origin.sheet;
-        let mark = self.documents.get(id).map(|document| document.edit_mark());
+        let mark = self
+            .documents
+            .active()
+            .filter(|document| origin.is_current(document))
+            .map(Document::edit_mark);
         let Some(mark) = mark else {
             self.fill_series = Session::Idle;
             self.focus_grid(window, cx);
@@ -339,37 +315,31 @@ impl Workspace {
         let stop = Arc::clone(&cancel);
         let watch = Arc::clone(&progress);
         let queued = self.edit(window, cx, move |workbook| {
-            let stats = match workbook.fill_series(sheet, request, &stop, &watch) {
-                Ok(plan) => {
-                    let reach = plan.reach();
-                    RunOutcome::Filled(super::fill_series::FilledStats {
-                        cells: plan.cells(),
-                        written: plan.written(),
-                        lines: reach.map(|reach| reach.lines).unwrap_or(0),
-                        last: reach.map(|reach| reach.last).unwrap_or(request.range.end),
-                        stopped: reach.map(|reach| reach.stopped).unwrap_or(false),
+            let settled = match workbook.fill_series(sheet, request, &stop, &watch) {
+                Ok(plan) => match (plan.written(), plan.reach()) {
+                    (Some(written), Some(reach)) => RunOutcome::Filled(FilledStats {
+                        written,
+                        reach,
                         columns: request.series_in == SeriesIn::Columns,
-                    })
-                }
+                    }),
+                    _ => RunOutcome::Unchanged,
+                },
                 Err(EngineError::Cancelled) => RunOutcome::Cancelled,
                 Err(error) => RunOutcome::Failed(error.to_string()),
             };
-            *left.lock().unwrap_or_else(PoisonError::into_inner) = stats;
+            *left.lock().unwrap_or_else(PoisonError::into_inner) = settled;
             Ok(())
         });
         if !queued {
+            self.focus_fill_target(FocusTarget::Axis, window, cx);
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         }
-        self.fill_series_requests += 1;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.fill_series = Session::Running(Running {
-            id,
+            id: origin.document,
             origin,
-            request,
-            total,
-            progress: Arc::clone(&progress),
             cancel,
             outcome,
             mark,
@@ -388,23 +358,13 @@ impl Workspace {
     ) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHOW_AFTER).await;
-            let tick = this.update(cx, |this, cx| {
-                if !this.fill_series_running() {
-                    return false;
-                }
-                this.tick_fill_series(progress, total, cx)
-            });
-            let Ok(true) = tick else {
+            let tick = this.update(cx, |this, cx| this.tick_fill_series(&progress, total, cx));
+            if !matches!(tick, Ok(true)) {
                 return;
-            };
+            }
             loop {
                 cx.background_executor().timer(TICK).await;
-                let tick = this.update(cx, |this, cx| {
-                    if !this.fill_series_running() {
-                        return false;
-                    }
-                    this.tick_fill_series(progress, total, cx)
-                });
+                let tick = this.update(cx, |this, cx| this.tick_fill_series(&progress, total, cx));
                 if !matches!(tick, Ok(true)) {
                     return;
                 }
@@ -415,7 +375,7 @@ impl Workspace {
 
     fn tick_fill_series(
         &mut self,
-        progress: Arc<AtomicU64>,
+        progress: &AtomicU64,
         total: u64,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -449,49 +409,36 @@ impl Workspace {
             return;
         };
         self.busy = None;
+        self.refocus_grid = true;
         match outcome {
             RunOutcome::Waiting | RunOutcome::Cancelled => {
-                self.forget_fill_series(&running, cx);
+                self.forget_fill_series(&running);
                 self.notify(Severity::Info, cancelled_text(), cx);
-                self.refocus_grid = true;
             }
-            RunOutcome::Failed(message) => {
-                self.notify(Severity::Error, message, cx);
-                self.refocus_grid = true;
-            }
-            RunOutcome::Filled(stats) => self.settle_filled_series(running, stats, cx),
+            RunOutcome::Failed(message) => self.notify(Severity::Error, message, cx),
+            RunOutcome::Unchanged => self.forget_fill_series(&running),
+            RunOutcome::Filled(stats) => self.settle_filled_series(&running, &stats, cx),
         }
         cx.notify();
     }
 
     fn settle_filled_series(
         &mut self,
-        running: Running,
-        stats: super::fill_series::FilledStats,
+        running: &Running,
+        stats: &FilledStats,
         cx: &mut Context<Self>,
     ) {
-        let id = running.id;
-        let Some(written) = stats.written else {
-            self.forget_fill_series(&running, cx);
-            self.refocus_grid = true;
-            return;
-        };
-        if self.documents.active_id() == Some(id) {
-            self.expand_fill_selection(&running, written, cx);
+        if self.documents.active_id() == Some(running.id) {
+            self.expand_fill_selection(running, stats.written, cx);
         }
-        let text = if stats.lines > 1 {
-            if stats.columns {
-                result_columns(stats.lines, u32::from(stats.last.row.get()) + 1)
-            } else {
-                result_rows(stats.lines, stats.last.col.letters())
-            }
-        } else if stats.columns {
-            result_down(u32::from(stats.last.row.get()) + 1, stats.stopped)
-        } else {
-            result_right(stats.last.col.letters(), stats.stopped)
+        let reach = stats.reach;
+        let text = match (reach.lines > 1, stats.columns) {
+            (true, true) => result_columns(reach.lines, reach.last.row.get() + 1),
+            (true, false) => result_rows(reach.lines, reach.last.col.letters()),
+            (false, true) => result_down(reach.last.row.get() + 1, reach.stopped),
+            (false, false) => result_right(reach.last.col.letters(), reach.stopped),
         };
         self.notify(Severity::Info, text, cx);
-        self.refocus_grid = true;
     }
 
     // The selection becomes the union of the old selection and the filled
@@ -515,84 +462,84 @@ impl Workspace {
         });
     }
 
-    fn forget_fill_series(&mut self, running: &Running, cx: &mut Context<Self>) {
+    fn forget_fill_series(&mut self, running: &Running) {
         if let Some(document) = self.documents.get_mut(running.id)
             && document.forget_unchanged_edit(running.mark)
         {
             self.retitle = true;
         }
-        let _ = cx;
     }
 
     // The document the fill ran in is gone, or a newer one took its place.
     pub(super) fn abandon_fill_series(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        let ours = match &self.fill_series {
-            Session::Planning(planning) => planning.dialog.origin.document == id,
-            Session::Running(running) => running.id == id,
-            Session::Entry(_) | Session::Warning(_) => false,
-            Session::Idle => false,
-        };
-        if ours {
-            if let Session::Planning(planning) = &self.fill_series {
+        match &self.fill_series {
+            Session::Planning(planning) if planning.dialog.origin.document == id => {
                 planning.cancel.store(true, Ordering::Relaxed);
             }
-            if let Session::Running(running) = &self.fill_series {
+            Session::Running(running) if running.id == id => {
                 running.cancel.store(true, Ordering::Relaxed);
             }
-            self.fill_series = Session::Idle;
-            self.busy = None;
-            cx.notify();
+            _ => return,
         }
+        self.fill_series = Session::Idle;
+        self.busy = None;
+        cx.notify();
     }
 
     pub(super) fn confirm_fill_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Session::Warning(_) = &self.fill_series else {
+        if !matches!(self.fill_series, Session::Warning(_)) {
+            return;
+        }
+        let Session::Warning(warning) = std::mem::take(&mut self.fill_series) else {
             return;
         };
-        let Session::Warning(warning) = std::mem::replace(&mut self.fill_series, Session::Idle)
-        else {
-            return;
-        };
-        self.fill_series = Session::Entry(warning.dialog);
-        self.start_fill_write(warning.request, warning.total, window, cx);
+        let Warning {
+            dialog,
+            request,
+            total,
+            ..
+        } = *warning;
+        self.fill_series = Session::Entry(dialog);
+        self.start_fill_write(request, total, window, cx);
     }
 
     // Cancel, Esc or a second Esc: back to the dialog with every field intact,
     // a second Esc leaves. Nothing was written, so there is no undo step.
     pub(super) fn close_fill_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.fill_series, Session::Running(_) | Session::Idle) {
-            return;
-        }
-        match std::mem::take(&mut self.fill_series) {
+        match &self.fill_series {
             Session::Entry(_) => {
+                self.fill_series = Session::Idle;
                 self.focus_grid(window, cx);
             }
-            Session::Warning(warning) => {
-                let back_to = warning.back_to;
-                let mut dialog = warning.dialog;
+            Session::Warning(_) => {
+                let Session::Warning(warning) = std::mem::take(&mut self.fill_series) else {
+                    return;
+                };
+                let Warning {
+                    mut dialog,
+                    back_to,
+                    ..
+                } = *warning;
                 dialog.refused = None;
                 dialog.refused_target = None;
-                self.focus_fill_target(&dialog, back_to, window, cx);
                 self.fill_series = Session::Entry(dialog);
+                self.focus_fill_target(back_to, window, cx);
                 cx.notify();
             }
-            Session::Planning(planning) => {
-                planning.cancel.store(true, Ordering::Relaxed);
-                self.focus_grid(window, cx);
-            }
-            Session::Running(_) | Session::Idle => {}
+            Session::Idle | Session::Planning(_) | Session::Running(_) => {}
         }
     }
 
-    // Esc in the grid, or the palette entry, while the strip shows. The fill
-    // is computed off to the side and never starts its write, so there is
+    // Esc in the grid, or the palette entry, while a fill plans or runs. The
+    // fill is computed off to the side and never starts its write, so there is
     // nothing to roll back and nothing to undo.
-    pub(super) fn cancel_fill_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Session::Running(running) = &self.fill_series {
-            running.cancel.store(true, Ordering::Relaxed);
-            window.focus(&running.focus, cx);
-            cx.notify();
+    pub(super) fn cancel_fill_series(&mut self, cx: &mut Context<Self>) {
+        match &self.fill_series {
+            Session::Planning(planning) => planning.cancel.store(true, Ordering::Relaxed),
+            Session::Running(running) => running.cancel.store(true, Ordering::Relaxed),
+            Session::Idle | Session::Entry(_) | Session::Warning(_) => return,
         }
+        cx.notify();
     }
 
     pub(super) fn pick_fill_axis(
@@ -621,29 +568,22 @@ impl Workspace {
         }
     }
 
-    pub(super) fn pick_fill_unit(
-        &mut self,
-        unit: Unit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Session::Entry(dialog) = &mut self.fill_series {
-            if dialog.kind == Kind::Date {
-                dialog.unit = unit;
-                cx.notify();
-            }
+    pub(super) fn pick_fill_unit(&mut self, unit: Unit, cx: &mut Context<Self>) {
+        if let Session::Entry(dialog) = &mut self.fill_series
+            && dialog.kind == Kind::Date
+        {
+            dialog.unit = unit;
+            cx.notify();
         }
     }
 
     // Arrow keys move and select together, as in the Paste Special group.
-    pub(super) fn step_fill_axis(&mut self, delta: i8, cx: &mut Context<Self>) {
+    pub(super) fn toggle_fill_axis(&mut self, cx: &mut Context<Self>) {
         if let Session::Entry(dialog) = &mut self.fill_series {
-            if delta != 0 {
-                dialog.axis = match dialog.axis {
-                    Axis::Rows => Axis::Columns,
-                    Axis::Columns => Axis::Rows,
-                };
-            }
+            dialog.axis = match dialog.axis {
+                Axis::Rows => Axis::Columns,
+                Axis::Columns => Axis::Rows,
+            };
             cx.notify();
         }
     }
@@ -651,32 +591,17 @@ impl Workspace {
     pub(super) fn step_fill_kind(&mut self, delta: i8, cx: &mut Context<Self>) {
         if let Session::Entry(dialog) = &mut self.fill_series {
             let order = [Kind::Linear, Kind::Growth, Kind::Date, Kind::AutoFill];
-            let at = order
-                .iter()
-                .position(|kind| *kind == dialog.kind)
-                .unwrap_or(0);
-            let next = at
-                .saturating_add_signed(isize::from(delta))
-                .min(order.len() - 1);
-            dialog.kind = order[next];
+            dialog.kind = stepped(&order, dialog.kind, delta);
             cx.notify();
         }
     }
 
     pub(super) fn step_fill_unit(&mut self, delta: i8, cx: &mut Context<Self>) {
-        if let Session::Entry(dialog) = &mut self.fill_series {
-            if dialog.kind != Kind::Date {
-                return;
-            }
+        if let Session::Entry(dialog) = &mut self.fill_series
+            && dialog.kind == Kind::Date
+        {
             let order = [Unit::Day, Unit::Weekday, Unit::Month, Unit::Year];
-            let at = order
-                .iter()
-                .position(|unit| *unit == dialog.unit)
-                .unwrap_or(0);
-            let next = at
-                .saturating_add_signed(isize::from(delta))
-                .min(order.len() - 1);
-            dialog.unit = order[next];
+            dialog.unit = stepped(&order, dialog.unit, delta);
             cx.notify();
         }
     }
@@ -699,11 +624,6 @@ impl Workspace {
         root: E,
         cx: &mut Context<Self>,
     ) -> E {
-        use crate::actions::{
-            ApplyFillSeries, CancelFillSeries, CloseFillSeries, ConfirmFillSeries, FillSeries,
-            FillSeriesAxisNext, FillSeriesAxisPrevious, FillSeriesKindNext, FillSeriesKindPrevious,
-            FillSeriesUnitNext, FillSeriesUnitPrevious,
-        };
         root.on_action(
             cx.listener(|this, _: &FillSeries, window, cx| this.open_fill_series(window, cx)),
         )
@@ -716,15 +636,9 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CloseFillSeries, window, cx| this.close_fill_series(window, cx)),
         )
-        .on_action(
-            cx.listener(|this, _: &CancelFillSeries, window, cx| {
-                this.cancel_fill_series(window, cx)
-            }),
-        )
-        .on_action(
-            cx.listener(|this, _: &FillSeriesAxisPrevious, _, cx| this.step_fill_axis(-1, cx)),
-        )
-        .on_action(cx.listener(|this, _: &FillSeriesAxisNext, _, cx| this.step_fill_axis(1, cx)))
+        .on_action(cx.listener(|this, _: &CancelFillSeries, _, cx| this.cancel_fill_series(cx)))
+        .on_action(cx.listener(|this, _: &FillSeriesAxisPrevious, _, cx| this.toggle_fill_axis(cx)))
+        .on_action(cx.listener(|this, _: &FillSeriesAxisNext, _, cx| this.toggle_fill_axis(cx)))
         .on_action(
             cx.listener(|this, _: &FillSeriesKindPrevious, _, cx| this.step_fill_kind(-1, cx)),
         )
@@ -733,5 +647,48 @@ impl Workspace {
             cx.listener(|this, _: &FillSeriesUnitPrevious, _, cx| this.step_fill_unit(-1, cx)),
         )
         .on_action(cx.listener(|this, _: &FillSeriesUnitNext, _, cx| this.step_fill_unit(1, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_types::ValueKind;
+
+    use super::{classify_seed, shown_step_text};
+    use crate::fill_series::{Kind, KindOfSeed};
+
+    #[test]
+    fn an_empty_seed_is_refused_for_every_type() {
+        for kind in [Kind::Linear, Kind::Date, Kind::AutoFill] {
+            let seed = classify_seed("", ValueKind::Empty, kind);
+            assert!(matches!(seed, Some(KindOfSeed::Empty)));
+        }
+    }
+
+    #[test]
+    fn only_auto_fill_continues_a_formula() {
+        let linear = classify_seed("=A1+1", ValueKind::Number, Kind::Linear);
+        assert!(matches!(linear, Some(KindOfSeed::Formula)));
+        assert!(classify_seed("=A1+1", ValueKind::Number, Kind::AutoFill).is_none());
+    }
+
+    #[test]
+    fn an_error_value_is_named_before_text() {
+        let seed = classify_seed("#N/A", ValueKind::Error, Kind::Linear);
+        assert!(matches!(seed, Some(KindOfSeed::Error)));
+    }
+
+    #[test]
+    fn text_needs_auto_fill_and_numbers_pass() {
+        let text = classify_seed("Item 1", ValueKind::Text, Kind::Growth);
+        assert!(matches!(text, Some(KindOfSeed::Text)));
+        assert!(classify_seed("Item 1", ValueKind::Text, Kind::AutoFill).is_none());
+        assert!(classify_seed("5", ValueKind::Number, Kind::Linear).is_none());
+    }
+
+    #[test]
+    fn a_blank_step_is_shown_as_one() {
+        assert_eq!(shown_step_text("  "), "1");
+        assert_eq!(shown_step_text(" 2.5 "), "2.5");
     }
 }
