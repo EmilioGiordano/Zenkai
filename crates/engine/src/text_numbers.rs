@@ -266,12 +266,12 @@ pub(crate) fn read_typed_date(text: &str) -> Option<CalendarDate> {
             (1..).zip(MONTHS).find(|(_, name)| named(name))?.0
         }
     };
-    let year = match year.parse().ok()? {
+    let year: i32 = match year.parse().ok()? {
         year if year < 30 => 2000 + year,
         year if year < 100 => 1900 + year,
         year => year,
     };
-    CalendarDate::new(year, month, day.parse().ok()?)
+    CalendarDate::new(u32::try_from(year).ok()?, month, day.parse().ok()?)
 }
 
 #[cfg(test)]

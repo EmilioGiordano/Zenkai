@@ -377,6 +377,13 @@ mod tests {
         assert_eq!(input("31/31/2026", dmy), "'31/31/2026");
         assert_eq!(input("soon", dmy), "'soon");
     }
+}
+
+#[cfg(test)]
+mod no_panic {
+    use proptest::prelude::*;
+
+    use super::*;
 
     fn format() -> impl Strategy<Value = ColumnFormat> {
         prop_oneof![
