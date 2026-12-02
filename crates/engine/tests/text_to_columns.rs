@@ -141,16 +141,24 @@ fn dates_are_read_in_the_chosen_order() {
     assert_eq!(number(&book, "B1"), Some(46_303.0));
 }
 
-// Excel splits the text a cell shows, so a formatted number splits at its grouping comma;
-// kept deliberately.
+// Only text cells split: a number is deliberately not split by the text its format shows.
 #[test]
-fn a_number_splits_as_it_is_shown() {
-    let mut book = book_with(&[("A1", "1234.5")]);
+fn a_number_is_not_split_at_the_grouping_comma_it_shows() {
+    let mut book = book_with(&[("A1", "1234.5"), ("A2", "x,y"), ("B1", "kept")]);
     book.set_number_format(SHEET, range("A1"), "#,##0.00")
         .unwrap();
-    run(&mut book, &job("A1", comma_split())).unwrap();
-    assert_eq!(number(&book, "A1"), Some(1.0));
-    assert_eq!(number(&book, "B1"), Some(234.5));
+    assert_eq!(text(&book, "A1"), "1,234.50");
+    assert_eq!(
+        refusal(plan(&book, &job("A1", comma_split()))),
+        SplitRefusal::Nothing
+    );
+    let done = run(&mut book, &job("A1:A2", comma_split())).unwrap();
+    assert_eq!(done.plan.not_text, 1);
+    assert_eq!(done.changed, [range("A2:B2")]);
+    assert_eq!(number(&book, "A1"), Some(1234.5));
+    assert_eq!(text(&book, "A1"), "1,234.50");
+    assert_eq!(text(&book, "B1"), "kept");
+    assert_eq!(text(&book, "B2"), "y");
 }
 
 #[test]
