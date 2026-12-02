@@ -76,7 +76,8 @@ pub enum Relationships {
 }
 
 // Which inserted or deleted rows and columns leave an element right; Zenkai cannot shift
-// the ranges it names, as Excel would.
+// the ranges it names, as Excel would, except the numbers stored as text that
+// ignoredErrors holds, which are written again after each move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Reach {
     // The last row and column its ranges name.
@@ -288,8 +289,11 @@ impl Elements {
                 name,
                 place,
                 digest: digest(&xml),
+                reach: match name {
+                    "ignoredErrors" => ignored_errors_reach(&xml),
+                    _ => reach(node),
+                },
                 xml: xml.into(),
-                reach: reach(node),
             };
             match (&mut linked, points) {
                 (Some(linked), true) => linked.push(element),
@@ -387,10 +391,6 @@ impl Elements {
         (numbers, others)
     }
 
-    pub(crate) fn has_ignored_errors(&self) -> bool {
-        self.all().any(|element| element.name == "ignoredErrors")
-    }
-
     // Replaces the sheet's numberStoredAsText entry with `sqref`, keeping the other
     // rules; without it and without other rules the element goes.
     pub(crate) fn set_number_text_ignores(&mut self, sqref: Option<&str>) {
@@ -476,7 +476,7 @@ impl Elements {
             || self
                 .standalone
                 .iter()
-                .any(|e| !e.reach.survives(axis, from));
+                .any(|e| e.name == "ignoredErrors" || !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
         self.linked = Linked::Dropped;
         self.standalone.retain(|e| e.reach.survives(axis, from));
@@ -510,13 +510,21 @@ fn ignored_errors_reach(xml: &str) -> Reach {
     for child in document
         .root_element()
         .children()
-        .filter(|node| node.is_element())
+        .filter(|node| node.is_element() && !is_number_rule(*node))
     {
         if let Some(sqref) = child.attribute("sqref") {
             reach = reach.including(sqref);
         }
     }
     reach
+}
+
+fn is_number_rule(rule: Node) -> bool {
+    rule.attribute("numberStoredAsText") == Some("1")
+        && !has_content(rule)
+        && rule.attributes().all(|held| {
+            held.namespace().is_none() && matches!(held.name(), "sqref" | "numberStoredAsText")
+        })
 }
 
 // The names of the elements in the sheet's own extension list.
@@ -985,9 +993,7 @@ mod tests {
         let mut kept = elements(
             r#"<ignoredErrors><ignoredError sqref="A1" numberStoredAsText="1"/></ignoredErrors>"#,
         );
-        assert!(kept.has_ignored_errors());
         kept.set_number_text_ignores(None);
-        assert!(!kept.has_ignored_errors());
         assert_eq!(at(&kept, Place::AfterBreaks), "");
     }
 
@@ -1004,6 +1010,21 @@ mod tests {
         );
         let (numbers, _) = kept.ignored_error_parts();
         assert_eq!(numbers, vec!["A1 \"/><x&".to_string()]);
+    }
+
+    #[test]
+    fn a_move_keeps_the_ignored_rules_it_leaves_right() {
+        let mut kept = elements(concat!(
+            r#"<ignoredErrors><ignoredError sqref="A9" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors>"#
+        ));
+        let read = at(&kept, Place::AfterBreaks);
+        let before = kept.moved(Axis::Rows, 3).unwrap();
+        assert_eq!(at(&before, Place::AfterBreaks), read);
+        assert_eq!(at(&kept, Place::AfterBreaks), read);
+        let before = kept.moved(Axis::Rows, 2).unwrap();
+        assert_eq!(at(&before, Place::AfterBreaks), read);
+        assert_eq!(at(&kept, Place::AfterBreaks), "");
     }
 
     #[test]

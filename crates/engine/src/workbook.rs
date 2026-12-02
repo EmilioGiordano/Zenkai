@@ -855,10 +855,14 @@ impl Workbook {
 
     fn rebuild_ignored_xml(&mut self, sheet: SheetId) {
         if let Some(id) = self.sheet_key(sheet) {
-            let sqref = self.ignored.sqref_for(id);
-            self.carried
-                .set_number_text_ignores(id, (!sqref.is_empty()).then_some(&sqref));
+            self.write_ignored_xml(id);
         }
+    }
+
+    fn write_ignored_xml(&mut self, id: u32) {
+        let sqref = self.ignored.sqref_for(id);
+        self.carried
+            .set_number_text_ignores(id, (!sqref.is_empty()).then_some(&sqref));
     }
 
     fn log_lines(&mut self, sheet: SheetId, op: LineOp) {
@@ -1570,12 +1574,16 @@ impl Workbook {
     // count; a failed replay may have stopped anywhere, so it counts every sheet.
     fn history_replayed(&mut self, moved: Option<Vec<u32>>, replayed: bool, step: HistoryStep) {
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
-            match replayed {
-                true => self.carried.move_replayed(step),
-                false => self.carried.move_replay_failed(step),
+            let depth = self.model.undo_depth();
+            if replayed {
+                self.carried.move_replayed(step);
+                self.ignored.move_replayed(step, depth);
+                self.rewrite_stale_ignored_xml();
+            } else {
+                self.carried.move_replay_failed(step);
+                self.ignored.move_replay_failed(step, depth);
             }
         }
-        let line_moves = moved.as_ref().is_some_and(|_| replayed);
         let sheet_ids = match moved.filter(|_| replayed) {
             Some(ids) => ids,
             None => {
@@ -1583,15 +1591,7 @@ impl Workbook {
                 worksheets.iter().map(|ws| ws.sheet_id).collect()
             }
         };
-        self.carried.history_replayed(sheet_ids.clone());
-        // A replayed row or column move leaves shifted ignores behind, so the flags
-        // come back; content undos move no lines and keep their sets.
-        if line_moves && !sheet_ids.is_empty() {
-            for id in sheet_ids {
-                self.ignored.clear_sheet(id);
-                self.carried.set_number_text_ignores(id, None);
-            }
-        }
+        self.carried.history_replayed(sheet_ids);
     }
 
     fn columns_moved(&mut self, sheet: SheetId, from: ColIdx) {
@@ -1600,15 +1600,31 @@ impl Workbook {
         }
     }
 
-    // Moved rows or columns drop the sheet's ignores with its ignoredErrors element.
-    fn drop_moved_ignores(&mut self, sheet: SheetId) {
+    // Called after `rows_moved` or `columns_moved`, which take the sheet's elements as they
+    // were.
+    fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet)
-            && !self
+            && self.ignored.lines_moved(id, op, self.model.undo_depth())
+        {
+            self.rebuild_ignored_xml(sheet);
+        }
+    }
+
+    // An undo of a move gives back the elements each sheet had, whose ignoredErrors may hold
+    // ignores that edits made since then cleared.
+    fn rewrite_stale_ignored_xml(&mut self) {
+        let worksheets = &self.model.get_model().workbook.worksheets;
+        let ids: Vec<u32> = worksheets.iter().map(|ws| ws.sheet_id).collect();
+        for id in ids {
+            let written = self
                 .carried
                 .get(id)
-                .is_some_and(|settings| settings.elements.has_ignored_errors())
-        {
-            self.ignored.clear_sheet(id);
+                .map(|settings| settings.elements.ignored_error_parts().0)
+                .unwrap_or_default();
+            let written = IgnoredNumbers::from_parts([(id, written)]).sqref_for(id);
+            if written != self.ignored.sqref_for(id) {
+                self.write_ignored_xml(id);
+            }
         }
     }
 
@@ -3180,17 +3196,15 @@ impl Engine for Workbook {
         self.model
             .insert_rows(sheet.0, row_i32(at), count)
             .map_err(rejected)?;
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Row,
-                change: LineChange::Insert,
-                at: at.get(),
-                count: count.unsigned_abs(),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Insert,
+            at: at.get(),
+            count: count.unsigned_abs(),
+        };
+        self.log_lines(sheet, op);
         self.rows_moved(sheet, at);
-        self.drop_moved_ignores(sheet);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3199,17 +3213,15 @@ impl Engine for Workbook {
         self.model
             .delete_rows(sheet.0, row_i32(at), count)
             .map_err(rejected)?;
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Row,
-                change: LineChange::Delete,
-                at: at.get(),
-                count: count.unsigned_abs(),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Delete,
+            at: at.get(),
+            count: count.unsigned_abs(),
+        };
+        self.log_lines(sheet, op);
         self.rows_moved(sheet, at);
-        self.drop_moved_ignores(sheet);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3222,17 +3234,15 @@ impl Engine for Workbook {
         self.model
             .insert_columns(sheet.0, col_i32(at), i32::from(count))
             .map_err(rejected)?;
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Column,
-                change: LineChange::Insert,
-                at: u32::from(at.get()),
-                count: u32::from(count),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Column,
+            change: LineChange::Insert,
+            at: u32::from(at.get()),
+            count: u32::from(count),
+        };
+        self.log_lines(sheet, op);
         self.columns_moved(sheet, at);
-        self.drop_moved_ignores(sheet);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3255,17 +3265,15 @@ impl Engine for Workbook {
         } else {
             delete(self)?;
         }
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Column,
-                change: LineChange::Delete,
-                at: u32::from(at.get()),
-                count: u32::from(count),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Column,
+            change: LineChange::Delete,
+            at: u32::from(at.get()),
+            count: u32::from(count),
+        };
+        self.log_lines(sheet, op);
         self.columns_moved(sheet, at);
-        self.drop_moved_ignores(sheet);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -4695,6 +4703,93 @@ mod tests {
         book.redo().unwrap();
         assert!(book.number_text_ignored(sheet, a1));
         assert!(!book.number_text_flag(sheet, a1));
+    }
+
+    // Text numbers in A1, A5 and B2, with A5 ignored and another rule kept on B2.
+    fn book_with_an_ignore_and_another_rule() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        for (cell, text) in [("A1", "'1"), ("A5", "'5"), ("B2", "'2")] {
+            book.set_input(sheet, CellPos::parse_a1(cell).unwrap(), text)
+                .unwrap();
+        }
+        let part = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<sheetData/><ignoredErrors><ignoredError sqref="A5" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors></worksheet>"#
+        );
+        let mut budget = crate::sheet_elements::ElementBudget::workbook();
+        let settings = crate::sheet_settings::read(part, &mut budget);
+        let id = book.sheet_key(sheet).unwrap();
+        book.carried =
+            crate::sheet_settings::Carried::new(std::collections::HashMap::from([(id, settings)]));
+        book.ignored = ignored_from_carried(&book.model, &book.carried);
+        book
+    }
+
+    fn ignored_parts(book: &Workbook) -> (Vec<String>, Vec<String>) {
+        let id = book.sheet_key(SheetId(0)).unwrap();
+        book.carried
+            .get(id)
+            .map(|settings| settings.elements.ignored_error_parts())
+            .unwrap_or_default()
+    }
+
+    fn reopened(book: &Workbook) -> Workbook {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let target = crate::save::SaveTarget::Document;
+        crate::save::save_xlsx(book.save_snapshot(&path, target).unwrap()).unwrap();
+        crate::file::open_xlsx(&path).unwrap().workbook
+    }
+
+    #[test]
+    fn a_move_below_another_rule_shifts_the_ignore_and_keeps_the_rule() {
+        let sheet = SheetId(0);
+        let mut book = book_with_an_ignore_and_another_rule();
+        let read = ignored_parts(&book);
+        assert_eq!(read.0, ["A5"]);
+        assert_eq!(read.1.len(), 1);
+        book.insert_rows(sheet, RowIdx::clamped(2), 1).unwrap();
+        let shifted = (vec!["A6".to_string()], read.1.clone());
+        assert_eq!(ignored_parts(&book), shifted);
+        let saved = reopened(&book);
+        assert_eq!(ignored_parts(&saved), shifted);
+        assert!(saved.number_text_ignored(sheet, CellPos::parse_a1("A6").unwrap()));
+        assert!(saved.number_text_flag(sheet, CellPos::parse_a1("A1").unwrap()));
+        book.undo().unwrap();
+        assert_eq!(ignored_parts(&book), read);
+        book.redo().unwrap();
+        assert_eq!(ignored_parts(&book), shifted);
+    }
+
+    #[test]
+    fn a_move_above_another_rule_drops_the_rule_alone_and_its_undo_gives_it_back() {
+        let sheet = SheetId(0);
+        let mut book = book_with_an_ignore_and_another_rule();
+        let read = ignored_parts(&book);
+        book.delete_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        let shifted = (vec!["A4".to_string()], Vec::new());
+        assert_eq!(ignored_parts(&book), shifted);
+        assert_eq!(ignored_parts(&reopened(&book)), shifted);
+        book.undo().unwrap();
+        assert_eq!(ignored_parts(&book), read);
+        assert_eq!(ignored_parts(&reopened(&book)), read);
+    }
+
+    #[test]
+    fn an_edit_undone_after_a_move_leaves_the_saved_ignores_as_shown() {
+        let sheet = SheetId(0);
+        let mut book = book_with_an_ignore_and_another_rule();
+        let read = ignored_parts(&book);
+        book.add_sheet().unwrap();
+        book.insert_rows(SheetId(1), RowIdx::clamped(0), 1).unwrap();
+        book.set_input(sheet, CellPos::parse_a1("A5").unwrap(), "'6")
+            .unwrap();
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert!(book.number_text_flag(sheet, CellPos::parse_a1("A5").unwrap()));
+        assert_eq!(ignored_parts(&book), (Vec::new(), read.1));
     }
 
     #[test]

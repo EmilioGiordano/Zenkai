@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, Range, RowIdx};
 
 // Sorted by top-left cell, rows first. The middle of a slice of `hulls` is the hull of that
 // slice of `ranges`, halves nesting alike, so a lookup skips every half it cannot meet.
@@ -57,6 +57,10 @@ impl RangeSet {
         others
     }
 
+    pub fn shifted(&self, op: LineOp) -> RangeSet {
+        RangeSet::of(self.iter().filter_map(|range| shifted(range, op)))
+    }
+
     // Whether any cell of `cuts` was held.
     pub fn subtract(&mut self, cuts: &RangeSet) -> bool {
         if !cuts.iter().any(|cut| self.meets(cut)) {
@@ -71,6 +75,61 @@ impl RangeSet {
         *self = RangeSet::of(kept);
         true
     }
+}
+
+// Where the range is after the move, as Excel moves a sqref: lines inserted inside a range
+// join it. `None` when nothing of it is left on the sheet.
+pub fn shifted(range: Range, op: LineOp) -> Option<Range> {
+    let (start, end) = (range.start, range.end);
+    match op.axis {
+        LineAxis::Row => {
+            let (first, last) =
+                shifted_lines(start.row.get(), end.row.get(), RowIdx::LAST.get(), op)?;
+            Some(Range::new(
+                CellPos::new(RowIdx::new(first)?, start.col),
+                CellPos::new(RowIdx::new(last)?, end.col),
+            ))
+        }
+        LineAxis::Column => {
+            let (first, last) = shifted_lines(
+                u32::from(start.col.get()),
+                u32::from(end.col.get()),
+                u32::from(ColIdx::LAST.get()),
+                op,
+            )?;
+            Some(Range::new(
+                CellPos::new(start.row, ColIdx::new(u16::try_from(first).ok()?)?),
+                CellPos::new(end.row, ColIdx::new(u16::try_from(last).ok()?)?),
+            ))
+        }
+    }
+}
+
+fn shifted_lines(first: u32, last: u32, edge: u32, op: LineOp) -> Option<(u32, u32)> {
+    let (at, count) = (op.at, op.count);
+    let gone = at.saturating_add(count);
+    let (first, last) = match op.change {
+        LineChange::Insert => {
+            let after = |line: u32| match line < at {
+                true => line,
+                false => line.saturating_add(count),
+            };
+            (after(first), after(last).min(edge))
+        }
+        LineChange::Delete => {
+            let first = match first < at {
+                true => first,
+                false => first.max(gone) - count,
+            };
+            let last = match last < at {
+                true => last,
+                false if last < gone => at.checked_sub(1)?,
+                false => last - count,
+            };
+            (first, last)
+        }
+    };
+    (first <= last).then_some((first, last))
 }
 
 fn hull_of(a: Range, b: Range) -> Range {
@@ -246,6 +305,50 @@ mod tests {
         assert!(column.contains(CellPos::parse_a1("A2").unwrap()));
         assert!(!column.contains(CellPos::parse_a1("A3").unwrap()));
         assert!(!column.subtract(&cuts));
+    }
+
+    fn moved(text: &str, axis: LineAxis, change: LineChange, at: u32, count: u32) -> String {
+        self::text(&set(text).shifted(LineOp {
+            axis,
+            change,
+            at,
+            count,
+        }))
+    }
+
+    #[test]
+    fn inserted_lines_push_ranges_and_grow_those_around_them() {
+        let insert = |text, at, count| moved(text, LineAxis::Row, LineChange::Insert, at, count);
+        assert_eq!(insert("A3", 1, 2), "A5");
+        assert_eq!(insert("A3", 2, 1), "A4");
+        assert_eq!(insert("A3", 3, 1), "A3");
+        assert_eq!(insert("A1:A3", 1, 2), "A1:A5");
+        assert_eq!(insert("A1048575:A1048576", 0, 1), "A1048576");
+        assert_eq!(insert("A1048576", 0, 1), "");
+        assert_eq!(
+            moved("B2:C2", LineAxis::Column, LineChange::Insert, 2, 1),
+            "B2:D2"
+        );
+        assert_eq!(
+            moved("XFC1:XFD1", LineAxis::Column, LineChange::Insert, 0, 1),
+            "XFD1"
+        );
+    }
+
+    #[test]
+    fn deleted_lines_pull_ranges_and_shrink_those_they_cut() {
+        let delete = |text, at, count| moved(text, LineAxis::Row, LineChange::Delete, at, count);
+        assert_eq!(delete("A3", 0, 1), "A2");
+        assert_eq!(delete("A3", 2, 1), "");
+        assert_eq!(delete("A1", 0, 1), "");
+        assert_eq!(delete("A3", 3, 1), "A3");
+        assert_eq!(delete("A2:A5", 2, 2), "A2:A3");
+        assert_eq!(delete("A2:A5", 0, 3), "A1:A2");
+        assert_eq!(delete("A2:A5", 4, 9), "A2:A4");
+        assert_eq!(
+            moved("B2:D2", LineAxis::Column, LineChange::Delete, 0, 2),
+            "A2:B2"
+        );
     }
 
     fn ranges() -> impl Strategy<Value = Vec<Range>> {

@@ -190,6 +190,66 @@ fn persistent_ignores_round_trip_through_xlsx() {
 }
 
 #[test]
+fn ignores_follow_their_cells_through_inserts_and_deletes() {
+    let mut book = text_rows(&[&["1", "2"], &["3", "4"], &["5", "6"]]);
+    book.ignore_number_text(SHEET, &[pos(0, 0), pos(2, 1)], true)
+        .unwrap();
+    book.insert_rows(SHEET, RowIdx::clamped(1), 2).unwrap();
+    assert_eq!(
+        flags(&book, &["A1", "B1", "A4", "A5", "B5"]),
+        [false, true, true, true, false]
+    );
+    book.insert_columns(SHEET, ColIdx::clamped(0), 1).unwrap();
+    assert_eq!(flags(&book, &["B1", "C1", "C5"]), [false, true, false]);
+    book.delete_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+    assert_eq!(flags(&book, &["B3", "C4"]), [true, false]);
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["B3", "B4", "C4"]), [true, true, false]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["B1", "C1", "C5"]), [false, true, false]);
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["B1", "C1", "C5"]), [false, true, false]);
+}
+
+#[test]
+fn ignores_of_the_session_follow_their_cells_too() {
+    let mut book = text_rows(&[&["1"], &["2"]]);
+    book.ignore_number_text(SHEET, &[pos(1, 0)], false).unwrap();
+    book.delete_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+    assert!(book.number_text_ignored(SHEET, pos(0, 0)));
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2"]), [true, false]);
+}
+
+#[test]
+fn a_book_that_hibernated_undoes_its_moved_ignores() {
+    let dir = tempfile::tempdir().unwrap();
+    let dump = dir.path().join("dump");
+    let mut book = text_rows(&[&["1"], &["2"]]);
+    book.ignore_number_text(SHEET, &[pos(1, 0)], true).unwrap();
+    book.delete_rows(SHEET, RowIdx::clamped(0), 1).unwrap();
+    let kept = book.hibernate(&dump).unwrap();
+    let mut book = Workbook::wake(&dump, &kept).unwrap();
+    assert_eq!(flags(&book, &["A1"]), [false]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2"]), [true, false]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2"]), [true, true]);
+}
+
+#[test]
+fn replacing_ignored_cells_reflags_each_of_them() {
+    let mut book = text_rows(&[&["1"], &["2"], &["3"]]);
+    book.ignore_number_text(SHEET, &[pos(0, 0), pos(1, 0), pos(2, 0)], true)
+        .unwrap();
+    let inputs = [(pos(0, 0), "'7".to_string()), (pos(2, 0), "'9".to_string())];
+    book.set_scattered_inputs(SHEET, &inputs).unwrap();
+    assert_eq!(flags(&book, &["A1", "A2", "A3"]), [true, false, true]);
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["A1", "A2", "A3"]), [true, false, true]);
+}
+
+#[test]
 fn ignore_is_one_undo_step() {
     let mut book = text_rows(&[&["49", "30"]]);
     book.ignore_number_text(SHEET, &[pos(0, 0), pos(0, 1)], true)
