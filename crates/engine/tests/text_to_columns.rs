@@ -501,17 +501,15 @@ fn a_filter_hiding_rows_is_found_before_the_wizard_opens() {
         }),
     )
     .unwrap();
-    assert!(book.text_to_columns_filtered(SHEET, range("A1:A2")).unwrap());
+    assert!(
+        book.text_to_columns_filtered(SHEET, range("A1:A2"))
+            .unwrap()
+    );
 }
 
 #[test]
 fn the_preview_marks_cells_that_are_left_as_they_are() {
-    let book = book_with(&[
-        ("A1", "'a;b"),
-        ("A2", "42"),
-        ("A3", "'c"),
-        ("A5", "'d;e;f"),
-    ]);
+    let book = book_with(&[("A1", "'a;b"), ("A2", "42"), ("A3", "'c"), ("A5", "'d;e;f")]);
     let split = Split::Delimited {
         delimiters: vec![Delimiter::Semicolon],
         consecutive: Consecutive::EachSplits,
@@ -528,11 +526,7 @@ fn the_preview_marks_cells_that_are_left_as_they_are() {
     assert_eq!(preview[2].pieces, ["c"]);
     assert_eq!(preview[3].pieces, ["d", "e", "f"]);
     let capped = book
-        .text_to_columns_preview(
-            SHEET,
-            &job("A1:A5", Split::default()),
-            2,
-        )
+        .text_to_columns_preview(SHEET, &job("A1:A5", Split::default()), 2)
         .unwrap();
     assert_eq!(capped.len(), 2);
 }

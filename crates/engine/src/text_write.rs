@@ -11,7 +11,7 @@ use crate::filtered_clear::row_styles;
 use crate::text_convert::{TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Engine, Workbook, check_input, row_i32};
+use crate::workbook::{Engine, Workbook, check_input, col_i32, row_i32};
 
 pub(crate) struct BlockWrite {
     origin: CellPos,

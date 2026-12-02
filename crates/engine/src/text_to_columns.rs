@@ -127,18 +127,6 @@ pub struct PreviewRow {
     pub pieces: Vec<String>,
 }
 
-// Neighbouring pieces that are written, as (first piece, count).
-pub(crate) fn column_runs(job: &TextToColumns, widest: usize) -> Vec<(usize, usize)> {
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    for piece in (0..widest).filter(|piece| job.format(*piece) != ColumnFormat::Skip) {
-        match runs.last_mut() {
-            Some((first, count)) if *first + *count == piece => *count += 1,
-            _ => runs.push((piece, 1)),
-        }
-    }
-    runs
-}
-
 // Kept pieces, packed from the destination, as original piece indices.
 pub(crate) fn kept_pieces(job: &TextToColumns, widest: usize) -> Vec<usize> {
     (0..widest)
@@ -324,10 +312,7 @@ impl Workbook {
         let mut written: Vec<Range> = Vec::new();
         for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
             let row_offset = offset_of(row_run[0].row, rows.source.start.row);
-            let origin = CellPos::new(
-                block.start.row.offset(row_offset),
-                block.start.col,
-            );
+            let origin = CellPos::new(block.start.row.offset(row_offset), block.start.col);
             written.push(Range::new(
                 origin,
                 CellPos::new(
@@ -370,8 +355,7 @@ impl Workbook {
         let overwrite_first = areas.first().copied();
         let overwrite_bound = bounding_of(&areas);
         let counts = self.general_counts(job, rows, &kept);
-        let wide_rows =
-            source.rows() > 100 && rows.widest > rows.preview_widest;
+        let wide_rows = source.rows() > 100 && rows.widest > rows.preview_widest;
         Ok(SplitPlan {
             source,
             rows: u32::try_from(rows.rows.len()).unwrap_or(u32::MAX),
@@ -511,20 +495,6 @@ impl Workbook {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn skipped_pieces_cut_the_written_columns_into_runs() {
-        let mut job = TextToColumns::new(Range::single(CellPos::default()));
-        job.formats = vec![
-            ColumnFormat::General,
-            ColumnFormat::Skip,
-            ColumnFormat::Text,
-            ColumnFormat::General,
-            ColumnFormat::Skip,
-        ];
-        assert_eq!(column_runs(&job, 7), [(0, 1), (2, 2), (5, 2)]);
-        assert_eq!(column_runs(&job, 2), [(0, 1)]);
-    }
 
     #[test]
     fn skipped_columns_pack_from_the_destination() {
