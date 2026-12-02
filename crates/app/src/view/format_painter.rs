@@ -307,6 +307,7 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         EngineError::PaintTooManyCells => Some(t!("notice.format_painter_too_many_cells")),
         EngineError::FillTooManyCells => Some(t!("notice.fill_too_many_cells")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
+        EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
         _ => None,
     }
 }
