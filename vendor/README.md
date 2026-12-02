@@ -170,6 +170,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   end of it, so a size such as `1e308` no longer overflows the automatic row height to
   infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
   `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
+- The xlsx import reads a row height (`ht`) that is not finite or is negative as the
+  default height, and one past Excel's tallest row as 409.5 points, so a file that makes
+  one up no longer stores a height Excel repairs (`src/import/worksheets.rs`, sharing the
+  `ironcalc_base` `MAX_ROW_HEIGHT`). Tests:
+  `test_row_heights_outside_excels_range_are_bounded` and
+  `a_zero_height_hidden_row_stays_hidden` in `tests/test.rs`.
 - The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
   returns an error for one that holds cells, instead of opening its cells and row entry
   under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
@@ -191,6 +197,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   through the API may hold, as it already did for a formula rule, since a `<formula>` with
   one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
   Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
+- The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
+  1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
+  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
+  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
+  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
+  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  `test_array_formula_of_exactly_one_million_cells_is_accepted`,
+  `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
+  `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -841,9 +856,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
 - `Font::sz` is an `f64`, so a size such as 10.5 points is kept; the `font.size` style path
-  takes one and refuses a size that is not a finite number of at least 1 (`src/types.rs`,
-  `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own. Tests:
-  `fractional_font_size` and `font_size_errors` in `src/test/user_model/test_styles.rs`.
+  takes one and refuses a size outside Excel's 1 to 409 points, as the other font size paths
+  do (`src/types.rs`, `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own.
+  Tests: `fractional_font_size` and `font_size_errors` in `src/test/user_model/test_styles.rs`.
 - `Font::u` is a `FontUnderline` (none, single, double, single accounting, double
   accounting) instead of a flag, so a style change that does not touch the underline keeps
   its kind; the `font.u` style path takes the kind names, and `true` and `false` still mean
@@ -858,6 +873,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   409, which overflowed the automatic row height (`src/constants.rs`,
   `src/user_model/common.rs`). Needs the fractional font size patch. Test:
   `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
+- Typing a multi-line cell in a huge font grows its row to Excel's tallest row, 409.5
+  points, and no further, instead of a height Excel repairs (`src/user_model/common.rs`,
+  `set_user_input`, capped at `MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR` in the units
+  `get_row_height` reports; `MAX_ROW_HEIGHT` in `src/constants.rs`). Test:
+  `an_automatic_height_never_passes_excels_tallest_row` in `crates/engine/src/workbook.rs`.
 - `Worksheet::set_row_height` refuses a height that is not finite, as it refuses a negative
   one, so no infinite or NaN height is stored and saved (`src/worksheet.rs`). Stands on its
   own. Test: `test_set_row_height` in `src/test/test_general.rs`.

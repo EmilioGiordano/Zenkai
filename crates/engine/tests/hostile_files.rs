@@ -524,6 +524,29 @@ fn whole_sheet_array_formula_is_rejected_quickly() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+// Each formula stays at the pre-scan's per-formula cap, so the scan lets the file
+// through; together they claim more than the vendor reader's per-sheet cap allows.
+#[test]
+fn array_formulas_claiming_past_the_per_sheet_cap_are_refused_on_the_fallback_reader() {
+    let row: String = ["A", "B", "C", "D", "E"]
+        .iter()
+        .map(|col| format!(r#"<c r="{col}1"><f t="array" ref="{col}1:{col}1000000">1</f></c>"#))
+        .collect();
+    let sheet_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">{row}</row></sheetData></worksheet>"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hostile.xlsx");
+    std::fs::write(&path, workbook_with_sheet(&sheet_xml)).unwrap();
+    let started = Instant::now();
+    let error = open_xlsx_with(&path, XlsxReader::IronCalc)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("claim more than"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
+
 #[test]
 fn styles_with_empty_or_missing_lists_open_save_and_reopen() {
     let cell = r#"<c r="A1"><v>7</v></c><c r="B1"><f>A1*6</f></c>"#;

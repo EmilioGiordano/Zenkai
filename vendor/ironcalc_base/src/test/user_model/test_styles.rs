@@ -661,6 +661,14 @@ fn font_size_errors() {
         model.update_range_style(&range, "font.size", "inf"),
         Err("Invalid value for font size: 'inf'.".to_string())
     );
+    assert_eq!(
+        model.update_range_style(&range, "font.size", "410"),
+        Err("Invalid value for font size: '410'.".to_string())
+    );
+    assert_eq!(
+        model.update_range_style(&range, "font.size", "409.5"),
+        Err("Invalid value for font size: '409.5'.".to_string())
+    );
 }
 
 #[test]
