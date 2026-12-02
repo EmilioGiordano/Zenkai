@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Pegado especial, parte 2 (español)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0a0a0a;          /* background, popover */
+  --fg:#fafafa;          /* foreground, popover_foreground */
+  --border:#262626;      /* border */
+  --muted:#a3a3a3;       /* muted_foreground */
+  --accent:#262626;      /* accent (hover, highlighted row) */
+  --primary:#fafafa;     /* primary */
+  --on-primary:#171717;  /* primary_foreground */
+  --secondary:#262626;   /* secondary (Cancel) */
+  --on-secondary:#fafafa;/* secondary_foreground */
+  --btn-line:transparent;
+  --ring:#737373;        /* ring */
+  --danger:#f87171;      /* danger (icon) */
+  --warning:#facc15;    /* theme.warning */
+  --list-hover:#262626; /* list_hover */
+  --lt:#a3a3a3;          /* readable muted letter */
+  --lt-hover:#a3a3a3;    /* readable muted letter on hover */
+  --err-text:#f87171;    /* danger (text) */
+  --field-line:#a3a3a3;  /* muted_foreground, 1px field border */
+  --sel:#1d4ed8;         /* selection (text) */
+  --header:#171717;      /* table_head (approximated: not set in the dark theme json) */
+  --grid:rgba(38,38,38,.6);  /* border at 60% (gridline) */
+  --header-on:#262626;   /* border (header_active) */
+  --sheet-accent:#4caf7a;/* grid accent */
+  --sheet-fill:rgba(76,175,122,.14); /* grid selection */
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5); /* shadow_lg */
+  --page:#050505; --page-text:#a3a3a3;
+}
+.t-dark{
+  --bg:#0a0a0a;          /* background, popover */
+  --fg:#fafafa;          /* foreground, popover_foreground */
+  --border:#262626;      /* border */
+  --muted:#a3a3a3;       /* muted_foreground */
+  --accent:#262626;      /* accent (hover, highlighted row) */
+  --primary:#fafafa;     /* primary */
+  --on-primary:#171717;  /* primary_foreground */
+  --secondary:#262626;   /* secondary (Cancel) */
+  --on-secondary:#fafafa;/* secondary_foreground */
+  --btn-line:transparent;
+  --ring:#737373;        /* ring */
+  --danger:#f87171;      /* danger (icon) */
+  --warning:#facc15;    /* theme.warning */
+  --list-hover:#262626; /* list_hover */
+  --lt:#a3a3a3;          /* readable muted letter */
+  --lt-hover:#a3a3a3;    /* readable muted letter on hover */
+  --err-text:#f87171;    /* danger (text) */
+  --field-line:#a3a3a3;  /* muted_foreground, 1px field border */
+  --sel:#1d4ed8;         /* selection (text) */
+  --header:#171717;      /* table_head (approximated: not set in the dark theme json) */
+  --grid:rgba(38,38,38,.6);  /* border at 60% (gridline) */
+  --header-on:#262626;   /* border (header_active) */
+  --sheet-accent:#4caf7a;/* grid accent */
+  --sheet-fill:rgba(76,175,122,.14); /* grid selection */
+  --shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5); /* shadow_lg */
+  --page:#050505; --page-text:#a3a3a3;
+}.t-light{
+  --bg:#ffffff;
+  --fg:#0a0a0a;
+  --border:#e5e5e5;
+  --muted:#737373;
+  --accent:#f5f5f5;
+  --primary:#171717;
+  --on-primary:#fafafa;
+  --secondary:#e5e5e5;
+  --on-secondary:#171717;
+  --btn-line:transparent;
+  --ring:#a3a3a3;
+  --danger:#ef4444;
+  --warning:#eab308;    /* theme.warning */
+  --list-hover:#f5f5f5; /* list_hover */
+  --lt:#737373;          /* readable muted letter */
+  --lt-hover:#6b6b6b;    /* readable muted letter on hover */
+  --err-text:#dc2626;    /* lead decision: danger darkened to 4.5:1 on white */
+  --field-line:#737373;
+  --sel:#55a0fc;
+  --header:#fafafa;
+  --grid:rgba(229,229,229,.6);
+  --header-on:#e5e5e5;
+  --sheet-accent:#217346;
+  --sheet-fill:rgba(33,115,70,.14);
+  --shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);
+  --page:#d4d4d8; --page-text:#3a3c42;
+}.t-hc{
+  --bg:#000000;
+  --fg:#ffffff;
+  --border:#ffffff;
+  --muted:#ffffff;
+  --accent:#333333;
+  --primary:#ffff00;
+  --on-primary:#000000;
+  --secondary:#000000;
+  --on-secondary:#ffffff;
+  --btn-line:#ffffff;
+  --ring:#ffff00;
+  --danger:#ff6b6b;
+  --warning:#ffff00;    /* theme.warning */
+  --list-hover:#333333; /* list_hover */
+  --lt:#ffffff;          /* readable muted letter */
+  --lt-hover:#ffffff;    /* readable muted letter on hover */
+  --err-text:#ff6b6b;
+  --field-line:#ffffff;
+  --sel:rgba(255,255,0,.4);
+  --header:#000000;
+  --grid:rgba(255,255,255,.6);
+  --header-on:#ffffff;
+  --sheet-accent:#ffff00;
+  --sheet-fill:rgba(255,255,0,.3);
+  --shadow:none;
+  --page:#1a1a1a; --page-text:#ffffff;
+}
+
+
+
+*{box-sizing:border-box}
+body{margin:0;background:#050505;color:#b5b5b5;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);font:14px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+.mono{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+.sheet{display:flex;flex-wrap:wrap;gap:28px;padding:24px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.45;color:#b5b5b5;max-width:960px}
+figcaption b{font-weight:600}
+h1.board{margin:0;padding:20px 24px 0;font-size:15px;font-weight:600;color:#e5e5e5}
+p.note{margin:0;padding:6px 24px 0;font-size:12px;line-height:1.5;max-width:960px;color:#b5b5b5}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.sheet figure{color:var(--page-text)}
+.abs{position:absolute}
+.hostdlg{position:absolute;left:0;right:0;display:flex;justify-content:center}
+.dlg{position:relative;width:420px;padding:16px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;color:var(--fg)}
+.dlg h2{margin:0;font-size:18px;font-weight:600;line-height:24px}
+.dlg .scope{margin:-4px 0 0;font-size:14px;line-height:20px;color:var(--muted)}
+.dlg .intro{margin:0;font-size:14px;line-height:20px;color:var(--fg);height:40px}
+.row{display:flex;align-items:center;gap:8px}
+.sbtn{position:relative;height:28px;padding:0 12px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;font-size:14px;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn{position:relative;height:32px;padding:0 16px;border-radius:6px;background:var(--secondary);color:var(--on-secondary);font:inherit;border:1px solid var(--btn-line);display:inline-flex;align-items:center}
+.btn.primary{background:var(--primary);color:var(--on-primary);font-weight:500;border-color:transparent}
+.cb{position:relative;width:16px;height:16px;flex:none;border-radius:4px;border:1px solid var(--field-line);display:flex;align-items:center;justify-content:center;color:var(--on-primary);background:transparent}
+.cb.on{background:var(--primary);border-color:var(--primary)}
+.cb svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.chk{display:flex;align-items:center;gap:8px;height:28px;font-size:14px;position:relative}
+.list{position:relative;border:1px solid var(--field-line);border-radius:6px;background:var(--bg);overflow:hidden;padding-right:8px}
+.li{position:relative;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;white-space:nowrap;overflow:hidden;font-size:14px}
+.li .nm{overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.li.hot{background:var(--list-hover)}
+.li.focus{background:var(--list-hover);box-shadow:inset 0 0 0 1px var(--fg),inset 0 0 0 3px var(--ring)}
+.sbar{position:absolute;right:1px;width:6px;border-radius:3px;background:var(--muted);opacity:.8}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg)}
+.li.focus{background:var(--list-hover);box-shadow:inset 0 0 0 1px var(--fg),inset 0 0 0 3px var(--ring)}
+.slot{height:51px;overflow:hidden;display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted)}
+.slot svg{flex:none;margin-top:2px}
+.slot.err{color:var(--err-text)}
+.slot.err svg{color:var(--danger)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:2px;padding:4px 5px 4px 0}
+.foot .cnt{margin-right:auto;font-size:12px;color:var(--muted)}
+.badge{position:absolute;top:-10px;right:-10px;width:18px;height:18px;border-radius:9px;background:#2563eb;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:3}
+.notice{position:absolute;right:12px;bottom:12px;width:420px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.pill{position:absolute;left:0;right:0;top:96px;display:flex;justify-content:center}
+.pill>div{display:flex;gap:8px;align-items:center;padding:8px 16px;border-radius:6px;border:1px solid var(--border);background:var(--bg);box-shadow:var(--shadow)}
+.spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--border);border-top-color:var(--primary)}
+.menu{position:absolute;padding:4px;border-radius:8px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;width:260px}
+.mi{display:flex;align-items:center;gap:10px;height:28px;padding:0 8px;border-radius:4px;color:var(--fg);font-size:14px}
+.mi.hot{background:var(--accent)}
+.mi .t{flex:1}
+.mi .k{font-size:12px;color:var(--muted)}
+.sep{height:1px;margin:4px -4px;background:var(--border)}
+.radio{width:16px;height:16px;flex:none;border-radius:8px;border:1px solid var(--field-line);display:flex;align-items:center;justify-content:center}
+.radio.on{border-color:var(--primary)}
+.radio.on:after{content:"";width:8px;height:8px;border-radius:4px;background:var(--primary)}
+table.keys{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:12px 24px}
+table.keys td,table.keys th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+
+.dlg .scope,.slot:not(.err),.foot .cnt{color:var(--muted-readable)}
+.lt{flex:0 0 auto;white-space:nowrap;color:var(--lt)}
+.li.hot .lt{color:var(--lt-hover)}
+:root,.t-dark{--muted-readable:#a3a3a3}
+.t-light{--muted-readable:#737373;--warning:#eab308;--list-hover:#f5f5f5;--lt:#737373;--lt-hover:#6b6b6b}
+.t-hc{--muted-readable:#ffffff}
+
+
+.t-dark{--warning-icon:#facc15}.t-light{--warning-icon:#a16207}.t-hc{--warning-icon:#ffff00}
+.dlg{width:440px}
+.dlg h2{font-size:18px}
+.cols{display:flex;gap:8px}
+.grp{position:relative;flex:1;border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+.grp .t{font-size:12px;color:var(--muted-readable);margin-bottom:2px}
+.opt{position:relative;display:flex;align-items:center;gap:8px;height:28px;font-size:14px;padding:0 8px;margin:0 -8px;border-radius:6px}
+.opt.focus,.chk.focus{box-shadow:inset 0 0 0 1px var(--fg),inset 0 0 0 3px var(--ring)}
+.chk{padding:0 8px;margin:0 -8px;border-radius:6px}
+.checks{display:flex;gap:24px}
+.dim{opacity:.5}
+.t-hc .dim{opacity:1;color:#bfbfbf}
+.t-hc .dim .radio,.t-hc .dim .cb{border-style:dashed}
+.why{display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:17px;color:var(--muted-readable)}
+.why svg{flex:none;margin-top:2px}
+.wl{display:flex;gap:10px;align-items:flex-start;font-size:14px;line-height:20px}
+.wl svg{flex:none;margin-top:2px}
+.wl .cl{color:var(--muted-readable)}
+.q{font-size:14px;line-height:20px;color:var(--fg)}
+.sh{position:relative;background:var(--bg);color:var(--fg);font-size:12px;overflow:hidden}
+.sh .c,.sh .hh{position:absolute;display:flex;align-items:center;padding:0 6px;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);white-space:nowrap;overflow:hidden}
+.sh .hh{background:var(--header);color:var(--muted-readable);justify-content:center}
+.sh .num{justify-content:flex-end}.sh .bold{font-weight:600}
+.sh .blue{background:#1f4e79;color:#fff}
+.sh .sel{background:var(--sheet-fill)}
+.sh .new{outline:2px solid var(--sheet-accent);outline-offset:-2px;background:var(--sheet-fill)}
+.sh .copy{outline:2px dashed var(--fg);outline-offset:-2px}
+.sh .act{box-shadow:inset 0 0 0 2px var(--sheet-accent)}
+.sh .ring{box-shadow:inset 0 0 0 2px var(--bg),inset 0 0 0 4px var(--ring),inset 0 0 0 5px var(--fg)}
+.sh .err{color:var(--err-text)}
+.sh .mut{color:var(--muted-readable)}
+.sh .fxb{position:absolute;left:0;right:0;top:0;height:24px;display:flex;align-items:center;gap:10px;padding:0 8px;background:var(--header);border-bottom:1px solid var(--border);color:var(--fg)}
+.sh .fxb .nb{padding:1px 8px;border:1px solid var(--border);border-radius:4px}
+.sh .fxb .fx{color:var(--muted-readable);font-style:italic}
+.sb{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted-readable)}
+.cases{display:flex;flex-wrap:wrap;gap:20px;padding:20px 24px}
+.case{width:360px;color:var(--fg)}
+.case .cap{font-size:12px;line-height:1.5;color:#b5b5b5;margin-bottom:8px;min-height:92px}
+.case .box{border:1px solid #3a3b3f;border-radius:8px;overflow:hidden;background:var(--bg)}
+.case .st{height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--muted-readable)}
+.sec{padding:8px 24px;max-width:1040px}
+.sec h2{font-size:14px;color:#e5e5e5;margin:18px 0 6px}
+ol.legend,ul.legend{color:#c4c5c9;line-height:1.65;margin:6px 0}
+table.str{border-collapse:collapse;margin:8px 0;background:#0a0a0a}
+.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left;vertical-align:top}
+.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+.menu{position:relative;width:360px}
+.stack{display:flex;flex-direction:column;gap:20px}
+.pillrow{position:relative;height:56px}
+.pillrow .pill{top:10px}
+.grp .badge,.chk .badge,.btn .badge{top:-9px;right:-9px}
+.chk .badge{right:-14px}
+.badge{position:absolute;top:-10px;right:-10px;width:18px;height:18px;border-radius:9px;background:#2563eb;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:3;box-shadow:0 0 0 1px #fff}
+</style></head><body>
+<h1 class="board">Pegado especial, parte 2 — español (oscuro)</h1><p class="note">Mismos diálogos y medidas que Main.html, con el registro informal del catálogo existente (Copia, Elige, Sepáralas). La casilla se llama Saltar blancos, como en Excel en español. Los números usan separadores españoles: 1,1 y 49,00 en celdas, 1.204 y 1.200 en los recuentos de la advertencia. Los códigos de error son los de la celda (#DIV/0!, #VALOR!, #N/A) y coinciden con lo que se ve en la cuadrícula. Sin letras Alt: Tab cubre los stops.</p>
+<div class="sheet"><figure class="t-dark" style="width:800px"><div style="width:800px;height:440px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:800px;height:440px" aria-label="Paste Special"><div style="position:absolute;left:12px;top:12px"><div class="sh" style="width:306px;height:130px"><div class="hh" style="left:0;top:0px;width:30px;height:20px"></div><div class="hh" style="left:30px;top:0px;width:92px;height:20px">B</div><div class="hh" style="left:122px;top:0px;width:92px;height:20px">C</div><div class="hh" style="left:214px;top:0px;width:92px;height:20px">D</div><div class="hh" style="left:0;top:20px;width:30px;height:22px">1</div><div class="c mut" style="left:30px;top:20px;width:92px;height:22px">Factor</div><div class="c" style="left:122px;top:20px;width:92px;height:22px"></div><div class="c mut" style="left:214px;top:20px;width:92px;height:22px">Precio</div><div class="hh" style="left:0;top:42px;width:30px;height:22px">2</div><div class="c num copy" style="left:30px;top:42px;width:92px;height:22px">1,1</div><div class="c" style="left:122px;top:42px;width:92px;height:22px"></div><div class="c num act sel" style="left:214px;top:42px;width:92px;height:22px">49,00</div><div class="hh" style="left:0;top:64px;width:30px;height:22px">3</div><div class="c" style="left:30px;top:64px;width:92px;height:22px"></div><div class="c" style="left:122px;top:64px;width:92px;height:22px"></div><div class="c num sel" style="left:214px;top:64px;width:92px;height:22px">19,00</div><div class="hh" style="left:0;top:86px;width:30px;height:22px">4</div><div class="c" style="left:30px;top:86px;width:92px;height:22px"></div><div class="c" style="left:122px;top:86px;width:92px;height:22px"></div><div class="c num sel" style="left:214px;top:86px;width:92px;height:22px">7,50</div><div class="hh" style="left:0;top:108px;width:30px;height:22px">5</div><div class="c" style="left:30px;top:108px;width:92px;height:22px"></div><div class="c" style="left:122px;top:108px;width:92px;height:22px"></div><div class="c num sel" style="left:214px;top:108px;width:92px;height:22px">3,20</div></div></div><div class="hostdlg" style="top:14px;left:326px"><div class="dlg" role="dialog" aria-label="Pegado especial" lang="es"><h2>Pegado especial</h2><div class="cols"><div class="grp" role="radiogroup" aria-label="Pegar"><div class="t">Pegar</div><div class="opt focus"><span class="radio on"></span><span>Todo</span></div><div class="opt"><span class="radio"></span><span>Fórmulas</span></div><div class="opt"><span class="radio"></span><span>Valores</span></div><div class="opt"><span class="radio"></span><span>Formatos</span></div></div><div class="grp" role="radiogroup" aria-label="Operación"><div class="t">Operación</div><div class="opt"><span class="radio on"></span><span>Ninguna</span></div><div class="opt"><span class="radio"></span><span>Sumar</span></div><div class="opt"><span class="radio"></span><span>Restar</span></div><div class="opt"><span class="radio"></span><span>Multiplicar</span></div><div class="opt"><span class="radio"></span><span>Dividir</span></div></div></div><div class="checks"><div class="chk"><span class="cb"></span><span>Saltar blancos</span></div><div class="chk"><span class="cb"></span><span>Transponer</span></div></div><div class="foot" style="justify-content:flex-end"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div></div></div><div class="sb"><span>Listo</span><span>Hoja1 &nbsp; D2:D5 &nbsp; 1×1 copiado</span></div></div></div><figcaption><b>Opens.</b> B2 copia el factor 1,1, D2:D5 está seleccionado, Ctrl+Alt+V abre el diálogo. El foco empieza en el grupo Pegar con Todo marcado; Aceptar es el botón predeterminado.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:370px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:370px" aria-label="Pegado especial"><div class="hostdlg" style="top:14px"><div class="dlg" role="dialog" aria-label="Pegado especial" lang="es"><h2>Pegado especial</h2><div class="cols"><div class="grp" role="radiogroup" aria-label="Pegar"><div class="t">Pegar</div><div class="opt focus"><span class="radio on"></span><span>Todo</span></div><div class="opt"><span class="radio"></span><span>Fórmulas</span></div><div class="opt"><span class="radio"></span><span>Valores</span></div><div class="opt"><span class="radio"></span><span>Formatos</span></div></div><div class="grp" role="radiogroup" aria-label="Operación"><div class="t">Operación</div><div class="opt"><span class="radio on"></span><span>Ninguna</span></div><div class="opt"><span class="radio"></span><span>Sumar</span></div><div class="opt"><span class="radio"></span><span>Restar</span></div><div class="opt"><span class="radio"></span><span>Multiplicar</span></div><div class="opt"><span class="radio"></span><span>Dividir</span></div></div></div><div class="checks"><div class="chk"><span class="cb"></span><span>Saltar blancos</span></div><div class="chk"><span class="cb"></span><span>Transponer</span></div></div><div class="foot" style="justify-content:flex-end"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div></div></div></div></div><figcaption><b>Default.</b> Todo y Ninguna, nada marcado, el anillo en el grupo Pegar.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:370px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:370px" aria-label="Pegado especial"><div class="hostdlg" style="top:14px"><div class="dlg" role="dialog" aria-label="Pegado especial" lang="es"><h2>Pegado especial</h2><div class="cols"><div class="grp" role="radiogroup" aria-label="Pegar"><div class="t">Pegar</div><div class="opt"><span class="radio on"></span><span>Todo</span></div><div class="opt"><span class="radio"></span><span>Fórmulas</span></div><div class="opt"><span class="radio"></span><span>Valores</span></div><div class="opt"><span class="radio"></span><span>Formatos</span></div></div><div class="grp" role="radiogroup" aria-label="Operación"><div class="t">Operación</div><div class="opt"><span class="radio"></span><span>Ninguna</span></div><div class="opt"><span class="radio"></span><span>Sumar</span></div><div class="opt"><span class="radio"></span><span>Restar</span></div><div class="opt"><span class="radio on"></span><span>Multiplicar</span></div><div class="opt"><span class="radio"></span><span>Dividir</span></div></div></div><div class="checks"><div class="chk focus"><span class="cb on"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span>Saltar blancos</span></div><div class="chk"><span class="cb"></span><span>Transponer</span></div></div><div class="foot" style="justify-content:flex-end"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div></div></div></div></div><figcaption><b>Checked states.</b> Multiplicar elegido y Saltar blancos marcado con una marca; el anillo está en la casilla.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:420px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:420px" aria-label="Pegado especial"><div class="hostdlg" style="top:14px"><div class="dlg" role="dialog" aria-label="Pegado especial" lang="es"><h2>Pegado especial</h2><div class="why"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Las operaciones no se aplican a Formatos.</span></div><div class="cols"><div class="grp" role="radiogroup" aria-label="Pegar"><div class="t">Pegar</div><div class="opt"><span class="radio"></span><span>Todo</span></div><div class="opt"><span class="radio"></span><span>Fórmulas</span></div><div class="opt"><span class="radio"></span><span>Valores</span></div><div class="opt focus"><span class="radio on"></span><span>Formatos</span></div></div><div class="grp dim-grp" role="radiogroup" aria-disabled="true" aria-label="Operación"><div class="t">Operación</div><div class="opt dim"><span class="radio on"></span><span>Ninguna</span></div><div class="opt dim"><span class="radio"></span><span>Sumar</span></div><div class="opt dim"><span class="radio"></span><span>Restar</span></div><div class="opt dim"><span class="radio"></span><span>Multiplicar</span></div><div class="opt dim"><span class="radio"></span><span>Dividir</span></div></div></div><div class="checks"><div class="chk"><span class="cb"></span><span>Saltar blancos</span></div><div class="chk"><span class="cb"></span><span>Transponer</span></div></div><div class="foot" style="justify-content:flex-end"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div></div></div></div></div><figcaption><b>Formats chosen.</b> El grupo Operación se atenúa, muestra Ninguna y una línea dice por qué; Tab lo salta (Keyboard.html). Saltar blancos y Transponer siguen activos.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:420px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:420px" aria-label="Pegado especial"><div class="hostdlg" style="top:14px"><div class="dlg" role="dialog" aria-label="Pegado especial" lang="es"><h2>Pegado especial</h2><div class="why"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--muted)" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span>Lo cortado solo se puede pegar como Todo. Copia para usar las otras opciones.</span></div><div class="cols"><div class="grp" role="radiogroup" aria-label="Pegar"><div class="t">Pegar</div><div class="opt focus"><span class="radio on"></span><span>Todo</span></div><div class="opt dim"><span class="radio"></span><span>Fórmulas</span></div><div class="opt dim"><span class="radio"></span><span>Valores</span></div><div class="opt dim"><span class="radio"></span><span>Formatos</span></div></div><div class="grp dim-grp" role="radiogroup" aria-disabled="true" aria-label="Operación"><div class="t">Operación</div><div class="opt dim"><span class="radio on"></span><span>Ninguna</span></div><div class="opt dim"><span class="radio"></span><span>Sumar</span></div><div class="opt dim"><span class="radio"></span><span>Restar</span></div><div class="opt dim"><span class="radio"></span><span>Multiplicar</span></div><div class="opt dim"><span class="radio"></span><span>Dividir</span></div></div></div><div class="checks"><div class="chk dim"><span class="cb"></span><span>Saltar blancos</span></div><div class="chk dim"><span class="cb"></span><span>Transponer</span></div></div><div class="foot" style="justify-content:flex-end"><span class="btn">Cancelar</span><span class="btn primary">Aceptar</span></div></div></div></div></div><figcaption><b>After a Cut.</b> Solo Todo con Ninguna; el resto atenuado con la misma línea de la parte 1.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:290px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:290px" aria-label="El pegado perdería valores"><div class="hostdlg" style="top:14px"><div class="dlg" role="alertdialog" aria-modal="true" aria-label="El pegado perdería valores" lang="es"><h2>El pegado perdería valores</h2><p class="scope">Dividir D2:D5 entre B2, Valores</p><div class="wl"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning-icon)" stroke-width="1.5" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>4 celdas pasarían a #DIV/0! (D2, D3, D4, D5)</span></div><p class="q" style="margin:0">Los valores de estas celdas se sustituyen. ¿Continuar? Ctrl+Z deshace todo el pegado.</p><div class="foot" style="justify-content:flex-end"><span class="btn focus">Cancelar</span><span class="btn">Continuar</span></div></div></div></div></div><figcaption><b>Warning, up to 4 cells.</b> Cancelar tiene el foco; Continuar nunca es el botón predeterminado.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:360px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:360px" aria-label="El pegado perdería valores"><div class="hostdlg" style="top:14px"><div class="dlg" role="alertdialog" aria-modal="true" aria-label="El pegado perdería valores" lang="es"><h2>El pegado perdería valores</h2><p class="scope">Multiplicar D2:D1205 por B2:B1205, Todo</p><div class="wl"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning-icon)" stroke-width="1.5" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>3 celdas pasarían a #VALUE! (D9, D40, D77)</span></div><div class="wl"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning-icon)" stroke-width="1.5" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>1.200 celdas pasarían a 0 (D3, D5, D6, D8 y 1.196 más)</span></div><p class="q" style="margin:0">Los valores de estas celdas se sustituyen. ¿Continuar? Ctrl+Z deshace todo el pegado.</p><div class="foot" style="justify-content:flex-end"><span class="btn focus">Cancelar</span><span class="btn">Continuar</span></div></div></div></div></div><figcaption><b>Warning, mixed causes and more than 4 cells.</b> Una fila por causa; los nombres son los primeros cuatro y luego «y N más».</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:200px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:200px" aria-label="Busy"><div class="sh" style="width:478px;height:130px"><div class="hh" style="left:0;top:0px;width:30px;height:20px"></div><div class="hh" style="left:30px;top:0px;width:92px;height:20px">B</div><div class="hh" style="left:122px;top:0px;width:92px;height:20px">C</div><div class="hh" style="left:214px;top:0px;width:92px;height:20px">D</div><div class="hh" style="left:0;top:20px;width:30px;height:22px">1</div><div class="c" style="left:30px;top:20px;width:92px;height:22px"></div><div class="c" style="left:122px;top:20px;width:92px;height:22px"></div><div class="c" style="left:214px;top:20px;width:92px;height:22px"></div><div class="hh" style="left:0;top:42px;width:30px;height:22px">2</div><div class="c" style="left:30px;top:42px;width:92px;height:22px"></div><div class="c" style="left:122px;top:42px;width:92px;height:22px"></div><div class="c ring" style="left:214px;top:42px;width:92px;height:22px"></div><div class="hh" style="left:0;top:64px;width:30px;height:22px">3</div><div class="c" style="left:30px;top:64px;width:92px;height:22px"></div><div class="c" style="left:122px;top:64px;width:92px;height:22px"></div><div class="c" style="left:214px;top:64px;width:92px;height:22px"></div><div class="hh" style="left:0;top:86px;width:30px;height:22px">4</div><div class="c" style="left:30px;top:86px;width:92px;height:22px"></div><div class="c" style="left:122px;top:86px;width:92px;height:22px"></div><div class="c" style="left:214px;top:86px;width:92px;height:22px"></div><div class="hh" style="left:0;top:108px;width:30px;height:22px">5</div><div class="c" style="left:30px;top:108px;width:92px;height:22px"></div><div class="c" style="left:122px;top:108px;width:92px;height:22px"></div><div class="c" style="left:214px;top:108px;width:92px;height:22px"></div></div><div class="pill" role="status"><div><span class="spin"></span><span>Multiplicando…</span></div></div><div class="sb"><span>Listo</span><span>Hoja1 &nbsp; D2:D500001</span></div></div></div><figcaption><b>Busy pill.</b> Sin botón y sin foco; el anillo sigue en la celda activa. Esc cancela.</figcaption></figure><figure class="t-dark" style="width:780px"><div style="width:780px;height:190px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:780px;height:190px" aria-label="Notice"><div style="position:absolute;left:12px;top:12px"><div class="sh" style="width:306px;height:152px"><div class="hh" style="left:0;top:0px;width:30px;height:20px"></div><div class="hh" style="left:30px;top:0px;width:92px;height:20px">B</div><div class="hh" style="left:122px;top:0px;width:92px;height:20px">C</div><div class="hh" style="left:214px;top:0px;width:92px;height:20px">D</div><div class="hh" style="left:0;top:20px;width:30px;height:22px">1</div><div class="c" style="left:30px;top:20px;width:92px;height:22px"></div><div class="c" style="left:122px;top:20px;width:92px;height:22px"></div><div class="c" style="left:214px;top:20px;width:92px;height:22px"></div><div class="hh" style="left:0;top:42px;width:30px;height:22px">2</div><div class="c" style="left:30px;top:42px;width:92px;height:22px"></div><div class="c" style="left:122px;top:42px;width:92px;height:22px"></div><div class="c num copy" style="left:214px;top:42px;width:92px;height:22px">1,1</div><div class="hh" style="left:0;top:64px;width:30px;height:22px">3</div><div class="c bold sel" style="left:30px;top:64px;width:184px;height:88px">Totales</div><div class="c" style="left:214px;top:64px;width:92px;height:22px"></div><div class="hh" style="left:0;top:86px;width:30px;height:22px">4</div><div class="c" style="left:214px;top:86px;width:92px;height:22px"></div><div class="hh" style="left:0;top:108px;width:30px;height:22px">5</div><div class="c" style="left:214px;top:108px;width:92px;height:22px"></div><div class="hh" style="left:0;top:130px;width:30px;height:22px">6</div><div class="c" style="left:214px;top:130px;width:92px;height:22px"></div></div></div><div class="notice" role="alert"><div class="hd"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--warning-icon)" stroke-width="1.5" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Advertencia</span><span class="sp"></span><span class="gh">Copiar</span><span class="gh" style="padding:2px 4px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></span></div><div class="tx">El pegado especial no funciona en celdas combinadas (B3:C6). Sepáralas o elige otro destino.</div></div></div></div><figcaption><b>Refusal card.</b> Tarjeta Advertencia con Copiar y cerrar, como los avisos de Quitar duplicados.</figcaption></figure><figure class="t-dark" style="width:480px"><div style="width:480px;height:60px;overflow:hidden;border-radius:8px;border:1px solid #3a3b3f"><div class="win" style="width:480px;height:60px" aria-label="Status"><div class="sb"><span>2 celdas de texto se dejaron sin cambios.</span><span>Hoja1 &nbsp; D2:D4</span></div></div></div><figcaption><b>La información va a la barra de estado</b>, nunca a una tarjeta.</figcaption></figure></div><div class="sec"><h2>Cadenas</h2><table class="str"><tr><th>Key</th><th>Status</th><th>English</th><th>Español</th></tr><tr><td>paste_special.title</td><td>part 1</td><td>Paste Special</td><td>Pegado especial</td></tr><tr><td>paste_special.paste</td><td>part 1</td><td>Paste</td><td>Pegar</td></tr><tr><td>paste_special.all</td><td>part 1</td><td>All</td><td>Todo</td></tr><tr><td>paste_special.formulas</td><td>part 1</td><td>Formulas</td><td>Fórmulas</td></tr><tr><td>paste_special.values</td><td>part 1</td><td>Values</td><td>Valores</td></tr><tr><td>paste_special.formats</td><td>part 1</td><td>Formats</td><td>Formatos</td></tr><tr><td>paste_special.transpose</td><td>part 1</td><td>Transpose</td><td>Transponer</td></tr><tr><td>paste_special.cut_only_all</td><td>part 1</td><td>Cut can only be pasted as All. Copy to use the other options.</td><td>Lo cortado solo se puede pegar como Todo. Copia para usar las otras opciones.</td></tr><tr><td>paste_special.operation</td><td>proposed</td><td>Operation</td><td>Operación</td></tr><tr><td>paste_special.op_none</td><td>proposed</td><td>None</td><td>Ninguna</td></tr><tr><td>paste_special.op_add</td><td>proposed</td><td>Add</td><td>Sumar</td></tr><tr><td>paste_special.op_subtract</td><td>proposed</td><td>Subtract</td><td>Restar</td></tr><tr><td>paste_special.op_multiply</td><td>proposed</td><td>Multiply</td><td>Multiplicar</td></tr><tr><td>paste_special.op_divide</td><td>proposed</td><td>Divide</td><td>Dividir</td></tr><tr><td>paste_special.skip_blanks</td><td>proposed</td><td>Skip blanks</td><td>Saltar blancos</td></tr><tr><td>paste_special.operation_unavailable_formats</td><td>proposed</td><td>Operations do not apply to Formats.</td><td>Las operaciones no se aplican a Formatos.</td></tr><tr><td>paste_special.warn_title</td><td>proposed</td><td>Paste would lose values</td><td>El pegado perdería valores</td></tr><tr><td>paste_special.warn_scope_add</td><td>proposed</td><td>Add {source} to {target}, {paste}</td><td>Sumar {source} a {target}, {paste}</td></tr><tr><td>paste_special.warn_scope_subtract</td><td>proposed</td><td>Subtract {source} from {target}, {paste}</td><td>Restar {source} de {target}, {paste}</td></tr><tr><td>paste_special.warn_scope_multiply</td><td>proposed</td><td>Multiply {target} by {source}, {paste}</td><td>Multiplicar {target} por {source}, {paste}</td></tr><tr><td>paste_special.warn_scope_divide</td><td>proposed</td><td>Divide {target} by {source}, {paste}</td><td>Dividir {target} entre {source}, {paste}</td></tr><tr><td>paste_special.warn_row.one</td><td>proposed</td><td>1 cell would become {result} ({cells})</td><td>1 celda pasaría a {result} ({cells})</td></tr><tr><td>paste_special.warn_row.other</td><td>proposed</td><td>{count} cells would become {result} ({cells})</td><td>{count} celdas pasarían a {result} ({cells})</td></tr><tr><td>paste_special.warn_cells_more</td><td>proposed</td><td>{cells} and {count} more</td><td>{cells} y {count} más</td></tr><tr><td>paste_special.warn_question</td><td>proposed</td><td>Values in these cells are replaced. Continue? Ctrl+Z undoes the whole paste.</td><td>Los valores de estas celdas se sustituyen. ¿Continuar? Ctrl+Z deshace todo el pegado.</td></tr><tr><td>button.continue</td><td>proposed (button.continue)</td><td>Continue</td><td>Continuar</td></tr><tr><td>button.ok</td><td>existing (button.ok)</td><td>OK</td><td>Aceptar</td></tr><tr><td>button.cancel</td><td>existing (button.cancel)</td><td>Cancel</td><td>Cancelar</td></tr><tr><td>notice.kind_warning</td><td>existing notice header</td><td>Warning</td><td>Advertencia</td></tr><tr><td>notice.copy</td><td>existing notice action</td><td>Copy</td><td>Copiar</td></tr><tr><td>status.ready</td><td>existing (status.ready)</td><td>Ready</td><td>Listo</td></tr><tr><td>busy.paste_special</td><td>proposed (busy.paste_special)</td><td>Pasting…</td><td>Pegando…</td></tr><tr><td>busy.paste_special_add</td><td>proposed (busy.paste_special_add)</td><td>Adding…</td><td>Sumando…</td></tr><tr><td>busy.paste_special_subtract</td><td>proposed (busy.paste_special_subtract)</td><td>Subtracting…</td><td>Restando…</td></tr><tr><td>busy.paste_special_multiply</td><td>proposed (busy.paste_special_multiply)</td><td>Multiplying…</td><td>Multiplicando…</td></tr><tr><td>busy.paste_special_divide</td><td>proposed (busy.paste_special_divide)</td><td>Dividing…</td><td>Dividiendo…</td></tr><tr><td>busy.paste_special_checking</td><td>proposed (busy.paste_special_checking)</td><td>Checking the paste…</td><td>Comprobando el pegado…</td></tr><tr><td>palette.cancel_paste_special</td><td>proposed (palette.cancel_paste_special)</td><td>Cancel paste special</td><td>Cancelar pegado especial</td></tr><tr><td>notice.paste_special_cancelled</td><td>proposed (notice.paste_special_cancelled, Info)</td><td>Paste special cancelled. Nothing changed.</td><td>Pegado especial cancelado. No cambió nada.</td></tr><tr><td>notice.paste_special_text_left.one</td><td>proposed (notice.paste_special_text_left.one, Info)</td><td>1 text cell was left unchanged.</td><td>1 celda de texto se dejó sin cambios.</td></tr><tr><td>notice.paste_special_text_left.other</td><td>proposed (notice.paste_special_text_left.other, Info)</td><td>{count} text cells were left unchanged.</td><td>{count} celdas de texto se dejaron sin cambios.</td></tr><tr><td>notice.paste_special_empty</td><td>part 1 (notice.paste_special_empty, Info)</td><td>Nothing to paste. Copy cells first.</td><td>No hay nada que pegar. Copia celdas primero.</td></tr><tr><td>notice.paste_special_merged</td><td>proposed (notice.paste_special_merged, Warning)</td><td>Paste Special does not work on merged cells ({range}). Unmerge them or pick another target.</td><td>El pegado especial no funciona en celdas combinadas ({range}). Sepáralas o elige otro destino.</td></tr><tr><td>notice.paste_special_shape</td><td>proposed (notice.paste_special_shape, Warning)</td><td>The copied area is {rows}×{cols} and the selection is not a multiple of that size. Select one cell or a matching area.</td><td>El área copiada es de {rows}×{cols} y la selección no es un múltiplo de ese tamaño. Selecciona una celda o un área igual.</td></tr><tr><td>notice.paste_past_sheet_edge</td><td>existing (notice.paste_past_sheet_edge, Warning)</td><td>The copied cells would extend past the edge of the sheet.</td><td>Las celdas copiadas se saldrían del borde de la hoja.</td></tr><tr><td>filter.paste_refused</td><td>existing (filter.paste_refused, Warning)</td><td>Can&#x27;t paste several rows into a filtered range. Clear the filter or paste into one row.</td><td>No se pueden pegar varias filas en un rango filtrado. Borra el filtro o pega en una sola fila.</td></tr><tr><td>notice.read_only_refused</td><td>existing (notice.read_only_refused, Warning)</td><td>This workbook is read-only. Use Save As to keep a copy you can edit.</td><td>Este libro es de solo lectura. Usa Guardar como para conservar una copia que puedas editar.</td></tr></table></div>
+</body></html>
