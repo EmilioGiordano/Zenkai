@@ -160,8 +160,7 @@ impl Workspace {
         &self,
         option: FillOption,
         theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
         pick: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         h_flex()
@@ -183,42 +182,47 @@ impl Workspace {
             .child(option.label)
     }
 
-    fn render_fill_series_entry(
+    fn fill_series_axis_options(
         &self,
         dialog: &Dialog,
         window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
-        let unit_enabled = dialog.kind == Kind::Date;
-        let fields_enabled = dialog.kind != Kind::AutoFill;
-        let axis_ring = dialog.axis_focus.is_focused(window);
-        let kind_ring = dialog.kind_focus.is_focused(window);
-        let unit_ring = unit_enabled && dialog.unit_focus.is_focused(window);
-        let axis_options =
-            v_flex()
-                .id("fill-series-axis-options")
-                .key_context("FillSeriesAxis")
-                .track_focus(&dialog.axis_focus)
-                .role(Role::RadioGroup)
-                .aria_label(t!("series.series_in"))
-                .children([Axis::Rows, Axis::Columns].into_iter().enumerate().map(
-                    |(index, axis)| {
-                        self.fill_series_option(
-                            FillOption {
-                                id: ("fill-series-axis", index),
-                                label: axis_label(axis),
-                                selected: dialog.axis == axis,
-                                ring: axis_ring,
-                            },
-                            theme,
-                            window,
-                            cx,
-                            move |this, window, cx| this.pick_fill_axis(axis, window, cx),
-                        )
-                    },
-                ));
-        let kind_options = v_flex()
+        let ring = dialog.axis_focus.is_focused(window);
+        v_flex()
+            .id("fill-series-axis-options")
+            .key_context("FillSeriesAxis")
+            .track_focus(&dialog.axis_focus)
+            .role(Role::RadioGroup)
+            .aria_label(t!("series.series_in"))
+            .children(
+                [Axis::Rows, Axis::Columns]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, axis)| {
+                        let option = FillOption {
+                            id: ("fill-series-axis", index),
+                            label: axis_label(axis),
+                            selected: dialog.axis == axis,
+                            ring,
+                        };
+                        self.fill_series_option(option, theme, cx, move |this, window, cx| {
+                            this.pick_fill_axis(axis, window, cx)
+                        })
+                    }),
+            )
+    }
+
+    fn fill_series_kind_options(
+        &self,
+        dialog: &Dialog,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let ring = dialog.kind_focus.is_focused(window);
+        v_flex()
             .id("fill-series-kind-options")
             .key_context("FillSeriesKind")
             .track_focus(&dialog.kind_focus)
@@ -229,26 +233,32 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                     .map(|(index, kind)| {
-                        self.fill_series_option(
-                            FillOption {
-                                id: ("fill-series-kind", index),
-                                label: kind_label(kind),
-                                selected: dialog.kind == kind,
-                                ring: kind_ring,
-                            },
-                            theme,
-                            window,
-                            cx,
-                            move |this, window, cx| this.pick_fill_kind(kind, window, cx),
-                        )
+                        let option = FillOption {
+                            id: ("fill-series-kind", index),
+                            label: kind_label(kind),
+                            selected: dialog.kind == kind,
+                            ring,
+                        };
+                        self.fill_series_option(option, theme, cx, move |this, window, cx| {
+                            this.pick_fill_kind(kind, window, cx)
+                        })
                     }),
-            );
-        let unit_options = v_flex()
+            )
+    }
+
+    fn fill_series_unit_options(
+        &self,
+        dialog: &Dialog,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let enabled = dialog.kind == Kind::Date;
+        let ring = enabled && dialog.unit_focus.is_focused(window);
+        v_flex()
             .id("fill-series-unit-options")
             .key_context("FillSeriesUnit")
-            .when(unit_enabled, |options| {
-                options.track_focus(&dialog.unit_focus)
-            })
+            .when(enabled, |options| options.track_focus(&dialog.unit_focus))
             .role(Role::RadioGroup)
             .aria_label(t!("series.date_unit"))
             .children(
@@ -256,20 +266,26 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                     .map(|(index, unit)| {
-                        self.fill_series_option(
-                            FillOption {
-                                id: ("fill-series-unit", index),
-                                label: unit_label(unit),
-                                selected: dialog.unit == unit,
-                                ring: unit_ring,
-                            },
-                            theme,
-                            window,
-                            cx,
-                            move |this, window, cx| this.pick_fill_unit(unit, window, cx),
-                        )
+                        let option = FillOption {
+                            id: ("fill-series-unit", index),
+                            label: unit_label(unit),
+                            selected: dialog.unit == unit,
+                            ring,
+                        };
+                        self.fill_series_option(option, theme, cx, move |this, _, cx| {
+                            this.pick_fill_unit(unit, cx)
+                        })
                     }),
-            );
+            )
+    }
+
+    fn render_fill_series_entry(
+        &self,
+        dialog: &Dialog,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
         scrim(
             dialog_panel(theme)
                 .id("fill-series-dialog")
@@ -290,41 +306,34 @@ impl Workspace {
                         .text_color(theme.foreground)
                         .child(t!("series.title")),
                 )
-                .child(self.fill_series_columns(
-                    dialog,
-                    axis_options,
-                    kind_options,
-                    unit_options,
-                    unit_enabled,
-                    fields_enabled,
-                    window,
-                    cx,
-                ))
+                .child(self.fill_series_columns(dialog, window, cx))
                 .child(self.fill_series_slot(dialog, theme))
                 .child(self.fill_series_footer(dialog, window, theme)),
         )
         .into_any_element()
     }
 
-    fn fill_series_columns(
-        &self,
-        dialog: &Dialog,
-        axis_options: impl IntoElement,
-        kind_options: impl IntoElement,
-        unit_options: impl IntoElement,
-        unit_enabled: bool,
-        fields_enabled: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn fill_series_columns(&self, dialog: &Dialog, window: &Window, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        let axis_group = group_box(t!("series.series_in"), None, theme, axis_options);
-        let kind_group = group_box(t!("series.type"), None, theme, kind_options);
+        let unit_enabled = dialog.kind == Kind::Date;
+        let fields_enabled = dialog.kind != Kind::AutoFill;
+        let axis_group = group_box(
+            t!("series.series_in"),
+            None,
+            theme,
+            self.fill_series_axis_options(dialog, window, cx),
+        );
+        let kind_group = group_box(
+            t!("series.type"),
+            None,
+            theme,
+            self.fill_series_kind_options(dialog, window, cx),
+        );
         let unit_group = group_box(
             t!("series.date_unit"),
             (!unit_enabled).then_some(t!("series.hint_unit")),
             theme,
-            unit_options,
+            self.fill_series_unit_options(dialog, window, cx),
         );
         let unit_group = if unit_enabled {
             unit_group.into_any_element()
@@ -350,43 +359,23 @@ impl Workspace {
                     .min_w_0()
                     .gap_3()
                     .child(unit_group)
-                    .child(self.fill_series_step_row(dialog, fields_enabled, window, cx))
-                    .child(self.fill_series_stop_row(dialog, fields_enabled, window, cx)),
+                    .child(self.fill_series_text_row(
+                        t!("series.step"),
+                        &dialog.step,
+                        fields_enabled,
+                        matches!(dialog.refused_target, Some(FocusTarget::Step)),
+                        window,
+                        cx,
+                    ))
+                    .child(self.fill_series_text_row(
+                        t!("series.stop"),
+                        &dialog.stop,
+                        fields_enabled,
+                        matches!(dialog.refused_target, Some(FocusTarget::Stop)),
+                        window,
+                        cx,
+                    )),
             )
-    }
-
-    fn fill_series_step_row(
-        &self,
-        dialog: &Dialog,
-        enabled: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.fill_series_text_row(
-            t!("series.step"),
-            &dialog.step,
-            enabled,
-            matches!(dialog.refused_target, Some(FocusTarget::Step)),
-            window,
-            cx,
-        )
-    }
-
-    fn fill_series_stop_row(
-        &self,
-        dialog: &Dialog,
-        enabled: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.fill_series_text_row(
-            t!("series.stop"),
-            &dialog.stop,
-            enabled,
-            matches!(dialog.refused_target, Some(FocusTarget::Stop)),
-            window,
-            cx,
-        )
     }
 
     fn fill_series_text_row(
@@ -396,7 +385,7 @@ impl Workspace {
         enabled: bool,
         invalid: bool,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         if !enabled {
@@ -529,7 +518,7 @@ impl Workspace {
         &self,
         warning: &Warning,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let panel = v_flex()
