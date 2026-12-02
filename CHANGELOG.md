@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The toolbar moves the controls that do not fit into a More menu, so nothing is clipped
+  with the sidebar open at 1280 px, and cells show the format their conditional formatting
+  rules give them, with Excel's dark red text lifted on a dark sheet
+  ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)).
 - Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
   centred over the adjacent empty cells that share the alignment, with a toolbar button
   after Align right and a command palette entry in the Format group (no default chord),
