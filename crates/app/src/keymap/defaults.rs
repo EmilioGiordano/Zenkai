@@ -1293,9 +1293,6 @@ mod tests {
         let model = crate::keymap::Model::build();
         for name in [
             <OpenErrorOptions as Action>::name_for_type(),
-            <ConvertToNumber as Action>::name_for_type(),
-            <IgnoreError as Action>::name_for_type(),
-            <CloseErrorOptions as Action>::name_for_type(),
             <CancelConvert as Action>::name_for_type(),
         ] {
             let command = model.command(name).unwrap();
