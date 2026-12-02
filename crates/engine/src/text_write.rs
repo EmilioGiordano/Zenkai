@@ -106,7 +106,11 @@ impl Workbook {
                         return Err(EngineError::Cancelled);
                     }
                     paste_run(model, sheet, write.origin, &write.rows)
-                })
+                })?;
+                if cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
+                Ok(())
             })
         });
         if result.is_err() && self.model.undo_depth() > depth {
@@ -220,8 +224,8 @@ mod tests {
         book
     }
 
-    fn planned(book: &Workbook) -> (Range, Vec<BlockWrite>) {
-        let job = TextToColumns::new(Range::parse_a1("A1:A3").unwrap());
+    fn planned(book: &Workbook, source: &str) -> (Range, Vec<BlockWrite>) {
+        let job = TextToColumns::new(Range::parse_a1(source).unwrap());
         let cancel = AtomicBool::new(false);
         let rows = book
             .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
@@ -230,7 +234,6 @@ mod tests {
         let writes = book
             .block_writes(SHEET, &job, &rows, &plan, &cancel)
             .unwrap();
-        assert_eq!(writes.len(), 2);
         (plan.block, writes)
     }
 
@@ -271,7 +274,7 @@ mod tests {
     #[test]
     fn only_the_written_rows_lose_their_ignored_errors() {
         let mut book = two_rectangles();
-        let (block, writes) = planned(&book);
+        let (block, writes) = planned(&book, "A1:A3");
         book.write_blocks(SHEET, block, &writes, || false).unwrap();
         assert_eq!(ignored(&book), [false, true, false]);
         book.undo().unwrap();
@@ -281,7 +284,8 @@ mod tests {
     #[test]
     fn a_cancel_after_the_first_rectangle_takes_the_write_back_whole() {
         let mut book = two_rectangles();
-        let (block, writes) = planned(&book);
+        let (block, writes) = planned(&book, "A1:A3");
+        assert_eq!(writes.len(), 2);
         let before = cells(&book);
         let depth = book.model.undo_depth();
         let id = book.sheet_key(SHEET).unwrap();
@@ -313,10 +317,31 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_during_the_only_rectangle_takes_it_back() {
+        let mut book = two_rectangles();
+        let (block, writes) = planned(&book, "A1");
+        assert_eq!(writes.len(), 1);
+        let before = cells(&book);
+        let depth = book.model.undo_depth();
+        let mut polls = 0;
+        let cancelled = book.write_blocks(SHEET, block, &writes, || {
+            polls += 1;
+            polls == 2
+        });
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_eq!(cells(&book), before);
+        assert_eq!(book.model.undo_depth(), depth);
+        assert!(!book.model.can_redo());
+        assert_eq!(ignored(&book), [true, true, true]);
+        book.undo().unwrap();
+        assert_eq!(book.input(SHEET, pos("E9")), "");
+    }
+
+    #[test]
     fn a_cancel_before_the_first_rectangle_leaves_the_history_alone() {
         let mut book = two_rectangles();
         book.undo().unwrap();
-        let (block, writes) = planned(&book);
+        let (block, writes) = planned(&book, "A1:A3");
         let before = cells(&book);
         let cancelled = book.write_blocks(SHEET, block, &writes, || true);
         assert!(matches!(cancelled, Err(EngineError::Cancelled)));
