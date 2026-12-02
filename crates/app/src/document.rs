@@ -795,6 +795,7 @@ fn add_rule_blanks(
                         text: "".into(),
                         kind: zenkai_types::ValueKind::Empty,
                         style,
+                        number_as_text: false,
                     },
                 );
             }
