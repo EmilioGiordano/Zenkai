@@ -3465,7 +3465,8 @@ impl Engine for Workbook {
             if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
             }
-            if self.ignored.is_ignored(id, pos) {
+            let text = self.cell_text(sheet, pos);
+            if text.is_some() && self.ignored.is_ignored(id, pos) {
                 continue;
             }
             while merge_at < merged.len() && merged[merge_at].start.row <= pos.row {
@@ -3477,7 +3478,7 @@ impl Engine for Workbook {
                 scan.merged += 1;
                 continue;
             }
-            let Some(text) = self.cell_text(sheet, pos) else {
+            let Some(text) = text else {
                 continue;
             };
             let Some(parsed) = parse_number_text(&text, self.number_separators) else {
