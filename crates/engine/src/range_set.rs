@@ -109,7 +109,14 @@ impl RangeSet {
     }
 
     pub fn shifted(&self, op: LineOp) -> RangeSet {
-        RangeSet::of(self.iter().filter_map(|range| shifted(range, op)))
+        RangeSet::of(self.iter().filter_map(|range| {
+            // Excel moves nothing of a whole column or row whose own lines come and go.
+            if spans_axis(range, op.axis) {
+                Some(range)
+            } else {
+                shifted(range, op)
+            }
+        }))
     }
 
     // Moves the ranges and applies `left`, what the opposite move left here. Returns what the
@@ -187,6 +194,13 @@ pub fn shifted(range: Range, op: LineOp) -> Option<Range> {
                 CellPos::new(end.row, ColIdx::new(u16::try_from(last).ok()?)?),
             ))
         }
+    }
+}
+
+fn spans_axis(range: Range, axis: LineAxis) -> bool {
+    match axis {
+        LineAxis::Row => range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST,
+        LineAxis::Column => range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST,
     }
 }
 
@@ -455,16 +469,28 @@ mod tests {
         for (text, op) in [
             ("A1048575:B1048576 A1", rows(LineChange::Insert, 0, 1)),
             ("A1:A2 A5:A6 C3:C9 D3", rows(LineChange::Delete, 2, 2)),
+            ("A1:A1048575 C2:C1048576", rows(LineChange::Insert, 4, 1)),
+            ("A1:A1048575 C2:C1048576", rows(LineChange::Delete, 0, 1)),
+            ("A1:B1048576", rows(LineChange::Delete, 0, 3)),
         ] {
             let before = set(text);
             let mut held = before.clone();
             let left = held.move_lines(op, &MoveLeft::default());
             let moved = held.clone();
             let left = held.move_lines(reversed(op), &left);
-            assert_eq!(cells_of(held.iter()), cells_of(before.iter()));
+            assert!(same_cells(&held, &before), "{text}");
             held.move_lines(op, &left);
-            assert_eq!(cells_of(held.iter()), cells_of(moved.iter()));
+            assert!(same_cells(&held, &moved), "{text}");
         }
+    }
+
+    fn same_cells(a: &RangeSet, b: &RangeSet) -> bool {
+        let within = |inner: &RangeSet, outer: &RangeSet| {
+            let mut left = inner.clone();
+            left.take(outer);
+            left.is_empty()
+        };
+        within(a, b) && within(b, a)
     }
 
     #[test]

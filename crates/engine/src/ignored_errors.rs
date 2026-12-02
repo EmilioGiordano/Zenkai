@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zenkai_types::{CellPos, LineOp, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, LineOp, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
 use crate::model::HistoryStep;
@@ -24,7 +24,7 @@ pub struct IgnoreOp {
 #[derive(Clone, Debug, Default)]
 struct SheetIgnores {
     file: RangeSet,
-    // The sqref tokens kept as text: those that name no cells and those past the cap.
+    // The sqref tokens kept as text: those that cannot be read and those past the cap.
     carried: String,
     session: RangeSet,
 }
@@ -126,7 +126,7 @@ impl IgnoredNumbers {
                 .iter()
                 .flat_map(|sqref| sqref.split_ascii_whitespace())
             {
-                match Range::parse_a1(token) {
+                match Range::parse_a1(token).or_else(|| whole_lines(token)) {
                     Some(range) => ranges.push(range),
                     None => push_token(&mut carried, token),
                 }
@@ -427,6 +427,21 @@ impl IgnoredNumbers {
     }
 }
 
+// `A:C` or `1:3`, written back as the cells they are.
+fn whole_lines(token: &str) -> Option<Range> {
+    let (first, last) = token.split_once(':')?;
+    let name = |side: &str| side.strip_prefix('$').unwrap_or(side).to_string();
+    let (first, last) = (name(first), name(last));
+    let both = |is: fn(&u8) -> bool| first.bytes().chain(last.bytes()).all(|byte| is(&byte));
+    if both(u8::is_ascii_alphabetic) {
+        Range::parse_a1(&format!("{first}1:{last}{}", RowIdx::LAST))
+    } else if both(u8::is_ascii_digit) {
+        Range::parse_a1(&format!("A{first}:{}{last}", ColIdx::LAST))
+    } else {
+        None
+    }
+}
+
 fn push_token(sqref: &mut String, token: &str) {
     if !sqref.is_empty() {
         sqref.push(' ');
@@ -546,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_move_shifts_every_ignore_and_its_undo_and_redo_exchange_them() {
-        let mut ignored = IgnoredNumbers::from_parts([(1, vec!["A3 B1:B4 A:A".to_string()])]);
+        let mut ignored = IgnoredNumbers::from_parts([(1, vec!["A3 B1:B4 nope".to_string()])]);
         ignore(&mut ignored, SheetId(0), 1, &["C3"], false, 0);
         assert!(ignored.lines_moved(1, insert_row(1), 1));
         assert_eq!(ignored.sqref_for(1), "B1:B5 A4");
@@ -554,7 +569,7 @@ mod tests {
         assert!(!ignored.is_ignored(1, pos("C3")));
         ignored.model_stepped(0);
         ignored.replayed(HistoryStep::Undo, 0);
-        assert_eq!(ignored.sqref_for(1), "B1:B4 A3 A:A");
+        assert_eq!(ignored.sqref_for(1), "B1:B4 A3 nope");
         assert!(ignored.is_ignored(1, pos("C3")));
         ignored.model_stepped(1);
         ignored.replayed(HistoryStep::Redo, 1);
@@ -694,11 +709,36 @@ mod tests {
 
     #[test]
     fn unparsable_tokens_are_carried_unchanged() {
-        let ignored = IgnoredNumbers::from_parts([(1, vec!["A1 $A$2 A:A 1:1 nope".to_string()])]);
+        let ignored =
+            IgnoredNumbers::from_parts([(1, vec!["A1 $A$2 A: :1 A:1 ZZZ:A nope".to_string()])]);
         assert!(ignored.is_ignored(1, pos("A1")));
         assert!(ignored.is_ignored(1, pos("A2")));
         let sqref = ignored.sqref_for(1);
-        assert_eq!(sqref, "A1:A2 A:A 1:1 nope");
+        assert_eq!(sqref, "A1:A2 A: :1 A:1 ZZZ:A nope");
+    }
+
+    #[test]
+    fn whole_columns_and_rows_are_ignored_and_stay_whole_through_moves() {
+        let mut ignored = IgnoredNumbers::from_parts([(1, vec!["$C:B 5:$4".to_string()])]);
+        for cell in ["B1", "C1048576", "A4", "XFD5"] {
+            assert!(ignored.is_ignored(1, pos(cell)), "{cell}");
+        }
+        for cell in ["A1", "D3", "A6"] {
+            assert!(!ignored.is_ignored(1, pos(cell)), "{cell}");
+        }
+        assert!(ignored.lines_moved(1, insert_row(0), 1));
+        assert!(ignored.is_ignored(1, pos("B1")));
+        assert!(ignored.is_ignored(1, pos("B1048576")));
+        assert!(ignored.is_ignored(1, pos("A6")));
+        assert!(!ignored.is_ignored(1, pos("A4")));
+        ignored.model_stepped(0);
+        ignored.replayed(HistoryStep::Undo, 0);
+        assert!(ignored.is_ignored(1, pos("C1")));
+        assert!(ignored.is_ignored(1, pos("A4")));
+        assert!(!ignored.is_ignored(1, pos("A6")));
+        assert!(ignored.forget(1, &cells("B2"), 0));
+        assert!(!ignored.is_ignored(1, pos("B2")));
+        assert!(ignored.is_ignored(1, pos("B3")));
     }
 
     #[test]

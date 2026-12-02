@@ -4917,19 +4917,25 @@ mod tests {
 
     // Text numbers in A1, A5 and B2, with A5 ignored and another rule kept on B2.
     fn book_with_an_ignore_and_another_rule() -> Workbook {
+        book_with_rules(concat!(
+            r#"<ignoredError sqref="A5" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/>"#
+        ))
+    }
+
+    fn book_with_rules(rules: &str) -> Workbook {
         let mut book = Workbook::new_empty().unwrap();
         let sheet = SheetId(0);
         for (cell, text) in [("A1", "'1"), ("A5", "'5"), ("B2", "'2")] {
             book.set_input(sheet, CellPos::parse_a1(cell).unwrap(), text)
                 .unwrap();
         }
-        let part = concat!(
-            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
-            r#"<sheetData/><ignoredErrors><ignoredError sqref="A5" numberStoredAsText="1"/>"#,
-            r#"<ignoredError sqref="B2" evaluatedFormula="1"/></ignoredErrors></worksheet>"#
+        let part = format!(
+            r#"<worksheet xmlns="{}"><sheetData/><ignoredErrors>{rules}</ignoredErrors></worksheet>"#,
+            "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         );
         let mut budget = crate::sheet_elements::ElementBudget::workbook();
-        let settings = crate::sheet_settings::read(part, &mut budget);
+        let settings = crate::sheet_settings::read(&part, &mut budget);
         let id = book.sheet_key(sheet).unwrap();
         book.carried =
             crate::sheet_settings::Carried::new(std::collections::HashMap::from([(id, settings)]));
@@ -4952,6 +4958,36 @@ mod tests {
         let target = crate::save::SaveTarget::Document;
         crate::save::save_xlsx(book.save_snapshot(&path, target).unwrap()).unwrap();
         crate::file::open_xlsx(&path).unwrap().workbook
+    }
+
+    #[test]
+    fn whole_lines_ignore_their_cells_through_save_edit_and_reopen() {
+        let sheet = SheetId(0);
+        let ignored = |book: &Workbook| {
+            ["A1", "A5", "B2"]
+                .map(|at| book.number_text_ignored(sheet, CellPos::parse_a1(at).unwrap()))
+        };
+        for (sqref, read, edited, left) in [
+            ("A:A", [true, true, false], "A5", "A1:A4 A6:A1048576"),
+            ("2:2", [false, false, true], "B2", "A2 C2:XFD2"),
+        ] {
+            let rule = format!(r#"<ignoredError sqref="{sqref}" numberStoredAsText="1"/>"#);
+            let mut book = book_with_rules(&rule);
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(ignored(&book), read);
+            let saved = reopened(&book, dir.path());
+            assert_eq!(ignored_parts(&saved).0, [sqref]);
+            assert_eq!(ignored(&saved), read);
+            let edited = CellPos::parse_a1(edited).unwrap();
+            book.set_input(sheet, edited, "'6").unwrap();
+            assert!(book.number_text_flag(sheet, edited));
+            let saved = reopened(&book, dir.path());
+            assert_eq!(ignored_parts(&saved).0, [left]);
+            assert!(saved.number_text_flag(sheet, edited));
+            book.undo().unwrap();
+            assert_eq!(ignored(&book), read);
+            assert_eq!(ignored(&reopened(&book, dir.path())), read);
+        }
     }
 
     #[test]
