@@ -441,11 +441,23 @@ fn a_whole_column_or_row_is_clipped_to_the_used_range() {
         Ok(Some(range("D1:D5")))
     );
     assert_eq!(target_of(&one, "A4:XFD4", "E5"), Ok(Some(range("A4:E4"))));
-    assert_eq!(target_of(&one, "D8:D1048576", "E5"), Ok(None));
+    assert_eq!(target_of(&one, "H1:H1048576", "E5"), Ok(None));
+    assert_eq!(target_of(&one, "A8:XFD8", "E5"), Ok(None));
     let pair = copy(&mut book, "B2:B3", &[], false);
     assert_eq!(
         target_of(&pair, "D1:D1048576", "E5"),
         Ok(Some(range("D1:D6")))
+    );
+}
+
+#[test]
+fn a_selection_down_to_the_sheet_edge_is_filled_as_selected() {
+    let mut book = sparse_book();
+    let one = copy(&mut book, "B2", &[], false);
+    // Deliberate: only whole rows and columns are clipped; Excel fills every selected cell.
+    assert_eq!(
+        target_of(&one, "D8:D1048576", "E5"),
+        Ok(Some(range("D8:D1048576")))
     );
 }
 
