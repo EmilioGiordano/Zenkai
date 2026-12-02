@@ -134,6 +134,17 @@ pub(crate) fn kept_pieces(job: &TextToColumns, widest: usize) -> Vec<usize> {
         .collect()
 }
 
+// `written` goes down the sheet without overlapping, and every area has the same columns, so
+// a merge can only meet the first area that ends at or past its top row.
+fn first_merge_in(merges: Vec<Range>, written: &[Range]) -> Option<Range> {
+    merges.into_iter().find(|merge| {
+        let below = written.partition_point(|area| area.end.row < merge.start.row);
+        written
+            .get(below)
+            .is_some_and(|area| merge.intersects(area))
+    })
+}
+
 fn bounding_of(areas: &[Range]) -> Option<Range> {
     let mut bound: Option<Range> = None;
     for area in areas {
@@ -325,11 +336,7 @@ impl Workbook {
         if !in_place && written.iter().any(|area| area.intersects(&source)) {
             return Err(SplitRefusal::Overlap.into());
         }
-        if let Some(merged) = self
-            .merged(sheet)
-            .into_iter()
-            .find(|merged| written.iter().any(|area| merged.intersects(area)))
-        {
+        if let Some(merged) = first_merge_in(self.merged(sheet), &written) {
             return Err(SplitRefusal::Merged(merged).into());
         }
         if let Some(array) = self.array_within(sheet, &written)? {
@@ -494,7 +501,27 @@ impl Workbook {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_merge_is_found_among_separate_written_rows() {
+        let range = |a1: &str| Range::parse_a1(a1).unwrap();
+        let written = [range("B2:C2"), range("B4:C6"), range("B9:C9")];
+        for (merge, meets) in [
+            ("A1:D1", false),
+            ("C1:D2", true),
+            ("B3:C3", false),
+            ("C6:C8", true),
+            ("B7:C8", false),
+            ("D4:E6", false),
+            ("A1:B20", true),
+            ("A10:D12", false),
+        ] {
+            let found = first_merge_in(vec![range(merge)], &written);
+            assert_eq!(found, meets.then(|| range(merge)), "{merge}");
+        }
+    }
 
     #[test]
     fn skipped_columns_pack_from_the_destination() {
