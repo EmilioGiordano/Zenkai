@@ -13,6 +13,7 @@ use ironcalc::base::UserModel;
 
 use crate::error::EngineError;
 use crate::file::{Unsupported, remove_temp, temp_path};
+use crate::ignored_errors::IgnoredNumbers;
 use crate::preflight::run_with_engine_stack;
 use crate::saved::SavedSlot;
 use crate::sheet_settings::Carried;
@@ -30,13 +31,14 @@ const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
 const VERIFY_CHUNK_BYTES: usize = 1024 * 1024;
 
 // What a hibernated workbook still holds in memory: the settings its file carried, what the
-// file held when it was last read or written, and what the file lost. A few kilobytes
-// next to the cells.
+// file held when it was last read or written, what the file lost, and the ignored errors
+// with their side of the history. Small next to the cells.
 #[derive(Clone, Debug)]
 pub struct Kept {
     carried: Carried,
     saved: SavedSlot,
     opened: Vec<Unsupported>,
+    ignored: IgnoredNumbers,
 }
 
 impl Workbook {
@@ -66,6 +68,7 @@ impl Workbook {
             carried: self.carried.clone(),
             saved: self.saved.clone(),
             opened: self.opened.clone(),
+            ignored: self.ignored.clone(),
         })
     }
 
@@ -88,12 +91,14 @@ impl Workbook {
                     EngineError::BadDump(error)
                 }
             })?;
-            Ok(evaluated_user_model(
+            let mut workbook = evaluated_user_model(
                 model,
                 kept.carried.clone(),
                 kept.saved.clone(),
                 kept.opened.clone(),
-            ))
+            );
+            workbook.ignored = kept.ignored.clone();
+            Ok(workbook)
         })
     }
 }
