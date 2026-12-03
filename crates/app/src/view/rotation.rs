@@ -43,6 +43,16 @@ fn refusal(job_running: bool, blocked: bool) -> Option<Refusal> {
     }
 }
 
+// Choosing the option the active cell already has turns it off, as Excel's Orientation
+// menu does; a mixed or unrelated current rotation applies the chosen one.
+fn rotation_to_apply(current: Rotation, chosen: Rotation) -> Rotation {
+    if current == chosen {
+        Rotation::Off
+    } else {
+        chosen
+    }
+}
+
 // F4 repeats a rotation only once it is queued, so one that never started cannot repeat.
 fn style_to_repeat(
     queued: bool,
@@ -128,16 +138,18 @@ impl Workspace {
         if self.active_sheet().is_none() {
             return;
         }
+        let active = self.grid.read(cx).selection().active;
         // While a recalculation holds the workbook the style is unknown.
-        if self
+        let Some(current) = self
             .documents
             .active()
-            .and_then(|document| document.workbook())
-            .is_none()
-        {
+            .and_then(|document| Some((document.workbook()?, document.sheet)))
+            .map(|(wb, sheet)| wb.cell(sheet, active).style.rotation)
+        else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
-        }
+        };
+        let rotation = rotation_to_apply(current, rotation);
         self.rotate(StyleChange::Rotation(rotation), window, cx);
     }
 
@@ -269,8 +281,8 @@ mod tests {
     use zenkai_types::{CellPos, Range, Rotation, SheetId, StyleChange};
 
     use super::{
-        BACKGROUND_CELLS, Refusal, apply_rotation, refusal, rotation_label, runs_in_background,
-        style_to_repeat, was_cancelled,
+        BACKGROUND_CELLS, Refusal, apply_rotation, refusal, rotation_label, rotation_to_apply,
+        runs_in_background, style_to_repeat, was_cancelled,
     };
     use crate::filter::apply::Ended;
 
@@ -409,6 +421,36 @@ mod tests {
             zenkai_i18n::t!("notice.rotation_running"),
             "A rotation is already running. Wait for it to finish or cancel it first."
         );
+    }
+
+    #[test]
+    fn choosing_the_checked_option_again_turns_the_rotation_off() {
+        for preset in [
+            Rotation::Degrees(45),
+            Rotation::Degrees(-45),
+            Rotation::Degrees(90),
+            Rotation::Degrees(-90),
+            Rotation::Stacked,
+        ] {
+            assert_eq!(
+                rotation_to_apply(preset, preset),
+                Rotation::Off,
+                "{preset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn choosing_another_option_applies_it() {
+        let chosen = Rotation::Stacked;
+        for current in [
+            Rotation::Off,
+            Rotation::Degrees(45),
+            Rotation::Degrees(30),
+            Rotation::Kept(200),
+        ] {
+            assert_eq!(rotation_to_apply(current, chosen), chosen, "{current:?}");
+        }
     }
 
     #[test]
