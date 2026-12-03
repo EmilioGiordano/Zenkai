@@ -725,3 +725,25 @@ fn leading_apostrophe_under_text_format_stays_literal() {
     );
     assert!(model.get_style_for_cell(0, 1, 4).unwrap().quote_prefix);
 }
+
+#[test]
+fn a_formula_reading_a_text_cell_does_not_take_the_text_format() {
+    let mut model = new_empty_model();
+    let mut text_style = model.get_style_for_cell(0, 1, 1).unwrap();
+    text_style.num_fmt = "@".to_string();
+    model.set_cell_style(0, 1, 1, &text_style).unwrap();
+    model.set_user_input(0, 1, 1, "0".to_string()).unwrap();
+    model.set_user_input(0, 1, 2, "=A1".to_string()).unwrap();
+    model.set_user_input(0, 1, 3, "=A1*2".to_string()).unwrap();
+    model.evaluate();
+
+    assert_eq!(model.get_style_for_cell(0, 1, 1).unwrap().num_fmt, "@");
+    assert_eq!(
+        model.get_style_for_cell(0, 1, 2).unwrap().num_fmt,
+        "General"
+    );
+    assert_eq!(
+        model.get_style_for_cell(0, 1, 3).unwrap().num_fmt,
+        "General"
+    );
+}
