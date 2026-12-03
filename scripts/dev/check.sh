@@ -132,7 +132,7 @@ if [ ${#crates[@]} -gt 0 ]; then
   step clippy cargo clippy -j "$jobs" "${packages[@]}" --all-targets -- -D warnings && echo "== clippy ok"
   if [ "$mode" != quick ]; then
     [ "$mode" = full ] && filter=()
-    step nextest cargo nextest run --build-jobs "$jobs" "${packages[@]}" ${filter[@]+"${filter[@]}"}
+    step nextest cargo nextest run --build-jobs "$jobs" --test-threads 8 "${packages[@]}" ${filter[@]+"${filter[@]}"}
     summary=$(grep -E '^ *Summary ' "$logs/$branch-nextest.log" | tail -1 | sed 's/.*\] *//')
     echo "== nextest ${summary:-no summary, see $logs/$branch-nextest.log}"
   fi
