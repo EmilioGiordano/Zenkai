@@ -270,6 +270,76 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmDuplicateWarning,
             Some("RemoveDuplicatesChoices"),
         ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsWizard")),
+        bind("tab", FocusNextControl, Some("TextColumnsWizard")),
+        bind("shift-tab", FocusPreviousControl, Some("TextColumnsWizard")),
+        bind("enter", TextToColumnsDefault, Some("TextColumnsWizard")),
+        bind("left", TextToColumnsRulerLeft, Some("TextColumnsRuler")),
+        bind("right", TextToColumnsRulerRight, Some("TextColumnsRuler")),
+        bind(
+            "shift-left",
+            TextToColumnsRulerShiftLeft,
+            Some("TextColumnsRuler"),
+        ),
+        bind(
+            "shift-right",
+            TextToColumnsRulerShiftRight,
+            Some("TextColumnsRuler"),
+        ),
+        bind("insert", TextToColumnsRulerAdd, Some("TextColumnsRuler")),
+        bind("space", TextToColumnsRulerAdd, Some("TextColumnsRuler")),
+        bind("delete", TextToColumnsRulerRemove, Some("TextColumnsRuler")),
+        bind(
+            "backspace",
+            TextToColumnsRulerRemove,
+            Some("TextColumnsRuler"),
+        ),
+        bind("left", TextToColumnsPrevColumn, Some("TextColumnsColumns")),
+        bind("up", TextToColumnsPrevColumn, Some("TextColumnsColumns")),
+        bind("right", TextToColumnsNextColumn, Some("TextColumnsColumns")),
+        bind("down", TextToColumnsNextColumn, Some("TextColumnsColumns")),
+        bind("left", TextToColumnsOrderPrev, Some("TextColumnsDateOrder")),
+        bind("up", TextToColumnsOrderPrev, Some("TextColumnsDateOrder")),
+        bind(
+            "right",
+            TextToColumnsOrderNext,
+            Some("TextColumnsDateOrder"),
+        ),
+        bind("down", TextToColumnsOrderNext, Some("TextColumnsDateOrder")),
+        bind(
+            "left",
+            TextToColumnsFocusPrevious,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind(
+            "up",
+            TextToColumnsFocusPrevious,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind(
+            "right",
+            TextToColumnsFocusNext,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind(
+            "down",
+            TextToColumnsFocusNext,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsAdvanced")),
+        bind("tab", FocusNextControl, Some("TextColumnsAdvanced")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("TextColumnsAdvanced"),
+        ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsConfirm")),
+        bind("tab", FocusNextControl, Some("TextColumnsConfirm")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("TextColumnsConfirm"),
+        ),
         bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
         bind("tab", FocusNextControl, Some("GoalSeekDialog")),
         bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
@@ -1388,6 +1458,132 @@ mod tests {
             ] {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
+        }
+    }
+
+    #[test]
+    fn text_to_columns_has_no_shortcut_and_its_dialogs_have_escape_and_tab() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(!defaults().iter().any(|binding| {
+            binding.action.name() == <TextToColumns as Action>::name_for_type()
+                || binding.action.name() == <CancelTextToColumns as Action>::name_for_type()
+        }));
+        for context in [
+            "TextColumnsWizard",
+            "TextColumnsAdvanced",
+            "TextColumnsConfirm",
+        ] {
+            assert_eq!(
+                chords(context, <CloseTextToColumns as Action>::name_for_type()),
+                ["escape"],
+                "CloseTextToColumns in {context}"
+            );
+            assert_eq!(
+                chords(context, <FocusNextControl as Action>::name_for_type()),
+                ["tab"],
+                "FocusNextControl in {context}"
+            );
+            assert_eq!(
+                chords(context, <FocusPreviousControl as Action>::name_for_type()),
+                ["shift-tab"],
+                "FocusPreviousControl in {context}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_to_columns_keys_follow_the_design() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        let cases: [(&str, &'static str, &[&str]); 14] = [
+            (
+                "TextColumnsWizard",
+                <TextToColumnsDefault as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerLeft as Action>::name_for_type(),
+                &["left"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerRight as Action>::name_for_type(),
+                &["right"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerShiftLeft as Action>::name_for_type(),
+                &["shift-left"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerShiftRight as Action>::name_for_type(),
+                &["shift-right"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerAdd as Action>::name_for_type(),
+                &["insert", "space"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerRemove as Action>::name_for_type(),
+                &["delete", "backspace"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsPrevColumn as Action>::name_for_type(),
+                &["left", "up"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsNextColumn as Action>::name_for_type(),
+                &["right", "down"],
+            ),
+            (
+                "TextColumnsDelimiters",
+                <TextToColumnsFocusPrevious as Action>::name_for_type(),
+                &["left", "up"],
+            ),
+            (
+                "TextColumnsDelimiters",
+                <TextToColumnsFocusNext as Action>::name_for_type(),
+                &["right", "down"],
+            ),
+            (
+                "TextColumnsDateOrder",
+                <TextToColumnsOrderPrev as Action>::name_for_type(),
+                &["left", "up"],
+            ),
+            (
+                "TextColumnsDateOrder",
+                <TextToColumnsOrderNext as Action>::name_for_type(),
+                &["right", "down"],
+            ),
+            (
+                "TextColumnsDelimiters",
+                <TextToColumnsDefault as Action>::name_for_type(),
+                &[],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
         }
     }
 

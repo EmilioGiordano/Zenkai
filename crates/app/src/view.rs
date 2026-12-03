@@ -81,6 +81,26 @@ mod size_dialog;
 mod space_panel;
 mod tab_color;
 mod text_actions;
+mod text_columns;
+mod text_columns_actions;
+mod text_columns_checks;
+mod text_columns_choices;
+mod text_columns_dialog;
+mod text_columns_finish;
+mod text_columns_format_group;
+mod text_columns_modals;
+mod text_columns_model;
+mod text_columns_open;
+mod text_columns_preview;
+mod text_columns_preview_run;
+mod text_columns_report;
+mod text_columns_ruler;
+mod text_columns_split;
+mod text_columns_step_one;
+mod text_columns_step_three;
+mod text_columns_step_two;
+mod text_columns_steps;
+mod text_columns_widgets;
 mod text_save;
 mod text_watch;
 mod texts;
@@ -286,13 +306,17 @@ pub struct Workspace {
     tab_color: Option<TabColorCard>,
     unhide: Option<UnhideDialog>,
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
-    refocus_grid: bool,
+    pub(super) refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
     paste_special: Option<PasteSpecialDialog>,
     paste_run: Option<paste_special_run::PasteRun>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
     removal: Option<duplicate_removal::Removal>,
+    text_columns: text_columns::Session,
+    text_columns_requests: u64,
+    text_preview_requests: u64,
+    text_splitting: Option<text_columns::Splitting>,
     conversion: Option<error_convert::Conversion>,
     conversion_requests: u64,
     error_state: Option<error_convert::ErrorState>,
@@ -556,6 +580,10 @@ impl Workspace {
             paste_run: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
+            text_columns: text_columns::Session::default(),
+            text_columns_requests: 0,
+            text_preview_requests: 0,
+            text_splitting: None,
             removal: None,
             conversion: None,
             conversion_requests: 0,
@@ -1664,6 +1692,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
@@ -1684,6 +1713,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
@@ -1738,6 +1768,7 @@ impl Workspace {
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
                 this.finish_paste_special(id, cx);
+                this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
@@ -3086,6 +3117,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
+        self.reset_text_columns();
         self.reset_goal_seek(cx);
         self.reset_grid(window, cx);
     }
@@ -3973,6 +4005,7 @@ impl Workspace {
         let shown_job = self.job_pill.shown(Instant::now());
         let long_job = shown_job.map(|job| match job {
             LongJob::Saving => t!("busy.saving"),
+            LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
@@ -4416,6 +4449,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_text_columns_actions(root, cx);
         let root = Self::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_fill_series_actions(root, cx);
@@ -5114,6 +5148,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &zenkai_grid::Cancel, window, cx| {
+                if this.cancel_text_split(cx) {
+                    return;
+                }
                 if this.notices.card().is_none() && !this.escape_cancelled_open {
                     this.escape_cancelled_open = this.cancel_open(window, cx);
                     if this.escape_cancelled_open {
@@ -5225,6 +5262,7 @@ impl Render for Workspace {
             .children(self.render_paste_special(window, cx))
             .children(self.render_paste_warning(window, cx))
             .children(self.render_duplicates(window, cx))
+            .children(self.render_text_columns(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_fill_series(window, cx))
             .children(self.render_close_dialog(cx))
