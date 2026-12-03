@@ -105,24 +105,32 @@ git -C "$checkout" read-tree --reset -u "$tree" && git -C "$checkout" checkout -
 cd "$checkout" || exit 2
 
 meta=$(cargo metadata --no-deps --format-version 1) || exit 2
+members=$(jq -r '.workspace_root as $r | .packages[] | "\(.name) \(.manifest_path | ltrimstr($r)
+  | gsub("\\\\"; "/") | ltrimstr("/") | rtrimstr("Cargo.toml")) \([.dependencies[].name] | join(" "))"' <<<"$meta" | tr -d '\r')
 vendor_changed=
+selected=" "
+while IFS= read -r -d '' path; do
+  member=
+  while read -r name dir _; do
+    [ -n "$dir" ] && [[ "$path" == "$dir"* ]] && member=$name
+  done <<<"$members"
+  case "$path" in
+    *.md | docs/* | .github/* | scripts/pr/*) ;;
+    vendor/*) vendor_changed=1; selected+="ironcalc ironcalc_base " ;;
+    *)
+      if [ -n "$member" ]; then
+        selected+="$member "
+      else
+        # Shared fixtures, manifests and tooling reach every crate, so none can be skipped.
+        selected+="$(cut -d' ' -f1 <<<"$members" | tr '\n' ' ')"
+      fi
+      ;;
+  esac
+done < <(git diff -z --name-only --no-renames "$base" "$tree")
 crates=()
 if [ -n "$crates_arg" ]; then
   IFS=, read -r -a crates <<<"$crates_arg"
 else
-  members=$(jq -r '.workspace_root as $r | .packages[] | "\(.name) \(.manifest_path | ltrimstr($r)
-    | gsub("\\\\"; "/") | ltrimstr("/") | rtrimstr("Cargo.toml")) \([.dependencies[].name] | join(" "))"' <<<"$meta" | tr -d '\r')
-  selected=" "
-  while read -r path; do
-    case "$path" in
-      vendor/*) vendor_changed=1; selected+="ironcalc ironcalc_base " ;;
-      Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | .cargo/*)
-        selected+="$(cut -d' ' -f1 <<<"$members" | tr '\n' ' ')" ;;
-    esac
-    while read -r name dir _; do
-      [ -n "$dir" ] && [[ "$path" == "$dir"* ]] && selected+="$name "
-    done <<<"$members"
-  done < <(git diff --name-only "$base" "$tree")
   # Dependents of a touched crate are checked too: a changed signature breaks them, not it.
   grown=1
   while [ -n "$grown" ]; do
@@ -187,5 +195,9 @@ if [ "$mode" = full ] && [ -n "$vendor_changed" ]; then
   done
 fi
 
-[ -z "$failed" ] && echo "== all ok" && exit 0
-exit 1
+[ -n "$failed" ] && exit 1
+if [ "$mode" != quick ] && [ ${#crates[@]} -eq 0 ]; then
+  echo "== no crates selected"
+else
+  echo "== all ok"
+fi
