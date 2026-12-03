@@ -1,0 +1,3 @@
+[profile.default]
+# A run takes minutes: report every failing test at once instead of stopping at the first.
+fail-fast = false
