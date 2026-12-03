@@ -111,6 +111,8 @@ fn formula() -> impl Strategy<Value = String> {
         3 => cell().prop_map(|a| format!("=INDIRECT(\"B2\")+{a}")),
         3 => cell().prop_map(|a| format!("=OFFSET({a},1,0)")),
         1 => Just("=SEQUENCE(2)".to_string()),
+        // Spills across columns, past the area of a row reorder that moves it.
+        1 => Just("=SEQUENCE(1,2)".to_string()),
         1 => cell().prop_map(|a| format!("=SEQUENCE(MAX(1,MIN(3,{a})))")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(109,{r})")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(9,{r})")),
