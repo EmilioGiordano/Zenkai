@@ -177,3 +177,19 @@ fn sort_a_to_z_from_one_cell_keeps_the_header_and_moves_each_date_format(cx: &mu
     app.undo();
     assert_eq!(table(&mut app), before);
 }
+
+#[gpui_kit::test]
+fn the_filter_dropdown_sort_keeps_the_header_and_moves_each_date_format(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, people());
+    app.select("A1");
+    app.dispatch(actions::ToggleAutoFilter);
+    let before = table(&mut app);
+    app.select("B1");
+    app.press("alt-down");
+    // Back from the search box to the menu's first item, Sort Smallest to Largest.
+    app.press("shift-tab");
+    app.press("enter");
+    assert_eq!(table(&mut app), sorted_people());
+    app.undo();
+    assert_eq!(table(&mut app), before);
+}
