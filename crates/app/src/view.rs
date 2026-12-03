@@ -85,6 +85,8 @@ mod remove_duplicates;
 mod remove_duplicates_dialog;
 mod remove_duplicates_warning;
 mod rotation;
+#[cfg(test)]
+mod rotation_paths;
 mod save_flow;
 mod settings_gate;
 mod sheet_commands;

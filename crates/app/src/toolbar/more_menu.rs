@@ -29,12 +29,12 @@ pub(super) struct MoreState {
     pub(super) painter: FormatPainterButton,
 }
 
-enum OrientationEntry {
+pub(crate) enum OrientationEntry {
     Row(String, Box<dyn Action>),
     Separator,
 }
 
-fn orientation_entries(rotation: Rotation) -> Vec<OrientationEntry> {
+pub(crate) fn orientation_entries(rotation: Rotation) -> Vec<OrientationEntry> {
     // The check follows the active cell; a mixed selection checks nothing. Rows carry a
     // handler, not an action, so no shortcut hint shows, like the AutoSum menu.
     let label = |text: &'static str, current: Rotation| {
