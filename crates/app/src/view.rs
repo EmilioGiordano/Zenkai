@@ -115,6 +115,7 @@ mod text_columns_widgets;
 mod text_save;
 mod text_watch;
 mod texts;
+mod trace_select;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
@@ -269,6 +270,7 @@ pub struct Workspace {
     grid: Entity<Grid>,
     stats: Option<SelectionStats>,
     stats_request: u64,
+    trace_requests: u64,
     stats_job: StatsJob,
     active_input: SharedString,
     active_style: CellStyle,
@@ -556,6 +558,7 @@ impl Workspace {
             grid,
             stats: None,
             stats_request: 0,
+            trace_requests: 0,
             stats_job: StatsJob::default(),
             active_input: SharedString::default(),
             active_style: CellStyle::default(),
@@ -4687,6 +4690,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
                 this.select_visible_cells(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrecedents, window, cx| {
+                this.select_precedents(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectDependents, window, cx| {
+                this.select_dependents(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleAutoFilter, window, cx| {
                 this.toggle_auto_filter(window, cx)

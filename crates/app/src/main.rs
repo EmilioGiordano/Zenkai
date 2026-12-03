@@ -111,6 +111,7 @@ mod theme;
 mod theme_list;
 mod theme_palettes;
 mod toolbar;
+mod trace_jump;
 #[cfg(windows)]
 mod tray;
 mod unhide_dialog;

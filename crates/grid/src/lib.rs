@@ -4,6 +4,7 @@ mod actions;
 mod autocomplete;
 mod cell_cache;
 mod center_runs;
+mod extra_areas;
 mod fill_handle;
 mod filter_button;
 mod formula_refs;

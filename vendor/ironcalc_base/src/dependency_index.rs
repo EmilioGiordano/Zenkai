@@ -627,6 +627,24 @@ impl DependencyIndex {
         !self.reads_at_run_time.is_empty()
     }
 
+    pub(crate) fn direct_dependents_on_sheet(
+        &self,
+        target: CellKey,
+        sheet: u32,
+        visit: &mut impl FnMut((i32, i32)),
+    ) {
+        self.for_each_dependent(target, &mut |(dep_sheet, row, column)| {
+            if dep_sheet == sheet {
+                visit((row, column));
+            }
+        });
+        for &(dep_sheet, row, column) in &self.reads_at_run_time {
+            if dep_sheet == sheet {
+                visit((row, column));
+            }
+        }
+    }
+
     // None when following the dependents would cost more than evaluating everything.
     pub(crate) fn affected_by(&self, edited: &[CellKey]) -> Option<HashSet<CellKey>> {
         self.reach(

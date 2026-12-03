@@ -412,6 +412,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-`", ToggleFormulas, CONTEXT),
         bind("ctrl-*", SelectCurrentRegion, CONTEXT),
         bind("alt-;", SelectVisibleCells, CONTEXT),
+        bind("ctrl-[", SelectPrecedents, CONTEXT),
+        bind("ctrl-]", SelectDependents, CONTEXT),
         bind("ctrl-&", BordersOutside, CONTEXT),
         bind("ctrl-_", BordersNone, CONTEXT),
         bind("ctrl->", GrowFont, CONTEXT),
@@ -2158,5 +2160,26 @@ mod tests {
         for (context, action, keys) in cases {
             assert_eq!(chords(context, action), keys, "{action} in {context}");
         }
+    }
+
+    #[test]
+    fn trace_jumps_use_excels_bracket_shortcuts() {
+        let chords = |action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some("Workspace") && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(
+            chords(<SelectPrecedents as Action>::name_for_type()),
+            ["ctrl-["]
+        );
+        assert_eq!(
+            chords(<SelectDependents as Action>::name_for_type()),
+            ["ctrl-]"]
+        );
     }
 }

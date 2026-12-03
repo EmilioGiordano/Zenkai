@@ -9,6 +9,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- `Ctrl+[` selects the active cell's direct precedents and `Ctrl+]` selects its direct
+  dependents on the active sheet, switching sheets when the first precedent lives on another
+  sheet; both commands appear in the Edit group of the command palette. The dependents are
+  looked up in the background, and a notice says so when the search stopped at its limit
+  ([#423](https://github.com/EmilioGiordano/Zenkai/issues/423)).
 - The toolbar moves the controls that do not fit into a More menu, so nothing is clipped
   with the sidebar open at 1280 px or at a larger interface scale
   ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)).
