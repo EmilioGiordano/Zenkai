@@ -16,7 +16,7 @@ pub enum LongJob {
     Saving,
 }
 
-const JOBS: [LongJob; 8] = [
+const JOBS: [LongJob; 9] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
