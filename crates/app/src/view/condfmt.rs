@@ -174,7 +174,9 @@ impl Workspace {
             || self.tab_color.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, super::remove_duplicates::Duplicates::Idle)
-            || self.goal_seek_is_solving()
+            || !matches!(self.goal_seek, super::goal_seek::Session::Idle)
+            || self.text_columns_open()
+            || self.fill_series_is_open()
             || self.user_is_editing(cx)
         {
             return false;

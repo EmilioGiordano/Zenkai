@@ -94,7 +94,7 @@ fn dialog_button(
 
 impl Workspace {
     pub(super) fn open_unhide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.fill_series_is_open() {
+        if self.fill_series_is_open() || self.condfmt_sheet_locked() {
             return;
         }
         let Some(document) = self.documents.active() else {

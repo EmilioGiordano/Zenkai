@@ -165,6 +165,7 @@ impl Workspace {
             && self.paste_special.is_none()
             && matches!(self.duplicates, Duplicates::Idle)
             && !self.text_columns_open()
+            && !self.condfmt_sheet_locked()
             && matches!(self.goal_seek, Session::Idle)
             && matches!(self.fill_series, super::fill_series::Session::Idle)
             && self.chart.is_none();
