@@ -13,9 +13,6 @@ fn cell(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap_or_else(|| panic!("{a1} is not a cell"))
 }
 
-// A real Workspace in a headless window, driven the way the keyboard and the palette drive
-// it: an action goes down the focus path to the handler the window registered, and the
-// background work it starts runs before the call returns.
 pub(super) struct Harness<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
@@ -60,7 +57,6 @@ impl<'a> Harness<'a> {
         harness
     }
 
-    // Runs every task the last step started, then draws, until nothing is left to run.
     pub(super) fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx
