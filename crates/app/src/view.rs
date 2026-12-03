@@ -113,6 +113,7 @@ mod text_columns_widgets;
 mod text_save;
 mod text_watch;
 mod texts;
+mod trace_select;
 mod unhide;
 #[cfg(windows)]
 mod update_cards;
@@ -175,7 +176,6 @@ use crate::stats::{self, SelectionStats, StatsJob};
 use crate::tab_color_card::TabColorCard;
 use crate::theme;
 use crate::toolbar;
-use crate::trace_jump;
 use crate::unhide_dialog::UnhideDialog;
 use crate::visible_cells::{CopyScope, CopyShape, VisibleMark};
 use zenkai_agent::status_summary::{StatusSummary, SummaryItem};
@@ -266,6 +266,7 @@ pub struct Workspace {
     grid: Entity<Grid>,
     stats: Option<SelectionStats>,
     stats_request: u64,
+    trace_requests: u64,
     stats_job: StatsJob,
     active_input: SharedString,
     active_style: CellStyle,
@@ -541,6 +542,7 @@ impl Workspace {
             grid,
             stats: None,
             stats_request: 0,
+            trace_requests: 0,
             stats_job: StatsJob::default(),
             active_input: SharedString::default(),
             active_style: CellStyle::default(),
@@ -2902,41 +2904,6 @@ impl Workspace {
         self.visible_mark.set();
     }
 
-    fn select_trace(
-        &mut self,
-        find: fn(&Workbook, SheetId, CellPos) -> Option<trace_jump::TraceSelection>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.prompts.blocks_input()
-            || self.formula_bar.is_some()
-            || self.grid.read(cx).editor().is_some()
-        {
-            return;
-        }
-        let Some(sheet) = self.active_sheet() else {
-            return;
-        };
-        let active = self.grid.read(cx).selection().active;
-        let target = {
-            let Some(document) = self.documents.active() else {
-                return;
-            };
-            let Some(workbook) = document.workbook() else {
-                return;
-            };
-            find(&workbook, sheet, active)
-        };
-        let Some(target) = target else {
-            return;
-        };
-        if !self.show_sheet(target.sheet, window, cx) || self.active_sheet() != Some(target.sheet) {
-            return;
-        }
-        self.grid
-            .update(cx, |grid, cx| grid.select_ranges(&target.ranges, cx));
-    }
-
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
@@ -4708,10 +4675,10 @@ impl Render for Workspace {
                 this.select_visible_cells(cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrecedents, window, cx| {
-                this.select_trace(trace_jump::precedents, window, cx);
+                this.select_precedents(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectDependents, window, cx| {
-                this.select_trace(trace_jump::dependents, window, cx);
+                this.select_dependents(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleAutoFilter, window, cx| {
                 this.toggle_auto_filter(window, cx)

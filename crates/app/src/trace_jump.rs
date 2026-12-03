@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 
-use zenkai_engine::Engine;
+use zenkai_engine::{DirectDependents, Engine, Workbook};
 use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceSelection {
     pub sheet: SheetId,
     pub ranges: Vec<Range>,
+    // The lookup stopped at its bound: some dependents are not in `ranges`.
+    pub truncated: bool,
 }
 
-pub fn precedents(engine: &impl Engine, sheet: SheetId, active: CellPos) -> Option<TraceSelection> {
-    let refs = engine.direct_precedents(sheet, active);
+pub fn precedents(workbook: &Workbook, sheet: SheetId, active: CellPos) -> Option<TraceSelection> {
+    let refs = workbook.direct_precedents(sheet, active);
     let &(target_sheet, _) = refs.first()?;
     let ranges: Vec<Range> = refs
         .into_iter()
@@ -20,16 +22,25 @@ pub fn precedents(engine: &impl Engine, sheet: SheetId, active: CellPos) -> Opti
     Some(TraceSelection {
         sheet: target_sheet,
         ranges,
+        truncated: false,
     })
 }
 
-pub fn dependents(engine: &impl Engine, sheet: SheetId, active: CellPos) -> Option<TraceSelection> {
-    let cells = engine.direct_dependents(sheet, active);
-    let ranges = coalesce_cells(&cells);
-    if ranges.is_empty() {
+// Found even with no dependents when the lookup was cut short, so the user hears that.
+pub fn dependents(workbook: &Workbook, sheet: SheetId, active: CellPos) -> Option<TraceSelection> {
+    dependents_selection(sheet, workbook.direct_dependents(sheet, active))
+}
+
+fn dependents_selection(sheet: SheetId, found: DirectDependents) -> Option<TraceSelection> {
+    let ranges = coalesce_cells(&found.cells);
+    if ranges.is_empty() && !found.truncated {
         return None;
     }
-    Some(TraceSelection { sheet, ranges })
+    Some(TraceSelection {
+        sheet,
+        ranges,
+        truncated: found.truncated,
+    })
 }
 
 // Merges row-sorted cells into disjoint rectangles while keeping `cells[0]` as the start
@@ -65,7 +76,7 @@ pub fn coalesce_cells(cells: &[CellPos]) -> Vec<Range> {
 
 #[cfg(test)]
 mod tests {
-    use zenkai_engine::{Engine, Workbook};
+    use zenkai_engine::{DirectDependents, Engine, Workbook};
     use zenkai_types::{CellPos, Range, SheetId};
 
     use super::{TraceSelection, coalesce_cells, dependents, precedents};
@@ -100,6 +111,7 @@ mod tests {
             Some(TraceSelection {
                 sheet: SHEET1,
                 ranges: vec![range("B1:C1")],
+                truncated: false,
             })
         );
         assert_eq!(
@@ -107,6 +119,7 @@ mod tests {
             Some(TraceSelection {
                 sheet: SHEET1,
                 ranges: vec![range("B1:B1")],
+                truncated: false,
             })
         );
         assert_eq!(
@@ -114,6 +127,7 @@ mod tests {
             Some(TraceSelection {
                 sheet: SHEET1,
                 ranges: vec![range("C1:D1")],
+                truncated: false,
             })
         );
         assert_eq!(precedents(&book, SHEET1, pos("A1")), None);
@@ -131,6 +145,7 @@ mod tests {
             Some(TraceSelection {
                 sheet: SHEET2,
                 ranges: vec![range("B2:B2"), range("C3:D4")],
+                truncated: false,
             })
         );
     }
@@ -140,6 +155,38 @@ mod tests {
         assert_eq!(
             coalesce_cells(&[pos("B2"), pos("C2"), pos("B3"), pos("C3"), pos("A5")]),
             vec![range("B2:C3"), range("A5:A5")]
+        );
+    }
+
+    #[test]
+    fn a_truncated_lookup_is_reported_with_or_without_dependents() {
+        let cut = DirectDependents {
+            cells: vec![pos("B2"), pos("C2")],
+            truncated: true,
+        };
+        assert_eq!(
+            dependents_selection(SHEET1, cut),
+            Some(TraceSelection {
+                sheet: SHEET1,
+                ranges: vec![range("B2:C2")],
+                truncated: true,
+            })
+        );
+        let empty_cut = DirectDependents {
+            cells: Vec::new(),
+            truncated: true,
+        };
+        assert_eq!(
+            dependents_selection(SHEET1, empty_cut),
+            Some(TraceSelection {
+                sheet: SHEET1,
+                ranges: Vec::new(),
+                truncated: true,
+            })
+        );
+        assert_eq!(
+            dependents_selection(SHEET1, DirectDependents::default()),
+            None
         );
     }
 }
