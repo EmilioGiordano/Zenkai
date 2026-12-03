@@ -225,6 +225,8 @@ actions!(
         SortAscending,
         SelectCurrentRegion,
         SelectVisibleCells,
+        SelectPrecedents,
+        SelectDependents,
         FreezeTopRow,
         FreezeFirstColumn,
         SortDescending,
