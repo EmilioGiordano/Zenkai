@@ -141,3 +141,40 @@ fn an_array_of_more_than_one_cell_that_does_not_spill_is_refused() {
         .is_err());
     assert_eq!(cells(&model), before);
 }
+
+fn grid(model: &UserModel, rows: i32, columns: i32) -> Vec<String> {
+    (1..=rows)
+        .flat_map(|row| {
+            (1..=columns).map(move |column| model.get_formatted_cell_value(0, row, column).unwrap())
+        })
+        .collect()
+}
+
+fn fully_evaluated(model: &UserModel) -> UserModel<'static> {
+    let mut fresh = UserModel::from_bytes(&model.to_bytes(), "en").unwrap();
+    fresh.evaluate();
+    fresh
+}
+
+#[test]
+fn a_formula_reading_a_spill_past_the_moved_columns_follows_it() {
+    let mut model = table(&[
+        &["c", "=SEQUENCE(1,3)"],
+        &["b"],
+        &["a"],
+        &[],
+        &["", "", "", "", "", "=D1*10+D3"],
+    ]);
+    assert_eq!(model.get_formatted_cell_value(0, 5, 6).unwrap(), "30");
+    model
+        .reorder_rows(&area(1, 1, 2, 3), &[(3, 1), (1, 3)])
+        .unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 5, 6).unwrap(), "3");
+    assert_eq!(grid(&model, 5, 6), grid(&fully_evaluated(&model), 5, 6));
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 5, 6).unwrap(), "30");
+    assert_eq!(grid(&model, 5, 6), grid(&fully_evaluated(&model), 5, 6));
+    model.redo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 5, 6).unwrap(), "3");
+    assert_eq!(grid(&model, 5, 6), grid(&fully_evaluated(&model), 5, 6));
+}
