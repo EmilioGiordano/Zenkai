@@ -62,12 +62,18 @@ mod tests {
     #[test]
     fn three_level_model_precedents_and_dependents() {
         let book = three_level_book();
-        assert_eq!(book.direct_precedents(SHEET1, pos("D1")), vec![(SHEET1, range("B1:C1"))]);
+        assert_eq!(
+            book.direct_precedents(SHEET1, pos("D1")),
+            vec![(SHEET1, range("B1:C1"))]
+        );
         assert_eq!(
             book.direct_precedents(SHEET1, pos("C1")),
             vec![(SHEET1, range("B1:B1")), (SHEET2, range("A1:A1"))]
         );
-        assert_eq!(book.direct_dependents(SHEET1, pos("B1")), vec![pos("C1"), pos("D1")]);
+        assert_eq!(
+            book.direct_dependents(SHEET1, pos("B1")),
+            vec![pos("C1"), pos("D1")]
+        );
         assert!(book.direct_precedents(SHEET1, pos("A1")).is_empty());
         assert!(book.direct_dependents(SHEET1, pos("D1")).is_empty());
     }
@@ -112,7 +118,10 @@ mod tests {
             .new_defined_name("Inputs", None, "Sheet1!$A$1:$A$2")
             .unwrap();
         book.set_input(SHEET1, pos("B1"), "=SUM(Inputs)").unwrap();
-        assert_eq!(book.direct_precedents(SHEET1, pos("B1")), vec![(SHEET1, range("A1:A2"))]);
+        assert_eq!(
+            book.direct_precedents(SHEET1, pos("B1")),
+            vec![(SHEET1, range("A1:A2"))]
+        );
         assert_eq!(book.direct_dependents(SHEET1, pos("A2")), vec![pos("B1")]);
     }
 

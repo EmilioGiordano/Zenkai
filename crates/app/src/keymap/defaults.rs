@@ -2173,7 +2173,13 @@ mod tests {
                 .map(|binding| binding.chord.as_str().to_string())
                 .collect()
         };
-        assert_eq!(chords(<SelectPrecedents as Action>::name_for_type()), ["ctrl-["]);
-        assert_eq!(chords(<SelectDependents as Action>::name_for_type()), ["ctrl-]"]);
+        assert_eq!(
+            chords(<SelectPrecedents as Action>::name_for_type()),
+            ["ctrl-["]
+        );
+        assert_eq!(
+            chords(<SelectDependents as Action>::name_for_type()),
+            ["ctrl-]"]
+        );
     }
 }
