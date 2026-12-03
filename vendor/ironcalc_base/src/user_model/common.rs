@@ -214,6 +214,26 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
                 style.alignment = Some(alignment)
             }
         },
+        // The raw `textRotation`: empty clears it to flat, otherwise 0..=65535 is kept as is.
+        "alignment.text_rotation" => {
+            let rotation = if value.is_empty() {
+                None
+            } else {
+                Some(value.parse::<u16>().map_err(|_| {
+                    format!("Invalid value for text rotation: '{value}'.")
+                })?)
+            };
+            match style.alignment {
+                Some(ref mut s) => s.text_rotation = rotation,
+                None => {
+                    let alignment = Alignment {
+                        text_rotation: rotation,
+                        ..Default::default()
+                    };
+                    style.alignment = Some(alignment)
+                }
+            }
+        }
         _ => {
             return Err(format!("Invalid style path: '{style_path}'."));
         }
@@ -588,6 +608,16 @@ impl<'a> UserModel<'a> {
     /// Returns true if there are items to be redone
     pub fn can_redo(&self) -> bool {
         !self.history.redo_stack.is_empty()
+    }
+
+    /// Forgets the steps [UserModel::redo] could take, for a change kept outside the history
+    pub fn clear_redo(&mut self) {
+        self.history.redo_stack.clear();
+    }
+
+    /// Returns how many steps [UserModel::undo] can take
+    pub fn undo_depth(&self) -> usize {
+        self.history.undo_stack.len()
     }
 
     /// Returns the cells the next [UserModel::undo] can change, or `None` when it adds,

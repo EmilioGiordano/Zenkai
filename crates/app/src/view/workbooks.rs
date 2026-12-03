@@ -376,6 +376,8 @@ impl Workspace {
             document.view = view;
         }
         self.clipboard_source = None;
+        self.error_menu = None;
+        self.error_state = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         self.format_dialog = None;
@@ -386,6 +388,7 @@ impl Workspace {
         self.reset_paste_special_run(cx);
         self.duplicates = Duplicates::Idle;
         self.close_condfmt_dialog();
+        self.reset_text_columns();
         self.reset_goal_seek(cx);
         self.chart = None;
         self.rename = None;

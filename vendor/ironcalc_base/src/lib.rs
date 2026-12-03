@@ -54,6 +54,7 @@ mod actions;
 mod arithmetic;
 mod cast;
 mod cell_hash;
+mod cf_index;
 mod cf_runs;
 mod conditional_formatting;
 mod constants;

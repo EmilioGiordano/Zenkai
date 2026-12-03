@@ -39,6 +39,9 @@ fn spacer(height: f32) -> Div {
 
 impl Workspace {
     pub(super) fn open_tab_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fill_series_is_open() {
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };

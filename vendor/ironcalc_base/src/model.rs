@@ -38,7 +38,7 @@ use crate::{
 };
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
-use crate::cf_runs::CfRun;
+use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
@@ -235,7 +235,7 @@ pub struct Model<'a> {
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
-    pub(crate) cf_runs: Vec<Vec<CfRun>>,
+    pub(crate) cf_runs: Vec<CfSheet>,
     /// Results of the rule being evaluated: (row, column, result, stops the rules below).
     pub(crate) cf_sink: Vec<(i32, i32, CfCellResult, bool)>,
     /// Which formulas refer to which cells, for incremental recalculation.

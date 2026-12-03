@@ -220,6 +220,17 @@ fn a_cell_no_rule_formats_shows_its_own_style() {
     let own = book.cell(SHEET, pos("A1")).style;
     assert_eq!(own.fill, Some(Rgb(0xFF_EE_AA)));
     assert_eq!(book.shown_style(SHEET, pos("A1")).unwrap(), own);
+    assert_eq!(book.rule_style(SHEET, pos("A1")).unwrap(), None);
+}
+
+#[test]
+fn a_cell_a_rule_formats_has_the_style_it_shows() {
+    let mut book = column_a(&["1", "20"]);
+    add(&mut book, "A1:A2", HighlightRule::GreaterThan(text("10")));
+    let shown = book.shown_style(SHEET, pos("A2")).unwrap();
+    assert_eq!(shown.fill, LIGHT_RED);
+    assert_eq!(book.rule_style(SHEET, pos("A2")).unwrap(), Some(shown));
+    assert_eq!(book.rule_style(SHEET, pos("A1")).unwrap(), None);
 }
 
 #[test]
@@ -227,6 +238,10 @@ fn a_style_that_cannot_be_read_is_an_error_not_a_default() {
     let book = column_a(&["1"]);
     assert!(matches!(
         book.shown_style(SheetId(9), pos("A1")),
+        Err(EngineError::UnknownSheet(SheetId(9)))
+    ));
+    assert!(matches!(
+        book.rule_style(SheetId(9), pos("A1")),
         Err(EngineError::UnknownSheet(SheetId(9)))
     ));
 
@@ -244,6 +259,8 @@ fn a_style_that_cannot_be_read_is_an_error_not_a_default() {
         book.shown_style(SHEET, pos("A1")),
         Err(EngineError::UnreadableStyle { .. })
     ));
+    // No rule formats the cell, so its style is not read at all.
+    assert_eq!(book.rule_style(SHEET, pos("A1")).unwrap(), None);
 }
 
 #[test]
@@ -451,6 +468,38 @@ fn an_identical_range_in_another_order_is_already_there() {
         RuleAdded::AlreadyThere
     );
     assert_eq!(stored_rules(&book).matches("A1:A2").count(), 1);
+}
+
+#[test]
+fn a_range_too_split_to_compare_is_an_error_only_for_the_same_rule() {
+    let mut book = column_a(&["1", "20"]);
+    add(&mut book, "A1:C1", HighlightRule::GreaterThan(text("10")));
+    // Taking column B out splits each of these strips in two, past the areas a range may be
+    // cut into.
+    let strips: Vec<String> = (0..16_384)
+        .map(|strip| format!("A{row}:C{row}", row = 2 * strip + 1))
+        .collect();
+    let sheet = SHEET.0;
+    book.model
+        .edit_keeping_cells(|model| {
+            model.set_conditional_formatting_range(sheet, 0, &strips.join(" "))
+        })
+        .unwrap();
+    let before = stored_rules(&book);
+    let same = book.add_highlight_rule(
+        SHEET,
+        &areas("B1:B32768"),
+        &HighlightRule::GreaterThan(text("10")),
+        Preset::LightRedFill,
+    );
+    assert!(same.is_err());
+    assert_eq!(stored_rules(&book), before);
+    let other = add(
+        &mut book,
+        "B1:B32768",
+        HighlightRule::GreaterThan(text("11")),
+    );
+    assert_eq!(other, RuleAdded::Added);
 }
 
 #[test]

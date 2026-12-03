@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod alignment;
 mod auto_filter;
 mod carried_moves;
 mod column_units;
@@ -19,8 +20,10 @@ mod fonts;
 mod goal_seek;
 mod held;
 mod hibernation;
+mod ignored_errors;
 mod inputs_plan;
 mod model;
+mod number_text;
 #[cfg(test)]
 mod paint_format_tests;
 mod paste_operation;
@@ -32,6 +35,7 @@ mod paste_special_tests;
 mod preflight;
 #[cfg(test)]
 mod ragged_inputs;
+mod range_set;
 mod rectangles;
 mod row_split;
 mod save;
@@ -49,6 +53,14 @@ mod shown_cells;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
+mod text_convert;
+mod text_losses;
+mod text_numbers;
+mod text_preview;
+mod text_source;
+mod text_split;
+mod text_to_columns;
+mod text_write;
 mod theme_slots;
 #[cfg(test)]
 mod used_end_property;
@@ -73,6 +85,7 @@ pub use goal_seek::{GoalCell, GoalSeek, GoalSeekEnd, MAX_ITERATIONS, TOLERANCE};
 pub use hibernation::{Kept, MAX_DUMP_BYTES};
 pub use ironcalc::base::implemented_function_names as function_names;
 pub use model::FormatEdits;
+pub use number_text::{ENGLISH, SPANISH, Separators};
 pub use paste_operation::{Loss, MathPaste, MathPasted, NAMED_CELLS, Operand, Operation};
 pub use paste_special::{Blanks, Orientation, PasteContent};
 pub use preflight::run_with_engine_stack;
@@ -82,8 +95,16 @@ pub use series::{DateUnit, SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 pub use series_fill::{SeriesPlan, SeriesReach};
 pub use shown_cells::{FileCell, FileCells, ShownCells};
 pub use streamed_write::write_atomic_streaming;
+pub use text_convert::{
+    ColumnFormat, Converted, ImportDateOrder, MarksError, NumberMarks, TrailingMinus, convert,
+};
+pub use text_losses::general_changes;
+pub use text_preview::PreviewRow;
+pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
+pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use workbook::{
-    Copied, Engine, SheetChangeCause, Workbook, format_preview, tiled_extent, tiled_range,
+    Copied, Engine, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook, format_preview,
+    is_date_format, tiled_extent, tiled_range,
 };
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,

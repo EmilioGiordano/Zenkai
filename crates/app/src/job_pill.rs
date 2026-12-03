@@ -8,19 +8,25 @@ pub enum LongJob {
     Autosaving,
     Calculating,
     Filtering,
+    Rotating,
     RemovingDuplicates,
     PastingSpecial,
+    SplittingColumns,
+    ConvertingNumbers,
     CondFmt,
     ClearingRules,
     Saving,
 }
 
-const JOBS: [LongJob; 8] = [
+const JOBS: [LongJob; 11] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
+    LongJob::Rotating,
     LongJob::RemovingDuplicates,
     LongJob::PastingSpecial,
+    LongJob::SplittingColumns,
+    LongJob::ConvertingNumbers,
     LongJob::CondFmt,
     LongJob::ClearingRules,
     LongJob::Saving,
@@ -120,6 +126,22 @@ mod tests {
     }
 
     #[test]
+    fn rotating_outranks_filtering_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::Calculating, start);
+        pill.start(LongJob::Filtering, start);
+        pill.start(LongJob::Rotating, start);
+        let later = after(start, 500);
+        assert_eq!(pill.shown(later), Some(LongJob::Rotating));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::Rotating);
+        assert_eq!(pill.shown(later), Some(LongJob::Filtering));
+    }
+
+    #[test]
     fn removing_duplicates_outranks_the_recalculation_it_causes_and_yields_to_saving() {
         let start = Instant::now();
         let mut pill = JobPill::default();
@@ -146,6 +168,21 @@ mod tests {
             pill.end(job);
         }
         assert_eq!(pill.shown(after(start, 400)), None);
+    }
+
+    #[test]
+    fn converting_numbers_outranks_duplicates_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::RemovingDuplicates, start);
+        pill.start(LongJob::ConvertingNumbers, start);
+        let later = after(start, 400);
+        assert_eq!(pill.shown(later), Some(LongJob::ConvertingNumbers));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::ConvertingNumbers);
+        assert_eq!(pill.shown(later), Some(LongJob::RemovingDuplicates));
     }
 
     #[test]

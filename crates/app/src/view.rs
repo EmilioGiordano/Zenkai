@@ -22,7 +22,7 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, Underline, VAlign,
+    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline, VAlign,
     WorkbookId,
 };
 
@@ -45,9 +45,22 @@ mod csv_files;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;
+mod error_convert;
+mod error_convert_orchestration;
+mod error_convert_render;
+mod error_convert_report;
+mod error_ignore;
 mod fill_handle;
+mod fill_series;
+mod fill_series_actions;
+mod fill_series_controls;
+mod fill_series_dialog;
+mod fill_series_fields;
+mod fill_series_run;
 mod filters;
+mod format_alignment_tab;
 mod format_cells;
+mod format_dial;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
@@ -67,6 +80,7 @@ mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
 mod remove_duplicates_warning;
+mod rotation;
 mod save_flow;
 mod settings_gate;
 mod sheet_commands;
@@ -74,6 +88,26 @@ mod size_dialog;
 mod space_panel;
 mod tab_color;
 mod text_actions;
+mod text_columns;
+mod text_columns_actions;
+mod text_columns_checks;
+mod text_columns_choices;
+mod text_columns_dialog;
+mod text_columns_finish;
+mod text_columns_format_group;
+mod text_columns_modals;
+mod text_columns_model;
+mod text_columns_open;
+mod text_columns_preview;
+mod text_columns_preview_run;
+mod text_columns_report;
+mod text_columns_ruler;
+mod text_columns_split;
+mod text_columns_step_one;
+mod text_columns_step_three;
+mod text_columns_step_two;
+mod text_columns_steps;
+mod text_columns_widgets;
 mod text_save;
 mod text_watch;
 mod texts;
@@ -101,7 +135,7 @@ use crate::csv_export_size::ExportSize;
 use crate::csv_io;
 use crate::csv_preview::Format as ColumnFormat;
 use crate::decimals;
-use crate::document::{self, ChangedFile, Document, DocumentSave, FileJob};
+use crate::document::{self, ChangedFile, Document, DocumentSave, EditMark, FileJob};
 use crate::documents::{Documents, Step};
 use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
@@ -257,6 +291,7 @@ pub struct Workspace {
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
+    rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
     search: Option<SearchOverlay>,
@@ -278,7 +313,7 @@ pub struct Workspace {
     tab_color: Option<TabColorCard>,
     unhide: Option<UnhideDialog>,
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
-    refocus_grid: bool,
+    pub(super) refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
     paste_special: Option<PasteSpecialDialog>,
     paste_run: Option<paste_special_run::PasteRun>,
@@ -286,10 +321,25 @@ pub struct Workspace {
     duplicates_requests: u64,
     condfmt: condfmt::CondFmt,
     removal: Option<duplicate_removal::Removal>,
+    text_columns: text_columns::Session,
+    text_columns_requests: u64,
+    text_preview_requests: u64,
+    text_splitting: Option<text_columns::Splitting>,
+    conversion: Option<error_convert::Conversion>,
+    conversion_requests: u64,
+    error_state: Option<error_convert::ErrorState>,
+    error_menu: Option<CellPos>,
+    error_item: error_convert::ErrorMenuItem,
+    error_tag_hovered: bool,
+    error_focus: FocusHandle,
+    undo_transient: Option<(WorkbookId, EditMark, error_convert::UndoSlot)>,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
     fill_status: fill_handle::FillStatus,
+    fill_series: fill_series::Session,
+    fill_series_requests: u64,
+    fill_series_busy: Option<SharedString>,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
     retitle: bool,
     generate: Option<generate::GenerateSession>,
@@ -515,6 +565,7 @@ impl Workspace {
             filter_bar: None,
             filter_list: None,
             filter_job: None,
+            rotation_job: None,
             chart: None,
             palette: None,
             search: None,
@@ -538,11 +589,26 @@ impl Workspace {
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
             condfmt: condfmt::CondFmt::default(),
+            text_columns: text_columns::Session::default(),
+            text_columns_requests: 0,
+            text_preview_requests: 0,
+            text_splitting: None,
             removal: None,
+            conversion: None,
+            conversion_requests: 0,
+            error_state: None,
+            error_menu: None,
+            error_item: error_convert::ErrorMenuItem::default(),
+            error_tag_hovered: false,
+            error_focus: cx.focus_handle(),
+            undo_transient: None,
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
             fill_run: None,
             fill_status: fill_handle::FillStatus::default(),
+            fill_series: fill_series::Session::default(),
+            fill_series_requests: 0,
+            fill_series_busy: None,
             retitle: false,
             generate: None,
             colors,
@@ -746,6 +812,7 @@ impl Workspace {
             }
             grid.set_center_runs(runs, cx);
         });
+        self.refresh_error_state(cx);
     }
 
     // While a batch recalculates, rows the grid never loaded show their values from before
@@ -1375,10 +1442,15 @@ impl Workspace {
         match event {
             GridEvent::SelectionChanged => {
                 self.visible_mark.clear();
+                self.dismiss_error_menu(window, cx);
+                self.refresh_error_state(cx);
                 self.refresh_stats(cx);
                 self.follow_review(cx);
             }
-            GridEvent::ViewportChanged => self.schedule_cell_refresh(window, cx),
+            GridEvent::ViewportChanged => {
+                self.dismiss_error_menu(window, cx);
+                self.schedule_cell_refresh(window, cx)
+            }
             GridEvent::EditChanged => {
                 let read_only = self.documents.active().is_some_and(|d| d.read_only);
                 if read_only && self.grid.read(cx).editor().is_some() {
@@ -1627,12 +1699,17 @@ impl Workspace {
                 this.previews.batch_finished(generation);
                 let shown = this.documents.active_id() == Some(id);
                 this.finish_filter_job(id, cx);
+                this.finish_rotation_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
+                    this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_condfmt(id, cx);
                     this.abandon_clear_condfmt(id, cx);
+                    this.abandon_text_split(id, cx);
+                    this.abandon_fill_series(id, cx);
+                    this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
                 };
@@ -1649,9 +1726,13 @@ impl Workspace {
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
+                    this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_condfmt(id, cx);
                     this.abandon_clear_condfmt(id, cx);
+                    this.abandon_text_split(id, cx);
+                    this.abandon_fill_series(id, cx);
+                    this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
                 }
@@ -1704,9 +1785,13 @@ impl Workspace {
                 this.clear_calculating(cx);
                 this.finish_removal(id, cx);
                 this.finish_paste_special(id, cx);
+                this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
                 this.finish_condfmt(id, cx);
                 this.finish_clear_condfmt(id, cx);
+                this.finish_fill_series(id, cx);
+                this.finish_conversion(id, cx);
+                this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
                 if lossy_changed {
                     // A crash must not drop that the CSV's formatting changed while its recovery
@@ -3054,6 +3139,7 @@ impl Workspace {
         self.tab_color = None;
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
+        self.reset_text_columns();
         self.reset_goal_seek(cx);
         self.reset_grid(window, cx);
     }
@@ -3941,12 +4027,15 @@ impl Workspace {
         let shown_job = self.job_pill.shown(Instant::now());
         let long_job = shown_job.map(|job| match job {
             LongJob::Saving => t!("busy.saving"),
+            LongJob::SplittingColumns => t!("busy.splitting_columns"),
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::CondFmt => t!("busy.condfmt"),
             LongJob::ClearingRules => t!("busy.clearing_condfmt"),
+            LongJob::ConvertingNumbers => t!("busy.converting_numbers"),
             LongJob::Filtering => t!("busy.filtering"),
+            LongJob::Rotating => t!("busy.rotating"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
         let filtering = shown_job == Some(LongJob::Filtering) && self.filter_job.is_some();
@@ -4164,6 +4253,9 @@ impl Workspace {
         {
             right = right.child(t!("status.read_only"));
         }
+        if let Some(flag) = self.error_status(cx) {
+            right = right.child(flag);
+        }
         if self.documents.shown_text().is_none()
             && self.documents.shown_pdf().is_none()
             && self.documents.shown_notes().is_none()
@@ -4282,6 +4374,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let painter = self.format_painter_button(cx);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -4290,12 +4383,13 @@ impl Workspace {
                 toolbar::BarState {
                     style: &self.active_style,
                     filtered: self.filter_view().is_some(),
+                    painter,
                     side_panels_px: self
                         .toolbar_side_panels_px(crate::interface_scale::shown(cx).factor(), window),
                 },
                 &self.colors,
                 toolbar::format_painter_button(
-                    self.format_painter_button(cx),
+                    painter,
                     cx.listener(|this, count: &u8, window, cx| {
                         this.format_painter_click(*count, window, cx)
                     }),
@@ -4325,12 +4419,20 @@ impl Workspace {
                             .h_full()
                             .child(self.grid.clone())
                             .children(self.render_review_popover(cx))
+                            .children(self.render_error_tag(cx))
+                            .children(self.render_error_menu(cx))
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
                                 move |menu, _, cx| {
-                                    let target = grid.read(cx).menu_target();
-                                    selection_menu::build(menu, grid_focus.clone(), target)
+                                    let grid = grid.read(cx);
+                                    let show_errors = error_convert::error_tag_at(grid).is_some();
+                                    selection_menu::build(
+                                        menu,
+                                        grid_focus.clone(),
+                                        grid.menu_target(),
+                                        show_errors,
+                                    )
                                 }
                             }),
                     )
@@ -4378,7 +4480,10 @@ impl Render for Workspace {
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
         let root = Self::with_condfmt_actions(root, cx);
+        let root = Self::with_text_columns_actions(root, cx);
+        let root = Self::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
+        let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -4400,6 +4505,19 @@ impl Render for Workspace {
                 }
                 if self.paste_special_running() {
                     context.add("PastingSpecial");
+                }
+                if self.rotation_job.is_some() {
+                    context.add("Rotating");
+                }
+                if self.fill_series_running() {
+                    context.add("FillingSeries");
+                }
+                if self
+                    .conversion
+                    .as_ref()
+                    .is_some_and(error_convert::Conversion::cancellable)
+                {
+                    context.add("Converting");
                 }
                 context
             })
@@ -4515,6 +4633,24 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AlignBottom, window, cx| {
                 this.style(StyleChange::VAlign(VAlign::Bottom), window, cx)
             }))
+            .on_action(cx.listener(|this, _: &RotateCCW, window, cx| {
+                this.rotate_preset(Rotation::Degrees(45), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateCW, window, cx| {
+                this.rotate_preset(Rotation::Degrees(-45), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateVerticalText, window, cx| {
+                this.rotate_preset(Rotation::Stacked, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateUp, window, cx| {
+                this.rotate_preset(Rotation::Degrees(90), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateDown, window, cx| {
+                this.rotate_preset(Rotation::Degrees(-90), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatCellsAlignment, window, cx| {
+                this.open_format_dialog(Some(FormatTab::Alignment), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
             }))
@@ -4546,6 +4682,7 @@ impl Render for Workspace {
                 this.open_filter_list_at_active(window, cx)
             }))
             .on_action(cx.listener(|this, _: &CancelFilter, _, cx| this.cancel_filter(cx)))
+            .on_action(cx.listener(|this, _: &CancelRotation, _, cx| this.cancel_rotation(cx)))
             .on_action(
                 cx.listener(|this, _: &FreezeTopRow, window, cx| this.freeze(1, 0, window, cx)),
             )
@@ -5042,6 +5179,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &zenkai_grid::Cancel, window, cx| {
+                if this.cancel_text_split(cx) {
+                    return;
+                }
                 if this.condfmt_is_busy() {
                     this.cancel_condfmt(window, cx);
                     return;
@@ -5158,7 +5298,9 @@ impl Render for Workspace {
             .children(self.render_paste_warning(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_condfmt(window, cx))
+            .children(self.render_text_columns(window, cx))
             .children(self.render_goal_seek(window, cx))
+            .children(self.render_fill_series(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))

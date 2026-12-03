@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::ops::ControlFlow;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
@@ -23,13 +24,19 @@ use crate::error::EngineError;
 use crate::file::Unsupported;
 use crate::fill::{FillDirection, FillMode, FillOutlook, FilledDown, plan_fill_down};
 use crate::fonts::underline_of;
+use crate::ignored_errors::{IgnoreOp, IgnoredNumbers};
 use crate::inputs_plan::{holds_cached_array, plan_inputs};
 use crate::model::{
     CachedModel, HistoryStep, HistoryTake, content_cells_within, for_each_within, position,
     walk_within,
 };
+use crate::number_text::{
+    Affix, ENGLISH, ParsedNumber, Separators, SkipReason, is_ambiguous_text, parse_number_text,
+    skip_reason,
+};
 use crate::paste_operation::{self, Loss, MathPaste, MathPasted};
 use crate::paste_special::{self, Blanks, Orientation, PasteContent};
+use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
@@ -39,7 +46,7 @@ use crate::watch::Watch;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
     DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
-    MAX_ROW_POINTS, Range, Rgb, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
+    MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
     SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
@@ -100,6 +107,35 @@ fn check_format_code(code: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
+// What converting a range of text numbers did, for the result notice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NumberTextOutcome {
+    pub converted: u64,
+    pub kept_zeros: u64,
+    pub kept_long: u64,
+    pub ambiguous: u64,
+    pub merged: u64,
+    pub hidden: bool,
+}
+
+impl NumberTextOutcome {
+    pub fn skipped(&self) -> u64 {
+        self.kept_zeros + self.kept_long + self.ambiguous + self.merged
+    }
+}
+
+// The flagged cells of a range a scan found, with the canonical input each
+// converts through, and the counts the scan already skipped.
+#[derive(Clone, Debug, Default)]
+pub struct NumberTextScan {
+    pub cells: Vec<(CellPos, String)>,
+    pub kept_zeros: u64,
+    pub kept_long: u64,
+    pub ambiguous: u64,
+    pub merged: u64,
+    pub hidden: bool,
+}
+
 pub trait Engine: Send {
     fn sheets(&self) -> Vec<SheetInfo>;
     fn cell(&self, sheet: SheetId, pos: CellPos) -> CellView;
@@ -151,6 +187,47 @@ pub trait Engine: Send {
         headers: HeaderRow,
         key_columns: &[ColIdx],
     ) -> Result<RemovedRows, EngineError>;
+    // Whether the cell carries the number-stored-as-text flag: text that parses as a
+    // number, holding no formula and with its error unignored.
+    fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool;
+    fn number_text_ignored(&self, sheet: SheetId, pos: CellPos) -> bool;
+    // Converts every flagged cell of `range` to a number in one undo step, skipping
+    // merged cells and text that would lose information. Hidden rows convert too.
+    fn convert_number_text(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<NumberTextOutcome, EngineError>;
+    // Collects the flagged cells of `range` for a conversion, stopping with
+    // `Cancelled` at the next checkpoint when `cancel` is raised.
+    fn scan_number_text(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<NumberTextScan, EngineError>;
+    // Converts a scan in one undo step.
+    fn apply_number_text(
+        &mut self,
+        sheet: SheetId,
+        scan: &NumberTextScan,
+    ) -> Result<NumberTextOutcome, EngineError>;
+    // Every flagged cell of `range`, stopping with `Cancelled` at the next checkpoint when
+    // `cancel` is raised. `ignore_number_text` applies it in one undo step.
+    fn flagged_number_text(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<CellPos>, EngineError>;
+    // Hides the flag on `cells`; `persistent` ignores are saved in the sheet's
+    // ignoredErrors and mark the document modified, session ones last until reopen.
+    fn ignore_number_text(
+        &mut self,
+        sheet: SheetId,
+        cells: &[CellPos],
+        persistent: bool,
+    ) -> Result<usize, EngineError>;
     fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError>;
     fn paste(
         &mut self,
@@ -339,6 +416,9 @@ pub struct Workbook {
     pub(crate) opened: Vec<Unsupported>,
     // Whether the last edit that changed the sheet list was a command or an undo.
     pub(crate) last_sheet_change: SheetChangeCause,
+    // Shared with what a hibernated workbook keeps, so resting copies nothing.
+    pub(crate) ignored: Arc<IgnoredNumbers>,
+    pub(crate) number_separators: Separators,
 }
 
 // What a copy produced: the text Excel and other apps understand, plus the engine's
@@ -569,7 +649,7 @@ pub(crate) fn col_i32(col: ColIdx) -> i32 {
 // whose width differs from the first, so a block of rows of mixed lengths is pasted as
 // one run per length, never padded: padding a wide row's block makes the work follow the
 // area, not the fields in it.
-fn paste_run(
+pub(crate) fn paste_run(
     model: &mut UserModel<'static>,
     sheet: SheetId,
     origin: CellPos,
@@ -611,6 +691,16 @@ pub(crate) fn area(sheet: SheetId, range: Range) -> Area {
         width: i32::from(range.cols()),
         height: range.rows() as i32,
     }
+}
+
+fn bounding_range(cells: impl IntoIterator<Item = CellPos>) -> Range {
+    let mut start = CellPos::new(RowIdx::LAST, ColIdx::LAST);
+    let mut end = CellPos::default();
+    for pos in cells {
+        start = CellPos::new(start.row.min(pos.row), start.col.min(pos.col));
+        end = CellPos::new(end.row.max(pos.row), end.col.max(pos.col));
+    }
+    Range::new(start, end)
 }
 
 pub fn tiled_extent(target_len: u32, source_len: u32) -> u32 {
@@ -688,12 +778,177 @@ impl Workbook {
     // user's. Logged before the write: a command that fails leaves a cell marked that was not
     // changed, which is written as shown, never lost.
     pub(crate) fn log_content(&mut self, sheet: SheetId, range: Range) {
+        self.forget_ignores(sheet, &RangeSet::of([range]));
+        self.log_bookkeeping(sheet, range);
+    }
+
+    pub(crate) fn forget_ignores(&mut self, sheet: SheetId, cells: &RangeSet) {
+        if let Some(id) = self.sheet_key(sheet)
+            && Arc::make_mut(&mut self.ignored).forget(id, cells, self.model.undo_depth())
+        {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    // The rows of `range` a filter hides keep what they hold, their ignores too.
+    fn forget_shown_ignores(&mut self, sheet: SheetId, range: Range, skipped: &HashSet<u32>) {
+        let shown = if skipped.is_empty() {
+            RangeSet::of([range])
+        } else {
+            let runs = crate::auto_filter::rows_around(range, skipped);
+            RangeSet::of(runs.into_iter().map(|(first, last)| {
+                Range::new(
+                    CellPos::new(first, range.start.col),
+                    CellPos::new(last, range.end.col),
+                )
+            }))
+        };
+        self.forget_ignores(sheet, &shown);
+    }
+
+    // For cells a command forgot and then stopped before writing.
+    pub(crate) fn give_back_ignores(&mut self, sheet: SheetId, cells: &RangeSet, since: usize) {
+        if let Some(id) = self.sheet_key(sheet)
+            && Arc::make_mut(&mut self.ignored).give_back(id, cells, since)
+        {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    // Outside an edit group each cell is written by its own step.
+    fn forget_scattered_ignores(&mut self, sheet: SheetId, cells: &[CellPos]) {
+        if self.model.is_edit_group_open() {
+            let cells = RangeSet::of(cells.iter().copied().map(Range::single));
+            self.forget_ignores(sheet, &cells);
+        } else if let Some(id) = self.sheet_key(sheet)
+            && Arc::make_mut(&mut self.ignored).forget_each(id, cells, self.model.undo_depth())
+        {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    fn settle_ignores(&mut self) {
+        if self.model.is_edit_group_open() {
+            return;
+        }
+        for id in Arc::make_mut(&mut self.ignored).settle(self.model.undo_depth()) {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    // Ignores are forgotten before their cells are written, so every command that forgets
+    // them ends here: a write that failed or made no step gets them back.
+    pub(crate) fn settled<T>(&mut self, written: Result<T, EngineError>) -> Result<T, EngineError> {
+        self.settle_ignores();
+        written
+    }
+
+    // Records a change without re-flagging: the ignore and convert bookkeeping keep
+    // the sets they hold, while content edits above clear what they cover.
+    pub(crate) fn log_bookkeeping(&mut self, sheet: SheetId, range: Range) {
         match self.sheet_key(sheet) {
             Some(key) => self
                 .model
                 .record_change(key, SheetChange::Content(ContentSpan::of(range))),
             None => self.model.record_unknown(),
         }
+    }
+
+    fn cell_text(&self, sheet: SheetId, pos: CellPos) -> Option<String> {
+        let model = self.model.get_model();
+        let cell = model
+            .workbook
+            .worksheet(sheet.0)
+            .ok()?
+            .sheet_data
+            .get(row_i32(pos.row), col_i32(pos.col))?;
+        let Cell::SharedString { si, .. } = cell else {
+            return None;
+        };
+        model
+            .workbook
+            .shared_strings
+            .get(usize::try_from(*si).ok()?)
+            .cloned()
+    }
+
+    // The parsed number a flagged cell holds: shared-string text that parses, holding
+    // no formula and with its error unignored. The same parser decides as typing
+    // into a cell does, except that parenthesized negatives count as numbers too.
+    fn number_text_at(&self, sheet: SheetId, pos: CellPos) -> Option<ParsedNumber> {
+        let text = self.cell_text(sheet, pos)?;
+        if self.ignored.is_ignored(self.sheet_key(sheet)?, pos) {
+            return None;
+        }
+        parse_number_text(&text, self.number_separators)
+    }
+
+    // Writes every canonical input as one undo step, resetting a Text format first
+    // so the number does not turn back into text on the next edit.
+    fn convert_cells(
+        &mut self,
+        sheet: SheetId,
+        cells: &[(CellPos, String)],
+    ) -> Result<(), EngineError> {
+        self.model
+            .edit_keeping_cells(|model| model.begin_edit_group().map_err(rejected))?;
+        let applied = cells.iter().try_for_each(|(pos, canonical)| {
+            let model = &mut *self.model;
+            let reset = model
+                .get_cell_style(sheet.0, row_i32(pos.row), col_i32(pos.col))
+                .map(|style| style.num_fmt == "@")
+                .unwrap_or(false);
+            if reset {
+                model
+                    .update_range_style(&area(sheet, Range::single(*pos)), "num_fmt", "General")
+                    .map_err(rejected)?;
+            }
+            model
+                .set_user_input(sheet.0, row_i32(pos.row), col_i32(pos.col), canonical)
+                .map_err(rejected)
+        });
+        let ended = self
+            .model
+            .edit_keeping_cells(|model| model.end_edit_group().map_err(rejected));
+        applied.and(ended)
+    }
+
+    fn unconverted_cells(&self, sheet: SheetId, cells: &[CellPos]) -> Vec<CellPos> {
+        let model = self.model.get_model();
+        let Ok(ws) = model.workbook.worksheet(sheet.0) else {
+            return cells.to_vec();
+        };
+        cells
+            .iter()
+            .copied()
+            .filter(|pos| {
+                !matches!(
+                    ws.sheet_data.get(row_i32(pos.row), col_i32(pos.col)),
+                    Some(Cell::NumberCell { .. })
+                )
+            })
+            .collect()
+    }
+
+    fn ignore_replayed(&mut self, op: &IgnoreOp) {
+        if op.persistent
+            && let Some(range) = op.ranges.hull()
+        {
+            self.log_bookkeeping(op.sheet, range);
+            self.rebuild_ignored_xml(op.sheet);
+        }
+    }
+
+    fn rebuild_ignored_xml(&mut self, sheet: SheetId) {
+        if let Some(id) = self.sheet_key(sheet) {
+            self.write_ignored_xml(id);
+        }
+    }
+
+    fn write_ignored_xml(&mut self, id: u32) {
+        let sqref = self.ignored.sqref_for(id);
+        self.carried
+            .set_number_text_ignores(id, (!sqref.is_empty()).then_some(&sqref));
     }
 
     fn log_lines(&mut self, sheet: SheetId, op: LineOp) {
@@ -958,13 +1213,14 @@ impl Workbook {
                 .map_err(rejected)
         };
         let prepared = self.prepare_lines(sheet, lines_to_fill, text_at, watch)?;
-        self.log_content(sheet, rest);
-        self.fill_lines(sheet, rest, prepared, &number_formats, &[])
-            .inspect(|()| {
-                if styled {
-                    self.model.count_copy_edit();
-                }
-            })
+        self.log_bookkeeping(sheet, rest);
+        self.forget_shown_ignores(sheet, rest, &skipped);
+        let filled = self.fill_lines(sheet, rest, prepared, &number_formats, &[]);
+        self.settled(filled).inspect(|()| {
+            if styled {
+                self.model.count_copy_edit();
+            }
+        })
     }
 
     pub(crate) fn write_number_formats(
@@ -1270,7 +1526,7 @@ impl Workbook {
                         }
                         Ok(text)
                     })
-                    .collect::<Result<Vec<_>, _>>()
+                    .collect::<Result<Vec<_>, EngineError>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(SortedRows { texts, kept }))
@@ -1304,7 +1560,19 @@ impl Workbook {
             saved: SavedSlot::default(),
             opened: Vec::new(),
             last_sheet_change: SheetChangeCause::Command,
+            ignored: Arc::default(),
+            number_separators: ENGLISH,
         })
+    }
+
+    pub fn set_number_separators(&mut self, separators: Separators) {
+        self.number_separators = separators;
+    }
+
+    // Whether the latest undo or redo popped a session-only ignore; the app uses it
+    // to leave a document whose file did not change unmarked.
+    pub fn take_transient_undo_step(&mut self) -> bool {
+        Arc::make_mut(&mut self.ignored).take_transient_step()
     }
 
     // Columns where `is_text` holds get Excel's Text format `@` as their column style, so cells
@@ -1565,11 +1833,20 @@ impl Workbook {
     // replayed move would leave in the wrong place. Only the sheets that step moved
     // count; a failed replay may have stopped anywhere, so it counts every sheet.
     fn history_replayed(&mut self, moved: Option<Vec<u32>>, replayed: bool, step: HistoryStep) {
+        let depth = self.model.undo_depth();
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
-            match replayed {
-                true => self.carried.move_replayed(step),
-                false => self.carried.move_replay_failed(step),
+            if replayed {
+                self.carried.move_replayed(step);
+            } else {
+                self.carried.move_replay_failed(step);
             }
+        }
+        if replayed {
+            for id in Arc::make_mut(&mut self.ignored).replayed(step, depth) {
+                self.write_ignored_xml(id);
+            }
+        } else {
+            Arc::make_mut(&mut self.ignored).replay_failed(step, depth);
         }
         let sheet_ids = match moved.filter(|_| replayed) {
             Some(ids) => ids,
@@ -1584,6 +1861,16 @@ impl Workbook {
     fn columns_moved(&mut self, sheet: SheetId, from: ColIdx) {
         if let Some(id) = self.sheet_key(sheet) {
             self.carried.columns_moved(id, u32::from(from.get()) + 1);
+        }
+    }
+
+    // Called after `rows_moved` or `columns_moved`, which take the sheet's elements as they
+    // were.
+    fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
+        if let Some(id) = self.sheet_key(sheet)
+            && Arc::make_mut(&mut self.ignored).lines_moved(id, op, self.model.undo_depth())
+        {
+            self.rebuild_ignored_xml(sheet);
         }
     }
 
@@ -1636,6 +1923,20 @@ impl Workbook {
         Ok(self.warmed(profile))
     }
 
+    pub fn undo_depth(&self) -> usize {
+        self.model.undo_depth()
+    }
+
+    // A cancelled command takes back the step it made, if it made one past `depth`.
+    pub fn take_back_past(&mut self, depth: usize) -> Result<(), EngineError> {
+        if self.model.undo_depth() > depth {
+            self.undo()?;
+            // The edit emptied the redo side, so this only drops the step just taken back.
+            self.model.clear_redo();
+        }
+        Ok(())
+    }
+
     // `edit` must not fill, extend or move rows or columns: a fill opens its own undo step
     // and the carried row data counts one move per step. Inside a step that is open, the
     // edits join it.
@@ -1660,6 +1961,7 @@ impl Workbook {
             .model
             .edit_keeping_cells(|model| model.end_edit_group())
             .map_err(rejected);
+        self.settle_ignores();
         let value = edited?;
         ended?;
         Ok(value)
@@ -1708,6 +2010,7 @@ impl Workbook {
         let before = had_step.then(|| self.sheet_states());
         let moved = self.replay_moves(step);
         let result = self.model.step(step, run).map_err(rejected);
+        Arc::make_mut(&mut self.ignored).model_stepped(self.model.undo_depth());
         self.history_replayed(moved, result.is_ok(), step);
         if had_step && result.is_ok() && before.as_deref() != Some(self.sheet_states().as_slice()) {
             self.last_sheet_change = match step {
@@ -1796,17 +2099,13 @@ impl Workbook {
 
     pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
-        let valign = match style.alignment.as_ref().map(|a| &a.vertical) {
-            Some(VerticalAlignment::Top) => VAlign::Top,
-            Some(VerticalAlignment::Center) => VAlign::Center,
-            Some(VerticalAlignment::Justify) => VAlign::Justify,
-            Some(VerticalAlignment::Distributed) => VAlign::Distributed,
-            _ => VAlign::Bottom,
-        };
+        let valign = v_align_of(style.alignment.as_ref());
+        let rotation = rotation_of(style.alignment.as_ref().and_then(|a| a.text_rotation));
         CellStyle {
             valign,
             wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
             shrink: style.alignment.as_ref().is_some_and(|a| a.shrink_to_fit),
+            rotation,
             bold: style.font.b,
             italic: style.font.i,
             underline: underline_of(style.font.u),
@@ -1840,13 +2139,47 @@ impl Workbook {
     }
 }
 
-fn h_align_of(alignment: Option<&Alignment>) -> HAlign {
+pub(crate) fn h_align_of(alignment: Option<&Alignment>) -> HAlign {
     match alignment.map(|a| &a.horizontal) {
         Some(HorizontalAlignment::Left) => HAlign::Left,
         Some(HorizontalAlignment::Center) => HAlign::Center,
         Some(HorizontalAlignment::CenterContinuous) => HAlign::CenterContinuous,
         Some(HorizontalAlignment::Right) => HAlign::Right,
         _ => HAlign::General,
+    }
+}
+
+pub(crate) fn v_align_of(alignment: Option<&Alignment>) -> VAlign {
+    match alignment.map(|a| &a.vertical) {
+        Some(VerticalAlignment::Top) => VAlign::Top,
+        Some(VerticalAlignment::Center) => VAlign::Center,
+        Some(VerticalAlignment::Justify) => VAlign::Justify,
+        Some(VerticalAlignment::Distributed) => VAlign::Distributed,
+        _ => VAlign::Bottom,
+    }
+}
+
+// The file's `textRotation` to the screen: 0 or absent is flat, 1..90 rise, 91..180
+// fall (90 minus the value), 255 is stacked; anything else draws flat but is kept.
+pub(crate) fn rotation_of(raw: Option<u16>) -> Rotation {
+    match raw {
+        None | Some(0) => Rotation::Off,
+        Some(255) => Rotation::Stacked,
+        Some(value @ 1..=90) => Rotation::Degrees(value as i16),
+        Some(value @ 91..=180) => Rotation::Degrees(90 - value as i16),
+        Some(kept) => Rotation::Kept(kept),
+    }
+}
+
+// The screen back to the file: flat writes nothing, negative angles write 90 minus
+// the angle, stacked writes 255, and a kept value writes itself back untouched.
+fn raw_rotation_of(rotation: Rotation) -> Option<u16> {
+    match rotation {
+        Rotation::Off => None,
+        Rotation::Degrees(angle) if angle >= 0 => Some(angle as u16),
+        Rotation::Degrees(angle) => Some((90 - angle) as u16),
+        Rotation::Stacked => Some(255),
+        Rotation::Kept(raw) => Some(raw),
     }
 }
 
@@ -1929,9 +2262,10 @@ impl Engine for Workbook {
 
     fn set_input(&mut self, sheet: SheetId, pos: CellPos, text: &str) -> Result<(), EngineError> {
         self.log_content(sheet, Range::single(pos));
-        self.write_cell(sheet, pos, text, |model, row, col| {
+        let written = self.write_cell(sheet, pos, text, |model, row, col| {
             model.set_user_input(sheet.0, row, col, text)
-        })
+        });
+        self.settled(written)
     }
 
     // One engine paste, so a whole paste, import or fill is a single undo step.
@@ -1965,7 +2299,6 @@ impl Engine for Workbook {
                 .offset(i64::try_from(width).unwrap_or(i64::MAX) - 1),
         );
         let target = Range::new(origin, end);
-        self.log_content(sheet, target);
         let plan = {
             let sheet_data = &self
                 .model
@@ -1976,7 +2309,8 @@ impl Engine for Workbook {
                 .sheet_data;
             plan_inputs(sheet_data, origin, rows, width as usize)?
         };
-        self.model.write_within(sheet, target, |model| {
+        self.log_content(sheet, target);
+        let written = self.model.write_within(sheet, target, |model| {
             // Inside a caller's edit group the begin fails and the caller ends the group.
             let own_group = model.begin_edit_group().is_ok();
             let was_paused = model.is_evaluation_paused();
@@ -2011,7 +2345,8 @@ impl Engine for Workbook {
                 Ok(())
             };
             written.and(ended)
-        })
+        });
+        self.settled(written)
     }
 
     fn sort(
@@ -2064,7 +2399,8 @@ impl Engine for Workbook {
             .write_removing_within(sheet, range, |model| {
                 model.remove_duplicate_rows(&area(sheet, range), headers.rows(), &columns)
             })
-            .map_err(engine_error)?;
+            .map_err(engine_error);
+        let rows = self.settled(rows)?;
         if rows.removed > 0 {
             self.model.count_moved_edit();
             if styled {
@@ -2243,7 +2579,8 @@ impl Engine for Workbook {
                 Range::new(corner(first_row, first_col), corner(last_row, last_col)),
             );
         }
-        self.model
+        let pasted = self
+            .model
             .paste_from_clipboard(source_sheet, source_range, &data, cut)
             .map_err(rejected)
             .inspect(|()| {
@@ -2255,7 +2592,8 @@ impl Engine for Workbook {
                 if cut {
                     self.model.record_unknown();
                 }
-            })
+            });
+        self.settled(pasted)
     }
 
     fn paste_special(
@@ -2267,7 +2605,9 @@ impl Engine for Workbook {
         orientation: Orientation,
         blanks: Blanks,
     ) -> Result<(), EngineError> {
-        paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks)
+        let pasted =
+            paste_special::paste_special(self, sheet, target, copied, content, orientation, blanks);
+        self.settled(pasted)
     }
 
     fn math_losses(
@@ -2323,7 +2663,6 @@ impl Engine for Workbook {
         if rest.cell_count() > MAX_FILL_CELLS {
             return Err(EngineError::FillTooManyCells);
         }
-        self.log_content(sheet, rest);
         let lines: Vec<(Option<CellPos>, Range)> = if down {
             (rest.start.col.get()..=rest.end.col.get())
                 .map(|col| {
@@ -2349,7 +2688,8 @@ impl Engine for Workbook {
                 })
                 .collect()
         };
-        let lines = crate::auto_filter::lines_around(lines, &self.skipped_rows(sheet, rest)?);
+        let skipped = self.skipped_rows(sheet, rest)?;
+        let lines = crate::auto_filter::lines_around(lines, &skipped);
         let style_sources: Vec<(CellPos, Range)> = lines
             .iter()
             .filter_map(|(source, line)| source.map(|source| (source, *line)))
@@ -2389,12 +2729,14 @@ impl Engine for Workbook {
         };
         let prepared =
             self.prepare_lines(sheet, lines, text_at, &mut Watch::cancel_only(&never))?;
-        self.fill_lines(sheet, rest, prepared, &[], &style_sources)
-            .inspect(|()| {
-                if styled {
-                    self.model.count_copy_edit();
-                }
-            })
+        self.log_bookkeeping(sheet, rest);
+        self.forget_shown_ignores(sheet, rest, &skipped);
+        let filled = self.fill_lines(sheet, rest, prepared, &[], &style_sources);
+        self.settled(filled).inspect(|()| {
+            if styled {
+                self.model.count_copy_edit();
+            }
+        })
     }
 
     fn clear_formats(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
@@ -2413,7 +2755,7 @@ impl Engine for Workbook {
     }
 
     fn clear_all(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_content(sheet, range);
+        self.log_bookkeeping(sheet, range);
         // Whole rows or columns can carry row or column styles, which are not cells, so
         // they need the formatting pass too (a second undo step). Otherwise one call on
         // the used part clears everything there is, in one step.
@@ -2433,24 +2775,26 @@ impl Engine for Workbook {
         };
         // As `clear`, the rows a filter hides keep what they hold.
         let skipped = self.skipped_rows(sheet, used)?;
-        if skipped.is_empty() {
-            return self
-                .model
+        self.forget_shown_ignores(sheet, used, &skipped);
+        let cleared = if skipped.is_empty() {
+            self.model
                 .range_clear_all(&area(sheet, used))
-                .map_err(rejected);
-        }
-        let runs = crate::auto_filter::rows_around(used, &skipped);
-        self.as_one_undo_step(|book| {
-            runs.iter().try_for_each(|(first, last)| {
-                let run = Range::new(
-                    CellPos::new(*first, used.start.col),
-                    CellPos::new(*last, used.end.col),
-                );
-                book.model
-                    .range_clear_all(&area(sheet, run))
-                    .map_err(rejected)
+                .map_err(rejected)
+        } else {
+            let runs = crate::auto_filter::rows_around(used, &skipped);
+            self.as_one_undo_step(|book| {
+                runs.iter().try_for_each(|(first, last)| {
+                    let run = Range::new(
+                        CellPos::new(*first, used.start.col),
+                        CellPos::new(*last, used.end.col),
+                    );
+                    book.model
+                        .range_clear_all(&area(sheet, run))
+                        .map_err(rejected)
+                })
             })
-        })
+        };
+        self.settled(cleared)
     }
 
     // IronCalc visits every cell of an area it clears, so only the cells holding contents
@@ -2459,7 +2803,7 @@ impl Engine for Workbook {
     // that would grow the used area. All rectangles go in one call, so one undo step. As
     // in Excel, rows a filter hides keep their contents.
     fn clear(&mut self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-        self.log_content(sheet, range);
+        self.log_bookkeeping(sheet, range);
         let skipped = self.skipped_rows(sheet, range)?;
         let mut cells = self.content_cells_in(sheet, range)?;
         cells.retain(|cell| !skipped.contains(&cell.row.get()));
@@ -2470,11 +2814,14 @@ impl Engine for Workbook {
             .into_iter()
             .map(|rectangle| area(sheet, rectangle))
             .collect();
-        self.model
+        self.forget_shown_ignores(sheet, range, &skipped);
+        let cleared = self
+            .model
             .edit_keeping_cells(|model| {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
-            .map_err(rejected)
+            .map_err(rejected);
+        self.settled(cleared)
     }
 
     fn apply_style(
@@ -2511,6 +2858,24 @@ impl Engine for Workbook {
             StyleChange::Strike(on) => ("font.strike", flag(on)),
             StyleChange::Wrap(on) => ("alignment.wrap_text", flag(on)),
             StyleChange::ShrinkToFit(on) => ("alignment.shrink_to_fit", flag(on)),
+            StyleChange::Rotation(rotation) => {
+                let raw = match rotation {
+                    Rotation::Degrees(angle) if !(-90..=90).contains(&angle) => {
+                        return Err(rejected(format!(
+                            "a text rotation is limited to -90 to 90 degrees, not {angle}"
+                        )));
+                    }
+                    _ => raw_rotation_of(rotation),
+                };
+                let value = raw.map_or_else(String::new, |raw| raw.to_string());
+                let target = self.formattable(sheet, range)?;
+                let applied =
+                    self.apply_style_path(sheet, target, "alignment.text_rotation", &value);
+                if applied.is_ok() {
+                    self.model.count_style_edit();
+                }
+                return applied;
+            }
             StyleChange::FontName(name) => ("font.name", name.as_str().to_string()),
             StyleChange::FontSize(size) => ("font.size", size.to_string()),
             StyleChange::Borders(preset) => {
@@ -2628,8 +2993,10 @@ impl Engine for Workbook {
         for (_, text) in inputs {
             check_input(text)?;
         }
-        for (pos, _) in inputs {
-            self.log_content(sheet, Range::single(*pos));
+        let cells: Vec<CellPos> = inputs.iter().map(|(pos, _)| *pos).collect();
+        self.forget_scattered_ignores(sheet, &cells);
+        for pos in cells {
+            self.log_bookkeeping(sheet, Range::single(pos));
         }
         self.model.pause_evaluation();
         let written = inputs.iter().try_for_each(|(pos, text)| {
@@ -2639,7 +3006,7 @@ impl Engine for Workbook {
         });
         self.model.resume_evaluation();
         self.model.evaluate();
-        written
+        self.settled(written)
     }
 
     fn set_rows_hidden(
@@ -2682,10 +3049,22 @@ impl Engine for Workbook {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
+        self.settle_ignores();
+        Arc::make_mut(&mut self.ignored).clear_transient_step();
+        if let Some(op) = Arc::make_mut(&mut self.ignored).pop_undo(self.model.undo_depth()) {
+            self.ignore_replayed(&op);
+            return Ok(());
+        }
         self.step_history(HistoryStep::Undo, |model, take| take(model))
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
+        self.settle_ignores();
+        Arc::make_mut(&mut self.ignored).clear_transient_step();
+        if let Some(op) = Arc::make_mut(&mut self.ignored).pop_redo(self.model.undo_depth()) {
+            self.ignore_replayed(&op);
+            return Ok(());
+        }
         self.step_history(HistoryStep::Redo, |model, take| take(model))
     }
 
@@ -3008,16 +3387,15 @@ impl Engine for Workbook {
         self.model
             .insert_rows(sheet.0, row_i32(at), count)
             .map_err(rejected)?;
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Row,
-                change: LineChange::Insert,
-                at: at.get(),
-                count: count.unsigned_abs(),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Insert,
+            at: at.get(),
+            count: count.unsigned_abs(),
+        };
+        self.log_lines(sheet, op);
         self.rows_moved(sheet, at);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3026,16 +3404,15 @@ impl Engine for Workbook {
         self.model
             .delete_rows(sheet.0, row_i32(at), count)
             .map_err(rejected)?;
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Row,
-                change: LineChange::Delete,
-                at: at.get(),
-                count: count.unsigned_abs(),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Delete,
+            at: at.get(),
+            count: count.unsigned_abs(),
+        };
+        self.log_lines(sheet, op);
         self.rows_moved(sheet, at);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3048,16 +3425,15 @@ impl Engine for Workbook {
         self.model
             .insert_columns(sheet.0, col_i32(at), i32::from(count))
             .map_err(rejected)?;
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Column,
-                change: LineChange::Insert,
-                at: u32::from(at.get()),
-                count: u32::from(count),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Column,
+            change: LineChange::Insert,
+            at: u32::from(at.get()),
+            count: u32::from(count),
+        };
+        self.log_lines(sheet, op);
         self.columns_moved(sheet, at);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3080,16 +3456,15 @@ impl Engine for Workbook {
         } else {
             delete(self)?;
         }
-        self.log_lines(
-            sheet,
-            LineOp {
-                axis: LineAxis::Column,
-                change: LineChange::Delete,
-                at: u32::from(at.get()),
-                count: u32::from(count),
-            },
-        );
+        let op = LineOp {
+            axis: LineAxis::Column,
+            change: LineChange::Delete,
+            at: u32::from(at.get()),
+            count: u32::from(count),
+        };
+        self.log_lines(sheet, op);
         self.columns_moved(sheet, at);
+        self.shift_ignores(sheet, op);
         Ok(())
     }
 
@@ -3111,6 +3486,173 @@ impl Engine for Workbook {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn number_text_flag(&self, sheet: SheetId, pos: CellPos) -> bool {
+        self.number_text_at(sheet, pos).is_some()
+    }
+
+    fn number_text_ignored(&self, sheet: SheetId, pos: CellPos) -> bool {
+        self.sheet_key(sheet)
+            .is_some_and(|id| self.ignored.is_ignored(id, pos))
+    }
+
+    fn convert_number_text(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+    ) -> Result<NumberTextOutcome, EngineError> {
+        let scan = self.scan_number_text(sheet, range, &AtomicBool::new(false))?;
+        self.apply_number_text(sheet, &scan)
+    }
+
+    fn scan_number_text(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<NumberTextScan, EngineError> {
+        let mut cells = self.content_cells_in(sheet, range)?;
+        cells.sort_by_key(|pos| (pos.row, pos.col));
+        let Some(id) = self.sheet_key(sheet) else {
+            return Err(EngineError::UnknownSheet(sheet));
+        };
+        let mut merged = self.merged(sheet);
+        merged.sort_by_key(|area| (area.start.row, area.start.col, area.end.row, area.end.col));
+        let hidden: HashSet<u32> = self.model.with_hidden_rows(sheet, |rows| {
+            rows.iter()
+                .filter_map(|row| u32::try_from(*row - 1).ok())
+                .collect()
+        })?;
+        let mut scan = NumberTextScan::default();
+        let mut active: Vec<Range> = Vec::new();
+        let mut merge_at = 0;
+        for (index, pos) in cells.into_iter().enumerate() {
+            if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            let text = self.cell_text(sheet, pos);
+            if text.is_some() && self.ignored.is_ignored(id, pos) {
+                continue;
+            }
+            while merge_at < merged.len() && merged[merge_at].start.row <= pos.row {
+                active.push(merged[merge_at]);
+                merge_at += 1;
+            }
+            active.retain(|area| area.end.row >= pos.row);
+            if active.iter().any(|area| area.contains(pos)) {
+                scan.merged += 1;
+                continue;
+            }
+            let Some(text) = text else {
+                continue;
+            };
+            let Some(parsed) = parse_number_text(&text, self.number_separators) else {
+                continue;
+            };
+            if hidden.contains(&pos.row.get()) {
+                scan.hidden = true;
+            }
+            // Currency, percent and parenthesized text convert as typed, as the
+            // decision records; only a bare number can read ambiguously.
+            let ambiguous = parsed.affix == Affix::Plain
+                && is_ambiguous_text(&text, self.number_separators, parsed.value);
+            match skip_reason(&parsed, ambiguous) {
+                Some(SkipReason::LossyZeros) => scan.kept_zeros += 1,
+                Some(SkipReason::LossyDigits) => scan.kept_long += 1,
+                Some(SkipReason::Ambiguous) => scan.ambiguous += 1,
+                None => scan.cells.push((pos, parsed.canonical)),
+            }
+        }
+        Ok(scan)
+    }
+
+    fn apply_number_text(
+        &mut self,
+        sheet: SheetId,
+        scan: &NumberTextScan,
+    ) -> Result<NumberTextOutcome, EngineError> {
+        let mut outcome = NumberTextOutcome {
+            kept_zeros: scan.kept_zeros,
+            kept_long: scan.kept_long,
+            ambiguous: scan.ambiguous,
+            merged: scan.merged,
+            hidden: scan.hidden,
+            converted: 0,
+        };
+        if scan.cells.is_empty() {
+            return Ok(outcome);
+        }
+        self.log_bookkeeping(
+            sheet,
+            bounding_range(scan.cells.iter().map(|(pos, _)| *pos)),
+        );
+        self.convert_cells(sheet, &scan.cells)?;
+        let converted: Vec<CellPos> = scan.cells.iter().map(|(pos, _)| *pos).collect();
+        let failed = self.unconverted_cells(sheet, &converted);
+        if !failed.is_empty() {
+            tracing::error!(
+                sheet = sheet.0,
+                failed = failed.len(),
+                "converted text stayed text; counting it as skipped"
+            );
+            outcome.converted = scan.cells.len() as u64 - failed.len() as u64;
+            outcome.ambiguous += failed.len() as u64;
+        } else {
+            outcome.converted = scan.cells.len() as u64;
+        }
+        Ok(outcome)
+    }
+
+    fn flagged_number_text(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<CellPos>, EngineError> {
+        let mut flagged = Vec::new();
+        for (index, pos) in self.content_cells_in(sheet, range)?.into_iter().enumerate() {
+            if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            if self.number_text_at(sheet, pos).is_some() {
+                flagged.push(pos);
+            }
+        }
+        Ok(flagged)
+    }
+
+    fn ignore_number_text(
+        &mut self,
+        sheet: SheetId,
+        cells: &[CellPos],
+        persistent: bool,
+    ) -> Result<usize, EngineError> {
+        let Some(id) = self.sheet_key(sheet) else {
+            return Err(EngineError::UnknownSheet(sheet));
+        };
+        let flagged: Vec<CellPos> = cells
+            .iter()
+            .copied()
+            .filter(|pos| self.number_text_at(sheet, *pos).is_some())
+            .collect();
+        if flagged.is_empty() {
+            return Ok(0);
+        }
+        self.settle_ignores();
+        Arc::make_mut(&mut self.ignored).add(
+            sheet,
+            id,
+            &flagged,
+            persistent,
+            self.model.undo_depth(),
+        )?;
+        self.model.clear_redo();
+        if persistent {
+            self.log_bookkeeping(sheet, bounding_range(flagged.iter().copied()));
+            self.rebuild_ignored_xml(sheet);
+        }
+        Ok(flagged.len())
     }
 
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos> {
@@ -3211,7 +3753,14 @@ impl Engine for Workbook {
                 "the only visible sheet cannot be deleted".to_string(),
             ));
         }
+        let id = self.sheet_key(sheet);
+        let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
+        if let Some(id) = id
+            && Arc::make_mut(&mut self.ignored).delete_sheet(id, depth)
+        {
+            self.write_ignored_xml(id);
+        }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
@@ -3580,7 +4129,9 @@ fn has_day_or_year_letter(code: &str) -> bool {
     false
 }
 
-pub(crate) fn is_date_format(code: &str) -> bool {
+// Read by the Fill Series dialog for its default Type; the table stays here so the
+// check cannot drift from the engine.
+pub fn is_date_format(code: &str) -> bool {
     use ironcalc::base::formatter::parser::{ParsePart, Parser, TextToken};
     // The lexer reads only lowercase d, m and y; Excel accepts "YYYY-MM-DD" too. Brackets
     // keep their case because "Color 3" and "[H]" are read as written.
@@ -3722,15 +4273,31 @@ fn warmed(
     saved: SavedSlot,
     opened: Vec<Unsupported>,
 ) -> Workbook {
+    let ignored = Arc::new(ignored_from_carried(&model, &carried));
     let workbook = Workbook {
         model: CachedModel::new(model),
         carried,
         saved,
         opened,
         last_sheet_change: SheetChangeCause::Command,
+        ignored,
+        number_separators: ENGLISH,
     };
     tracing::info_span!("open_warm_used_areas").in_scope(|| workbook.warm_used_areas());
     workbook
+}
+
+fn ignored_from_carried(model: &UserModel<'static>, carried: &Carried) -> IgnoredNumbers {
+    let parts = model
+        .get_model()
+        .workbook
+        .worksheets
+        .iter()
+        .filter_map(|sheet| {
+            let (numbers, _) = carried.get(sheet.sheet_id)?.elements.ignored_error_parts();
+            (!numbers.is_empty()).then_some((sheet.sheet_id, numbers))
+        });
+    IgnoredNumbers::from_parts(parts)
 }
 
 fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carried {
@@ -4398,5 +4965,273 @@ mod tests {
         assert!(book.cell(sheet, at(0, 0)).style.bold);
         assert!(book.cell(sheet, at(50, 50)).style.bold);
         assert_nothing_queued(&mut book);
+    }
+
+    #[test]
+    fn file_rotation_maps_to_the_screen_and_back() {
+        assert_eq!(rotation_of(None), Rotation::Off);
+        assert_eq!(rotation_of(Some(0)), Rotation::Off);
+        assert_eq!(rotation_of(Some(45)), Rotation::Degrees(45));
+        assert_eq!(rotation_of(Some(90)), Rotation::Degrees(90));
+        assert_eq!(rotation_of(Some(135)), Rotation::Degrees(-45));
+        assert_eq!(rotation_of(Some(180)), Rotation::Degrees(-90));
+        assert_eq!(rotation_of(Some(255)), Rotation::Stacked);
+        assert_eq!(rotation_of(Some(200)), Rotation::Kept(200));
+        assert_eq!(raw_rotation_of(Rotation::Off), None);
+        assert_eq!(raw_rotation_of(Rotation::Degrees(45)), Some(45));
+        assert_eq!(raw_rotation_of(Rotation::Degrees(-45)), Some(135));
+        assert_eq!(raw_rotation_of(Rotation::Degrees(90)), Some(90));
+        assert_eq!(raw_rotation_of(Rotation::Degrees(-90)), Some(180));
+        assert_eq!(raw_rotation_of(Rotation::Stacked), Some(255));
+        assert_eq!(raw_rotation_of(Rotation::Kept(200)), Some(200));
+    }
+
+    #[test]
+    fn rotation_applies_saves_reopens_and_undoes() {
+        let sheet = SheetId(0);
+        let cell = CellPos::default();
+        let single = Range::single(cell);
+        let mut book = Workbook::new_empty().unwrap();
+        for rotation in [
+            Rotation::Degrees(45),
+            Rotation::Degrees(-45),
+            Rotation::Degrees(90),
+            Rotation::Degrees(-90),
+            Rotation::Stacked,
+        ] {
+            book.apply_style(sheet, single, StyleChange::Rotation(rotation))
+                .unwrap();
+            assert_eq!(book.cell(sheet, cell).style.rotation, rotation);
+            let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "rotation").unwrap();
+            assert_eq!(reopened.cell(sheet, cell).style.rotation, rotation);
+        }
+        book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Off))
+            .unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Off);
+        book.undo().unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Stacked);
+        book.redo().unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Off);
+        let rejected =
+            book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Degrees(91)));
+        assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn a_kept_rotation_survives_save_without_edits() {
+        let sheet = SheetId(0);
+        let cell = CellPos::default();
+        let single = Range::single(cell);
+        let mut book = Workbook::new_empty().unwrap();
+        book.apply_style(sheet, single, StyleChange::Rotation(Rotation::Kept(200)))
+            .unwrap();
+        assert_eq!(book.cell(sheet, cell).style.rotation, Rotation::Kept(200));
+        let reopened = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "kept").unwrap();
+        assert_eq!(
+            reopened.cell(sheet, cell).style.rotation,
+            Rotation::Kept(200)
+        );
+    }
+
+    #[test]
+    fn a_session_ignore_undoes_and_redoes() {
+        let sheet = SheetId(0);
+        let a1 = CellPos::default();
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, a1, "'49").unwrap();
+        assert!(book.number_text_flag(sheet, a1));
+        let cells = book
+            .flagged_number_text(sheet, Range::single(a1), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(cells, vec![a1]);
+        assert_eq!(book.ignore_number_text(sheet, &cells, false).unwrap(), 1);
+        assert!(book.number_text_ignored(sheet, a1));
+        assert!(!book.number_text_flag(sheet, a1));
+        book.undo().unwrap();
+        assert!(!book.number_text_ignored(sheet, a1));
+        assert!(book.number_text_flag(sheet, a1));
+        book.redo().unwrap();
+        assert!(book.number_text_ignored(sheet, a1));
+        assert!(!book.number_text_flag(sheet, a1));
+    }
+
+    // Text numbers in A1, A5 and B2, with A5 ignored and another rule kept on B2.
+    fn book_with_an_ignore_and_another_rule() -> Workbook {
+        book_with_rules(concat!(
+            r#"<ignoredError sqref="A5" numberStoredAsText="1"/>"#,
+            r#"<ignoredError sqref="B2" evaluatedFormula="1"/>"#
+        ))
+    }
+
+    fn book_with_rules(rules: &str) -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        for (cell, text) in [("A1", "'1"), ("A5", "'5"), ("B2", "'2")] {
+            book.set_input(sheet, CellPos::parse_a1(cell).unwrap(), text)
+                .unwrap();
+        }
+        let part = format!(
+            r#"<worksheet xmlns="{}"><sheetData/><ignoredErrors>{rules}</ignoredErrors></worksheet>"#,
+            "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        );
+        let mut budget = crate::sheet_elements::ElementBudget::workbook();
+        let settings = crate::sheet_settings::read(&part, &mut budget);
+        let id = book.sheet_key(sheet).unwrap();
+        book.carried =
+            crate::sheet_settings::Carried::new(std::collections::HashMap::from([(id, settings)]));
+        book.ignored = Arc::new(ignored_from_carried(&book.model, &book.carried));
+        book
+    }
+
+    fn ignored_parts(book: &Workbook) -> (Vec<String>, Vec<String>) {
+        let id = book.sheet_key(SheetId(0)).unwrap();
+        book.carried
+            .get(id)
+            .map(|settings| settings.elements.ignored_error_parts())
+            .unwrap_or_default()
+    }
+
+    // A later save of the same book copies from the file of the one before, so `dir` must
+    // outlive them all.
+    fn reopened(book: &Workbook, dir: &std::path::Path) -> Workbook {
+        let path = dir.join("book.xlsx");
+        let target = crate::save::SaveTarget::Document;
+        crate::save::save_xlsx(book.save_snapshot(&path, target).unwrap()).unwrap();
+        crate::file::open_xlsx(&path).unwrap().workbook
+    }
+
+    #[test]
+    fn whole_lines_ignore_their_cells_through_save_edit_and_reopen() {
+        let sheet = SheetId(0);
+        let ignored = |book: &Workbook| {
+            ["A1", "A5", "B2"]
+                .map(|at| book.number_text_ignored(sheet, CellPos::parse_a1(at).unwrap()))
+        };
+        for (sqref, read, edited, left) in [
+            ("A:A", [true, true, false], "A5", "A1:A4 A6:A1048576"),
+            ("2:2", [false, false, true], "B2", "A2 C2:XFD2"),
+        ] {
+            let rule = format!(r#"<ignoredError sqref="{sqref}" numberStoredAsText="1"/>"#);
+            let mut book = book_with_rules(&rule);
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(ignored(&book), read);
+            let saved = reopened(&book, dir.path());
+            assert_eq!(ignored_parts(&saved).0, [sqref]);
+            assert_eq!(ignored(&saved), read);
+            let edited = CellPos::parse_a1(edited).unwrap();
+            book.set_input(sheet, edited, "'6").unwrap();
+            assert!(book.number_text_flag(sheet, edited));
+            let saved = reopened(&book, dir.path());
+            assert_eq!(ignored_parts(&saved).0, [left]);
+            assert!(saved.number_text_flag(sheet, edited));
+            book.undo().unwrap();
+            assert_eq!(ignored(&book), read);
+            assert_eq!(ignored(&reopened(&book, dir.path())), read);
+        }
+    }
+
+    #[test]
+    fn a_move_below_another_rule_shifts_the_ignore_and_keeps_the_rule() {
+        let sheet = SheetId(0);
+        let mut book = book_with_an_ignore_and_another_rule();
+        let read = ignored_parts(&book);
+        assert_eq!(read.0, ["A5"]);
+        assert_eq!(read.1.len(), 1);
+        book.insert_rows(sheet, RowIdx::clamped(2), 1).unwrap();
+        let shifted = (vec!["A6".to_string()], read.1.clone());
+        assert_eq!(ignored_parts(&book), shifted);
+        let dir = tempfile::tempdir().unwrap();
+        let saved = reopened(&book, dir.path());
+        assert_eq!(ignored_parts(&saved), shifted);
+        assert!(saved.number_text_ignored(sheet, CellPos::parse_a1("A6").unwrap()));
+        assert!(saved.number_text_flag(sheet, CellPos::parse_a1("A1").unwrap()));
+        book.undo().unwrap();
+        assert_eq!(ignored_parts(&book), read);
+        book.redo().unwrap();
+        assert_eq!(ignored_parts(&book), shifted);
+    }
+
+    #[test]
+    fn a_move_above_another_rule_drops_the_rule_alone_and_its_undo_gives_it_back() {
+        let sheet = SheetId(0);
+        let mut book = book_with_an_ignore_and_another_rule();
+        let read = ignored_parts(&book);
+        book.delete_rows(sheet, RowIdx::clamped(0), 1).unwrap();
+        let shifted = (vec!["A4".to_string()], Vec::new());
+        assert_eq!(ignored_parts(&book), shifted);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ignored_parts(&reopened(&book, dir.path())), shifted);
+        book.undo().unwrap();
+        assert_eq!(ignored_parts(&book), read);
+        assert_eq!(ignored_parts(&reopened(&book, dir.path())), read);
+    }
+
+    #[test]
+    fn an_edit_undone_after_a_move_leaves_the_saved_ignores_as_they_were() {
+        let sheet = SheetId(0);
+        let mut book = book_with_an_ignore_and_another_rule();
+        let read = ignored_parts(&book);
+        book.add_sheet().unwrap();
+        book.insert_rows(SheetId(1), RowIdx::clamped(0), 1).unwrap();
+        book.set_input(sheet, CellPos::parse_a1("A5").unwrap(), "'6")
+            .unwrap();
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert!(book.number_text_ignored(sheet, CellPos::parse_a1("A5").unwrap()));
+        assert_eq!(ignored_parts(&book), read);
+    }
+
+    #[test]
+    fn a_combined_ignore_survives_and_an_edited_cell_is_forgotten_through_save_and_reopen() {
+        use std::collections::HashMap;
+
+        let sheet = SheetId(0);
+        let id = Workbook::new_empty().unwrap().sheet_key(sheet).unwrap();
+        let a1 = CellPos::default();
+        let b2 = CellPos::new(RowIdx::clamped(1), ColIdx::clamped(1));
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(sheet, a1, "'49").unwrap();
+        book.set_input(sheet, b2, "'12").unwrap();
+        let part = concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<sheetData/>"#,
+            r#"<ignoredErrors><ignoredError sqref="A1 B2" numberStoredAsText="1" evaluatedFormula="1"/>"#,
+            r#"</ignoredErrors></worksheet>"#
+        );
+        let mut budget = crate::sheet_elements::ElementBudget::workbook();
+        let settings = crate::sheet_settings::read(part, &mut budget);
+        book.carried = crate::sheet_settings::Carried::new(HashMap::from([(id, settings)]));
+        let (numbers, _) = book
+            .carried
+            .get(id)
+            .map(|kept| kept.elements.ignored_error_parts())
+            .unwrap();
+        book.ignored = Arc::new(IgnoredNumbers::from_parts([(id, numbers)]));
+        assert!(book.number_text_ignored(sheet, a1));
+        assert!(book.number_text_ignored(sheet, b2));
+        book.set_input(sheet, a1, "50").unwrap();
+        assert!(!book.number_text_ignored(sheet, a1));
+        assert!(book.number_text_ignored(sheet, b2));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        crate::save::save_xlsx(
+            book.save_snapshot(&path, crate::save::SaveTarget::Document)
+                .unwrap(),
+        )
+        .unwrap();
+        let reopened = crate::file::open_xlsx(&path).unwrap().workbook;
+        let sheet = reopened.sheets()[0].id;
+        let id = reopened.sheet_key(sheet).unwrap();
+        assert!(!reopened.number_text_ignored(sheet, a1));
+        assert!(reopened.number_text_ignored(sheet, b2));
+        let (_, others) = reopened
+            .carried
+            .get(id)
+            .map(|kept| kept.elements.ignored_error_parts())
+            .unwrap();
+        assert!(
+            others.iter().any(|rule| rule.contains("evaluatedFormula")),
+            "{others:?}"
+        );
     }
 }

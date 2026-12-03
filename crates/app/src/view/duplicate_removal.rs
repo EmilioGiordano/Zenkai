@@ -80,9 +80,20 @@ impl Workspace {
         self.removal
             .as_ref()
             .is_some_and(|removal| Some(removal.document) == self.documents.active_id())
+            || self
+                .conversion
+                .as_ref()
+                .is_some_and(|conversion| Some(conversion.document) == self.documents.active_id())
             || self.goal_seek_is_solving()
             || self.paste_special_blocks_editing()
             || self.condfmt_blocks_editing()
+            || self.text_columns_is_running()
+            || self
+                .text_splitting
+                .as_ref()
+                .is_some_and(|splitting| Some(splitting.document) == self.documents.active_id())
+            || self.rotation_is_running()
+            || self.fill_series_blocks_editing()
     }
 
     // Called when a batch of `id` ends: the removal reports once its own batch has.

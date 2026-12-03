@@ -561,6 +561,7 @@ mod tests {
                 align: HAlign::CenterContinuous,
                 ..CellStyle::default()
             },
+            number_as_text: false,
         }
     }
 

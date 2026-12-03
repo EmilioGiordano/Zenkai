@@ -21,6 +21,16 @@ pub enum Availability {
     FormatPainterActive,
     PasteSpecialRunning,
     Filter(Applies),
+    Rotation,
+    CancelFill,
+    Converting,
+}
+
+// The rotation command that only makes sense while a background rotation runs;
+// the palette shows it disabled the rest of the time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RotationCommands {
+    pub cancel: bool,
 }
 
 // The filter commands that only make sense in some states; the palette shows them disabled
@@ -67,6 +77,9 @@ pub struct Toggles {
     pub format_painter_active: bool,
     pub paste_special_running: bool,
     pub filter: FilterCommands,
+    pub rotation: RotationCommands,
+    pub cancel_fill: bool,
+    pub converting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +111,9 @@ impl Toggles {
             Availability::FormatPainterActive => self.format_painter_active,
             Availability::PasteSpecialRunning => self.paste_special_running,
             Availability::Filter(applies) => self.filter.enabled(applies),
+            Availability::Rotation => self.rotation.cancel,
+            Availability::CancelFill => self.cancel_fill,
+            Availability::Converting => self.converting,
         }
     }
 }
@@ -140,6 +156,13 @@ fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> E
     }
 }
 
+fn cancel_fill_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::CancelFill,
+        ..item(label, action)
+    }
+}
+
 fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entry {
     Entry {
         availability: Availability::Toggle(toggle),
@@ -150,6 +173,20 @@ fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entr
 fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         availability: Availability::FormatPainterActive,
+        ..item(label, action)
+    }
+}
+
+fn rotation_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::Rotation,
+        ..item(label, action)
+    }
+}
+
+fn converting_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::Converting,
         ..item(label, action)
     }
 }
@@ -207,7 +244,10 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
         }
         Availability::FormatPainterActive
         | Availability::PasteSpecialRunning
-        | Availability::Filter(_) => command.disabled(!enabled),
+        | Availability::Filter(_)
+        | Availability::Rotation
+        | Availability::CancelFill
+        | Availability::Converting => command.disabled(!enabled),
         Availability::Always => command,
     };
     command.action(entry.action)
@@ -260,7 +300,9 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
                 item(t!("palette.fill_right"), FillRight),
+                item(t!("palette.fill_series"), FillSeries),
                 item(t!("palette.fill_down_to_data"), FillDownToData),
+                cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
                 item(t!("palette.sort_ascending"), SortAscending),
@@ -270,6 +312,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.autosum_count"), AutoSumCountNumbers),
                 item(t!("palette.autosum_max"), AutoSumMax),
                 item(t!("palette.autosum_min"), AutoSumMin),
+                item(t!("palette.open_error_options"), OpenErrorOptions),
+                item(t!("palette.convert_to_number"), ConvertToNumber),
+                item(t!("palette.ignore_error"), IgnoreError),
+                converting_item(t!("palette.cancel_convert"), CancelConvert),
                 item(t!("palette.insert_date"), InsertDate),
                 item(t!("palette.insert_time"), InsertTime),
                 item(t!("palette.go_to"), GoTo),
@@ -314,6 +360,13 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.align_bottom"), AlignBottom),
                 item(t!("palette.wrap_text"), ToggleWrapText),
                 item(t!("palette.shrink_to_fit"), ToggleShrinkToFit),
+                item(t!("palette.rotate_ccw"), RotateCCW),
+                item(t!("palette.rotate_cw"), RotateCW),
+                item(t!("palette.rotate_vertical"), RotateVerticalText),
+                item(t!("palette.rotate_up"), RotateUp),
+                item(t!("palette.rotate_down"), RotateDown),
+                item(t!("palette.format_cells_alignment"), FormatCellsAlignment),
+                rotation_item(t!("palette.cancel_rotation"), CancelRotation),
                 item(t!("palette.format_general"), FormatGeneral),
                 item(t!("palette.format_number"), FormatNumber),
                 item(t!("palette.format_currency"), FormatCurrency),
@@ -421,6 +474,8 @@ pub fn table() -> Vec<Group> {
                     Applies::CancelFilter,
                 ),
                 item(t!("palette.remove_duplicates"), RemoveDuplicates),
+                item(t!("palette.text_to_columns"), TextToColumns),
+                item(t!("palette.cancel_text_to_columns"), CancelTextToColumns),
                 item(t!("palette.goal_seek"), GoalSeek),
             ],
         ),
@@ -583,13 +638,15 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
+    use super::{Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table};
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
-        AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
-        FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat,
-        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
-        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
+        AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
+        DuplicateSheet, FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList,
+        PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
+        RotateDown, RotateUp, RotateVerticalText, TabColor, TextToColumns, ToggleAutoFilter,
+        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleShrinkToFit,
+        UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -630,6 +687,9 @@ mod tests {
             open_list: false,
             cancel: false,
         },
+        rotation: RotationCommands { cancel: false },
+        cancel_fill: false,
+        converting: false,
     };
 
     #[test]
@@ -641,6 +701,9 @@ mod tests {
             format_painter_active: false,
             paste_special_running: false,
             filter: FilterCommands::default(),
+            rotation: RotationCommands::default(),
+            cancel_fill: false,
+            converting: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
         assert!(mixed.row(Toggle::Headings).checked);
@@ -679,6 +742,44 @@ mod tests {
     }
 
     #[test]
+    fn the_rotation_presets_sit_in_format_after_shrink_to_fit() {
+        let format = table()
+            .into_iter()
+            .find(|group| group.label == t!("palette.group.format"))
+            .expect("rotation presets sit in the format group");
+        let names: Vec<&str> = format
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == <ToggleShrinkToFit as Action>::name_for_type())
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 6],
+            [
+                <RotateCCW as Action>::name_for_type(),
+                <RotateCW as Action>::name_for_type(),
+                <RotateVerticalText as Action>::name_for_type(),
+                <RotateUp as Action>::name_for_type(),
+                <RotateDown as Action>::name_for_type(),
+            ]
+        );
+        assert_eq!(format.entries[at + 6].label, "Format cells: Alignment…");
+        assert_eq!(format.entries[at + 7].label, "Cancel background rotation");
+    }
+
+    #[test]
+    fn cancel_rotation_is_enabled_only_while_a_rotation_runs() {
+        let idle = RotationCommands { cancel: false };
+        let running = RotationCommands { cancel: true };
+        let toggles = |rotation| Toggles { rotation, ..SHOWN };
+        assert!(!toggles(idle).enabled(Availability::Rotation));
+        assert!(toggles(running).enabled(Availability::Rotation));
+    }
+
+    #[test]
     fn the_tab_commands_are_labelled_as_the_board_names_them() {
         let label_of = |name: &str| {
             table()
@@ -710,6 +811,9 @@ mod tests {
             format_painter_active: false,
             paste_special_running: false,
             filter: FilterCommands::default(),
+            rotation: RotationCommands::default(),
+            cancel_fill: false,
+            converting: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
             let row = none.row(toggle);
@@ -855,6 +959,50 @@ mod tests {
                 AutoSumMin.name()
             ]
         );
+    }
+
+    #[test]
+    fn error_options_follow_autosum_in_the_edit_group() {
+        use crate::actions::{CancelConvert, ConvertToNumber, IgnoreError, OpenErrorOptions};
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == AutoSumMin.name())
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 5],
+            [
+                OpenErrorOptions.name(),
+                ConvertToNumber.name(),
+                IgnoreError.name(),
+                CancelConvert.name(),
+            ]
+        );
+        let converting = Toggles {
+            converting: true,
+            ..SHOWN
+        };
+        let idle = Toggles {
+            converting: false,
+            ..SHOWN
+        };
+        let cancel = edit
+            .entries
+            .iter()
+            .find(|entry| entry.action.name() == CancelConvert.name())
+            .unwrap();
+        assert_eq!(cancel.availability, Availability::Converting);
+        assert!(converting.enabled(cancel.availability));
+        assert!(!idle.enabled(cancel.availability));
     }
 
     #[test]
@@ -1033,10 +1181,13 @@ mod tests {
             .map(|entry| entry.action.name())
             .collect();
         let last = names.len() - 1;
-        assert_eq!(names[last - 1], RemoveDuplicates.name());
+        assert_eq!(names[last - 3], RemoveDuplicates.name());
+        assert_eq!(names[last - 2], TextToColumns.name());
+        assert_eq!(names[last - 1], CancelTextToColumns.name());
         assert_eq!(names[last], GoalSeek.name());
         assert_eq!(names[0], ToggleAutoFilter.name());
-        assert_eq!(data.entries[last - 1].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 3].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 2].label, "Text to columns…");
         assert_eq!(data.entries[last].label, "Goal Seek…");
         assert_eq!(data.entries[last].availability, Availability::Always);
     }
@@ -1055,5 +1206,15 @@ mod tests {
         let command = model.command(RemoveDuplicates.name()).unwrap();
         assert!(model.default_keys(command).is_empty());
         assert!(command.home().is_some());
+    }
+
+    #[test]
+    fn text_to_columns_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        for name in [TextToColumns.name(), CancelTextToColumns.name()] {
+            let command = model.command(name).unwrap();
+            assert!(model.default_keys(command).is_empty());
+            assert!(command.home().is_some());
+        }
     }
 }

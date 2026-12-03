@@ -188,6 +188,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
   `shrink_to_fit_and_every_vertical_alignment_round_trip` in
   `src/export/test/test_export.rs`.
+- The xlsx import and export read and write `textRotation` on a cell format's `<alignment>`,
+  which both dropped: the raw value is kept as read, 255 (stacked) and the out-of-range
+  181..254 included, and 0 or absent writes nothing (`src/import/styles.rs`,
+  `src/export/styles_util.rs`). Needs the `text_rotation` patch in `ironcalc_base`. Test:
+  `text_rotation_round_trip` in `src/export/test/test_export.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -897,6 +902,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `alignment.shrink_to_fit` and omitted when false (`src/types.rs`,
   `src/user_model/common.rs`). Stands on its own. Tests: `basic_shrink_to_fit` in
   `src/test/user_model/test_styles.rs`, `alignment_default` in `src/test/test_types.rs`.
+- `Alignment` gains `text_rotation`, the file's raw `textRotation` (Excel's Orientation), set
+  through `update_range_style` with `alignment.text_rotation`, an empty value clearing it
+  (`src/types.rs`, `src/user_model/common.rs`). Stands on its own. Tests:
+  `text_rotation_sets_clears_and_keeps_its_raw_value` in `src/test/user_model/test_styles.rs`,
+  `alignment_default` in `src/test/test_types.rs`.
 - A cellIs rule compares as Excel's comparison operators: text is above every number and
   booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
   5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound
@@ -943,6 +953,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   selection (`src/conditional_formatting.rs`,
   `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
   `src/test/conditional_formatting/range.rs`.
+- The rules that format a cell are found through an index instead of looking at every rule
+  of the sheet: by cell for the rules with a result there, and through a tree of boxes over
+  the areas of the rules that format blanks, so a lookup follows the rules that reach the
+  cell. The index is kept with the results (`CfSheet`, `CfIndex`): each change of a rule's
+  results updates its cells, and the tree is built again only when a rule starts or stops
+  formatting blanks. It holds four bytes per result plus a map entry of about 70 to 110
+  bytes per formatted cell, against about 400 for a result, and 24 to 48 bytes per area that
+  formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
+  conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
+  the end of `src/cf_runs.rs`.
+- `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
+  caller that already read the cell's own style reads no other for a cell no rule formats
+  (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
+  `a_cell_is_conditionally_formatted_where_a_rule_gave_something` in `src/cf_runs.rs`.
+- `UserModel::undo_depth` returns how many steps undo can take and `UserModel::clear_redo`
+  forgets those redo could take, so a caller that keeps a change outside the history can
+  order it among the steps and end the redo side as an edit would
+  (`src/user_model/common.rs`). Stands on its own. Tests:
+  `undo_after_a_persistent_ignore_and_an_edit_goes_in_strict_order` and
+  `an_ignore_after_an_undone_edit_leaves_nothing_to_redo` in
+  `crates/engine/tests/number_text.rs`.
 
 Zenkai-only, not for upstream:
 

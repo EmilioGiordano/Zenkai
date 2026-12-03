@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
+use crate::range_set::RangeSet;
 use crate::workbook::{
     Copied, Engine, MAX_FILL_CELLS, Workbook, col_i32, rejected, row_i32, select, tiled_extent,
 };
@@ -167,20 +168,86 @@ pub(crate) fn paste_special(
             })
         })
         .collect();
+    let written = written_cells(&source, &origins, target.start, (rows, cols), &tile);
     let mut paste_tiles = |book: &mut Workbook| {
-        origins.iter().try_for_each(|at| {
-            if whole {
+        // All at once: each tile on its own would index the sheet's ignores again.
+        let since = book.ignored.changes();
+        book.forget_ignores(sheet, &written);
+        for (index, at) in origins.iter().enumerate() {
+            let pasted = if whole {
                 book.paste(sheet, *at, copied, false)
             } else {
                 tile.paste(book, sheet, *at)
+            };
+            if pasted.is_err() {
+                let block = |at: &CellPos| {
+                    Range::new(
+                        *at,
+                        CellPos::new(
+                            at.row.offset(i64::from(block_rows) - 1),
+                            at.col.offset(i64::from(block_cols) - 1),
+                        ),
+                    )
+                };
+                // Hidden rows refuse a tile before any of it is written.
+                let reached = match &pasted {
+                    Err(EngineError::FilteredPaste) => &origins[..index],
+                    _ => &origins[..=index],
+                };
+                let mut unwritten = written.clone();
+                unwritten.take(&RangeSet::of(reached.iter().map(block)));
+                book.give_back_ignores(sheet, &unwritten, since);
+                return pasted;
             }
-        })
+        }
+        Ok(())
     };
     // Skip blanks pastes one IronCalc undo step per cell, so even a single tile is grouped.
     match origins.as_slice() {
         [_] if blanks == Blanks::Paste => paste_tiles(book),
         _ => book.as_one_undo_step(paste_tiles),
     }
+}
+
+fn written_cells(
+    source: &Source,
+    origins: &[CellPos],
+    start: CellPos,
+    (rows, cols): (u32, u32),
+    tile: &Tile<'_>,
+) -> RangeSet {
+    if tile.content == PasteContent::Formats {
+        return RangeSet::default();
+    }
+    if !tile.skip_blanks {
+        let end = CellPos::new(
+            start.row.offset(i64::from(rows) - 1),
+            start.col.offset(i64::from(cols) - 1),
+        );
+        return RangeSet::of([Range::new(start, end)]);
+    }
+    let (first_row, first_col, ..) = source.range;
+    let offsets: Vec<(i32, i32)> = source
+        .cells
+        .iter()
+        .filter(|cell| !is_blank(&cell.fields))
+        .map(|cell| (cell.row - first_row, cell.col - first_col))
+        .map(|(row, col)| {
+            if tile.transposed {
+                (col, row)
+            } else {
+                (row, col)
+            }
+        })
+        .collect();
+    RangeSet::of(origins.iter().flat_map(|at| {
+        offsets.iter().map(move |(row, col)| {
+            Range::single(CellPos::new(
+                at.row.offset(i64::from(*row)),
+                at.col.offset(i64::from(*col)),
+            ))
+        })
+    }))
 }
 
 impl Tile<'_> {
@@ -298,10 +365,11 @@ impl Tile<'_> {
             return Ok(());
         }
         book.check_paste_rows(sheet, target)?;
-        book.log_content(sheet, target);
         if self.skip_blanks {
+            book.log_bookkeeping(sheet, target);
             paste_cells_one_by_one(book, sheet, at, (first_row, first_col), &cells)?;
         } else {
+            book.log_content(sheet, target);
             let data: ClipboardData =
                 serde_json::from_value(Value::Object(cells)).map_err(rejected)?;
             select(&mut book.model, sheet, Range::single(at))?;

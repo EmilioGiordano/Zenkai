@@ -83,12 +83,14 @@ impl Workspace {
             Session::Idle => {}
         }
         if self.format_dialog.is_some()
+            || self.fill_series_is_open()
             || self.size_dialog.is_some()
             || self.unhide.is_some()
             || self.tab_color.is_some()
             || self.generate.is_some()
             || !matches!(self.duplicates, Duplicates::Idle)
             || self.condfmt_sheet_locked()
+            || !matches!(self.text_columns, super::text_columns::Session::Idle)
             || self.user_is_editing(cx)
         {
             return;

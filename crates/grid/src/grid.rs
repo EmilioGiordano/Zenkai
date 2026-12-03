@@ -94,6 +94,8 @@ pub struct GridCell {
     pub text: SharedString,
     pub kind: ValueKind,
     pub style: CellStyle,
+    // A number stored as text, read from the visible-range cache: never the engine.
+    pub number_as_text: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -492,6 +494,12 @@ impl Grid {
         shown_contains(&self.shown_rows, &self.shown_cols, pos)
     }
 
+    // Whether the visible-range cache flags `pos` as a number stored as text.
+    // Render and menus read this; the engine is never queried per frame.
+    pub fn number_as_text_at(&self, pos: CellPos) -> bool {
+        self.cells.get(&pos).is_some_and(|cell| cell.number_as_text)
+    }
+
     pub fn cached_ranges(&self) -> Vec<Range> {
         let margin = if self.scroll_drag.is_some() {
             0
@@ -678,7 +686,12 @@ impl Grid {
     // Bottom-left corner of the active cell relative to the grid, or `None` when it is
     // scrolled out of view.
     pub fn active_cell_corner(&self) -> Option<Point<Pixels>> {
-        let pos = self.selection.active;
+        self.cell_corner(self.selection.active)
+    }
+
+    // Bottom-left corner of `pos` relative to the grid, or `None` when it is scrolled
+    // out of view.
+    pub fn cell_corner(&self, pos: CellPos) -> Option<Point<Pixels>> {
         let (frozen_w, frozen_h) = self.frozen_size();
         let x = if pos.col.get() < self.frozen_cols {
             (0..=pos.col.get())
@@ -1280,6 +1293,28 @@ impl Grid {
             });
         }
         self.viewport_changed(cx);
+    }
+
+    // The cell a click at this window position would select; None on headers and scrollbars.
+    pub fn cell_at(&self, position: Point<Pixels>) -> Option<CellPos> {
+        if !self.bounds.contains(&position) || self.over_scrollbar(position) {
+            return None;
+        }
+        cell_of(&self.hit(position))
+    }
+
+    fn over_scrollbar(&self, position: Point<Pixels>) -> bool {
+        let local = (
+            f32::from(position.x - self.bounds.origin.x),
+            f32::from(position.y - self.bounds.origin.y),
+        );
+        let size = (
+            f32::from(self.bounds.size.width),
+            f32::from(self.bounds.size.height),
+        );
+        [Axis::Vertical, Axis::Horizontal].into_iter().any(|axis| {
+            scrollbar::hit(axis, local, size, self.track_of(axis), self.scroll_of(axis)).is_some()
+        })
     }
 
     fn hit(&self, position: Point<Pixels>) -> Hit {
@@ -1908,6 +1943,13 @@ enum Hit {
     RowHeader(RowIdx),
     ColHeader(ColIdx),
     Cell(CellPos),
+}
+
+fn cell_of(hit: &Hit) -> Option<CellPos> {
+    match hit {
+        Hit::Cell(pos) => Some(*pos),
+        Hit::Corner | Hit::RowHeader(_) | Hit::ColHeader(_) => None,
+    }
 }
 
 fn menu_target_of(hit: &Hit) -> MenuTarget {
@@ -2543,6 +2585,7 @@ pub fn typed_preview(existing: Option<&GridCell>, text: &SharedString) -> Option
         text: text.clone(),
         kind,
         style: existing.map(|cell| cell.style.clone()).unwrap_or_default(),
+        number_as_text: false,
     })
 }
 
@@ -2630,9 +2673,9 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
-        PainterMode, Region, Selection, cached_ranges, capped_frozen, cycle_within, menu_target_of,
-        moved_selection, next_boundary, painter_badge_origin, pane_extent, prev_boundary,
-        region_at, reveal_axes, row_header_width, shown_contains, typed_preview,
+        PainterMode, Region, Selection, cached_ranges, capped_frozen, cell_of, cycle_within,
+        menu_target_of, moved_selection, next_boundary, painter_badge_origin, pane_extent,
+        prev_boundary, region_at, reveal_axes, row_header_width, shown_contains, typed_preview,
     };
     use super::{Hit, MenuTarget};
     use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
@@ -2710,6 +2753,14 @@ mod tests {
         assert_eq!(menu_target_of(&col), MenuTarget::ColumnHeader);
         assert_eq!(menu_target_of(&Hit::Corner), MenuTarget::Cells);
         assert_eq!(menu_target_of(&Hit::Cell(pos("B2"))), MenuTarget::Cells);
+    }
+
+    #[test]
+    fn only_a_cell_hit_names_a_cell() {
+        assert_eq!(cell_of(&Hit::Cell(pos("B2"))), Some(pos("B2")));
+        assert_eq!(cell_of(&Hit::Corner), None);
+        assert_eq!(cell_of(&Hit::RowHeader(RowIdx::default())), None);
+        assert_eq!(cell_of(&Hit::ColHeader(ColIdx::default())), None);
     }
 
     #[test]
@@ -2878,6 +2929,7 @@ mod tests {
             text: "Cliente 2301".into(),
             kind: ValueKind::Text,
             style: CellStyle::default(),
+            number_as_text: false,
         };
         existing.style.bold = true;
         let preview = typed_preview(Some(&existing), &"a".into()).unwrap();

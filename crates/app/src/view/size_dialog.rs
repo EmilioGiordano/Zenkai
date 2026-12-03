@@ -71,6 +71,7 @@ impl Workspace {
         if self.format_dialog.is_some()
             || self.paste_special.is_some()
             || self.condfmt_sheet_locked()
+            || self.fill_series_is_open()
             || self.user_is_editing(cx)
         {
             return;

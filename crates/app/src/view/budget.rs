@@ -164,7 +164,9 @@ impl Workspace {
             && self.size_dialog.is_none()
             && self.paste_special.is_none()
             && matches!(self.duplicates, Duplicates::Idle)
+            && !self.text_columns_open()
             && matches!(self.goal_seek, Session::Idle)
+            && matches!(self.fill_series, super::fill_series::Session::Idle)
             && self.chart.is_none();
         let wanted = self.documents.wanted();
         let awaiting_approval = self.awaiting_approval();

@@ -69,6 +69,7 @@ impl Workspace {
 
     fn another_dialog_is_open(&self) -> bool {
         self.paste_run.is_some()
+            || self.fill_series_is_open()
             || self.format_dialog.is_some()
             || self.size_dialog.is_some()
             || self.unhide.is_some()
@@ -76,6 +77,7 @@ impl Workspace {
             || self.generate.is_some()
             || !matches!(self.duplicates, Duplicates::Idle)
             || self.condfmt_sheet_locked()
+            || self.text_columns_open()
     }
 
     // Excel's Ctrl+Alt+V: what to paste of the cells copied here, and whether to turn them over.
