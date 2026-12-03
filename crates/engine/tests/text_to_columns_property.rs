@@ -371,7 +371,7 @@ proptest! {
 
     #[test]
     fn general_counts_the_dates_the_engine_writes(
-        written in prop_oneof![
+        written in (" {0,2}", prop_oneof![
             "[0-9]{1,4}[-/.][0-9]{1,4}[-/.][0-9]{1,4}",
             "(1[0-2]|[1-9])[-/](3[01]|[12][0-9]|[1-9])[-/](19|20)?[0-9]{2}",
             "(19|20)[0-9]{2}[-/.][0-9]{1,2}[-/.][0-9]{1,2}",
@@ -379,7 +379,8 @@ proptest! {
             "[0-9]{1,2}/[0-9]{1,2}/[-+]?[0-9]{1,3}",
             "[0-9]{1,2}-[0-9]{1,2}",
             "[A-Z][a-z]{2} [0-9]{1,2}",
-        ],
+        ], " {0,2}")
+            .prop_map(|(before, date, after)| format!("{before}{date}{after}")),
     ) {
         let mut book = Workbook::new_empty().unwrap();
         let source = pos(0, 0);
