@@ -15,6 +15,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Cells show the format their conditional formatting rules give them, with Excel's dark
   red text lifted on a dark sheet
   ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
+- Text orientation: a toolbar Orientation menu after Shrink to fit and command palette
+  entries in the Format group set Angle Counterclockwise (45 degrees), Angle Clockwise
+  (minus 45), Vertical Text (one upright character per line), Rotate Text Up (90) and Rotate
+  Text Down (minus 90), and a new Alignment tab in Format Cells (Ctrl+1) adds an
+  Orientation dial, a Degrees field from minus 90 to 90 and Vertical text, next to the
+  horizontal and vertical alignment, Wrap text and Shrink to fit. Text at an angle is drawn
+  at that angle, clipped to its cell, and wrapped text turns as one block; the rotation
+  is read from and written to `.xlsx` (`textRotation`), and values the grid cannot draw are
+  kept as they are on save. Ranges over 200,000 cells run in the background and can be
+  cancelled with Esc
+  ([#418](https://github.com/EmilioGiordano/Zenkai/issues/418)).
 - Fill Series (palette, Edit group) fills rows or columns from the cells of the selection as
   Excel's Home, Fill, Series does: Linear, Growth, Date and AutoFill, Date unit, Step
   value and Stop value. It asks before replacing cells, shows the busy pill on large fills,

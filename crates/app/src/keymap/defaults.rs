@@ -181,8 +181,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-pagedown", NextFormatTab, Some("FormatDialog")),
         bind("ctrl-shift-tab", PreviousFormatTab, Some("FormatDialog")),
         bind("ctrl-pageup", PreviousFormatTab, Some("FormatDialog")),
-        bind("left", PreviousFormatTab, Some("FormatTabStrip")),
-        bind("right", NextFormatTab, Some("FormatTabStrip")),
+        bind("left", FormatListLeft, Some("FormatTabStrip")),
+        bind("right", FormatListRight, Some("FormatTabStrip")),
         bind("home", FormatListHome, Some("FormatTabStrip")),
         bind("end", FormatListEnd, Some("FormatTabStrip")),
         bind("up", FormatListUp, Some("FormatStyleList")),
@@ -554,6 +554,19 @@ pub fn defaults() -> Vec<Binding> {
         bind("alt-up", DismissFilterList, Some("FilterList")),
         bind("alt-up", DismissFilterList, Some("FilterList > Input")),
         bind("escape", CancelFilter, Some("Workspace && Filtering")),
+        bind("escape", CancelRotation, Some("Workspace && Rotating")),
+        bind("up", FormatListUp, Some("FormatDial")),
+        bind("down", FormatListDown, Some("FormatDial")),
+        bind("pageup", FormatListPageUp, Some("FormatDial")),
+        bind("pagedown", FormatListPageDown, Some("FormatDial")),
+        bind("left", FormatListLeft, Some("FormatDial")),
+        bind("right", FormatListRight, Some("FormatDial")),
+        bind("up", FormatListUp, Some("FormatAlignList")),
+        bind("down", FormatListDown, Some("FormatAlignList")),
+        bind("pageup", FormatListPageUp, Some("FormatAlignList")),
+        bind("pagedown", FormatListPageDown, Some("FormatAlignList")),
+        bind("home", FormatListHome, Some("FormatAlignList")),
+        bind("end", FormatListEnd, Some("FormatAlignList")),
         bind("escape", CancelConvert, Some("Workspace && Converting")),
         bind("up", FilterListUp, Some("FilterList")),
         bind("up", FilterListUp, Some("FilterList > Input")),
@@ -949,6 +962,70 @@ mod tests {
         assert_eq!(
             bound_to("escape", "Workspace"),
             Some(<DismissNotice as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_rotation_only_in_the_rotating_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Rotating"),
+            Some(<CancelRotation as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn arrows_and_page_keys_step_the_orientation_dial() {
+        assert_eq!(
+            bound_to("up", "FormatDial"),
+            Some(<FormatListUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("down", "FormatDial"),
+            Some(<FormatListDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FormatDial"),
+            Some(<FormatListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FormatDial"),
+            Some(<FormatListPageDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("left", "FormatDial"),
+            Some(<FormatListLeft as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "FormatDial"),
+            Some(<FormatListRight as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn arrows_home_end_step_the_alignment_lists() {
+        assert_eq!(
+            bound_to("up", "FormatAlignList"),
+            Some(<FormatListUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("down", "FormatAlignList"),
+            Some(<FormatListDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FormatAlignList"),
+            Some(<FormatListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FormatAlignList"),
+            Some(<FormatListPageDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("home", "FormatAlignList"),
+            Some(<FormatListHome as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("end", "FormatAlignList"),
+            Some(<FormatListEnd as Action>::name_for_type())
         );
     }
 
@@ -1453,15 +1530,21 @@ mod tests {
         let mut next = chords(<NextFormatTab as Action>::name_for_type());
         next.sort();
         let mut expected = in_dialog(&["ctrl-pagedown", "ctrl-tab"]);
-        expected.push(("right".to_string(), Some("FormatTabStrip")));
         expected.sort();
         assert_eq!(next, expected);
         let mut previous = chords(<PreviousFormatTab as Action>::name_for_type());
         previous.sort();
         let mut expected = in_dialog(&["ctrl-pageup", "ctrl-shift-tab"]);
-        expected.push(("left".to_string(), Some("FormatTabStrip")));
         expected.sort();
         assert_eq!(previous, expected);
+        assert_eq!(
+            bound_to("left", "FormatTabStrip"),
+            Some(<FormatListLeft as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "FormatTabStrip"),
+            Some(<FormatListRight as Action>::name_for_type())
+        );
     }
 
     #[test]

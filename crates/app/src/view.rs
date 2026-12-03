@@ -22,7 +22,7 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange, Underline, VAlign,
+    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline, VAlign,
     WorkbookId,
 };
 
@@ -51,7 +51,9 @@ mod fill_series_dialog;
 mod fill_series_fields;
 mod fill_series_run;
 mod filters;
+mod format_alignment_tab;
 mod format_cells;
+mod format_dial;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
@@ -71,6 +73,7 @@ mod pdfs;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
 mod remove_duplicates_warning;
+mod rotation;
 mod save_flow;
 mod settings_gate;
 mod sheet_commands;
@@ -261,6 +264,7 @@ pub struct Workspace {
     filter_bar: Option<Arc<FilterBar>>,
     filter_list: Option<filters::FilterSession>,
     filter_job: Option<filters::FilterJob>,
+    rotation_job: Option<rotation::RotationJob>,
     chart: Option<ChartPanel>,
     palette: Option<Entity<CommandState>>,
     search: Option<SearchOverlay>,
@@ -529,6 +533,7 @@ impl Workspace {
             filter_bar: None,
             filter_list: None,
             filter_job: None,
+            rotation_job: None,
             chart: None,
             palette: None,
             search: None,
@@ -1653,9 +1658,11 @@ impl Workspace {
                 this.previews.batch_finished(generation);
                 let shown = this.documents.active_id() == Some(id);
                 this.finish_filter_job(id, cx);
+                this.finish_rotation_job(id, cx);
                 let Some(document) = this.documents.get_mut(id) else {
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
+                    this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
@@ -1675,6 +1682,7 @@ impl Workspace {
                 if !document.finish_batch(generation) {
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
+                    this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
@@ -3970,6 +3978,7 @@ impl Workspace {
             LongJob::PastingSpecial => self.paste_special_busy_label(),
             LongJob::ConvertingNumbers => t!("busy.converting_numbers"),
             LongJob::Filtering => t!("busy.filtering"),
+            LongJob::Rotating => t!("busy.rotating"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
         let filtering = shown_job == Some(LongJob::Filtering) && self.filter_job.is_some();
@@ -4438,6 +4447,9 @@ impl Render for Workspace {
                 if self.paste_special_running() {
                     context.add("PastingSpecial");
                 }
+                if self.rotation_job.is_some() {
+                    context.add("Rotating");
+                }
                 if self.fill_series_running() {
                     context.add("FillingSeries");
                 }
@@ -4562,6 +4574,24 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AlignBottom, window, cx| {
                 this.style(StyleChange::VAlign(VAlign::Bottom), window, cx)
             }))
+            .on_action(cx.listener(|this, _: &RotateCCW, window, cx| {
+                this.rotate_preset(Rotation::Degrees(45), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateCW, window, cx| {
+                this.rotate_preset(Rotation::Degrees(-45), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateVerticalText, window, cx| {
+                this.rotate_preset(Rotation::Stacked, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateUp, window, cx| {
+                this.rotate_preset(Rotation::Degrees(90), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RotateDown, window, cx| {
+                this.rotate_preset(Rotation::Degrees(-90), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatCellsAlignment, window, cx| {
+                this.open_format_dialog(Some(FormatTab::Alignment), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FormatGeneral, window, cx| {
                 this.style(StyleChange::NumberFormat(NumberFormat::General), window, cx)
             }))
@@ -4593,6 +4623,7 @@ impl Render for Workspace {
                 this.open_filter_list_at_active(window, cx)
             }))
             .on_action(cx.listener(|this, _: &CancelFilter, _, cx| this.cancel_filter(cx)))
+            .on_action(cx.listener(|this, _: &CancelRotation, _, cx| this.cancel_rotation(cx)))
             .on_action(
                 cx.listener(|this, _: &FreezeTopRow, window, cx| this.freeze(1, 0, window, cx)),
             )

@@ -4,7 +4,7 @@ use zenkai_i18n::t;
 
 use super::{Severity, Workspace};
 use crate::agent_settings;
-use crate::palette::Toggles;
+use crate::palette::{RotationCommands, Toggles};
 
 #[derive(Clone, Copy)]
 enum SheetFlag {
@@ -27,6 +27,9 @@ impl Workspace {
             format_painter_active: self.format_painter.is_active(),
             paste_special_running: self.paste_special_running(),
             filter: self.filter_commands(cx),
+            rotation: RotationCommands {
+                cancel: self.rotation_job.is_some(),
+            },
             cancel_fill: self.fill_series_running(),
             converting: self
                 .conversion

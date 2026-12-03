@@ -4,7 +4,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::*;
 use zenkai_i18n::t;
-use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
+use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use super::{FormatPainterButton, menu_items as autosum_items};
 use crate::actions::*;
@@ -26,6 +26,48 @@ pub(super) struct MoreState {
     pub(super) style: CellStyle,
     pub(super) filtered: bool,
     pub(super) painter: FormatPainterButton,
+}
+
+pub(super) fn orientation_rows(menu: PopupMenu, rotation: Rotation) -> PopupMenu {
+    // The check follows the active cell; a mixed selection checks nothing.
+    // Rows carry a click handler and no action, so the menu draws no
+    // shortcut hint, like the AutoSum menu.
+    let label = |text: &'static str, current: Rotation| {
+        if rotation == current {
+            format!("✓ {text}")
+        } else {
+            text.to_string()
+        }
+    };
+    let row = |text: String, action: Box<dyn Action>| {
+        PopupMenuItem::new(text)
+            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+    };
+    menu.item(row(
+        label(t!("orientation.ccw"), Rotation::Degrees(45)),
+        Box::new(RotateCCW),
+    ))
+    .item(row(
+        label(t!("orientation.cw"), Rotation::Degrees(-45)),
+        Box::new(RotateCW),
+    ))
+    .item(row(
+        label(t!("orientation.vertical_text"), Rotation::Stacked),
+        Box::new(RotateVerticalText),
+    ))
+    .item(row(
+        label(t!("orientation.up"), Rotation::Degrees(90)),
+        Box::new(RotateUp),
+    ))
+    .item(row(
+        label(t!("orientation.down"), Rotation::Degrees(-90)),
+        Box::new(RotateDown),
+    ))
+    .separator()
+    .item(row(
+        t!("orientation.format_alignment").to_string(),
+        Box::new(FormatCellsAlignment),
+    ))
 }
 
 struct MovedRow {
@@ -252,6 +294,12 @@ pub(super) fn more_menu(
             "borders" => menu.submenu(t!("toolbar.borders"), window, cx, |menu, _, _| {
                 borders_rows(menu)
             }),
+            "orientation" => {
+                let rotation = state.style.rotation;
+                menu.submenu(t!("toolbar.orientation"), window, cx, move |menu, _, _| {
+                    orientation_rows(menu, rotation)
+                })
+            }
             other => match moved_row(other, state) {
                 Some(moved) => {
                     let keys = keymap::shortcut(cx, moved.action.as_ref());
@@ -285,7 +333,7 @@ mod tests {
     #[test]
     fn every_control_that_can_move_has_a_row_or_a_submenu() {
         for id in overflow::movable_ids() {
-            let submenu = matches!(id, "autosum" | "borders");
+            let submenu = matches!(id, "autosum" | "borders" | "orientation");
             assert!(
                 submenu || moved_row(id, &state(FormatPainterButton::Off)).is_some(),
                 "{id}"

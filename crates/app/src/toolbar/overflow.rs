@@ -15,7 +15,7 @@ const PILL_REM: f32 = 7.0;
 
 // The bar's controls and separators in the order it draws them. AutoSum is one control:
 // its button and its menu arrow always sit together.
-const BAR: [(&str, Slot); 43] = [
+const BAR: [(&str, Slot); 44] = [
     ("new", Slot::Control),
     ("open", Slot::Control),
     ("save", Slot::Control),
@@ -43,6 +43,7 @@ const BAR: [(&str, Slot); 43] = [
     ("align-bottom", Slot::Control),
     ("wrap", Slot::Control),
     ("shrink-to-fit", Slot::Control),
+    ("orientation", Slot::Control),
     ("sep6", Slot::Separator),
     ("general", Slot::Control),
     ("increase", Slot::Control),
@@ -259,8 +260,8 @@ mod tests {
 
     #[test]
     fn the_width_is_what_the_bar_draws_counted_by_hand() {
-        // 33 buttons of 32 px, AutoSum 58, 9 separators of 9, padding 16 and 43 gaps of 2.
-        assert_eq!(bar_width(BAR.len(), 1.0, false, false), 1297.0);
+        // 34 buttons of 32 px, AutoSum 58, 9 separators of 9, padding 16 and 44 gaps of 2.
+        assert_eq!(bar_width(BAR.len(), 1.0, false, false), 1331.0);
         // At 200% with the first five entries staying: new, open, save, undo and the two
         // pickers, two separators, padding 32, the 224 px pill, More 64 and 10 gaps of 4.
         assert_eq!(
@@ -273,26 +274,26 @@ mod tests {
     fn the_overflow_at_1280_px_is_exact_at_every_scale() {
         // (percent, sidebar open, pill shown, first control that moved, how many moved)
         let cases: [(u32, bool, bool, &str, usize); 20] = [
-            (100, false, false, "zoom-in", 2),
+            (100, false, false, "zoom-out", 3),
             (100, false, true, "autosum", 5),
-            (100, true, false, "percent", 8),
-            (100, true, true, "decrease", 11),
-            (125, false, false, "percent", 8),
-            (125, false, true, "decrease", 11),
-            (125, true, false, "wrap", 15),
-            (125, true, true, "align-top", 18),
-            (150, false, false, "general", 13),
-            (150, false, true, "align-bottom", 16),
-            (150, true, false, "align-right", 20),
-            (150, true, true, "borders", 23),
-            (175, false, false, "align-bottom", 16),
-            (175, false, true, "align-center-across-selection", 19),
-            (175, true, false, "borders", 23),
-            (175, true, true, "bold", 26),
-            (200, false, false, "align-center-across-selection", 19),
-            (200, false, true, "align-left", 22),
-            (200, true, false, "bold", 26),
-            (200, true, true, "redo", 28),
+            (100, true, false, "currency", 9),
+            (100, true, true, "increase", 12),
+            (125, false, false, "currency", 9),
+            (125, false, true, "increase", 12),
+            (125, true, false, "wrap", 16),
+            (125, true, true, "align-top", 19),
+            (150, false, false, "orientation", 14),
+            (150, false, true, "align-bottom", 17),
+            (150, true, false, "align-right", 21),
+            (150, true, true, "borders", 24),
+            (175, false, false, "align-bottom", 17),
+            (175, false, true, "align-center-across-selection", 20),
+            (175, true, false, "borders", 24),
+            (175, true, true, "bold", 27),
+            (200, false, false, "align-center-across-selection", 20),
+            (200, false, true, "align-left", 23),
+            (200, true, false, "bold", 27),
+            (200, true, true, "redo", 29),
         ];
         for (percent, sidebar, pill, first, count) in cases {
             let side = if sidebar {

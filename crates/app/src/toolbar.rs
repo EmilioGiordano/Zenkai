@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_i18n::t;
-use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
+use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
 use crate::focus_ring::inset_focus_ring;
@@ -19,7 +19,7 @@ use crate::keymap;
 mod more_menu;
 mod overflow;
 
-use more_menu::{MoreState, borders_rows, more_menu};
+use more_menu::{MoreState, borders_rows, more_menu, orientation_rows};
 use overflow::{Slot, drawn, moved_controls};
 
 fn tool(
@@ -363,6 +363,7 @@ pub fn render(
         side_panels_px,
     } = state;
     let theme = cx.theme();
+    let rotation = style.rotation;
     let scale = interface_scale::shown(cx);
     let window_px = f32::from(window.viewport_size().width);
     let moved = moved_controls(
@@ -572,6 +573,18 @@ pub fn render(
             )
             .selected(style.shrink)
             .into_any_element(),
+        ),
+        Control::button(
+            "orientation",
+            Button::new("orientation")
+                .ghost()
+                .compact()
+                .icon(IconName::ArrowUpRight)
+                .accessibility_label(t!("toolbar.orientation"))
+                .tooltip(t!("toolbar.orientation"))
+                .selected(matches!(rotation, Rotation::Degrees(_) | Rotation::Stacked))
+                .dropdown_menu(move |menu, _, _| orientation_rows(menu, rotation))
+                .into_any_element(),
         ),
         Control::gap("sep6", separator(cx).into_any_element()),
         Control::button(

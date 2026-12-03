@@ -8,16 +8,18 @@ pub enum LongJob {
     Autosaving,
     Calculating,
     Filtering,
+    Rotating,
     RemovingDuplicates,
     PastingSpecial,
     ConvertingNumbers,
     Saving,
 }
 
-const JOBS: [LongJob; 7] = [
+const JOBS: [LongJob; 8] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
+    LongJob::Rotating,
     LongJob::RemovingDuplicates,
     LongJob::PastingSpecial,
     LongJob::ConvertingNumbers,
@@ -115,6 +117,22 @@ mod tests {
         pill.end(LongJob::Saving);
         pill.end(LongJob::Filtering);
         assert_eq!(pill.shown(later), Some(LongJob::Calculating));
+    }
+
+    #[test]
+    fn rotating_outranks_filtering_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::Calculating, start);
+        pill.start(LongJob::Filtering, start);
+        pill.start(LongJob::Rotating, start);
+        let later = after(start, 500);
+        assert_eq!(pill.shown(later), Some(LongJob::Rotating));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::Rotating);
+        assert_eq!(pill.shown(later), Some(LongJob::Filtering));
     }
 
     #[test]

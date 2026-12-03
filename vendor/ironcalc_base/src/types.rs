@@ -886,6 +886,11 @@ pub struct Alignment {
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub shrink_to_fit: bool,
+    // The file's raw `textRotation`: 0 or absent is flat, 255 is stacked. Kept as read,
+    // including the out-of-range 181..254 seen in the wild, so a save never loses data.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_rotation: Option<u16>,
 }
 
 #[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
