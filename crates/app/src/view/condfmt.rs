@@ -76,6 +76,55 @@ enum Check {
     },
 }
 
+enum Verdict {
+    Ignore,
+    Stale,
+    StillCalculating,
+    Add(HighlightRule),
+    Valid,
+    Refused {
+        text: String,
+        focus: Option<ValueField>,
+    },
+    Failed(EngineError),
+}
+
+// Leaving a field only shows what is wrong; OK is what takes the user back to it, so Tab out of
+// an empty field never traps the keyboard.
+fn verdict(check: Option<Check>, apply: bool) -> Verdict {
+    match check {
+        None => Verdict::Ignore,
+        Some(Check::Stale) => Verdict::Stale,
+        Some(Check::Busy) if apply => Verdict::StillCalculating,
+        Some(Check::Busy) => Verdict::Ignore,
+        Some(Check::Done {
+            rule,
+            outcome: Ok(None),
+        }) if apply => Verdict::Add(rule),
+        Some(Check::Done {
+            outcome: Ok(None), ..
+        }) => Verdict::Valid,
+        Some(Check::Done {
+            outcome: Ok(Some(refused)),
+            ..
+        }) => Verdict::Refused {
+            text: refusal_text(&refused),
+            focus: apply.then_some(refused.field),
+        },
+        Some(Check::Done {
+            outcome: Err(EngineError::UnknownSheet(_)),
+            ..
+        }) => Verdict::Refused {
+            text: t!("condfmt.unknown_sheet").to_string(),
+            focus: None,
+        },
+        Some(Check::Done {
+            outcome: Err(error),
+            ..
+        }) => Verdict::Failed(error),
+    }
+}
+
 pub(super) fn refusal_text(refused: &ValueRefused) -> String {
     match refused.problem {
         ValueProblem::Empty => t!("condfmt.empty").to_string(),
@@ -83,21 +132,6 @@ pub(super) fn refusal_text(refused: &ValueRefused) -> String {
             t!("condfmt.too_long", count = zenkai_engine::MAX_VALUE_CHARS).to_string()
         }
         ValueProblem::NotAFormula => t!("condfmt.not_formula").to_string(),
-    }
-}
-
-// The dialog sends one area, so only a vanished sheet can come back as a refusal to show in
-// place; the other two are the engine's own limits, kept for any caller that sends more.
-fn engine_refusal_text(error: &EngineError) -> Option<String> {
-    match error {
-        EngineError::UnknownSheet(_) => Some(t!("condfmt.unknown_sheet").to_string()),
-        EngineError::Rejected(message) if message.contains("select the cells") => {
-            Some(t!("condfmt.select_cells").to_string())
-        }
-        EngineError::Rejected(message) if message.contains("at most") => {
-            Some(t!("condfmt.too_many_areas", count = 64).to_string())
-        }
-        _ => None,
     }
 }
 
@@ -306,38 +340,21 @@ impl Workspace {
     }
 
     fn validate_condfmt(&mut self, window: &mut Window, cx: &mut Context<Self>, apply: bool) {
-        match self.check_condfmt(cx) {
-            None => {}
-            Some(Check::Stale) => self.close_condfmt_with_stale(window, cx),
-            Some(Check::Busy) => {
-                if apply {
-                    self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        match verdict(self.check_condfmt(cx), apply) {
+            Verdict::Ignore => {}
+            Verdict::Stale => self.close_condfmt_with_stale(window, cx),
+            Verdict::StillCalculating => {
+                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            }
+            Verdict::Add(rule) => self.start_condfmt_add(window, cx, rule),
+            Verdict::Valid => self.refuse_condfmt(None, cx),
+            Verdict::Refused { text, focus } => {
+                self.refuse_condfmt(Some(text), cx);
+                if let Some(field) = focus {
+                    self.focus_condfmt_field(field, window, cx);
                 }
             }
-            Some(Check::Done {
-                rule,
-                outcome: Ok(None),
-            }) => {
-                if apply {
-                    self.start_condfmt_add(window, cx, rule);
-                } else {
-                    self.refuse_condfmt(None, cx);
-                }
-            }
-            Some(Check::Done {
-                outcome: Ok(Some(refused)),
-                ..
-            }) => {
-                self.refuse_condfmt(Some(refusal_text(&refused)), cx);
-                self.focus_condfmt_field(refused.field, window, cx);
-            }
-            Some(Check::Done {
-                outcome: Err(error),
-                ..
-            }) => match engine_refusal_text(&error) {
-                Some(text) => self.refuse_condfmt(Some(text), cx),
-                None => self.notify(Severity::Error, error.to_string(), cx),
-            },
+            Verdict::Failed(error) => self.notify(Severity::Error, error.to_string(), cx),
         }
     }
 
@@ -400,5 +417,63 @@ impl Workspace {
         if forgotten {
             self.retitle = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenkai_engine::{HighlightRule, ValueField, ValueProblem, ValueRefused};
+
+    use super::{Check, Verdict, verdict};
+
+    fn empty_first_field() -> Option<Check> {
+        Some(Check::Done {
+            rule: HighlightRule::GreaterThan(String::new()),
+            outcome: Ok(Some(ValueRefused {
+                field: ValueField::First,
+                problem: ValueProblem::Empty,
+            })),
+        })
+    }
+
+    fn valid() -> Option<Check> {
+        Some(Check::Done {
+            rule: HighlightRule::GreaterThan("1".to_string()),
+            outcome: Ok(None),
+        })
+    }
+
+    #[test]
+    fn leaving_a_refused_field_shows_the_reason_without_taking_the_focus_back() {
+        assert!(matches!(
+            verdict(empty_first_field(), false),
+            Verdict::Refused { focus: None, .. }
+        ));
+    }
+
+    #[test]
+    fn ok_on_a_refused_field_takes_the_user_back_to_it() {
+        assert!(matches!(
+            verdict(empty_first_field(), true),
+            Verdict::Refused {
+                focus: Some(ValueField::First),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_valid_rule_is_added_on_ok_and_only_cleared_of_refusals_on_blur() {
+        assert!(matches!(verdict(valid(), true), Verdict::Add(_)));
+        assert!(matches!(verdict(valid(), false), Verdict::Valid));
+    }
+
+    #[test]
+    fn a_busy_workbook_warns_on_ok_and_stays_silent_on_blur() {
+        assert!(matches!(
+            verdict(Some(Check::Busy), true),
+            Verdict::StillCalculating
+        ));
+        assert!(matches!(verdict(Some(Check::Busy), false), Verdict::Ignore));
     }
 }
