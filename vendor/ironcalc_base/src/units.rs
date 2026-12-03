@@ -48,6 +48,11 @@ impl Units {
 }
 
 fn get_units_from_format_string(num_fmt: &str) -> Option<Units> {
+    // A formula that reads a Text cell is not text itself: the format would keep what the user
+    // later types into it as text, and show as a Text format the file never had.
+    if num_fmt == "@" {
+        return None;
+    }
     let mut parser = Parser::new(num_fmt);
     parser.parse();
     let parts = parser.parts.first()?;

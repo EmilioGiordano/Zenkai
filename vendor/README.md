@@ -974,6 +974,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `undo_after_a_persistent_ignore_and_an_edit_goes_in_strict_order` and
   `an_ignore_after_an_undone_edit_leaves_nothing_to_redo` in
   `crates/engine/tests/number_text.rs`.
+- A Text number format (`@`) gives no units, so a formula that reads a Text cell keeps
+  General instead of taking `@` (`src/units.rs`). Stands on its own. Test:
+  `a_formula_reading_a_text_cell_does_not_take_the_text_format` in
+  `src/test/test_set_user_input.rs`.
 
 Zenkai-only, not for upstream:
 

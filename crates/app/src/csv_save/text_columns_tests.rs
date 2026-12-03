@@ -957,3 +957,16 @@ fn literal_text_saves_verbatim_and_formula_results_are_neutralized() {
     assert_eq!(rows[4][0], "'-cmd");
     assert_eq!(rows[5][0], "'\tcmd");
 }
+
+#[test]
+fn a_formula_looking_field_beside_a_text_column_saves_unchanged() {
+    let original = b",,,\n,0,,=b2 0\n";
+    let dir = tempfile::tempdir().unwrap();
+    let (path, workbook, csv) = opened_as_comma(dir.path(), original, chosen(&[1]));
+    assert_eq!(saved(&path, workbook, &csv), original);
+
+    let original = b"id,total\n0042,=a2\n";
+    let dir = tempfile::tempdir().unwrap();
+    let (path, workbook, csv) = opened_as_comma(dir.path(), original, chosen(&[0]));
+    assert_eq!(saved(&path, workbook, &csv), original);
+}
