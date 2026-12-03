@@ -6,7 +6,7 @@ use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
     expressions::{parser::parse_range, types::Area},
     formatter::format::format_number_with_date_system,
-    types::{Cell, Worksheet},
+    types::{ArrayKind, Cell, Worksheet},
     user_model::history::{Diff, KeptCell},
     UserModel,
 };
@@ -343,7 +343,7 @@ impl UserModel<'_> {
         }
         let mut touched: Vec<i32> = moving.iter().map(|(_, target)| *target).collect();
         touched.sort_unstable();
-        if self.array_in_rows(area, touched.iter().copied())?.is_some() {
+        if self.splits_array_in_rows(area, &touched)? {
             return Err("Cannot sort a range that holds part of an array".to_string());
         }
         if self.restyled_slots_for(area, moving.iter().copied())? > MAX_RESTYLED_SLOTS {
@@ -458,17 +458,9 @@ impl UserModel<'_> {
     // The anchor and size of the first array of more than one cell with a cell in `block`,
     // as (row, column, width, height). Moving part of one would split it.
     fn array_in(&self, block: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
-        self.array_in_rows(block, block.row..block.row + block.height)
-    }
-
-    fn array_in_rows(
-        &self,
-        block: &Area,
-        rows: impl IntoIterator<Item = i32>,
-    ) -> Result<Option<(i32, i32, i32, i32)>, String> {
         let data = &self.model.workbook.worksheet(block.sheet)?.sheet_data;
         let columns = block.column..block.column + block.width;
-        for row in rows {
+        for row in block.row..block.row + block.height {
             for (column, cell) in data.row_cells(row) {
                 if !columns.contains(&column) {
                     continue;
@@ -491,6 +483,43 @@ impl UserModel<'_> {
             }
         }
         Ok(None)
+    }
+
+    // Whether a cell of `rows` (ascending) of `block` belongs to an array that moving those
+    // rows would split: one of more than one cell that evaluation does not spill again, or
+    // the spill of an array anchored elsewhere. A dynamic array anchored in them is folded
+    // and spills again from where its anchor lands.
+    fn splits_array_in_rows(&self, block: &Area, rows: &[i32]) -> Result<bool, String> {
+        let data = &self.model.workbook.worksheet(block.sheet)?.sheet_data;
+        let columns = block.column..block.column + block.width;
+        let spills_again = |cell: &Cell| {
+            matches!(cell, Cell::ArrayFormula(array)
+                if array.kind == ArrayKind::Dynamic && !array.v.is_cached())
+        };
+        for row in rows {
+            for (column, cell) in data.row_cells(*row) {
+                if !columns.contains(&column) {
+                    continue;
+                }
+                let splits = match cell {
+                    Cell::ArrayFormula(array) => array.r != (1, 1) && !spills_again(cell),
+                    Cell::SpillCell(spill) => {
+                        let (anchor_row, anchor_column) = spill.a;
+                        let anchored_in_rows = columns.contains(&anchor_column)
+                            && rows.binary_search(&anchor_row).is_ok();
+                        !anchored_in_rows
+                            || !data
+                                .get(anchor_row, anchor_column)
+                                .is_some_and(spills_again)
+                    }
+                    _ => false,
+                };
+                if splits {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn hidden_among(&self, sheet: u32, rows: &[i32]) -> Result<u32, String> {
@@ -619,7 +648,12 @@ impl UserModel<'_> {
         old_cells: &[KeptCell],
         empty_rows: &[i32],
     ) -> Result<(), String> {
-        self.restore_rows_in(block, block.row..block.row + block.height, old_cells, empty_rows)
+        self.restore_rows_in(
+            block,
+            block.row..block.row + block.height,
+            old_cells,
+            empty_rows,
+        )
     }
 
     pub(super) fn restore_rows_in(

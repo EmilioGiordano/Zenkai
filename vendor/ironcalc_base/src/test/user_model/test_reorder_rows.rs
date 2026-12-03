@@ -1,0 +1,143 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::expressions::types::Area;
+use crate::test::user_model::test_cached_arrays::cells;
+use crate::{Model, UserModel};
+
+fn area(row: i32, column: i32, width: i32, height: i32) -> Area {
+    Area {
+        sheet: 0,
+        row,
+        column,
+        width,
+        height,
+    }
+}
+
+// `rows` typed from A1 on, with an empty history.
+fn table(rows: &[&[&str]]) -> UserModel<'static> {
+    let mut model = Model::new_empty("reorder", "en", "UTC", "en").unwrap();
+    for (row, values) in (1..).zip(rows) {
+        for (column, value) in (1..).zip(values.iter()) {
+            if !value.is_empty() {
+                model
+                    .set_user_input(0, row, column, value.to_string())
+                    .unwrap();
+            }
+        }
+    }
+    model.evaluate();
+    UserModel::from_model(model)
+}
+
+fn column(model: &UserModel, column: i32, rows: i32) -> Vec<String> {
+    (1..=rows)
+        .map(|row| model.get_cell_content(0, row, column).unwrap())
+        .collect()
+}
+
+fn shown(model: &UserModel, column: i32, rows: i32) -> Vec<String> {
+    (1..=rows)
+        .map(|row| model.get_formatted_cell_value(0, row, column).unwrap())
+        .collect()
+}
+
+#[test]
+fn values_formats_and_formulas_move_with_their_row_in_one_undo_step() {
+    let mut model = table(&[&["c", "=A1&1"], &["a", "=A2&2"], &["b", "=A3&3"]]);
+    model
+        .update_range_style(&area(1, 1, 1, 1), "font.b", "true")
+        .unwrap();
+    model
+        .update_range_style(&area(2, 2, 1, 1), "num_fmt", "0.00")
+        .unwrap();
+    let before = cells(&model);
+    model
+        .reorder_rows(&area(1, 1, 2, 3), &[(2, 1), (3, 2), (1, 3)])
+        .unwrap();
+    assert_eq!(column(&model, 1, 3), ["a", "b", "c"]);
+    assert_eq!(column(&model, 2, 3), ["=A1&2", "=A2&3", "=A3&1"]);
+    assert_eq!(shown(&model, 2, 3), ["a2", "b3", "c1"]);
+    assert!(model.get_cell_style(0, 3, 1).unwrap().font.b);
+    assert!(!model.get_cell_style(0, 1, 1).unwrap().font.b);
+    assert_eq!(model.get_cell_style(0, 1, 2).unwrap().num_fmt, "0.00");
+    let after = cells(&model);
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn rows_left_out_of_the_moves_stay_put() {
+    let mut model = table(&[&["c"], &["hidden"], &["a"]]);
+    model
+        .reorder_rows(&area(1, 1, 1, 3), &[(3, 1), (1, 3)])
+        .unwrap();
+    assert_eq!(column(&model, 1, 3), ["a", "hidden", "c"]);
+}
+
+#[test]
+fn moves_that_change_nothing_add_no_undo_step() {
+    let mut model = table(&[&["a"], &["b"]]);
+    model
+        .reorder_rows(&area(1, 1, 1, 2), &[(1, 1), (2, 2)])
+        .unwrap();
+    assert!(!model.can_undo());
+}
+
+#[test]
+fn moves_that_are_not_a_permutation_inside_the_area_are_refused() {
+    let mut model = table(&[&["a"], &["b"], &["c"]]);
+    let before = cells(&model);
+    for moves in [
+        vec![(1, 2), (2, 2)],
+        vec![(1, 2), (2, 3)],
+        vec![(1, 4), (4, 1)],
+    ] {
+        assert!(model.reorder_rows(&area(1, 1, 1, 3), &moves).is_err());
+    }
+    assert_eq!(cells(&model), before);
+    assert!(!model.can_undo());
+}
+
+#[test]
+fn a_dynamic_array_anchored_in_a_moved_row_spills_again_where_it_lands() {
+    let mut model = table(&[&["c", "=SEQUENCE(2)"], &["b"], &["a"]]);
+    assert_eq!(shown(&model, 2, 4), ["1", "2", "", ""]);
+    let before = cells(&model);
+    model
+        .reorder_rows(&area(1, 1, 2, 3), &[(3, 1), (1, 3)])
+        .unwrap();
+    assert_eq!(column(&model, 1, 3), ["a", "b", "c"]);
+    assert_eq!(shown(&model, 2, 4), ["", "", "1", "2"]);
+    let after = cells(&model);
+    model.undo().unwrap();
+    assert_eq!(cells(&model), before);
+    model.redo().unwrap();
+    assert_eq!(cells(&model), after);
+}
+
+#[test]
+fn a_spill_reaching_in_from_a_row_that_stays_is_refused() {
+    let mut model = table(&[&["c", "=SEQUENCE(3)"], &["b"], &["a"]]);
+    let before = cells(&model);
+    assert!(model
+        .reorder_rows(&area(1, 1, 2, 3), &[(3, 2), (2, 3)])
+        .is_err());
+    assert_eq!(cells(&model), before);
+    assert!(!model.can_undo());
+}
+
+#[test]
+fn an_array_of_more_than_one_cell_that_does_not_spill_is_refused() {
+    let mut model = table(&[&["c"], &["b"], &["a"]]);
+    model
+        .set_user_array_formula(0, 1, 2, 1, 2, "=A1:A2")
+        .unwrap();
+    let before = cells(&model);
+    assert!(model
+        .reorder_rows(&area(1, 1, 2, 3), &[(3, 1), (1, 3)])
+        .is_err());
+    assert_eq!(cells(&model), before);
+}
