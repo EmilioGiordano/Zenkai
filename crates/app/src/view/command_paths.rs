@@ -1,6 +1,6 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_types::{CellPos, Range, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
@@ -102,4 +102,78 @@ fn a_harness_workspace_never_writes_the_session_or_the_recent_files(cx: &mut Tes
         });
     assert!(!session_kept && !session_queued && !session_writing);
     assert_eq!(recent_writes, 0);
+}
+
+// A text header over names, amounts and dates, each date with a format of its own.
+fn people() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = [
+        ["Name", "Amount", "When"],
+        ["Carol", "30", "45361"],
+        ["Alice", "10", "45296"],
+        ["Bob", "20", "45342"],
+    ]
+    .iter()
+    .map(|row| row.iter().map(ToString::to_string).collect())
+    .collect();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    for (a1, format) in [
+        ("C2", "yyyy-mm-dd"),
+        ("C3", "dd/mm/yyyy"),
+        ("C4", "m/d/yyyy"),
+    ] {
+        let at = CellPos::parse_a1(a1).unwrap();
+        book.set_number_format(SHEET, Range::single(at), format)
+            .unwrap();
+    }
+    book
+}
+
+// A row of the table: its name, its amount and its date with the format it shows in.
+type Line = (String, String, Option<f64>, String);
+
+fn table(app: &mut Harness<'_>) -> Vec<Line> {
+    app.with_workbook(|workbook, sheet| {
+        (1..=4)
+            .map(|row| {
+                let at = |col: &str| CellPos::parse_a1(&format!("{col}{row}")).unwrap();
+                let date = workbook.cell(sheet, at("C"));
+                (
+                    workbook.input(sheet, at("A")),
+                    workbook.input(sheet, at("B")),
+                    date.number,
+                    date.style.num_fmt,
+                )
+            })
+            .collect()
+    })
+}
+
+fn row(name: &str, amount: &str, date: Option<f64>, format: &str) -> Line {
+    (
+        name.to_string(),
+        amount.to_string(),
+        date,
+        format.to_string(),
+    )
+}
+
+fn sorted_people() -> Vec<Line> {
+    vec![
+        row("Name", "Amount", None, "general"),
+        row("Alice", "10", Some(45296.0), "dd/mm/yyyy"),
+        row("Bob", "20", Some(45342.0), "m/d/yyyy"),
+        row("Carol", "30", Some(45361.0), "yyyy-mm-dd"),
+    ]
+}
+
+#[gpui_kit::test]
+fn sort_a_to_z_from_one_cell_keeps_the_header_and_moves_each_date_format(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, people());
+    let before = table(&mut app);
+    app.select("A2");
+    app.dispatch(actions::SortAscending);
+    assert_eq!(table(&mut app), sorted_people());
+    app.undo();
+    assert_eq!(table(&mut app), before);
 }
