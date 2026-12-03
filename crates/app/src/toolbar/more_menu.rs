@@ -28,10 +28,14 @@ pub(super) struct MoreState {
     pub(super) painter: FormatPainterButton,
 }
 
-pub(super) fn orientation_rows(menu: PopupMenu, rotation: Rotation) -> PopupMenu {
-    // The check follows the active cell; a mixed selection checks nothing.
-    // Rows carry a click handler and no action, so the menu draws no
-    // shortcut hint, like the AutoSum menu.
+enum OrientationEntry {
+    Row(String, Box<dyn Action>),
+    Separator,
+}
+
+fn orientation_entries(rotation: Rotation) -> Vec<OrientationEntry> {
+    // The check follows the active cell; a mixed selection checks nothing. Rows carry a
+    // handler, not an action, so no shortcut hint shows, like the AutoSum menu.
     let label = |text: &'static str, current: Rotation| {
         if rotation == current {
             format!("✓ {text}")
@@ -39,35 +43,46 @@ pub(super) fn orientation_rows(menu: PopupMenu, rotation: Rotation) -> PopupMenu
             text.to_string()
         }
     };
-    let row = |text: String, action: Box<dyn Action>| {
-        PopupMenuItem::new(text)
-            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-    };
-    menu.item(row(
-        label(t!("orientation.ccw"), Rotation::Degrees(45)),
-        Box::new(RotateCCW),
-    ))
-    .item(row(
-        label(t!("orientation.cw"), Rotation::Degrees(-45)),
-        Box::new(RotateCW),
-    ))
-    .item(row(
-        label(t!("orientation.vertical_text"), Rotation::Stacked),
-        Box::new(RotateVerticalText),
-    ))
-    .item(row(
-        label(t!("orientation.up"), Rotation::Degrees(90)),
-        Box::new(RotateUp),
-    ))
-    .item(row(
-        label(t!("orientation.down"), Rotation::Degrees(-90)),
-        Box::new(RotateDown),
-    ))
-    .separator()
-    .item(row(
-        t!("orientation.format_alignment").to_string(),
-        Box::new(FormatCellsAlignment),
-    ))
+    vec![
+        OrientationEntry::Row(
+            label(t!("orientation.ccw"), Rotation::Degrees(45)),
+            Box::new(RotateCCW),
+        ),
+        OrientationEntry::Row(
+            label(t!("orientation.cw"), Rotation::Degrees(-45)),
+            Box::new(RotateCW),
+        ),
+        OrientationEntry::Row(
+            label(t!("orientation.vertical_text"), Rotation::Stacked),
+            Box::new(RotateVerticalText),
+        ),
+        OrientationEntry::Row(
+            label(t!("orientation.up"), Rotation::Degrees(90)),
+            Box::new(RotateUp),
+        ),
+        OrientationEntry::Row(
+            label(t!("orientation.down"), Rotation::Degrees(-90)),
+            Box::new(RotateDown),
+        ),
+        OrientationEntry::Separator,
+        OrientationEntry::Row(
+            t!("orientation.format_alignment").to_string(),
+            Box::new(FormatCellsAlignment),
+        ),
+    ]
+}
+
+pub(super) fn orientation_rows(menu: PopupMenu, rotation: Rotation) -> PopupMenu {
+    orientation_entries(rotation)
+        .into_iter()
+        .fold(menu, |menu, entry| match entry {
+            OrientationEntry::Row(text, action) => {
+                menu.item(PopupMenuItem::new(text).on_click(move |_, window, cx| {
+                    window.dispatch_action(action.boxed_clone(), cx)
+                }))
+            }
+            OrientationEntry::Separator => menu.separator(),
+        })
 }
 
 struct MovedRow {
@@ -317,9 +332,13 @@ pub(super) fn more_menu(
 
 #[cfg(test)]
 mod tests {
-    use zenkai_types::CellStyle;
+    use gpui_kit::Action;
+    use zenkai_types::{CellStyle, Rotation};
 
-    use super::{FormatPainterButton, MoreState, moved_row};
+    use super::{FormatPainterButton, MoreState, OrientationEntry, moved_row, orientation_entries};
+    use crate::actions::{
+        FormatCellsAlignment, RotateCCW, RotateCW, RotateDown, RotateUp, RotateVerticalText,
+    };
     use crate::toolbar::overflow;
 
     fn state(painter: FormatPainterButton) -> MoreState {
@@ -353,5 +372,65 @@ mod tests {
             row(FormatPainterButton::Locked).label,
             row(FormatPainterButton::Off).label
         );
+    }
+
+    // (text, action name) of each row in order; `None` for the separator.
+    fn entries(rotation: Rotation) -> Vec<Option<(String, &'static str)>> {
+        orientation_entries(rotation)
+            .into_iter()
+            .map(|entry| match entry {
+                OrientationEntry::Row(text, action) => Some((text, action.name())),
+                OrientationEntry::Separator => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_orientation_menu_lists_the_five_rotations_then_format_alignment() {
+        let actions: Vec<Option<&str>> = entries(Rotation::Off)
+            .into_iter()
+            .map(|entry| entry.map(|(_, name)| name))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                Some(RotateCCW.name()),
+                Some(RotateCW.name()),
+                Some(RotateVerticalText.name()),
+                Some(RotateUp.name()),
+                Some(RotateDown.name()),
+                None,
+                Some(FormatCellsAlignment.name()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_orientation_menu_checks_only_the_current_rotation() {
+        let checked = |rotation| -> Vec<usize> {
+            entries(rotation)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    entry
+                        .as_ref()
+                        .is_some_and(|(text, _)| text.starts_with("✓ "))
+                })
+                .map(|(index, _)| index)
+                .collect()
+        };
+        assert_eq!(checked(Rotation::Off), Vec::<usize>::new());
+        assert_eq!(checked(Rotation::Degrees(45)), [0]);
+        assert_eq!(checked(Rotation::Degrees(-45)), [1]);
+        assert_eq!(checked(Rotation::Stacked), [2]);
+        assert_eq!(checked(Rotation::Degrees(90)), [3]);
+        assert_eq!(checked(Rotation::Degrees(-90)), [4]);
+        assert_eq!(checked(Rotation::Degrees(30)), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_dialog_row_keeps_its_text_whatever_the_rotation() {
+        let last = entries(Rotation::Stacked).pop().flatten().unwrap();
+        assert_eq!(last.0, "Format Cell Alignment…");
     }
 }
