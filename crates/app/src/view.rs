@@ -182,6 +182,8 @@ use zenkai_agent::status_summary::{StatusSummary, SummaryItem};
 mod budget;
 mod csv_import;
 mod generate;
+#[cfg(test)]
+mod harness;
 mod lifecycle;
 mod main_window;
 mod panels;
@@ -490,6 +492,16 @@ fn activates_button(event: &KeyDownEvent) -> bool {
 
 impl Workspace {
     pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
+        let mut workspace = Self::assemble(window, cx);
+        workspace.start_memory_sampler(window, cx);
+        workspace.start_session(initial, window, cx);
+        workspace.load_recent(cx);
+        workspace
+    }
+
+    // Everything but what reads or writes the user's files and samples the machine's memory,
+    // so the app tests build the same workspace without touching either.
+    fn assemble(window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let grid = cx.new(|cx| Grid::new(t!("grid.sheet_label").into(), cx));
         let subscription = cx.subscribe_in(&grid, window, Self::on_grid_event);
         let colors = toolbar::ColorPickers {
@@ -683,9 +695,6 @@ impl Workspace {
                 }
             },
         ));
-        workspace.start_memory_sampler(window, cx);
-        workspace.start_session(initial, window, cx);
-        workspace.load_recent(cx);
         workspace
     }
 
