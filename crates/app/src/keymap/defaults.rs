@@ -181,8 +181,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-pagedown", NextFormatTab, Some("FormatDialog")),
         bind("ctrl-shift-tab", PreviousFormatTab, Some("FormatDialog")),
         bind("ctrl-pageup", PreviousFormatTab, Some("FormatDialog")),
-        bind("left", PreviousFormatTab, Some("FormatTabStrip")),
-        bind("right", NextFormatTab, Some("FormatTabStrip")),
+        bind("left", FormatListLeft, Some("FormatTabStrip")),
+        bind("right", FormatListRight, Some("FormatTabStrip")),
         bind("home", FormatListHome, Some("FormatTabStrip")),
         bind("end", FormatListEnd, Some("FormatTabStrip")),
         bind("up", FormatListUp, Some("FormatStyleList")),
@@ -1504,15 +1504,21 @@ mod tests {
         let mut next = chords(<NextFormatTab as Action>::name_for_type());
         next.sort();
         let mut expected = in_dialog(&["ctrl-pagedown", "ctrl-tab"]);
-        expected.push(("right".to_string(), Some("FormatTabStrip")));
         expected.sort();
         assert_eq!(next, expected);
         let mut previous = chords(<PreviousFormatTab as Action>::name_for_type());
         previous.sort();
         let mut expected = in_dialog(&["ctrl-pageup", "ctrl-shift-tab"]);
-        expected.push(("left".to_string(), Some("FormatTabStrip")));
         expected.sort();
         assert_eq!(previous, expected);
+        assert_eq!(
+            bound_to("left", "FormatTabStrip"),
+            Some(<FormatListLeft as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "FormatTabStrip"),
+            Some(<FormatListRight as Action>::name_for_type())
+        );
     }
 
     #[test]

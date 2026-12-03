@@ -541,19 +541,24 @@ impl Workspace {
         let Some(dialog) = self.format_dialog.as_mut() else {
             return;
         };
+        let open = dialog.tab;
         if let Some(card) = dialog.font.color.as_mut() {
             card.go(key);
             cx.notify();
             return;
         }
         match focused {
+            // The arrows stop at the ends here; Ctrl+Tab and Ctrl+PageDown wrap from anywhere.
             Focused::Strip => {
                 let last = FormatTab::ALL.len() - 1;
-                match key {
-                    Move::Home => self.set_format_tab(FormatTab::ALL[0], true, window, cx),
-                    Move::End => self.set_format_tab(FormatTab::ALL[last], true, window, cx),
-                    _ => {}
-                }
+                let tab = match key {
+                    Move::Home => FormatTab::ALL[0],
+                    Move::End => FormatTab::ALL[last],
+                    Move::Left => open.step_within(false),
+                    Move::Right => open.step_within(true),
+                    _ => return,
+                };
+                self.set_format_tab(tab, true, window, cx);
             }
             Focused::Style => self.step_font_style(key, cx),
             Focused::Name => self.step_font_name(key, window, cx),
@@ -802,13 +807,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let on_strip = self.focused_in_format(window, cx) == Focused::Strip;
-        let Some(tab) = self.format_dialog.as_ref().map(|dialog| {
-            if on_strip {
-                dialog.tab.step_within(forward)
-            } else {
-                dialog.tab.step(forward)
-            }
-        }) else {
+        let Some(tab) = self
+            .format_dialog
+            .as_ref()
+            .map(|dialog| dialog.tab.step(forward))
+        else {
             return;
         };
         self.set_format_tab(tab, on_strip, window, cx);
