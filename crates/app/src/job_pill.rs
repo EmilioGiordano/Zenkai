@@ -13,10 +13,12 @@ pub enum LongJob {
     PastingSpecial,
     SplittingColumns,
     ConvertingNumbers,
+    CondFmt,
+    ClearingRules,
     Saving,
 }
 
-const JOBS: [LongJob; 9] = [
+const JOBS: [LongJob; 11] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
@@ -25,6 +27,8 @@ const JOBS: [LongJob; 9] = [
     LongJob::PastingSpecial,
     LongJob::SplittingColumns,
     LongJob::ConvertingNumbers,
+    LongJob::CondFmt,
+    LongJob::ClearingRules,
     LongJob::Saving,
 ];
 
@@ -150,6 +154,20 @@ mod tests {
         pill.end(LongJob::Saving);
         pill.end(LongJob::RemovingDuplicates);
         assert_eq!(pill.shown(later), Some(LongJob::Calculating));
+    }
+
+    #[test]
+    fn every_job_has_a_slot_so_saving_never_runs_past_the_array() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        for job in JOBS {
+            pill.start(job, start);
+        }
+        for job in JOBS.into_iter().rev() {
+            assert_eq!(pill.shown(after(start, 400)), Some(job));
+            pill.end(job);
+        }
+        assert_eq!(pill.shown(after(start, 400)), None);
     }
 
     #[test]

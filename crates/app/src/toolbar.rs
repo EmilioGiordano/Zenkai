@@ -12,6 +12,7 @@ use zenkai_i18n::t;
 use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
+use crate::condfmt::menus::condfmt_menu;
 use crate::focus_ring::inset_focus_ring;
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
@@ -665,6 +666,17 @@ pub fn render(
             .into_any_element(),
         ),
         Control::gap("sep7", separator(cx).into_any_element()),
+        Control::button(
+            "condfmt",
+            Button::new("condfmt")
+                .ghost()
+                .compact()
+                .icon(IconName::Highlighter)
+                .accessibility_label(t!("toolbar.conditional_formatting"))
+                .tooltip(t!("toolbar.conditional_formatting"))
+                .dropdown_menu(condfmt_menu)
+                .into_any_element(),
+        ),
         Control::button(
             "filter",
             tool(

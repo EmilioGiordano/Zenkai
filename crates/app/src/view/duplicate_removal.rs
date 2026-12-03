@@ -86,6 +86,7 @@ impl Workspace {
                 .is_some_and(|conversion| Some(conversion.document) == self.documents.active_id())
             || self.goal_seek_is_solving()
             || self.paste_special_blocks_editing()
+            || self.condfmt_blocks_editing()
             || self.text_columns_is_running()
             || self
                 .text_splitting

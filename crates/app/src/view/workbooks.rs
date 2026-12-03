@@ -387,6 +387,7 @@ impl Workspace {
         self.paste_special = None;
         self.reset_paste_special_run(cx);
         self.duplicates = Duplicates::Idle;
+        self.close_condfmt_dialog();
         self.reset_text_columns();
         self.reset_goal_seek(cx);
         self.chart = None;

@@ -42,6 +42,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   offers Convert to Number and Ignore Error, also in the palette. Conversion keeps as text
   the numbers that would lose digits, and ignored errors are saved in xlsx as Excel does
   ([#422](https://github.com/EmilioGiordano/Zenkai/issues/422)).
+- Conditional Formatting, Highlight Cells Rules: Greater Than, Less Than, Between, Equal To,
+  Text that Contains and Duplicate Values, with a live preview of the visible cells, and
+  Clear Rules from Selected Cells, from the toolbar and the palette. Rules are
+  saved in xlsx and rules Zenkai does not support are kept
+  ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
 - Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
   centred over the adjacent empty cells that share the alignment, with a toolbar button
   after Align right and a command palette entry in the Format group (no default chord),

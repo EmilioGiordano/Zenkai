@@ -1700,6 +1700,15 @@ mod tests {
         assert_eq!(lifted_red_text(None, dark_red, None), None);
     }
 
+    #[test]
+    fn red_text_is_lifted_only_on_a_dark_sheet() {
+        assert_eq!(red_text_lift(false, false), None);
+        assert_eq!(red_text_lift(false, true), None);
+        let dark = red_text_lift(true, false).unwrap();
+        let contrast = red_text_lift(true, true).unwrap();
+        assert_ne!(dark, contrast);
+    }
+
     fn row(index: u32) -> RowIdx {
         RowIdx::clamped(i64::from(index))
     }

@@ -46,6 +46,8 @@ impl Workspace {
             || self.generate.is_some()
             || !matches!(self.duplicates, super::remove_duplicates::Duplicates::Idle)
             || !matches!(self.goal_seek, super::goal_seek::Session::Idle)
+            || self.condfmt_sheet_locked()
+            || self.fill_series_is_open()
             || self.user_is_editing(cx)
         {
             return;

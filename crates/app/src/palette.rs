@@ -11,6 +11,7 @@ pub struct Entry {
     pub label: &'static str,
     pub action: Box<dyn Action>,
     pub availability: Availability,
+    pub keywords: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +138,14 @@ fn item(label: &'static str, action: impl Action) -> Entry {
         label,
         action: Box::new(action),
         availability: Availability::Always,
+        keywords: None,
+    }
+}
+
+fn keyword_item(label: &'static str, action: impl Action, keywords: &'static str) -> Entry {
+    Entry {
+        keywords: Some(keywords),
+        ..item(label, action)
     }
 }
 
@@ -220,6 +229,10 @@ pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGro
 
 fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
     let command = CommandItem::new().label(entry.label);
+    let command = match entry.keywords {
+        Some(keywords) => command.keywords(keywords.split(',').map(str::trim)),
+        None => command,
+    };
     let enabled = toggles.enabled(entry.availability);
     let command = match entry.availability {
         Availability::Toggle(toggle) => {
@@ -361,6 +374,46 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.format_date"), FormatDate),
                 item(t!("palette.format_cells"), FormatCells),
                 item(t!("palette.format_cells_font"), FormatCellsFont),
+                keyword_item(
+                    t!("palette.cond_greater"),
+                    CondGreaterThan,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_less"),
+                    CondLessThan,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_between"),
+                    CondBetween,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_equal"),
+                    CondEqual,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_text"),
+                    CondTextContains,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_duplicates"),
+                    CondDuplicates,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.clear_cond_rules"),
+                    ClearCondRules,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cancel_cond"),
+                    CancelCondFmt,
+                    t!("palette.keywords.cond"),
+                ),
                 item(t!("palette.row_height"), RowHeight),
                 item(t!("palette.column_width"), ColumnWidth),
                 item(t!("palette.autofit_row_height"), AutoFitRowHeight),
@@ -1006,9 +1059,34 @@ mod tests {
             .position(|(_, name)| *name == "zenkai::FormatCells")
             .unwrap();
         assert_eq!(
-            entries[at + 1..at + 6],
+            entries[at + 1..at + 10],
             [
                 ("Format cells: Font…", "zenkai::FormatCellsFont"),
+                (
+                    "Conditional formatting: Greater than…",
+                    "zenkai::CondGreaterThan"
+                ),
+                ("Conditional formatting: Less than…", "zenkai::CondLessThan"),
+                ("Conditional formatting: Between…", "zenkai::CondBetween"),
+                ("Conditional formatting: Equal to…", "zenkai::CondEqual"),
+                (
+                    "Conditional formatting: Text contains…",
+                    "zenkai::CondTextContains"
+                ),
+                (
+                    "Conditional formatting: Duplicate values…",
+                    "zenkai::CondDuplicates"
+                ),
+                (
+                    "Clear conditional formatting from selected cells",
+                    "zenkai::ClearCondRules"
+                ),
+                ("Cancel conditional formatting", "zenkai::CancelCondFmt"),
+            ]
+        );
+        assert_eq!(
+            entries[at + 10..at + 14],
+            [
                 ("Row height…", "zenkai::RowHeight"),
                 ("Column width…", "zenkai::ColumnWidth"),
                 ("AutoFit row height", "zenkai::AutoFitRowHeight"),

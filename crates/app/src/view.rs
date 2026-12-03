@@ -34,6 +34,15 @@ mod agent_review;
 mod chat_dock;
 mod close_dialog;
 mod closing;
+mod condfmt;
+mod condfmt_actions;
+mod condfmt_add;
+mod condfmt_check;
+mod condfmt_clear;
+mod condfmt_combo;
+mod condfmt_job;
+mod condfmt_preview;
+mod condfmt_render;
 mod csv_files;
 mod display;
 mod duplicate_actions;
@@ -312,6 +321,7 @@ pub struct Workspace {
     paste_run: Option<paste_special_run::PasteRun>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
+    condfmt: condfmt::CondFmt,
     removal: Option<duplicate_removal::Removal>,
     text_columns: text_columns::Session,
     text_columns_requests: u64,
@@ -580,6 +590,7 @@ impl Workspace {
             paste_run: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
+            condfmt: condfmt::CondFmt::default(),
             text_columns: text_columns::Session::default(),
             text_columns_requests: 0,
             text_preview_requests: 0,
@@ -760,6 +771,7 @@ impl Workspace {
     }
 
     fn refresh_cells(&mut self, cx: &mut Context<Self>) {
+        self.update_condfmt_preview(cx);
         self.fetch_cells(CellsRefresh::Merge, cx);
     }
 
@@ -781,6 +793,9 @@ impl Workspace {
         };
         self.previews
             .apply(generation, document.sheet, &ranges, &mut cells);
+        if let Some(preview) = self.condfmt_preview_cells(document) {
+            preview.apply(&mut cells);
+        }
         self.missed.cells_done(generation);
         let runs = document.workbook().map_or_else(Vec::new, |workbook| {
             crate::center_runs::center_runs_for(
@@ -1692,6 +1707,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
@@ -1713,6 +1729,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
@@ -1770,6 +1787,7 @@ impl Workspace {
                 this.finish_paste_special(id, cx);
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_condfmt(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
                 this.finish_undo_transient(id, cx);
@@ -3107,6 +3125,9 @@ impl Workspace {
     }
 
     fn switch_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.condfmt_sheet_locked() {
+            return;
+        }
         let Some(document) = self.documents.active_mut() else {
             return;
         };
@@ -4009,6 +4030,8 @@ impl Workspace {
             LongJob::Calculating => t!("busy.calculating"),
             LongJob::RemovingDuplicates => t!("busy.removing_duplicates"),
             LongJob::PastingSpecial => self.paste_special_busy_label(),
+            LongJob::CondFmt => t!("busy.condfmt"),
+            LongJob::ClearingRules => t!("busy.clearing_condfmt"),
             LongJob::ConvertingNumbers => t!("busy.converting_numbers"),
             LongJob::Filtering => t!("busy.filtering"),
             LongJob::Rotating => t!("busy.rotating"),
@@ -4455,6 +4478,7 @@ impl Render for Workspace {
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
+        let root = Self::with_condfmt_actions(root, cx);
         let root = Self::with_text_columns_actions(root, cx);
         let root = Self::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
@@ -5157,6 +5181,10 @@ impl Render for Workspace {
                 if this.cancel_text_split(cx) {
                     return;
                 }
+                if this.condfmt_is_busy() {
+                    this.cancel_condfmt(window, cx);
+                    return;
+                }
                 if this.notices.card().is_none() && !this.escape_cancelled_open {
                     this.escape_cancelled_open = this.cancel_open(window, cx);
                     if this.escape_cancelled_open {
@@ -5268,6 +5296,7 @@ impl Render for Workspace {
             .children(self.render_paste_special(window, cx))
             .children(self.render_paste_warning(window, cx))
             .children(self.render_duplicates(window, cx))
+            .children(self.render_condfmt(window, cx))
             .children(self.render_text_columns(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_fill_series(window, cx))

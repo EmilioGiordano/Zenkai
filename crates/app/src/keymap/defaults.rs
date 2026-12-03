@@ -270,6 +270,23 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmDuplicateWarning,
             Some("RemoveDuplicatesChoices"),
         ),
+        bind("escape", CloseCondFmt, Some("CondFmtDialog")),
+        bind("tab", FocusNextControl, Some("CondFmtDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("CondFmtDialog")),
+        bind("escape", CloseCondFmt, Some("CondFmtAlert")),
+        bind("tab", FocusNextControl, Some("CondFmtAlert")),
+        bind("shift-tab", FocusPreviousControl, Some("CondFmtAlert")),
+        bind("enter", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("space", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("down", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("alt-down", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("up", CondFmtListUp, Some("CondFmtComboOpen")),
+        bind("down", CondFmtListDown, Some("CondFmtComboOpen")),
+        bind("home", CondFmtListFirst, Some("CondFmtComboOpen")),
+        bind("end", CondFmtListLast, Some("CondFmtComboOpen")),
+        bind("enter", PickCondFmtListItem, Some("CondFmtComboOpen")),
+        bind("space", PickCondFmtListItem, Some("CondFmtComboOpen")),
+        bind("escape", CloseCondFmtList, Some("CondFmtComboOpen")),
         bind("escape", CloseTextToColumns, Some("TextColumnsWizard")),
         bind("tab", FocusNextControl, Some("TextColumnsWizard")),
         bind("shift-tab", FocusPreviousControl, Some("TextColumnsWizard")),
@@ -1675,6 +1692,105 @@ mod tests {
             .map(|chord| chord.as_str().to_string())
             .collect();
         assert_eq!(keys, ["escape"]);
+    }
+
+    #[test]
+    fn conditional_formatting_has_no_shortcut_and_its_dialogs_have_the_keys_the_design_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        for action in [
+            <CondGreaterThan as Action>::name_for_type(),
+            <CondLessThan as Action>::name_for_type(),
+            <CondBetween as Action>::name_for_type(),
+            <CondEqual as Action>::name_for_type(),
+            <CondTextContains as Action>::name_for_type(),
+            <CondDuplicates as Action>::name_for_type(),
+            <ClearCondRules as Action>::name_for_type(),
+        ] {
+            assert!(
+                !defaults()
+                    .iter()
+                    .any(|binding| binding.action.name() == action),
+                "{action}"
+            );
+        }
+        let cases: [(&str, &'static str, &[&str]); 13] = [
+            (
+                "CondFmtDialog",
+                <CloseCondFmt as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "CondFmtDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "CondFmtAlert",
+                <CloseCondFmt as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtCombo",
+                <OpenCondFmtList as Action>::name_for_type(),
+                &["enter", "space", "down", "alt-down"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListFirst as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListLast as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <PickCondFmtListItem as Action>::name_for_type(),
+                &["enter", "space"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CloseCondFmtList as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtAlert",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "CondFmtAlert",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
     }
 
     #[test]
