@@ -118,6 +118,11 @@ impl Workspace {
                 t!("format.title.font").to_string(),
                 self.render_font_tab(dialog, window, cx).into_any_element(),
             ),
+            FormatTab::Alignment => (
+                t!("format.title.alignment").to_string(),
+                self.render_alignment_tab(dialog, window, cx)
+                    .into_any_element(),
+            ),
         };
         let buttons = h_flex()
             .gap_2()
@@ -159,10 +164,10 @@ impl Workspace {
                     this.cycle_format_focus(false, window, cx)
                 }))
                 .on_action(cx.listener(|this, _: &NextFormatTab, window, cx| {
-                    this.step_format_tab(window, cx)
+                    this.step_format_tab(true, window, cx)
                 }))
                 .on_action(cx.listener(|this, _: &PreviousFormatTab, window, cx| {
-                    this.step_format_tab(window, cx)
+                    this.step_format_tab(false, window, cx)
                 }))
                 .on_action(cx.listener(|this, _: &ToggleFormatCheck, window, cx| {
                     this.toggle_format_check(window, cx)
@@ -253,6 +258,15 @@ impl Workspace {
     fn drive_list_from_field(&mut self, key: Move, window: &mut Window, cx: &mut Context<Self>) {
         if self.font_field_focused(window, cx) {
             self.move_format_list(key, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let degrees_focused = self.format_dialog.as_ref().is_some_and(|dialog| {
+            dialog.tab == FormatTab::Alignment
+                && dialog.align.degrees.focus_handle(cx).is_focused(window)
+        });
+        if degrees_focused {
+            self.step_dialog_degrees(key, window, cx);
             cx.stop_propagation();
         }
     }

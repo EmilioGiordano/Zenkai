@@ -1099,7 +1099,8 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
                 horizontal: HorizontalAlignment::General,
                 vertical: vertical.clone(),
                 wrap_text: false,
-                shrink_to_fit: false
+                shrink_to_fit: false,
+                text_rotation: None
             })
         );
     }
@@ -1110,7 +1111,8 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: false,
-            shrink_to_fit: true
+            shrink_to_fit: true,
+            text_rotation: None
         })
     );
     let style = model.get_style_for_cell(0, 1, 7).unwrap();
@@ -1120,7 +1122,80 @@ fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: true,
-            shrink_to_fit: true
+            shrink_to_fit: true,
+            text_rotation: None
         })
     );
+}
+
+#[test]
+fn text_rotation_round_trip() {
+    use ironcalc_base::expressions::types::Area;
+    use ironcalc_base::types::Alignment;
+    use ironcalc_base::UserModel;
+
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    // 45 as-is, -45 as 135, up 90, down -90 as 180, stacked 255, kept 200.
+    for (index, raw) in ["45", "135", "90", "180", "255", "200"]
+        .iter()
+        .enumerate()
+    {
+        let area = Area {
+            sheet: 0,
+            row: 1,
+            column: index as i32 + 1,
+            width: 1,
+            height: 1,
+        };
+        model
+            .update_range_style(&area, "alignment.text_rotation", raw)
+            .unwrap();
+    }
+    assert_eq!(
+        model.update_range_style(
+            &Area {
+                sheet: 0,
+                row: 1,
+                column: 7,
+                width: 1,
+                height: 1
+            },
+            "alignment.text_rotation",
+            "sideways"
+        ),
+        Err("Invalid value for text rotation: 'sideways'.".to_string())
+    );
+
+    let bytes = crate::export::save_xlsx_to_writer(
+        model.get_model(),
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap()
+    .into_inner();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    let mut part = String::new();
+    use std::io::Read as _;
+    archive
+        .by_name("xl/styles.xml")
+        .unwrap()
+        .read_to_string(&mut part)
+        .unwrap();
+    for raw in ["45", "135", "90", "180", "255", "200"] {
+        assert!(part.contains(&format!("textRotation=\"{raw}\"")), "{part}");
+    }
+
+    let reopened = crate::import::load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+    let model = Model::from_workbook(reopened, "en").unwrap();
+    for (index, raw) in [45u16, 135, 90, 180, 255, 200].iter().enumerate() {
+        let style = model.get_style_for_cell(0, 1, index as i32 + 1).unwrap();
+        assert_eq!(
+            style.alignment,
+            Some(Alignment {
+                text_rotation: Some(*raw),
+                ..Default::default()
+            }),
+            "column {}",
+            index + 1
+        );
+    }
 }

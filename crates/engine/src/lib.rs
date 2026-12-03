@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod alignment;
 mod auto_filter;
 mod carried_moves;
 mod column_units;
@@ -103,7 +104,7 @@ pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use workbook::{
     Copied, Engine, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook, format_preview,
-    tiled_extent, tiled_range,
+    is_date_format, tiled_extent, tiled_range,
 };
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,

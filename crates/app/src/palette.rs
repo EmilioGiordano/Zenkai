@@ -20,7 +20,16 @@ pub enum Availability {
     FormatPainterActive,
     PasteSpecialRunning,
     Filter(Applies),
+    Rotation,
+    CancelFill,
     Converting,
+}
+
+// The rotation command that only makes sense while a background rotation runs;
+// the palette shows it disabled the rest of the time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RotationCommands {
+    pub cancel: bool,
 }
 
 // The filter commands that only make sense in some states; the palette shows them disabled
@@ -67,6 +76,8 @@ pub struct Toggles {
     pub format_painter_active: bool,
     pub paste_special_running: bool,
     pub filter: FilterCommands,
+    pub rotation: RotationCommands,
+    pub cancel_fill: bool,
     pub converting: bool,
 }
 
@@ -99,6 +110,8 @@ impl Toggles {
             Availability::FormatPainterActive => self.format_painter_active,
             Availability::PasteSpecialRunning => self.paste_special_running,
             Availability::Filter(applies) => self.filter.enabled(applies),
+            Availability::Rotation => self.rotation.cancel,
+            Availability::CancelFill => self.cancel_fill,
             Availability::Converting => self.converting,
         }
     }
@@ -134,6 +147,13 @@ fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> E
     }
 }
 
+fn cancel_fill_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::CancelFill,
+        ..item(label, action)
+    }
+}
+
 fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entry {
     Entry {
         availability: Availability::Toggle(toggle),
@@ -144,6 +164,13 @@ fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entr
 fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         availability: Availability::FormatPainterActive,
+        ..item(label, action)
+    }
+}
+
+fn rotation_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::Rotation,
         ..item(label, action)
     }
 }
@@ -205,6 +232,8 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
         Availability::FormatPainterActive
         | Availability::PasteSpecialRunning
         | Availability::Filter(_)
+        | Availability::Rotation
+        | Availability::CancelFill
         | Availability::Converting => command.disabled(!enabled),
         Availability::Always => command,
     };
@@ -258,7 +287,9 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
                 item(t!("palette.fill_right"), FillRight),
+                item(t!("palette.fill_series"), FillSeries),
                 item(t!("palette.fill_down_to_data"), FillDownToData),
+                cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
                 item(t!("palette.sort_ascending"), SortAscending),
@@ -316,6 +347,13 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.align_bottom"), AlignBottom),
                 item(t!("palette.wrap_text"), ToggleWrapText),
                 item(t!("palette.shrink_to_fit"), ToggleShrinkToFit),
+                item(t!("palette.rotate_ccw"), RotateCCW),
+                item(t!("palette.rotate_cw"), RotateCW),
+                item(t!("palette.rotate_vertical"), RotateVerticalText),
+                item(t!("palette.rotate_up"), RotateUp),
+                item(t!("palette.rotate_down"), RotateDown),
+                item(t!("palette.format_cells_alignment"), FormatCellsAlignment),
+                rotation_item(t!("palette.cancel_rotation"), CancelRotation),
                 item(t!("palette.format_general"), FormatGeneral),
                 item(t!("palette.format_number"), FormatNumber),
                 item(t!("palette.format_currency"), FormatCurrency),
@@ -545,13 +583,14 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
+    use super::{Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table};
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
         AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
         FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat,
-        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
-        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
+        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW, RotateDown,
+        RotateUp, RotateVerticalText, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas,
+        ToggleGridlines, ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -592,6 +631,8 @@ mod tests {
             open_list: false,
             cancel: false,
         },
+        rotation: RotationCommands { cancel: false },
+        cancel_fill: false,
         converting: false,
     };
 
@@ -604,6 +645,8 @@ mod tests {
             format_painter_active: false,
             paste_special_running: false,
             filter: FilterCommands::default(),
+            rotation: RotationCommands::default(),
+            cancel_fill: false,
             converting: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
@@ -643,6 +686,44 @@ mod tests {
     }
 
     #[test]
+    fn the_rotation_presets_sit_in_format_after_shrink_to_fit() {
+        let format = table()
+            .into_iter()
+            .find(|group| group.label == t!("palette.group.format"))
+            .expect("rotation presets sit in the format group");
+        let names: Vec<&str> = format
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == <ToggleShrinkToFit as Action>::name_for_type())
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 6],
+            [
+                <RotateCCW as Action>::name_for_type(),
+                <RotateCW as Action>::name_for_type(),
+                <RotateVerticalText as Action>::name_for_type(),
+                <RotateUp as Action>::name_for_type(),
+                <RotateDown as Action>::name_for_type(),
+            ]
+        );
+        assert_eq!(format.entries[at + 6].label, "Format cells: Alignment…");
+        assert_eq!(format.entries[at + 7].label, "Cancel background rotation");
+    }
+
+    #[test]
+    fn cancel_rotation_is_enabled_only_while_a_rotation_runs() {
+        let idle = RotationCommands { cancel: false };
+        let running = RotationCommands { cancel: true };
+        let toggles = |rotation| Toggles { rotation, ..SHOWN };
+        assert!(!toggles(idle).enabled(Availability::Rotation));
+        assert!(toggles(running).enabled(Availability::Rotation));
+    }
+
+    #[test]
     fn the_tab_commands_are_labelled_as_the_board_names_them() {
         let label_of = |name: &str| {
             table()
@@ -674,6 +755,8 @@ mod tests {
             format_painter_active: false,
             paste_special_running: false,
             filter: FilterCommands::default(),
+            rotation: RotationCommands::default(),
+            cancel_fill: false,
             converting: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {

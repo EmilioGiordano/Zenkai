@@ -188,6 +188,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
   `shrink_to_fit_and_every_vertical_alignment_round_trip` in
   `src/export/test/test_export.rs`.
+- The xlsx import and export read and write `textRotation` on a cell format's `<alignment>`,
+  which both dropped: the raw value is kept as read, 255 (stacked) and the out-of-range
+  181..254 included, and 0 or absent writes nothing (`src/import/styles.rs`,
+  `src/export/styles_util.rs`). Needs the `text_rotation` patch in `ironcalc_base`. Test:
+  `text_rotation_round_trip` in `src/export/test/test_export.rs`.
 - The export doubles a quote in the text of every text rule's formula (contains, does not
   contain, begins with, ends with), as it already did for equals, so a text such as
   `say "hi"` writes a formula Excel parses instead of one it repairs
@@ -897,6 +902,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   with `alignment.shrink_to_fit` and omitted when false (`src/types.rs`,
   `src/user_model/common.rs`). Stands on its own. Tests: `basic_shrink_to_fit` in
   `src/test/user_model/test_styles.rs`, `alignment_default` in `src/test/test_types.rs`.
+- `Alignment` gains `text_rotation`, the file's raw `textRotation` (Excel's Orientation), set
+  through `update_range_style` with `alignment.text_rotation`, an empty value clearing it
+  (`src/types.rs`, `src/user_model/common.rs`). Stands on its own. Tests:
+  `text_rotation_sets_clears_and_keeps_its_raw_value` in `src/test/user_model/test_styles.rs`,
+  `alignment_default` in `src/test/test_types.rs`.
 - A cellIs rule compares as Excel's comparison operators: text is above every number and
   booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
   5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound

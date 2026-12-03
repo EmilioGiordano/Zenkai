@@ -279,6 +279,18 @@ pub enum ValueKind {
     Error,
 }
 
+// How far cell text turns: flat, an Excel angle of -90 to 90 degrees, or one
+// upright character per line. `Kept` is a file value outside the drawable range
+// (181 to 254), drawn flat and kept byte-identical until the user changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Rotation {
+    #[default]
+    Off,
+    Degrees(i16),
+    Stacked,
+    Kept(u16),
+}
+
 // What a cell holds, without the formatting work of a full read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Contents {
@@ -291,6 +303,16 @@ impl Contents {
     pub fn is_filled(self) -> bool {
         self != Contents::Empty
     }
+}
+
+// The alignment settings of a selection, for Format Cells to open with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignmentSummary {
+    pub horizontal: Uniform<HAlign>,
+    pub vertical: Uniform<VAlign>,
+    pub wrap: Uniform<bool>,
+    pub shrink: Uniform<bool>,
+    pub rotation: Uniform<Rotation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -307,6 +329,7 @@ pub struct CellStyle {
     pub valign: VAlign,
     pub wrap: bool,
     pub shrink: bool,
+    pub rotation: Rotation,
     pub border_top: bool,
     pub border_left: bool,
     pub border_bottom: bool,
@@ -428,6 +451,7 @@ pub enum StyleChange {
     Borders(BorderPreset),
     Wrap(bool),
     ShrinkToFit(bool),
+    Rotation(Rotation),
     Fill(Option<Rgb>),
 }
 

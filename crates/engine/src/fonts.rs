@@ -10,7 +10,7 @@ use crate::workbook::{Workbook, col_i32, row_i32};
 
 // As many cells as the status bar reads from a selection (`MAX_SCANNED` in the app). One
 // step is one stored cell, row record, column or run of columns weighed.
-const MAX_SUMMARY_STEPS: u64 = 500_000;
+pub(crate) const MAX_SUMMARY_STEPS: u64 = 500_000;
 
 pub(crate) fn underline_of(kind: FontUnderline) -> Underline {
     match kind {
@@ -102,7 +102,11 @@ struct ColumnRun {
 // Every style index the cells of `range` read, each as `Worksheet::get_style` reads it: the
 // cell's own, else its row's when the row has a format, else its column's. `None` past the
 // budget.
-fn style_indexes(worksheet: &Worksheet, range: Range, steps: u64) -> Option<HashSet<i32>> {
+pub(crate) fn style_indexes(
+    worksheet: &Worksheet,
+    range: Range,
+    steps: u64,
+) -> Option<HashSet<i32>> {
     let mut budget = Budget(steps);
     let rows = row_i32(range.start.row)..=row_i32(range.end.row);
     let mut row_formats: HashMap<i32, Option<i32>> = HashMap::new();
