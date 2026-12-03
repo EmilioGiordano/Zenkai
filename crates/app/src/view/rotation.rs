@@ -25,6 +25,33 @@ pub(super) struct RotationJob {
     mark: EditMark,
 }
 
+// What stops a background rotation from starting. One already running says so; the other
+// blockers, a prompt or another long edit, stay silent as they do for every command.
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    Running,
+    Blocked,
+}
+
+fn refusal(job_running: bool, blocked: bool) -> Option<Refusal> {
+    if job_running {
+        Some(Refusal::Running)
+    } else if blocked {
+        Some(Refusal::Blocked)
+    } else {
+        None
+    }
+}
+
+// F4 repeats a rotation only once it is queued, so one that never started cannot repeat.
+fn style_to_repeat(
+    queued: bool,
+    change: StyleChange,
+    before: Option<StyleChange>,
+) -> Option<StyleChange> {
+    if queued { Some(change) } else { before }
+}
+
 // Only a rotation that was stopped before it wrote, or took its write back, says so.
 fn was_cancelled(ended: Ended) -> bool {
     matches!(ended, Ended::Skipped | Ended::Undone)
@@ -134,14 +161,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // One job at a time across workbooks, like filters: the slot holds a single job.
-        if self.prompts.blocks_input() || self.editing_blocked() || self.rotation_job.is_some() {
-            return;
+        // One job at a time across workbooks: the slot holds a single job.
+        let blocked = self.prompts.blocks_input() || self.editing_blocked();
+        match refusal(self.rotation_job.is_some(), blocked) {
+            Some(Refusal::Running) => {
+                self.notify(Severity::Info, t!("notice.rotation_running"), cx);
+                return;
+            }
+            Some(Refusal::Blocked) => return,
+            None => {}
         }
         let Some(id) = self.documents.active_id() else {
             return;
         };
-        self.last_style = Some(change.clone());
+        let repeat = change.clone();
         if self.clipboard_source.take().is_some() {
             self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         }
@@ -165,6 +198,7 @@ impl Workspace {
                 }
             }
         });
+        self.last_style = style_to_repeat(queued, repeat, self.last_style.take());
         if queued {
             self.busy = Some(label.clone());
             self.rotation_job = Some(RotationJob {
@@ -235,7 +269,8 @@ mod tests {
     use zenkai_types::{CellPos, Range, Rotation, SheetId, StyleChange};
 
     use super::{
-        BACKGROUND_CELLS, apply_rotation, rotation_label, runs_in_background, was_cancelled,
+        BACKGROUND_CELLS, Refusal, apply_rotation, refusal, rotation_label, runs_in_background,
+        style_to_repeat, was_cancelled,
     };
     use crate::filter::apply::Ended;
 
@@ -361,6 +396,36 @@ mod tests {
             book.input(SHEET, at("B2")),
             "",
             "the next undo is the earlier edit"
+        );
+    }
+
+    #[test]
+    fn a_job_already_running_refuses_a_second_rotation_with_a_notice() {
+        assert_eq!(refusal(true, false), Some(Refusal::Running));
+        assert_eq!(refusal(true, true), Some(Refusal::Running));
+        assert_eq!(refusal(false, true), Some(Refusal::Blocked));
+        assert_eq!(refusal(false, false), None);
+        assert_eq!(
+            zenkai_i18n::t!("notice.rotation_running"),
+            "A rotation is already running. Wait for it to finish or cancel it first."
+        );
+    }
+
+    #[test]
+    fn f4_repeats_a_rotation_only_once_it_was_queued() {
+        let first = StyleChange::Rotation(Rotation::Degrees(45));
+        let second = StyleChange::Rotation(Rotation::Degrees(90));
+        assert_eq!(
+            style_to_repeat(true, second.clone(), Some(first.clone())),
+            Some(second.clone())
+        );
+        assert_eq!(
+            style_to_repeat(false, second, Some(first.clone())),
+            Some(first)
+        );
+        assert_eq!(
+            style_to_repeat(false, StyleChange::Rotation(Rotation::Stacked), None),
+            None
         );
     }
 }
