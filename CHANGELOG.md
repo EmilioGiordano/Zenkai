@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Choosing the checked Orientation option again (Angle Counterclockwise, Angle Clockwise,
+  Vertical Text, Rotate Text Up, Rotate Text Down), from the More menu or the command palette,
+  turns the text back to 0 degrees in one undo step, as Excel does
+  ([#457](https://github.com/EmilioGiordano/Zenkai/issues/457)).
 - Quick Sort moves each cell's formatting (number and date formats, fills, borders, fonts and
   alignment) with its row and restores both values and formats in one undo step, and leaves
   a detected header row in place as Excel's "My data has headers" guess does
