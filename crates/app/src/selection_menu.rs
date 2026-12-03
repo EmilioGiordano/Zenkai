@@ -77,6 +77,8 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
         item(t!("menu.sort_descending"), actions::SortDescending),
         Entry::Separator,
         item(t!("menu.remove_duplicates"), actions::RemoveDuplicates),
+        item(t!("menu.text_to_columns"), actions::TextToColumns),
+        Entry::Separator,
         item(t!("menu.generate_data"), actions::GenerateData),
         Entry::Separator,
         item(t!("menu.insert_chart"), actions::InsertChart),
@@ -153,6 +155,8 @@ mod tests {
                 "Sort Z to A",
                 "-",
                 "Remove duplicates…",
+                "Text to columns…",
+                "-",
                 "Generate data…",
                 "-",
                 "Insert chart",
@@ -225,11 +229,13 @@ mod tests {
                 .position(|label| *label == "Remove duplicates…")
                 .unwrap();
             assert_eq!(
-                labels[at - 2..at + 4],
+                labels[at - 2..at + 6],
                 [
                     "Sort Z to A",
                     "-",
                     "Remove duplicates…",
+                    "Text to columns…",
+                    "-",
                     "Generate data…",
                     "-",
                     "Insert chart"
@@ -238,6 +244,10 @@ mod tests {
             assert_eq!(
                 action_of(target, "Remove duplicates…"),
                 "zenkai::RemoveDuplicates"
+            );
+            assert_eq!(
+                action_of(target, "Text to columns…"),
+                "zenkai::TextToColumns"
             );
         }
     }

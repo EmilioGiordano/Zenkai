@@ -649,7 +649,7 @@ pub(crate) fn col_i32(col: ColIdx) -> i32 {
 // whose width differs from the first, so a block of rows of mixed lengths is pasted as
 // one run per length, never padded: padding a wide row's block makes the work follow the
 // area, not the fields in it.
-fn paste_run(
+pub(crate) fn paste_run(
     model: &mut UserModel<'static>,
     sheet: SheetId,
     origin: CellPos,
@@ -1526,7 +1526,7 @@ impl Workbook {
                         }
                         Ok(text)
                     })
-                    .collect::<Result<Vec<_>, _>>()
+                    .collect::<Result<Vec<_>, EngineError>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(SortedRows { texts, kept }))

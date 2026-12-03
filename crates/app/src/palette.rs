@@ -421,6 +421,8 @@ pub fn table() -> Vec<Group> {
                     Applies::CancelFilter,
                 ),
                 item(t!("palette.remove_duplicates"), RemoveDuplicates),
+                item(t!("palette.text_to_columns"), TextToColumns),
+                item(t!("palette.cancel_text_to_columns"), CancelTextToColumns),
                 item(t!("palette.goal_seek"), GoalSeek),
             ],
         ),
@@ -586,11 +588,12 @@ mod tests {
     use super::{Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table};
     use crate::actions::{
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
-        AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
-        FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat,
-        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW, RotateDown,
-        RotateUp, RotateVerticalText, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas,
-        ToggleGridlines, ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
+        AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
+        DuplicateSheet, FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList,
+        PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
+        RotateDown, RotateUp, RotateVerticalText, TabColor, TextToColumns, ToggleAutoFilter,
+        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleShrinkToFit,
+        UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -1100,10 +1103,13 @@ mod tests {
             .map(|entry| entry.action.name())
             .collect();
         let last = names.len() - 1;
-        assert_eq!(names[last - 1], RemoveDuplicates.name());
+        assert_eq!(names[last - 3], RemoveDuplicates.name());
+        assert_eq!(names[last - 2], TextToColumns.name());
+        assert_eq!(names[last - 1], CancelTextToColumns.name());
         assert_eq!(names[last], GoalSeek.name());
         assert_eq!(names[0], ToggleAutoFilter.name());
-        assert_eq!(data.entries[last - 1].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 3].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 2].label, "Text to columns…");
         assert_eq!(data.entries[last].label, "Goal Seek…");
         assert_eq!(data.entries[last].availability, Availability::Always);
     }
@@ -1122,5 +1128,15 @@ mod tests {
         let command = model.command(RemoveDuplicates.name()).unwrap();
         assert!(model.default_keys(command).is_empty());
         assert!(command.home().is_some());
+    }
+
+    #[test]
+    fn text_to_columns_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        for name in [TextToColumns.name(), CancelTextToColumns.name()] {
+            let command = model.command(name).unwrap();
+            assert!(model.default_keys(command).is_empty());
+            assert!(command.home().is_some());
+        }
     }
 }

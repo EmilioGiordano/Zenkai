@@ -15,6 +15,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Cells show the format their conditional formatting rules give them, with Excel's dark
   red text lifted on a dark sheet
   ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
+- The engine splits one column into several as Excel's Convert Text to Columns does: by Tab,
+  Semicolon, Comma, Space or another character (consecutive ones as one, `"` or `'` as text
+  qualifier) or by fixed widths, each piece General, Text, a date in one of six orders, or
+  skipped, with Excel's decimal, thousands and trailing minus options. It counts the cells
+  it would overwrite and the formulas it would turn into values over the whole selection,
+  writes static values as one undo step and can be cancelled with nothing written; the dialog
+  follows ([#413](https://github.com/EmilioGiordano/Zenkai/issues/413)).
 - Text orientation: a toolbar Orientation menu after Shrink to fit and command palette
   entries in the Format group set Angle Counterclockwise (45 degrees), Angle Clockwise
   (minus 45), Vertical Text (one upright character per line), Rotate Text Up (90) and Rotate

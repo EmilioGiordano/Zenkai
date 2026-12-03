@@ -95,7 +95,7 @@ fn value_row(label: &'static str, value: String, theme: &Theme) -> impl IntoElem
         .child(div().flex_1().min_w_0().text_sm().child(value))
 }
 
-fn dialog_panel(theme: &Theme) -> Div {
+pub(super) fn dialog_panel(theme: &Theme) -> Div {
     v_flex()
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -112,14 +112,25 @@ fn dialog_panel(theme: &Theme) -> Div {
 }
 
 // The scrim keeps clicks and the wheel from reaching the sheet behind the dialog.
-fn scrim(panel: impl IntoElement) -> impl IntoElement {
+pub(super) fn scrim(panel: impl IntoElement) -> impl IntoElement {
+    scrim_with_click(panel, |_, _, _| {})
+}
+
+// A left press on the scrim outside the panel reaches `on_press`; the panel stops its own presses.
+pub(super) fn scrim_with_click(
+    panel: impl IntoElement,
+    on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            on_press(event, window, cx);
+            cx.stop_propagation();
+        })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(

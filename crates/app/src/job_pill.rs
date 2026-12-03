@@ -11,17 +11,19 @@ pub enum LongJob {
     Rotating,
     RemovingDuplicates,
     PastingSpecial,
+    SplittingColumns,
     ConvertingNumbers,
     Saving,
 }
 
-const JOBS: [LongJob; 8] = [
+const JOBS: [LongJob; 9] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
     LongJob::Rotating,
     LongJob::RemovingDuplicates,
     LongJob::PastingSpecial,
+    LongJob::SplittingColumns,
     LongJob::ConvertingNumbers,
     LongJob::Saving,
 ];

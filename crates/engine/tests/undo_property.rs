@@ -2,12 +2,13 @@
 // and as many redos brings back the edited state.
 #![allow(clippy::unwrap_used)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use proptest::prelude::*;
 use zenkai_engine::{
-    DateUnit, Engine, FillMode, FilledDown, HeaderRow, HighlightRule, Preset, Repeats, RuleAdded,
-    SeriesIn, SeriesRequest, SeriesType, Workbook,
+    Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, HighlightRule,
+    Preset, Qualifier, Repeats, RuleAdded, SeriesIn, SeriesRequest, SeriesType, Split,
+    TextToColumns, Workbook,
 };
 use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
 
@@ -36,6 +37,9 @@ enum Op {
     Height(i64, f32),
     HideRow(i64, bool),
     RemoveDuplicates(i64, i64, i64, i64, i64, bool),
+    // Column, first and last row, and whether the pieces go to the next column instead of
+    // replacing the source.
+    TextToColumns(i64, i64, i64, bool),
     AddHighlightRule(i64, i64, i64, i64, usize, usize),
     ClearRules(i64, i64, i64, i64),
 }
@@ -161,6 +165,8 @@ fn op() -> impl Strategy<Value = Op> {
         ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>()).prop_map(
             |((a, b, c, d), key, headers)| Op::RemoveDuplicates(a, b, c, d, key, headers)
         ),
+        (0..SIDE, 0..SIDE, 0..SIDE, any::<bool>())
+            .prop_map(|(c, a, b, beside)| Op::TextToColumns(c, a, b, beside)),
         (
             (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE),
             0..HIGHLIGHT_RULES,
@@ -278,6 +284,22 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             return book
                 .remove_duplicate_rows(SHEET, target, headers, &[key])
                 .is_ok_and(|rows| rows.removed > 0);
+        }
+        // A refusal, such as a column with nothing to convert, changes nothing.
+        Op::TextToColumns(c, a, b, beside) => {
+            let mut job = TextToColumns::new(range(*a, *c, *b, *c));
+            job.split = Split::Delimited {
+                delimiters: vec![Delimiter::Comma],
+                consecutive: Consecutive::EachSplits,
+                qualifier: Qualifier::DoubleQuote,
+            };
+            if *beside {
+                job.destination =
+                    CellPos::new(job.source.start.row, job.source.start.col.offset(1));
+            }
+            return book
+                .text_to_columns(SHEET, &job, &AtomicBool::new(false), &AtomicU32::new(0))
+                .is_ok();
         }
         // A rule already on the sheet is not added again, and records no undo step.
         Op::AddHighlightRule(a, b, c, d, rule, preset) => {
