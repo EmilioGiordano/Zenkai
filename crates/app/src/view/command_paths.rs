@@ -72,7 +72,7 @@ fn the_fill_down_shortcut_copies_the_top_cell_and_one_undo_takes_the_copies_back
 ) {
     let mut app = Harness::open(cx, column(&["7", "", ""]));
     app.select("A1:A3");
-    app.press("secondary-d");
+    app.press("ctrl-d");
     assert_eq!(app.input("A2"), "7");
     assert_eq!(app.input("A3"), "7");
     app.undo();
