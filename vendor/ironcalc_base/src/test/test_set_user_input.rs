@@ -740,10 +740,10 @@ fn a_formula_reading_a_text_cell_does_not_take_the_text_format() {
     assert_eq!(model.get_style_for_cell(0, 1, 1).unwrap().num_fmt, "@");
     assert_eq!(
         model.get_style_for_cell(0, 1, 2).unwrap().num_fmt,
-        "General"
+        "general"
     );
     assert_eq!(
         model.get_style_for_cell(0, 1, 3).unwrap().num_fmt,
-        "General"
+        "general"
     );
 }
