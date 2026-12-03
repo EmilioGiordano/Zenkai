@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zenkai_engine::{HighlightRule, Preset, RulePreview, Workbook};
+use zenkai_engine::{HighlightRule, MAX_PREVIEW_CELLS, Preset, RulePreview, Workbook};
 use zenkai_grid::GridCell;
 use zenkai_types::{CellPos, CellStyle, Range, SheetId, ValueKind};
 
@@ -12,6 +12,8 @@ pub enum Computed {
     // The values are not a rule yet (empty, half-typed formula): the last preview stays.
     Unchanged,
 }
+
+const MAX_PREVIEW_RANGES: usize = 8;
 
 // One engine call per cached range, never one over their bounding box, which with frozen panes
 // or hidden rows would span far more cells than the grid shows.
@@ -30,6 +32,12 @@ pub fn compute(
             tracing::debug!(%error, "no live preview for the rule");
             return Computed::Unavailable;
         }
+    }
+    // Each call re-reads the selection and re-evaluates the rule, so many ranges, or ranges that
+    // add up to more than one screen of cells, get no preview rather than a stalled UI thread.
+    let total: u64 = shown.iter().map(Range::cell_count).sum();
+    if shown.len() > MAX_PREVIEW_RANGES || total > MAX_PREVIEW_CELLS {
+        return Computed::Unavailable;
     }
     let mut cells = Vec::new();
     for range in shown {
@@ -71,7 +79,7 @@ impl StylePreview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenkai_engine::Engine;
+    use zenkai_engine::{Engine, MAX_DUPLICATE_PREVIEW_CELLS, Repeats};
 
     fn cell() -> GridCell {
         GridCell {
@@ -202,5 +210,74 @@ mod tests {
             &shown(&["A1:Z1000000"]),
         );
         assert_eq!(computed, Computed::Unavailable);
+    }
+
+    #[test]
+    fn more_ranges_than_the_cap_have_no_preview() {
+        let mut book = book(&[("A1", "20")]);
+        let many: Vec<Range> = (0..=MAX_PREVIEW_RANGES)
+            .map(|index| Range::parse_a1(&format!("A{row}:A{row}", row = 1 + 40 * index)).unwrap())
+            .collect();
+        assert_eq!(many.len(), MAX_PREVIEW_RANGES + 1);
+        let computed = compute(
+            &mut book,
+            SheetId(0),
+            &selection(),
+            &greater_than("10"),
+            Preset::LightRedFill,
+            &many,
+        );
+        assert_eq!(computed, Computed::Unavailable);
+        assert!(matches!(
+            compute(
+                &mut book,
+                SheetId(0),
+                &selection(),
+                &greater_than("10"),
+                Preset::LightRedFill,
+                &many[..MAX_PREVIEW_RANGES],
+            ),
+            Computed::Cells(_)
+        ));
+    }
+
+    #[test]
+    fn ranges_that_add_up_past_the_cell_cap_have_no_preview() {
+        let mut book = book(&[("A1", "20")]);
+        let halves = shown(&["A1:Z6000", "A7001:Z13000"]);
+        assert!(
+            halves
+                .iter()
+                .all(|range| range.cell_count() <= MAX_PREVIEW_CELLS)
+        );
+        assert!(halves.iter().map(Range::cell_count).sum::<u64>() > MAX_PREVIEW_CELLS);
+        let computed = compute(
+            &mut book,
+            SheetId(0),
+            &selection(),
+            &greater_than("10"),
+            Preset::LightRedFill,
+            &halves,
+        );
+        assert_eq!(computed, Computed::Unavailable);
+    }
+
+    #[test]
+    fn duplicate_values_over_too_many_cells_report_too_many() {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows: Vec<Vec<String>> = (0..MAX_DUPLICATE_PREVIEW_CELLS + 1)
+            .map(|row| vec![row.to_string()])
+            .collect();
+        book.set_inputs(SheetId(0), CellPos::default(), &rows)
+            .unwrap();
+        let computed = compute(
+            &mut book,
+            SheetId(0),
+            &selection(),
+            &HighlightRule::Duplicates(Repeats::Duplicate),
+            Preset::LightRedFill,
+            &shown(&["A1:A2"]),
+        );
+        assert_eq!(computed, Computed::TooMany);
     }
 }
