@@ -773,6 +773,7 @@ impl Workbook {
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
+        self.check_sort_range(sheet, sorted)?;
         let moved = self.sorted_moves(sheet, sorted, &visible, col, descending)?;
         let skipped: HashSet<u32> = hidden
             .iter()
