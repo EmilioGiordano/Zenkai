@@ -8,6 +8,13 @@ fn cell_pos(row: i32, col: i32) -> Option<CellPos> {
     Some(CellPos::new(RowIdx::new(row)?, ColIdx::new(col)?))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirectDependents {
+    pub cells: Vec<CellPos>,
+    // The lookup stopped at its bound, so some dependents are missing from `cells`.
+    pub truncated: bool,
+}
+
 impl Workbook {
     pub(crate) fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)> {
         self.model
@@ -21,12 +28,18 @@ impl Workbook {
             .collect()
     }
 
-    pub(crate) fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> Vec<CellPos> {
-        self.model
-            .direct_dependents_on_sheet(sheet.0, row_i32(pos.row), col_i32(pos.col))
-            .into_iter()
-            .filter_map(|(row, col)| cell_pos(row, col))
-            .collect()
+    pub(crate) fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents {
+        let found =
+            self.model
+                .direct_dependents_on_sheet(sheet.0, row_i32(pos.row), col_i32(pos.col));
+        DirectDependents {
+            cells: found
+                .cells
+                .into_iter()
+                .filter_map(|(row, col)| cell_pos(row, col))
+                .collect(),
+            truncated: found.truncated,
+        }
     }
 }
 
@@ -34,6 +47,7 @@ impl Workbook {
 mod tests {
     use zenkai_types::{CellPos, Range, SheetId};
 
+    use crate::trace::DirectDependents;
     use crate::workbook::{Engine, Workbook};
 
     const SHEET1: SheetId = SheetId(0);
@@ -72,10 +86,16 @@ mod tests {
         );
         assert_eq!(
             book.direct_dependents(SHEET1, pos("B1")),
-            vec![pos("C1"), pos("D1")]
+            DirectDependents {
+                cells: vec![pos("C1"), pos("D1")],
+                truncated: false,
+            }
         );
         assert!(book.direct_precedents(SHEET1, pos("A1")).is_empty());
-        assert!(book.direct_dependents(SHEET1, pos("D1")).is_empty());
+        assert_eq!(
+            book.direct_dependents(SHEET1, pos("D1")),
+            DirectDependents::default()
+        );
     }
 
     #[test]
@@ -104,7 +124,7 @@ mod tests {
         book.set_input(SHEET1, pos("B2"), "=SUM(A1:A3)").unwrap();
         book.set_input(SHEET2, pos("B1"), "=Sheet1!A1").unwrap();
         assert_eq!(
-            book.direct_dependents(SHEET1, pos("A1")),
+            book.direct_dependents(SHEET1, pos("A1")).cells,
             vec![pos("B2"), pos("C2"), pos("A5")]
         );
     }
@@ -122,7 +142,10 @@ mod tests {
             book.direct_precedents(SHEET1, pos("B1")),
             vec![(SHEET1, range("A1:A2"))]
         );
-        assert_eq!(book.direct_dependents(SHEET1, pos("A2")), vec![pos("B1")]);
+        assert_eq!(
+            book.direct_dependents(SHEET1, pos("A2")).cells,
+            vec![pos("B1")]
+        );
     }
 
     #[test]
@@ -131,9 +154,15 @@ mod tests {
         book.set_input(SHEET1, pos("A1"), "=B1+1").unwrap();
         book.set_input(SHEET1, pos("B1"), "=A1+1").unwrap();
         book.set_input(SHEET1, pos("C1"), "=1+2").unwrap();
-        assert_eq!(book.direct_dependents(SHEET1, pos("A1")), vec![pos("B1")]);
+        assert_eq!(
+            book.direct_dependents(SHEET1, pos("A1")).cells,
+            vec![pos("B1")]
+        );
         assert!(book.direct_precedents(SHEET1, pos("C1")).is_empty());
         assert!(book.direct_precedents(SheetId(9), pos("A1")).is_empty());
-        assert!(book.direct_dependents(SheetId(9), pos("A1")).is_empty());
+        assert_eq!(
+            book.direct_dependents(SheetId(9), pos("A1")),
+            DirectDependents::default()
+        );
     }
 }

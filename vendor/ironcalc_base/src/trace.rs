@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use crate::{
@@ -8,11 +8,30 @@ use crate::{
         utils::{is_valid_column_number, is_valid_row},
     },
     model::{Model, ParsedDefinedName},
+    types::Cell,
     user_model::{recalculation::PendingRecalculation, UserModel},
 };
 
-const MAX_DEPENDENT_SCAN_CELLS: usize = 2_000_000;
-const MAX_DIRECT_DEPENDENTS: usize = 100_000;
+#[derive(Clone, Copy)]
+struct Bounds {
+    scanned_cells: usize,
+    dependents: usize,
+}
+
+const BOUNDS: Bounds = Bounds {
+    scanned_cells: 2_000_000,
+    dependents: 100_000,
+};
+
+// What a defined name points at, resolved once per call: scope, then name.
+type NameRects = HashMap<Option<u32>, HashMap<String, Option<PrecedentRect>>>;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Dependents {
+    pub cells: Vec<(i32, i32)>,
+    // The result was cut at a bound, so some dependents are missing.
+    pub truncated: bool,
+}
 
 enum FormulaFilter {
     Unanalyzed,
@@ -58,7 +77,8 @@ impl Model<'_> {
         };
         let mut seen = HashSet::new();
         let mut precedents = Vec::new();
-        self.for_each_precedent_rect(node, row, column, |rect| {
+        let mut names = NameRects::new();
+        self.for_each_precedent_rect(node, row, column, &mut names, |rect| {
             if seen.insert(rect) {
                 precedents.push(rect);
             }
@@ -67,9 +87,15 @@ impl Model<'_> {
         precedents
     }
 
-    pub fn direct_dependents_on_sheet(&self, sheet: u32, row: i32, column: i32) -> Vec<(i32, i32)> {
+    fn direct_dependents_within(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        bounds: Bounds,
+    ) -> Dependents {
         if !self.valid_cell(sheet, row, column) {
-            return Vec::new();
+            return Dependents::default();
         }
         // Unknown-function formulas are excluded from the dependency index so their cached
         // values are not overwritten; fall back to scanning formulas when any are present.
@@ -84,49 +110,54 @@ impl Model<'_> {
                     });
                 candidates.sort_unstable();
                 candidates.dedup();
-                let mut dependents = Vec::new();
+                let mut names = NameRects::new();
+                let mut found = Dependents::default();
                 for (cell_row, cell_col) in candidates {
-                    if self.cell_references_target(sheet, cell_row, cell_col, target) {
-                        dependents.push((cell_row, cell_col));
-                        if dependents.len() >= MAX_DIRECT_DEPENDENTS {
+                    if self.cell_references_target(sheet, cell_row, cell_col, target, &mut names) {
+                        if found.cells.len() >= bounds.dependents {
+                            found.truncated = true;
                             break;
                         }
+                        found.cells.push((cell_row, cell_col));
                     }
                 }
-                return dependents;
+                return found;
             }
         }
-        self.scan_direct_dependents_on_sheet(sheet, row, column)
+        self.scan_direct_dependents_within(sheet, row, column, bounds)
     }
 
-    pub(crate) fn scan_direct_dependents_on_sheet(
+    fn scan_direct_dependents_within(
         &self,
         sheet: u32,
         row: i32,
         column: i32,
-    ) -> Vec<(i32, i32)> {
+        bounds: Bounds,
+    ) -> Dependents {
         if !self.valid_cell(sheet, row, column) {
-            return Vec::new();
+            return Dependents::default();
         }
         let Ok(worksheet) = self.workbook.worksheet(sheet) else {
-            return Vec::new();
+            return Dependents::default();
         };
         let Some(parsed_sheet) = self.parsed_formulas.get(sheet as usize) else {
-            return Vec::new();
+            return Dependents::default();
         };
         if worksheet.shared_formulas.is_empty() || parsed_sheet.is_empty() {
-            return Vec::new();
+            return Dependents::default();
         }
         let target = (sheet, row, column);
         let mut filters: Vec<FormulaFilter> = (0..parsed_sheet.len())
             .map(|_| FormulaFilter::Unanalyzed)
             .collect();
-        let mut dependents = Vec::new();
+        let mut names = NameRects::new();
+        let mut found = Dependents::default();
         let mut scanned = 0usize;
         'scan: for cell_row in worksheet.sheet_data.rows_sorted() {
             for (cell_col, cell) in worksheet.sheet_data.row_cells(cell_row) {
                 scanned += 1;
-                if scanned > MAX_DEPENDENT_SCAN_CELLS {
+                if scanned > bounds.scanned_cells {
+                    found.truncated = true;
                     break 'scan;
                 }
                 let Some(formula_index) = cell.get_formula() else {
@@ -148,15 +179,18 @@ impl Model<'_> {
                         (r1..=r2).contains(&cell_row) && (c1..=c2).contains(&cell_col)
                     }),
                 };
-                if should_check && self.node_references_cell(node, cell_row, cell_col, target) {
-                    dependents.push((cell_row, cell_col));
-                    if dependents.len() >= MAX_DIRECT_DEPENDENTS {
+                if should_check
+                    && self.node_references_cell(node, cell_row, cell_col, target, &mut names)
+                {
+                    if found.cells.len() >= bounds.dependents {
+                        found.truncated = true;
                         break 'scan;
                     }
+                    found.cells.push((cell_row, cell_col));
                 }
             }
         }
-        dependents
+        found
     }
 
     fn valid_cell(&self, sheet: u32, row: i32, column: i32) -> bool {
@@ -193,11 +227,18 @@ impl Model<'_> {
             .map(|(node, _)| node)
     }
 
-    fn cell_references_target(&self, sheet: u32, row: i32, column: i32, target: CellKey) -> bool {
+    fn cell_references_target(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        target: CellKey,
+        names: &mut NameRects,
+    ) -> bool {
         let Some(node) = self.parsed_formula_node(sheet, row, column) else {
             return false;
         };
-        self.node_references_cell(node, row, column, target)
+        self.node_references_cell(node, row, column, target, names)
     }
 
     fn node_references_cell(
@@ -206,21 +247,83 @@ impl Model<'_> {
         origin_row: i32,
         origin_column: i32,
         target: CellKey,
+        names: &mut NameRects,
     ) -> bool {
         let (target_sheet, target_row, target_column) = target;
         let mut found = false;
-        self.for_each_precedent_rect(node, origin_row, origin_column, |(s, r1, c1, r2, c2)| {
-            if s == target_sheet
-                && (r1..=r2).contains(&target_row)
-                && (c1..=c2).contains(&target_column)
-            {
-                found = true;
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
+        self.for_each_precedent_rect(
+            node,
+            origin_row,
+            origin_column,
+            names,
+            |(s, r1, c1, r2, c2)| {
+                if s == target_sheet
+                    && (r1..=r2).contains(&target_row)
+                    && (c1..=c2).contains(&target_column)
+                {
+                    found = true;
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        );
         found
+    }
+
+    fn defined_name_rect(&self, name: &str, scope: Option<u32>) -> Option<PrecedentRect> {
+        match self.get_parsed_defined_name(name, scope) {
+            Ok(Some(ParsedDefinedName::CellReference(cell_ref))) => {
+                let (sheet, row, column) = (cell_ref.sheet, cell_ref.row, cell_ref.column);
+                self.valid_rect(sheet, row, column, row, column)
+                    .then_some((sheet, row, column, row, column))
+            }
+            Ok(Some(ParsedDefinedName::RangeReference(range)))
+                if range.left.sheet == range.right.sheet =>
+            {
+                let first_row = range.left.row.min(range.right.row);
+                let last_row = range.left.row.max(range.right.row);
+                let first_col = range.left.column.min(range.right.column);
+                let last_col = range.left.column.max(range.right.column);
+                self.valid_rect(range.left.sheet, first_row, first_col, last_row, last_col)
+                    .then_some((range.left.sheet, first_row, first_col, last_row, last_col))
+            }
+            _ => None,
+        }
+    }
+
+    // The whole spill of `A1#` as it is now, the same extent the evaluation uses.
+    fn spilled_rect(
+        &self,
+        anchor: &Node,
+        origin_row: i32,
+        origin_column: i32,
+    ) -> Option<PrecedentRect> {
+        let Node::ReferenceKind {
+            sheet_index,
+            absolute_row,
+            absolute_column,
+            row,
+            column,
+            ..
+        } = anchor
+        else {
+            return None;
+        };
+        let r = resolve_coord(*absolute_row, *row, origin_row);
+        let c = resolve_coord(*absolute_column, *column, origin_column);
+        if !self.valid_rect(*sheet_index, r, c, r, c) {
+            return None;
+        }
+        let (width, height) = self
+            .workbook
+            .worksheet(*sheet_index)
+            .ok()?
+            .cell(r, c)
+            .and_then(Cell::dynamic_range)?;
+        let (last_row, last_col) = (r.checked_add(height - 1)?, c.checked_add(width - 1)?);
+        self.valid_rect(*sheet_index, r, c, last_row, last_col)
+            .then_some((*sheet_index, r, c, last_row, last_col))
     }
 
     fn for_each_precedent_rect(
@@ -228,6 +331,7 @@ impl Model<'_> {
         root: &Node,
         origin_row: i32,
         origin_column: i32,
+        names: &mut NameRects,
         mut visit: impl FnMut(PrecedentRect) -> ControlFlow<()>,
     ) {
         let mut stack = vec![root];
@@ -277,55 +381,30 @@ impl Model<'_> {
                     }
                 }
                 Node::DefinedNameKind((name, scope, _)) => {
-                    if let Ok(Some(defined)) = self.get_parsed_defined_name(name, *scope) {
-                        match defined {
-                            ParsedDefinedName::CellReference(cell_ref) => {
-                                if self.valid_rect(
-                                    cell_ref.sheet,
-                                    cell_ref.row,
-                                    cell_ref.column,
-                                    cell_ref.row,
-                                    cell_ref.column,
-                                ) && visit((
-                                    cell_ref.sheet,
-                                    cell_ref.row,
-                                    cell_ref.column,
-                                    cell_ref.row,
-                                    cell_ref.column,
-                                ))
-                                .is_break()
-                                {
-                                    return;
-                                }
-                            }
-                            ParsedDefinedName::RangeReference(range) => {
-                                if range.left.sheet == range.right.sheet {
-                                    let first_row = range.left.row.min(range.right.row);
-                                    let last_row = range.left.row.max(range.right.row);
-                                    let first_col = range.left.column.min(range.right.column);
-                                    let last_col = range.left.column.max(range.right.column);
-                                    if self.valid_rect(
-                                        range.left.sheet,
-                                        first_row,
-                                        first_col,
-                                        last_row,
-                                        last_col,
-                                    ) && visit((
-                                        range.left.sheet,
-                                        first_row,
-                                        first_col,
-                                        last_row,
-                                        last_col,
-                                    ))
-                                    .is_break()
-                                    {
-                                        return;
-                                    }
-                                }
-                            }
-                            ParsedDefinedName::LambdaDefinition(_, _)
-                            | ParsedDefinedName::InvalidDefinedNameFormula => {}
+                    let known = names
+                        .get(scope)
+                        .and_then(|by_name| by_name.get(name.as_str()))
+                        .copied();
+                    let rect = match known {
+                        Some(rect) => rect,
+                        None => {
+                            let rect = self.defined_name_rect(name, *scope);
+                            names.entry(*scope).or_default().insert(name.clone(), rect);
+                            rect
                         }
+                    };
+                    if rect.is_some_and(|rect| visit(rect).is_break()) {
+                        return;
+                    }
+                }
+                Node::SpillRangeOperator { child } => {
+                    match self.spilled_rect(child, origin_row, origin_column) {
+                        Some(rect) => {
+                            if visit(rect).is_break() {
+                                return;
+                            }
+                        }
+                        None => stack.push(child),
                     }
                 }
                 Node::OpRangeKind { left, right }
@@ -351,9 +430,7 @@ impl Model<'_> {
                     }
                     stack.push(lambda);
                 }
-                Node::ImplicitIntersection { child, .. }
-                | Node::SpillRangeOperator { child }
-                | Node::UnaryKind { right: child, .. } => {
+                Node::ImplicitIntersection { child, .. } | Node::UnaryKind { right: child, .. } => {
                     stack.push(child);
                 }
                 Node::BooleanKind(_)
@@ -382,17 +459,18 @@ impl UserModel<'_> {
         self.model.direct_precedents(sheet, row, column)
     }
 
-    pub fn direct_dependents_on_sheet(&self, sheet: u32, row: i32, column: i32) -> Vec<(i32, i32)> {
+    pub fn direct_dependents_on_sheet(&self, sheet: u32, row: i32, column: i32) -> Dependents {
         let index_current = matches!(
             &self.pending_recalculation,
             PendingRecalculation::Cells(cells) | PendingRecalculation::CellsAndRules(cells)
                 if cells.is_empty()
         );
         if index_current {
-            self.model.direct_dependents_on_sheet(sheet, row, column)
+            self.model
+                .direct_dependents_within(sheet, row, column, BOUNDS)
         } else {
             self.model
-                .scan_direct_dependents_on_sheet(sheet, row, column)
+                .scan_direct_dependents_within(sheet, row, column, BOUNDS)
         }
     }
 }
@@ -401,6 +479,7 @@ impl UserModel<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use super::{Bounds, BOUNDS};
     use crate::UserModel;
 
     fn three_level_model() -> UserModel<'static> {
@@ -414,19 +493,26 @@ mod tests {
         user_model
     }
 
+    fn column_of_dependents(count: i32) -> UserModel<'static> {
+        let mut user_model = UserModel::new_empty("trace", "en", "UTC", "en").unwrap();
+        user_model.set_user_input(0, 1, 1, "1").unwrap();
+        for row in 1..=count {
+            user_model.set_user_input(0, row, 2, "=$A$1+1").unwrap();
+        }
+        user_model
+    }
+
     #[test]
     fn indexed_and_scan_dependents_match() {
         let mut user_model = three_level_model();
         assert!(user_model.model.dependencies.is_some());
-        assert_eq!(
-            user_model.direct_dependents_on_sheet(0, 1, 2),
-            vec![(1, 3), (1, 4)]
-        );
+        let found = user_model.direct_dependents_on_sheet(0, 1, 2);
+        assert_eq!(found.cells, vec![(1, 3), (1, 4)]);
+        assert!(!found.truncated);
         user_model.model.dependencies = None;
-        assert_eq!(
-            user_model.direct_dependents_on_sheet(0, 1, 2),
-            vec![(1, 3), (1, 4)]
-        );
+        let found = user_model.direct_dependents_on_sheet(0, 1, 2);
+        assert_eq!(found.cells, vec![(1, 3), (1, 4)]);
+        assert!(!found.truncated);
     }
 
     #[test]
@@ -436,8 +522,80 @@ mod tests {
         user_model.set_user_input(0, 1, 3, "42").unwrap();
         assert!(user_model.model.dependencies.is_some());
         assert_eq!(
-            user_model.direct_dependents_on_sheet(0, 1, 2),
+            user_model.direct_dependents_on_sheet(0, 1, 2).cells,
             vec![(1, 4)]
+        );
+    }
+
+    #[test]
+    fn indexed_dependents_report_when_the_bound_cut_them() {
+        let user_model = column_of_dependents(5);
+        assert!(user_model.model.dependencies.is_some());
+        let bounds = Bounds {
+            dependents: 3,
+            ..BOUNDS
+        };
+        let cut = user_model.model.direct_dependents_within(0, 1, 1, bounds);
+        assert_eq!(cut.cells, vec![(1, 2), (2, 2), (3, 2)]);
+        assert!(cut.truncated);
+        let exact = Bounds {
+            dependents: 5,
+            ..BOUNDS
+        };
+        let whole = user_model.model.direct_dependents_within(0, 1, 1, exact);
+        assert_eq!(whole.cells.len(), 5);
+        assert!(!whole.truncated);
+    }
+
+    #[test]
+    fn scanned_dependents_report_both_bounds() {
+        let mut user_model = column_of_dependents(5);
+        user_model.model.dependencies = None;
+        let few = Bounds {
+            dependents: 3,
+            ..BOUNDS
+        };
+        let cut = user_model.model.scan_direct_dependents_within(0, 1, 1, few);
+        assert_eq!(cut.cells.len(), 3);
+        assert!(cut.truncated);
+        // Cells in the sheet: A1 and B1:B5.
+        let short = Bounds {
+            scanned_cells: 4,
+            ..BOUNDS
+        };
+        let cut = user_model
+            .model
+            .scan_direct_dependents_within(0, 1, 1, short);
+        assert_eq!(cut.cells.len(), 3);
+        assert!(cut.truncated);
+        let whole = user_model
+            .model
+            .scan_direct_dependents_within(0, 1, 1, BOUNDS);
+        assert_eq!(whole.cells.len(), 5);
+        assert!(!whole.truncated);
+    }
+
+    #[test]
+    fn precedents_of_a_spill_reference_cover_the_whole_spill() {
+        let mut user_model = UserModel::new_empty("trace", "en", "UTC", "en").unwrap();
+        user_model.set_user_input(0, 1, 1, "=SEQUENCE(3)").unwrap();
+        user_model.set_user_input(0, 1, 3, "=SUM(A1#)").unwrap();
+        assert_eq!(user_model.direct_precedents(0, 1, 3), vec![(0, 1, 1, 3, 1)]);
+    }
+
+    #[test]
+    fn a_defined_name_used_by_many_formulas_still_resolves() {
+        let mut user_model = UserModel::new_empty("trace", "en", "UTC", "en").unwrap();
+        user_model.set_user_input(0, 1, 1, "2").unwrap();
+        user_model
+            .new_defined_name("Rate", None, "Sheet1!$A$1")
+            .unwrap();
+        for row in 1..=4 {
+            user_model.set_user_input(0, row, 2, "=Rate*2").unwrap();
+        }
+        assert_eq!(
+            user_model.direct_dependents_on_sheet(0, 1, 1).cells,
+            vec![(1, 2), (2, 2), (3, 2), (4, 2)]
         );
     }
 }
