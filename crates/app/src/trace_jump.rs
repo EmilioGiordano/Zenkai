@@ -79,7 +79,7 @@ mod tests {
     use zenkai_engine::{DirectDependents, Engine, Workbook};
     use zenkai_types::{CellPos, Range, SheetId};
 
-    use super::{TraceSelection, coalesce_cells, dependents, precedents};
+    use super::{TraceSelection, coalesce_cells, dependents, dependents_selection, precedents};
 
     const SHEET1: SheetId = SheetId(0);
     const SHEET2: SheetId = SheetId(1);
