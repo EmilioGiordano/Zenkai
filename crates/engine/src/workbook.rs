@@ -41,6 +41,7 @@ use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
+use crate::sort_header::sort_has_header;
 use crate::watch::Watch;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
@@ -1437,7 +1438,7 @@ impl Workbook {
         }
     }
 
-    fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
+    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(rejected(format!(
                 "sorting {} cells at once is not supported",
@@ -1468,7 +1469,6 @@ impl Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<Option<Vec<(i32, i32)>>, EngineError> {
-        self.check_sort_range(sheet, range)?;
         if rows.len() < 2 {
             return Ok(None);
         }
@@ -2338,13 +2338,13 @@ impl Engine for Workbook {
             .map(|row| RowIdx::clamped(i64::from(row)))
             .collect();
         let (data_rows, target) = match rows.split_first() {
-            Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows) => (
+            Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows)? => (
                 rest,
                 Range::new(CellPos::new(*first, range.start.col), range.end),
             ),
             _ => (&rows[..], range),
         };
-        let Some(moves) = self.sorted_moves(sheet, range, data_rows, key, descending)? else {
+        let Some(moves) = self.sorted_moves(sheet, target, data_rows, key, descending)? else {
             return Ok(());
         };
         self.apply_row_moves(sheet, target, &moves, &skipped)
@@ -3934,65 +3934,6 @@ impl SortKey {
             ascending
         }
     }
-}
-
-const HEADER_SAMPLE_ROWS: usize = 8;
-
-fn same_header_format(a: &CellStyle, b: &CellStyle) -> bool {
-    a.bold == b.bold
-        && a.italic == b.italic
-        && a.underline == b.underline
-        && a.strike == b.strike
-        && a.font_name == b.font_name
-        && a.font_size.map(f32::to_bits) == b.font_size.map(f32::to_bits)
-        && a.font_color == b.font_color
-        && a.fill == b.fill
-        && a.align == b.align
-        && a.border_bottom == b.border_bottom
-}
-
-// Excel's "My data has headers" (`xlGuess`) heuristic: the first row is a header when its
-// non-empty cells are all text and either the rows below hold typed data (numbers, dates,
-// logicals, errors) or a header cell is formatted differently from the rows below it.
-fn sort_has_header(book: &Workbook, sheet: SheetId, range: Range, rows: &[RowIdx]) -> bool {
-    let Some((&first, rest)) = rows.split_first() else {
-        return false;
-    };
-    if rest.is_empty() || first != range.start.row {
-        return false;
-    }
-    let mut header_styles: Vec<(ColIdx, CellStyle)> = Vec::new();
-    for col_index in range.start.col.get()..=range.end.col.get() {
-        let col = ColIdx::clamped(i64::from(col_index));
-        let view = book.cell(sheet, CellPos::new(first, col));
-        match view.kind {
-            ValueKind::Empty => {}
-            ValueKind::Text if view.text.is_empty() => {}
-            ValueKind::Text => header_styles.push((col, view.style)),
-            ValueKind::Number | ValueKind::Bool | ValueKind::Error => return false,
-        }
-    }
-    if header_styles.is_empty() {
-        return false;
-    }
-    let below = &rest[..rest.len().min(HEADER_SAMPLE_ROWS)];
-    let has_typed_below = below.iter().any(|row| {
-        (range.start.col.get()..=range.end.col.get()).any(|col_index| {
-            let col = ColIdx::clamped(i64::from(col_index));
-            matches!(
-                book.cell(sheet, CellPos::new(*row, col)).kind,
-                ValueKind::Number | ValueKind::Bool | ValueKind::Error
-            )
-        })
-    });
-    if has_typed_below {
-        return true;
-    }
-    header_styles.iter().any(|(col, style)| {
-        below.iter().all(|row| {
-            !same_header_format(style, &book.cell(sheet, CellPos::new(*row, *col)).style)
-        })
-    })
 }
 
 // A least-squares line, as Excel's AutoFill trend: the value at step k is first + slope * k.

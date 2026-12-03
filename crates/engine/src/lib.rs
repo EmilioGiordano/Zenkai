@@ -50,6 +50,7 @@ mod sheet_copy;
 mod sheet_elements;
 mod sheet_settings;
 mod shown_cells;
+mod sort_header;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
