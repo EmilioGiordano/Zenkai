@@ -1,13 +1,20 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px,
-    size,
+    Action, AnyWindowHandle, AppContext, Bounds, Entity, Pixels, TestAppContext, VisualTestContext,
+    WindowBounds, WindowOptions, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, Range};
 
 use super::Workspace;
 use crate::actions::Undo;
+
+pub(super) fn window_area() -> Bounds<Pixels> {
+    Bounds {
+        origin: Default::default(),
+        size: size(px(1280.0), px(800.0)),
+    }
+}
 
 fn cell(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap_or_else(|| panic!("{a1} is not a cell"))
@@ -32,10 +39,7 @@ impl<'a> Harness<'a> {
         let (window, workspace) = cx
             .update(|cx| {
                 let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
-                        origin: Default::default(),
-                        size: size(px(1280.0), px(800.0)),
-                    })),
+                    window_bounds: Some(WindowBounds::Windowed(window_area())),
                     ..Default::default()
                 };
                 gpui_kit::open_window(options, cx, |window, cx| {
@@ -98,6 +102,11 @@ impl<'a> Harness<'a> {
             .read_with(self.cx, |workspace, _| workspace.grid.clone());
         grid.update(self.cx, |grid, cx| grid.select(range.start, range.end, cx));
         self.settle();
+    }
+
+    pub(super) fn drawn_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
+        self.settle();
+        VisualTestContext::from_window(self.window, self.cx).debug_bounds(selector)
     }
 
     pub(super) fn undo(&mut self) {

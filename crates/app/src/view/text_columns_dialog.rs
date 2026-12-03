@@ -18,24 +18,26 @@ use crate::focus_ring::focus_ring;
 use crate::interface_scale::rem_px;
 
 impl Workspace {
+    // Each layer is absolute and sized by the window, so none may sit inside a wrapper: a
+    // wrapper has no size of its own and would put the layer below the window.
     pub(super) fn render_text_columns(
         &self,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Vec<AnyElement> {
         let Session::Open(wizard) = &self.text_columns else {
-            return None;
+            return Vec::new();
         };
-        let mut root = div().child(self.render_text_wizard(wizard, window, cx));
+        let mut layers = self.render_text_wizard(wizard, window, cx);
         if wizard.advanced_open {
-            root = root.child(self.render_text_advanced(wizard, window, cx));
+            layers.push(self.render_text_advanced(wizard, window, cx));
         }
         if wizard.phase == Phase::Confirming
             && let Some(plan) = &wizard.plan
         {
-            root = root.child(self.render_text_confirm(wizard, plan, window, cx));
+            layers.push(self.render_text_confirm(wizard, plan, window, cx));
         }
-        Some(root.into_any_element())
+        layers
     }
 
     fn render_text_wizard(
@@ -43,7 +45,7 @@ impl Workspace {
         wizard: &Wizard,
         window: &Window,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let inert = wizard.phase == Phase::Scanning
             || wizard.phase == Phase::Confirming
@@ -56,6 +58,7 @@ impl Workspace {
         let footer = self.render_text_footer(wizard, window, cx);
         let panel = dialog_panel(theme)
             .id("text-columns-dialog")
+            .debug_selector(|| "text-columns-dialog".to_string())
             .key_context("TextColumnsWizard")
             .track_focus(&wizard.focus)
             .role(Role::Dialog)
@@ -75,14 +78,17 @@ impl Workspace {
             )
             .child(body)
             .child(footer);
-        let mut root = div().child(scrim_with_click(
-            panel,
-            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                this.text_pick_destination(event.position, window, cx)
-            }),
-        ));
+        let mut layers = vec![
+            scrim_with_click(
+                panel,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.text_pick_destination(event.position, window, cx)
+                }),
+            )
+            .into_any_element(),
+        ];
         if inert {
-            root = root.child(
+            layers.push(
                 div()
                     .absolute()
                     .top_0()
@@ -91,10 +97,11 @@ impl Workspace {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .into_any_element(),
             );
         }
-        root.into_any_element()
+        layers
     }
 
     pub(super) fn cycle_text_focus(
