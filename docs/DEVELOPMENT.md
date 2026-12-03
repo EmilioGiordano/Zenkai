@@ -110,8 +110,35 @@ Release builds cover Windows x64, Linux x64 and macOS on Apple silicon (arm64) o
 ## Tests and checks
 
 Setup, `cargo fmt`, `clippy` and `test` are in [CONTRIBUTING.md](../CONTRIBUTING.md). Also run
-`cargo deny check` (`cargo install cargo-deny --locked`). These run in staging and in CI, not
-on work branches (see `MAINTAINERS.md`, Validation).
+`cargo deny check` (`cargo install cargo-deny --locked`) when dependencies change.
+
+### check.sh
+
+`scripts/dev/check.sh` (bash; Git Bash on Windows) checks a worktree without building in it:
+
+```bash
+scripts/dev/check.sh quick                        # fmt --check, clippy -D warnings
+scripts/dev/check.sh test -- <nextest filter>     # quick, then the matching tests
+scripts/dev/check.sh full                         # quick, every test, doctests, vendor suites
+scripts/dev/check.sh quick --worktree <path> --crates zenkai-engine,zenkai
+```
+
+- Crates: the workspace members changed since `git merge-base HEAD origin/next` (or
+  `origin/main`), plus the members that depend on them. A change to the root manifests or
+  `Cargo.lock` selects all of them. `--crates` overrides.
+- Vendor suites run in `full` only, and only when `vendor/` changed.
+- It builds a snapshot: the worktree's tree with uncommitted and untracked files, loaded into
+  one build checkout. Only the files that differ are rewritten, so cargo rebuilds only what
+  changed. The real index is untouched; the worktree can keep changing while it waits.
+- Build root: `ZENKAI_BUILD_ROOT`, default `C:/yien-compiled/zenkai/src` on Windows and
+  `~/.cache/zenkai-check` elsewhere. It holds `tree/` (a detached `git worktree`), `target/`,
+  `logs/<branch>-<step>.log` and `lock/`. Never inside OneDrive.
+- One check at a time per machine: the script takes `lock/` and waits while another check
+  holds it. A lock whose process is gone is taken over. Do not run `cargo` beside it.
+- Output: one `==` line per step, the first 40 error lines and the log path on failure; exit
+  code 1 on any failure, 2 on a usage or setup error.
+- Needs `jq` and, for `test` and `full`, cargo-nextest: `cargo install cargo-nextest --locked`.
+  `ZENKAI_CHECK_JOBS` sets the parallel jobs (default 16).
 
 The calculation engine is IronCalc's `ironcalc_base` 0.8.3, vendored in
 `vendor/ironcalc_base` with Zenkai's changes (incremental recalculation) and built in
@@ -166,13 +193,14 @@ $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine 
 
 GitHub Actions, in `.github/workflows/`:
 
-- `ci.yml` (pull requests and pushes to `main`, skipped when only docs, scripts, Markdown,
-  `.claude` or `.agents` change): draft PRs run `cargo fmt --check` and `cargo clippy
-  --all-targets -- -D warnings` on Linux; ready PRs add `cargo test` and also run on Windows,
-  plus the `vendor/` crates' own tests when the PR touches `vendor/`. A push to
-  `main` only warms the cache on Linux and Windows: it runs clippy and builds the test artifacts
-  (`cargo test --workspace --no-run`) for ready PRs to reuse; runs on `main` are never
-  cancelled. Jobs time out after 30 minutes. macOS runs only from a manual dispatch.
+- `ci.yml` (pull requests and pushes to `main` and `next`, skipped when only docs, scripts,
+  Markdown, `.claude` or `.agents` change): draft PRs run `cargo fmt --check` and `cargo clippy
+  --all-targets -- -D warnings` on Linux. Ready PRs and pushes to `next` add `cargo nextest
+  run` and `cargo test --doc` and run on Linux, Windows and macOS, plus the `vendor/` crates'
+  own tests when `vendor/` changed. A push to `main` only warms the cache on all three: it runs
+  clippy and builds the test artifacts (`cargo test --workspace --no-run`); runs on `main` are
+  never cancelled. The cache is saved on `main` and `next`. A manual dispatch runs everything
+  on macOS. Jobs time out after 30 minutes.
 - `deny.yml` (PRs that change `Cargo.toml`, `Cargo.lock` or `deny.toml`, weekly, and manual
   runs): `cargo deny check` on Linux.
 - `bench.yml` (manual runs only): builds the benchmark in release on Windows and runs the
