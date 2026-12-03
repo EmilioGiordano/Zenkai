@@ -1,6 +1,7 @@
 use gpui_kit::{TestAppContext, px};
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_i18n::t;
+use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 
 use super::harness::{Harness, window_area};
 use crate::actions;
@@ -271,4 +272,120 @@ fn the_filter_dropdown_sort_keeps_the_header_and_moves_each_date_format(cx: &mut
     assert_eq!(table(&mut app), sorted_people());
     app.undo();
     assert_eq!(table(&mut app), before);
+}
+
+// The sales sheet of issue 459: each column holds another type, and column A runs past the
+// million rows after which the region scan used to stop at the first column.
+fn sales_table(rows: usize) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    let ids: Vec<Vec<String>> = std::iter::once("ID".to_string())
+        .chain((1..rows).map(|id| id.to_string()))
+        .map(|value| vec![value])
+        .collect();
+    book.set_inputs(SHEET, CellPos::default(), &ids).unwrap();
+    let others = [
+        [
+            "Fecha", "Cliente", "Región", "Producto", "Cantidad", "Precio", "Total",
+        ],
+        ["2024-01-05", "Acme", "Norte", "Tornillo", "3", "2.5", "7.5"],
+        ["2024-02-11", "Globex", "Sur", "Tuerca", "10", "0.75", "7.5"],
+    ];
+    let others: Vec<Vec<String>> = others
+        .iter()
+        .map(|row| row.iter().map(ToString::to_string).collect())
+        .collect();
+    let origin = CellPos::parse_a1("B1").unwrap();
+    book.set_inputs(SHEET, origin, &others).unwrap();
+    book
+}
+
+fn filter_range(app: &mut Harness<'_>) -> Option<Range> {
+    app.with_workbook(|workbook, sheet| workbook.auto_filter(sheet).map(|view| view.range))
+}
+
+fn columns_with_a_filter_button(app: &mut Harness<'_>, table: Range) -> Vec<bool> {
+    app.update(|workspace, cx| {
+        let grid = workspace.grid.read(cx);
+        let bar = grid.filter().expect("the grid shows the filter bar");
+        (table.start.col.get()..=table.end.col.get())
+            .map(|col| bar.has_button(ColIdx::clamped(i64::from(col))))
+            .collect()
+    })
+}
+
+fn filters_the_whole_table_from_each_start(app: &mut Harness<'_>, whole: &str, starts: &[&str]) {
+    let table = Range::parse_a1(whole).unwrap();
+    for start in starts {
+        app.select(start);
+        app.dispatch(actions::ToggleAutoFilter);
+        assert_eq!(filter_range(app), Some(table), "filter from {start}");
+        assert!(
+            columns_with_a_filter_button(app, table)
+                .iter()
+                .all(|shown| *shown),
+            "every header has an arrow when filtering from {start}"
+        );
+        app.dispatch(actions::ToggleAutoFilter);
+        assert_eq!(filter_range(app), None);
+    }
+}
+
+#[gpui_kit::test]
+fn the_filter_covers_every_column_of_a_mixed_table_from_any_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, sales_table(50));
+    filters_the_whole_table_from_each_start(&mut app, "A1:H50", &["A1", "D1", "H1", "C3"]);
+}
+
+#[gpui_kit::test]
+fn the_filter_covers_every_column_of_a_table_past_a_million_rows(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, sales_table(1_000_001));
+    filters_the_whole_table_from_each_start(&mut app, "A1:H1000001", &["A1", "D1"]);
+}
+
+fn notice_texts(app: &mut Harness<'_>) -> Vec<String> {
+    app.update(|workspace, _| {
+        workspace
+            .notices
+            .newest_first()
+            .map(|notice| notice.text.to_string())
+            .collect()
+    })
+}
+
+fn staircase(steps: u32) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for step in 0..steps {
+        let pos = CellPos::new(
+            zenkai_types::RowIdx::clamped(i64::from(step)),
+            ColIdx::clamped(i64::from(step)),
+        );
+        book.set_input(SHEET, pos, "1").unwrap();
+    }
+    book
+}
+
+#[gpui_kit::test]
+fn a_filter_whose_region_scan_is_over_budget_is_refused_with_a_notice(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, staircase(300));
+    app.select("A1");
+    app.dispatch(actions::ToggleAutoFilter);
+    assert_eq!(filter_range(&mut app), None);
+    assert!(notice_texts(&mut app).contains(&t!("filter.region_too_large").to_string()));
+}
+
+#[gpui_kit::test]
+fn a_lone_filled_cell_is_filtered_as_its_own_region(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["x"]));
+    app.select("A1");
+    app.dispatch(actions::ToggleAutoFilter);
+    assert_eq!(filter_range(&mut app), Range::parse_a1("A1"));
+}
+
+#[gpui_kit::test]
+fn a_lone_empty_cell_has_nothing_to_filter_and_says_so(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["x"]));
+    app.select("F20");
+    app.dispatch(actions::ToggleAutoFilter);
+    assert_eq!(filter_range(&mut app), None);
+    assert!(notice_texts(&mut app).contains(&t!("filter.nothing_to_filter").to_string()));
 }
