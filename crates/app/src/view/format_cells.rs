@@ -14,7 +14,9 @@ use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
 use crate::font_names::{self, SystemFonts};
-use crate::format_alignment::{AlignList, AlignmentDraft, AlignmentPane, parse_degrees};
+use crate::format_alignment::{
+    AlignList, AlignmentDraft, AlignmentPane, parse_degrees, stepped_degrees,
+};
 use crate::format_dialog::{FormatDialog, FormatTab};
 use crate::format_font::{ColorAt, ColorCard, FontPane, Move, stepped_row};
 use crate::line_size::Separator;
@@ -662,25 +664,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = match key {
-            Move::Up | Move::Right => 1,
-            Move::Down | Move::Left => -1,
-            Move::PageUp => 15,
-            Move::PageDown => -15,
-            Move::Home | Move::End => return,
-        };
         let Some(dialog) = self.format_dialog.as_mut() else {
             return;
         };
-        if dialog.tab != FormatTab::Alignment || dialog.align.draft.stacked() {
+        if dialog.tab != FormatTab::Alignment {
             return;
         }
-        let text = dialog.align.degrees.read(cx).value().to_string();
-        let current = parse_degrees(&text)
-            .or(dialog.align.draft.previous_degrees)
-            .unwrap_or(0);
-        let next = current.saturating_add(delta).clamp(-90, 90);
-        self.set_dialog_degrees(next, window, cx);
+        let typed = parse_degrees(&dialog.align.degrees.read(cx).value());
+        let stacked = dialog.align.draft.stacked();
+        let previous = dialog.align.draft.previous_degrees;
+        if let Some(next) = stepped_degrees(key, typed.or(previous), stacked) {
+            self.set_dialog_degrees(next, window, cx);
+        }
     }
 
     pub(super) fn set_dialog_degrees(

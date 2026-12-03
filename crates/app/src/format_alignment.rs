@@ -28,6 +28,23 @@ pub(crate) const H_OPTIONS: [HAlign; 5] = [
 ];
 pub(crate) const V_OPTIONS: [VAlign; 3] = [VAlign::Top, VAlign::Center, VAlign::Bottom];
 
+// What an arrow or page key does to the dial: Up and Right turn it one degree counterclockwise,
+// Down and Left one clockwise, the page keys fifteen, always inside the half turn. While
+// Vertical text is on the dial is dimmed and does not step.
+pub(crate) fn stepped_degrees(key: Move, current: Option<i16>, stacked: bool) -> Option<i16> {
+    let delta = match key {
+        Move::Up | Move::Right => 1,
+        Move::Down | Move::Left => -1,
+        Move::PageUp => 15,
+        Move::PageDown => -15,
+        Move::Home | Move::End => return None,
+    };
+    if stacked {
+        return None;
+    }
+    Some(current.unwrap_or(0).saturating_add(delta).clamp(-90, 90))
+}
+
 // The dial pivots on the left: 0 points right, +90 straight up, -90 straight down. Pointing
 // left of the pivot clamps to the nearest end, since the dial only spans a half turn.
 pub(crate) fn degrees_at(pivot: (f32, f32), point: (f32, f32)) -> i16 {
@@ -301,8 +318,9 @@ pub(crate) struct AlignmentPane {
 mod tests {
     use zenkai_types::{AlignmentSummary, Rotation, Uniform};
 
-    use super::{AlignmentDraft, degrees_at, needle_rgb, parse_degrees, polar};
+    use super::{AlignmentDraft, degrees_at, needle_rgb, parse_degrees, polar, stepped_degrees};
     use crate::font_draft::Check;
+    use crate::format_font::Move;
 
     #[test]
     fn degrees_parse_both_separators_and_round() {
@@ -418,5 +436,34 @@ mod tests {
         assert_eq!(needle_rgb(false, false), 0x8A_6D_1B);
         assert_eq!(needle_rgb(true, true), 0xFF_FF_00);
         assert_eq!(needle_rgb(false, true), 0xFF_FF_00);
+    }
+
+    #[test]
+    fn the_dial_steps_by_the_deltas_the_keyboard_board_names() {
+        let step = |key, from| stepped_degrees(key, from, false);
+        assert_eq!(step(Move::Right, Some(10)), Some(11));
+        assert_eq!(step(Move::Up, Some(10)), Some(11));
+        assert_eq!(step(Move::Left, Some(10)), Some(9));
+        assert_eq!(step(Move::Down, Some(10)), Some(9));
+        assert_eq!(step(Move::PageUp, Some(10)), Some(25));
+        assert_eq!(step(Move::PageDown, Some(10)), Some(-5));
+        assert_eq!(step(Move::Right, None), Some(1));
+        assert_eq!(step(Move::Home, Some(10)), None);
+        assert_eq!(step(Move::End, Some(10)), None);
+    }
+
+    #[test]
+    fn the_dial_stops_at_the_ends_of_the_half_turn() {
+        assert_eq!(stepped_degrees(Move::Right, Some(90), false), Some(90));
+        assert_eq!(stepped_degrees(Move::PageUp, Some(80), false), Some(90));
+        assert_eq!(stepped_degrees(Move::Left, Some(-90), false), Some(-90));
+        assert_eq!(stepped_degrees(Move::PageDown, Some(-80), false), Some(-90));
+    }
+
+    #[test]
+    fn the_dial_does_not_step_while_vertical_text_is_on() {
+        for key in [Move::Up, Move::Down, Move::Left, Move::Right, Move::PageUp] {
+            assert_eq!(stepped_degrees(key, Some(10), true), None, "{key:?}");
+        }
     }
 }
