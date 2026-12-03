@@ -70,7 +70,7 @@ pub(super) struct Working {
 
 // The steps of a background rule edit: nothing is written once it is cancelled, and a cancel
 // that arrives while it writes, or a write that fails partway, takes the step back.
-fn apply(
+pub(super) fn apply(
     workbook: &mut Workbook,
     cancelled: impl Fn() -> bool,
     write: impl FnOnce(&mut Workbook) -> Result<Written, EngineError>,
@@ -109,15 +109,15 @@ pub(super) fn edit(
 
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
-    Pending,
     Written(Written),
     NothingWritten(Option<&'static str>),
 }
 
 // A failed command shows the engine's error through the edit batch, so it adds no notice here.
+// An edit that never ran (`Waiting` with nothing queued) wrote nothing either.
 fn settle(outcome: Outcome) -> Settled {
     match outcome {
-        Outcome::Waiting => Settled::Pending,
+        Outcome::Waiting => Settled::NothingWritten(None),
         Outcome::Written(Written::Rule(RuleAdded::AlreadyThere)) => {
             Settled::NothingWritten(Some(t!("condfmt.already_there")))
         }
@@ -174,7 +174,7 @@ impl Workspace {
         };
         self.end_long_job(working.command.long_job(), cx);
         match settle(outcome) {
-            Settled::Pending | Settled::Written(Written::Rule(_)) => {}
+            Settled::Written(Written::Rule(_)) => {}
             Settled::Written(Written::Cleared(cleared)) => {
                 let removed = t!("condfmt.clear_removed", count = cleared.removed);
                 let trimmed = t!("condfmt.clear_trimmed", count = cleared.trimmed);
@@ -194,13 +194,18 @@ impl Workspace {
     }
 
     pub(super) fn abandon_condfmt(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        let command = match &self.condfmt {
-            CondFmt::Working(working) if working.document == id => working.command.long_job(),
-            CondFmt::Reading(reading) if reading.origin.document == id => LongJob::ClearingRules,
-            _ => return,
-        };
-        self.condfmt = CondFmt::Idle;
-        self.end_long_job(command, cx);
+        match &self.condfmt {
+            CondFmt::Working(working) if working.document == id => {
+                let job = working.command.long_job();
+                self.condfmt = CondFmt::Idle;
+                self.end_long_job(job, cx);
+            }
+            // The read ends its own pill when it returns.
+            CondFmt::Reading(reading) if reading.origin.document == id => {
+                self.condfmt = CondFmt::Idle;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -275,7 +280,7 @@ mod tests {
             trimmed: 1,
             others: Vec::new(),
         };
-        assert_eq!(settle(Outcome::Waiting), Settled::Pending);
+        assert_eq!(settle(Outcome::Waiting), Settled::NothingWritten(None));
         assert_eq!(
             settle(Outcome::Written(Written::Rule(RuleAdded::Added))),
             Settled::Written(Written::Rule(RuleAdded::Added))

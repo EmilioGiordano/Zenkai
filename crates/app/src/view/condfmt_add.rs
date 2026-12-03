@@ -41,6 +41,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,7 +49,7 @@ mod tests {
     use zenkai_types::{CellPos, Range, SheetId};
 
     use super::add_rule_write;
-    use crate::view::condfmt_job::{Outcome, Slot, Written, edit};
+    use crate::view::condfmt_job::{Outcome, Slot, Written, apply, edit};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -118,5 +119,29 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         assert_eq!(run(&mut book, &stop, ""), (Outcome::Failed, false));
         assert!(!highlighted(&book, "A2"));
+    }
+
+    #[test]
+    fn a_cancel_that_arrives_while_the_real_add_writes_takes_the_rule_back() {
+        let mut book = column(&["1", "20"]);
+        let depth = book.undo_depth();
+        let calls = Cell::new(0);
+        let (outcome, result) = apply(
+            &mut book,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+            add_rule_write(
+                SHEET,
+                [Range::parse_a1("A1:A2").unwrap()],
+                HighlightRule::GreaterThan("10".to_string()),
+                Preset::LightRedFill,
+            ),
+        );
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert!(result.is_ok());
+        assert!(!highlighted(&book, "A2"));
+        assert_eq!(book.undo_depth(), depth);
     }
 }

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use gpui_kit::*;
 use zenkai_engine::{ClearedRules, EngineError, Workbook};
@@ -22,12 +21,14 @@ pub(super) struct Alert {
     pub(super) ok_focus: FocusHandle,
 }
 
-// The rules the selection touches are being read on the worker; `cancel` doubles as the token
-// that tells the result of this read from one of an older, cancelled read.
+// The rules the selection touches are being read on the worker. The state and the pill stay
+// until the read returns, so reads never stack; Esc only marks its result as discarded, and
+// `token` tells the result from one of an older read.
 pub(super) struct Reading {
     pub(super) origin: Origin,
     pub(super) selection: [Range; 1],
-    pub(super) cancel: Arc<AtomicBool>,
+    token: Arc<()>,
+    discarded: bool,
 }
 
 fn clear_rules_write(
@@ -63,11 +64,7 @@ impl Workspace {
     pub(super) fn open_clear_condfmt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.condfmt {
             CondFmt::Dialog(_) | CondFmt::Alert(_) => return,
-            CondFmt::Reading(_) | CondFmt::Working(_) => {
-                self.notify(Severity::Info, t!("condfmt.ignored_while_busy"), cx);
-                return;
-            }
-            CondFmt::Idle => {}
+            CondFmt::Reading(_) | CondFmt::Working(_) | CondFmt::Idle => {}
         }
         if !self.condfmt_guard(cx) {
             return;
@@ -86,12 +83,13 @@ impl Workspace {
         let selection = self.grid.read(cx).selection();
         let ranges = [selection.range()];
         let (origin, sheet) = (Origin::of(document, selection), document.sheet);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let token = Arc::clone(&cancel);
+        let token = Arc::new(());
+        let sent = Arc::clone(&token);
         self.condfmt = CondFmt::Reading(Box::new(Reading {
             origin,
             selection: ranges,
-            cancel,
+            token,
+            discarded: false,
         }));
         self.start_long_job(LongJob::ClearingRules, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -102,7 +100,7 @@ impl Workspace {
                     })
                     .await;
             let update = this.update_in(cx, |this, window, cx| {
-                this.finish_clear_outlook(&token, outlook, window, cx)
+                this.finish_clear_outlook(&sent, outlook, window, cx)
             });
             if let Err(error) = update {
                 tracing::debug!(%error, "workspace closed while the rules were read");
@@ -113,22 +111,28 @@ impl Workspace {
 
     fn finish_clear_outlook(
         &mut self,
-        token: &Arc<AtomicBool>,
+        token: &Arc<()>,
         outlook: Result<ClearedRules, EngineError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(&self.condfmt, CondFmt::Reading(reading) if Arc::ptr_eq(&reading.cancel, token))
+        self.end_long_job(LongJob::ClearingRules, cx);
+        if !matches!(&self.condfmt, CondFmt::Reading(reading) if Arc::ptr_eq(&reading.token, token))
         {
             return;
         }
         let CondFmt::Reading(reading) = std::mem::take(&mut self.condfmt) else {
             return;
         };
-        self.end_long_job(LongJob::ClearingRules, cx);
         let Reading {
-            origin, selection, ..
+            origin,
+            selection,
+            discarded,
+            ..
         } = *reading;
+        if discarded || self.documents.active_id() != Some(origin.document) {
+            return;
+        }
         let current = self
             .documents
             .active()
@@ -170,6 +174,16 @@ impl Workspace {
         }
     }
 
+    // Esc while the rules are read: the result is dropped when it arrives.
+    pub(super) fn discard_condfmt_read(&mut self, cx: &mut Context<Self>) {
+        if let CondFmt::Reading(reading) = &mut self.condfmt
+            && !reading.discarded
+        {
+            reading.discarded = true;
+            self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
+        }
+    }
+
     fn start_clear_condfmt(
         &mut self,
         sheet: SheetId,
@@ -208,6 +222,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -215,7 +230,7 @@ mod tests {
     use zenkai_types::{CellPos, Range, SheetId};
 
     use super::{AfterOutlook, after_outlook, clear_rules_write};
-    use crate::view::condfmt_job::{Outcome, Slot, Written, edit};
+    use crate::view::condfmt_job::{Outcome, Slot, Written, apply, edit};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -327,5 +342,28 @@ mod tests {
             after_outlook(&outlook(0, 2, vec![(OtherRule::Top10, 1)])),
             AfterOutlook::Ask
         );
+        assert_eq!(
+            after_outlook(&outlook(1, 0, vec![(OtherRule::DataBar, 1)])),
+            AfterOutlook::Ask
+        );
+    }
+
+    #[test]
+    fn a_cancel_that_arrives_while_the_real_clear_writes_restores_the_rules() {
+        let mut book = highlighted_column();
+        let depth = book.undo_depth();
+        let calls = Cell::new(0);
+        let (outcome, result) = apply(
+            &mut book,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+            clear_rules_write(SHEET, range("A1:A2")),
+        );
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert!(result.is_ok());
+        assert!(highlighted(&book));
+        assert_eq!(book.undo_depth(), depth);
     }
 }

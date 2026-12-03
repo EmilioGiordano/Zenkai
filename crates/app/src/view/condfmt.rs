@@ -13,7 +13,6 @@ use super::{Severity, Workspace};
 use crate::condfmt::RuleKind;
 use crate::condfmt::reference::{absolute, with_clicked_cell};
 use crate::document::EditMark;
-use crate::job_pill::LongJob;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PreviewNote {
@@ -78,8 +77,15 @@ fn field_state(
 }
 
 impl Workspace {
+    // A read that outlives a switch to another workbook is no reason to refuse commands there.
     pub(super) fn condfmt_is_busy(&self) -> bool {
-        matches!(self.condfmt, CondFmt::Reading(_) | CondFmt::Working(_))
+        match &self.condfmt {
+            CondFmt::Working(_) => true,
+            CondFmt::Reading(reading) => {
+                Some(reading.origin.document) == self.documents.active_id()
+            }
+            CondFmt::Idle | CondFmt::Dialog(_) | CondFmt::Alert(_) => false,
+        }
     }
 
     pub(super) fn condfmt_sheet_locked(&self) -> bool {
@@ -129,11 +135,7 @@ impl Workspace {
                 self.focus_condfmt_first(window, cx);
                 return;
             }
-            CondFmt::Reading(_) | CondFmt::Working(_) => {
-                self.notify(Severity::Info, t!("condfmt.ignored_while_busy"), cx);
-                return;
-            }
-            CondFmt::Idle => {}
+            CondFmt::Reading(_) | CondFmt::Working(_) | CondFmt::Idle => {}
         }
         if !self.condfmt_guard(cx) {
             return;
@@ -245,11 +247,7 @@ impl Workspace {
     pub(super) fn cancel_condfmt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.condfmt {
             CondFmt::Working(working) => working.cancel.store(true, Ordering::Relaxed),
-            CondFmt::Reading(_) => {
-                self.condfmt = CondFmt::Idle;
-                self.end_long_job(LongJob::ClearingRules, cx);
-                self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
-            }
+            CondFmt::Reading(_) => self.discard_condfmt_read(cx),
             CondFmt::Idle | CondFmt::Dialog(_) | CondFmt::Alert(_) => return,
         }
         self.focus_grid(window, cx);
