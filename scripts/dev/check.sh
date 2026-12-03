@@ -39,7 +39,8 @@ branch=$(git -C "$worktree" rev-parse --abbrev-ref HEAD)
 branch=${branch//\//-}
 
 index= holding=
-release() { [ -n "$holding" ] && rm -f "$lock/owner" && rmdir "$lock"; }
+me="$$ $(date +%s) check.sh $mode $branch"
+release() { [ -n "$holding" ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$me" ] && rm -f "$lock/owner" && rmdir "$lock"; }
 cleanup() { [ -n "$index" ] && rm -f "$index"; release; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -55,21 +56,45 @@ rm -f "$index"
 base=$(git -C "$worktree" merge-base HEAD origin/next 2>/dev/null ||
   git -C "$worktree" merge-base HEAD origin/main) || exit 2
 
+# Usage: lock_is_stale <owner text>. The owner text is "<pid> <start time> <command>".
+lock_is_stale() {
+  local pid started now
+  now=$(date +%s)
+  if [ -z "$1" ]; then
+    # A holder that died between mkdir and writing its owner leaves an empty lock.
+    started=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null) || return 1
+    [ $((now - started)) -gt 300 ]
+    return
+  fi
+  read -r pid started _ <<<"$1"
+  [[ "$started" =~ ^[0-9]+$ ]] || started=0
+  # Windows reuses pids, so a live pid behind a lock older than any check is someone else.
+  ! kill -0 "$pid" 2>/dev/null || [ $((now - started)) -gt 10800 ]
+}
+
 announced=
 until mkdir "$lock" 2>/dev/null; do
   owner=$(cat "$lock/owner" 2>/dev/null)
-  pid=${owner%% *}
-  if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-    # The holder died without its trap: take the lock over. Re-reading the owner first keeps
-    # a second waiter from removing the lock the first one just took over.
-    [ "$(cat "$lock/owner" 2>/dev/null)" = "$owner" ] && rm -f "$lock/owner" && rmdir "$lock" 2>/dev/null
+  if lock_is_stale "$owner"; then
+    # The rename lets one waiter win. If the lock it moved is not the one it judged stale,
+    # another waiter already replaced it, so it goes back.
+    stale=$lock.stale.$$
+    if mv "$lock" "$stale" 2>/dev/null; then
+      if [ "$(cat "$stale/owner" 2>/dev/null)" = "$owner" ]; then
+        echo "== took over a stale build lock: ${owner:-no owner}"
+        rm -f "$stale"/owner*
+        rmdir "$stale"
+      elif [ ! -e "$lock" ]; then
+        mv "$stale" "$lock"
+      fi
+    fi
     continue
   fi
   [ -z "$announced" ] && echo "== waiting for the build lock, held by: ${owner:-starting}" && announced=1
   sleep 5
 done
 holding=1
-echo "$$ check.sh $mode $branch" >"$lock/owner"
+echo "$me" >"$lock/owner.$$" && mv "$lock/owner.$$" "$lock/owner" || exit 2
 
 if [ ! -e "$checkout/.git" ]; then
   git -C "$worktree" worktree add --detach "$checkout" "$base" >/dev/null || exit 2
