@@ -137,7 +137,7 @@ impl Workspace {
                 self.render_condfmt_alert(alert, window, cx)
                     .into_any_element(),
             ),
-            CondFmt::Idle | CondFmt::Adding(_) | CondFmt::Clearing(_) => None,
+            CondFmt::Idle | CondFmt::Reading(_) | CondFmt::Working(_) => None,
         }
     }
 
@@ -316,7 +316,7 @@ impl Workspace {
         let (focus, stops) = match &self.condfmt {
             CondFmt::Dialog(dialog) => (dialog.focus.clone(), dialog_stops(dialog.kind)),
             CondFmt::Alert(alert) => (alert.focus.clone(), ALERT_STOPS),
-            CondFmt::Idle | CondFmt::Adding(_) | CondFmt::Clearing(_) => return,
+            CondFmt::Idle | CondFmt::Reading(_) | CondFmt::Working(_) => return,
         };
         self.close_condfmt_list(cx);
         crate::dialog_focus::cycle(&focus, stops, forward, window, cx);

@@ -37,8 +37,10 @@ mod closing;
 mod condfmt;
 mod condfmt_actions;
 mod condfmt_add;
+mod condfmt_check;
 mod condfmt_clear;
 mod condfmt_combo;
+mod condfmt_job;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
@@ -1706,7 +1708,6 @@ impl Workspace {
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_condfmt(id, cx);
-                    this.abandon_clear_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
@@ -1729,7 +1730,6 @@ impl Workspace {
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
                     this.abandon_condfmt(id, cx);
-                    this.abandon_clear_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
@@ -1788,7 +1788,6 @@ impl Workspace {
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
                 this.finish_condfmt(id, cx);
-                this.finish_clear_condfmt(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
                 this.finish_undo_transient(id, cx);
