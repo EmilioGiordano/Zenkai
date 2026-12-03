@@ -28,6 +28,7 @@ impl Workspace {
         let theme = cx.theme();
         let panel = dialog_panel(theme)
             .id("text-columns-advanced")
+            .debug_selector(|| "text-columns-advanced".to_string())
             .key_context("TextColumnsAdvanced")
             .track_focus(&wizard.focus)
             .role(Role::Dialog)
@@ -129,6 +130,7 @@ impl Workspace {
         }
         let panel = dialog_panel(theme)
             .id("text-columns-confirm")
+            .debug_selector(|| "text-columns-confirm".to_string())
             .key_context("TextColumnsConfirm")
             .track_focus(&wizard.focus)
             .role(Role::AlertDialog)

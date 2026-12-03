@@ -112,20 +112,24 @@ fn text_to_columns_opens_its_wizard_on_a_selection_that_starts_below_a1(cx: &mut
     assert!(app.update(|workspace, _| workspace.text_columns_open()));
 }
 
+fn assert_drawn_inside_the_window(app: &mut Harness<'_>, selector: &'static str) {
+    let panel = app
+        .drawn_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"));
+    assert!(panel.size.width > px(0.0) && panel.size.height > px(0.0));
+    assert!(
+        panel.is_contained_within(&window_area()),
+        "{selector} is at {panel:?}, outside the window {:?}",
+        window_area()
+    );
+}
+
 #[gpui_kit::test]
 fn the_text_to_columns_wizard_is_drawn_inside_the_window(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, column(&["7", "ana,10", "bea,20"]));
     app.select("A2:A3");
     app.dispatch(actions::TextToColumns);
-    let panel = app
-        .drawn_bounds("text-columns-dialog")
-        .expect("the wizard panel is drawn");
-    assert!(panel.size.width > px(0.0) && panel.size.height > px(0.0));
-    assert!(
-        panel.is_contained_within(&window_area()),
-        "the wizard is at {panel:?}, outside the window {:?}",
-        window_area()
-    );
+    assert_drawn_inside_the_window(&mut app, "text-columns-dialog");
 }
 
 #[gpui_kit::test]
@@ -150,4 +154,31 @@ fn a_refused_text_to_columns_leaves_no_session_and_fill_series_still_opens(
     app.select("A1:A3");
     app.dispatch(actions::FillSeries);
     assert!(app.update(|workspace, _| workspace.fill_series_is_open()));
+}
+
+#[gpui_kit::test]
+fn the_text_to_columns_advanced_dialog_is_drawn_inside_the_window(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a;b", "c;d"]));
+    app.select("A1:A2");
+    app.dispatch(actions::TextToColumns);
+    app.dispatch(actions::TextToColumnsAdvanced);
+    assert_drawn_inside_the_window(&mut app, "text-columns-advanced");
+}
+
+#[gpui_kit::test]
+fn the_text_to_columns_replace_confirmation_is_drawn_inside_the_window(cx: &mut TestAppContext) {
+    let mut book = column(&["a;b", "c;d"]);
+    book.set_inputs(
+        SHEET,
+        CellPos::parse_a1("B1").unwrap(),
+        &[vec!["kept".to_string()]],
+    )
+    .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1:A2");
+    app.dispatch(actions::TextToColumns);
+    app.dispatch(actions::TextToColumnsSemicolon);
+    app.dispatch(actions::TextToColumnsFinish);
+    assert_drawn_inside_the_window(&mut app, "text-columns-confirm");
+    assert_eq!(app.input("B1"), "kept");
 }
