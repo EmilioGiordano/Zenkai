@@ -212,6 +212,9 @@ cargo clippy -p <crates> --all-targets -- -D warnings
 cargo test -p <crates>
 ```
 
+Or `scripts/dev/check.sh <quick|test|full>`, which runs them on the crates you touched and
+their dependents (see `docs/DEVELOPMENT.md`). The commands above stay valid.
+
 GitHub CI (`ci.yml`) is the gate for every PR, forks included: it runs on Windows, Linux
 and macOS. Staging is maintainer-only and not needed to contribute.
 
