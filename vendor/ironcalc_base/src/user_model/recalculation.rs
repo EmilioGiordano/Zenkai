@@ -4,7 +4,7 @@ use crate::{
     types::Cell,
     user_model::{
         history::{Diff, DiffList},
-        remove_duplicates::changed_cells,
+        remove_duplicates::{changed_cells, reordered_changed_cells},
     },
 };
 
@@ -124,6 +124,16 @@ impl PendingRecalculation {
                 } => {
                     if let Some(cells) = self.cells_mut() {
                         cells.extend(changed_cells(*sheet, removed_rows, old_cells));
+                    }
+                }
+                Diff::ReorderRows {
+                    sheet,
+                    moves,
+                    old_cells,
+                    ..
+                } => {
+                    if let Some(cells) = self.cells_mut() {
+                        cells.extend(reordered_changed_cells(*sheet, moves, old_cells));
                     }
                 }
                 Diff::SetRowHidden { sheet, row, .. } => self.add_row(model, *sheet, *row),

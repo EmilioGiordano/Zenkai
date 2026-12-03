@@ -370,7 +370,9 @@ mod tests {
     use super::*;
     use crate::fill::FillMode;
     use crate::workbook::Engine;
-    use zenkai_types::{CellPos, Contents, Range, SheetId};
+    use zenkai_types::{
+        BorderPreset, CellPos, CellView, ColIdx, Contents, Range, Rgb, RowIdx, SheetId, StyleChange,
+    };
 
     fn number_at(book: &Workbook, pos: CellPos) -> Option<f64> {
         match book.contents(SheetId(0)).unwrap()(pos) {
@@ -1060,6 +1062,181 @@ line 2"
         let sorted = book.sort(SheetId(0), range, zenkai_types::ColIdx::clamped(0), false);
         assert!(sorted.is_err());
         assert_eq!(book.input(SheetId(0), CellPos::default()), "b");
+    }
+
+    #[test]
+    fn sort_moves_dates_and_formats_with_their_row_and_undoes_in_one_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let at = |r: i64, c: i64| CellPos::new(RowIdx::clamped(r), ColIdx::clamped(c));
+        let rows: Vec<Vec<String>> = [["45361", "late"], ["45296", "early"], ["45342", "mid"]]
+            .iter()
+            .map(|r| r.iter().map(ToString::to_string).collect())
+            .collect();
+        book.set_inputs(sheet, at(0, 0), &rows).unwrap();
+        book.set_number_format(sheet, Range::single(at(0, 0)), "yyyy-mm-dd")
+            .unwrap();
+        book.set_number_format(sheet, Range::single(at(1, 0)), "dd/mm/yyyy")
+            .unwrap();
+        book.set_number_format(sheet, Range::single(at(2, 0)), "m/d/yyyy")
+            .unwrap();
+        book.apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
+            .unwrap();
+        book.apply_style(
+            sheet,
+            Range::single(at(0, 0)),
+            StyleChange::FontColor(Some(Rgb(0x112233))),
+        )
+        .unwrap();
+        book.apply_style(
+            sheet,
+            Range::single(at(0, 0)),
+            StyleChange::Borders(BorderPreset::All),
+        )
+        .unwrap();
+        book.apply_style(
+            sheet,
+            Range::new(at(0, 0), at(0, 1)),
+            StyleChange::Fill(Some(Rgb(0xFF0000))),
+        )
+        .unwrap();
+        book.apply_style(sheet, Range::single(at(1, 0)), StyleChange::Italic(true))
+            .unwrap();
+        book.apply_style(
+            sheet,
+            Range::single(at(1, 0)),
+            StyleChange::Borders(BorderPreset::Bottom),
+        )
+        .unwrap();
+        book.apply_style(
+            sheet,
+            Range::new(at(1, 0), at(1, 1)),
+            StyleChange::Fill(Some(Rgb(0x00FF00))),
+        )
+        .unwrap();
+        book.apply_style(
+            sheet,
+            Range::new(at(2, 0), at(2, 1)),
+            StyleChange::Fill(Some(Rgb(0x0000FF))),
+        )
+        .unwrap();
+
+        let column = |book: &Workbook, c: i64| -> Vec<CellView> {
+            (0..3).map(|r| book.cell(sheet, at(r, c))).collect()
+        };
+        let before_a = column(&book, 0);
+        let before_b = column(&book, 1);
+        assert_ne!(before_a[0].text, "45361");
+        assert_eq!(before_a[0].style.num_fmt, "yyyy-mm-dd");
+        assert_eq!(before_a[1].style.num_fmt, "dd/mm/yyyy");
+        assert_eq!(before_a[2].style.num_fmt, "m/d/yyyy");
+
+        let range = Range::new(at(0, 0), at(2, 1));
+        book.sort(sheet, range, ColIdx::clamped(0), false).unwrap();
+        let expected_a = vec![before_a[1].clone(), before_a[2].clone(), before_a[0].clone()];
+        let expected_b = vec![before_b[1].clone(), before_b[2].clone(), before_b[0].clone()];
+        assert_eq!(column(&book, 0), expected_a);
+        assert_eq!(column(&book, 1), expected_b);
+
+        book.undo().unwrap();
+        assert_eq!(column(&book, 0), before_a);
+        assert_eq!(column(&book, 1), before_b);
+
+        book.redo().unwrap();
+        assert_eq!(column(&book, 0), expected_a);
+        assert_eq!(column(&book, 1), expected_b);
+    }
+
+    #[test]
+    fn sort_leaves_a_text_header_above_numbers_in_place() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let at = |r: i64, c: i64| CellPos::new(RowIdx::clamped(r), ColIdx::clamped(c));
+        let rows: Vec<Vec<String>> = [
+            ["Name", "Amount"],
+            ["Carol", "30"],
+            ["Alice", "10"],
+            ["Bob", "20"],
+        ]
+        .iter()
+        .map(|r| r.iter().map(ToString::to_string).collect())
+        .collect();
+        book.set_inputs(sheet, at(0, 0), &rows).unwrap();
+        let range = Range::new(at(0, 0), at(3, 1));
+        let column = |book: &Workbook, c: i64| {
+            (0..4)
+                .map(|r| book.input(sheet, at(r, c)))
+                .collect::<Vec<_>>()
+        };
+
+        book.sort(sheet, range, ColIdx::clamped(1), false).unwrap();
+        assert_eq!(column(&book, 0), ["Name", "Alice", "Bob", "Carol"]);
+        assert_eq!(column(&book, 1), ["Amount", "10", "20", "30"]);
+
+        book.sort(sheet, range, ColIdx::clamped(0), true).unwrap();
+        assert_eq!(column(&book, 0), ["Name", "Carol", "Bob", "Alice"]);
+        assert_eq!(column(&book, 1), ["Amount", "30", "20", "10"]);
+
+        book.undo().unwrap();
+        assert_eq!(column(&book, 0), ["Name", "Alice", "Bob", "Carol"]);
+        assert_eq!(column(&book, 1), ["Amount", "10", "20", "30"]);
+
+        let mut styled_header = Workbook::new_empty().unwrap();
+        let text_rows: Vec<Vec<String>> = ["Title", "cherry", "apple", "banana"]
+            .iter()
+            .map(|value| vec![value.to_string()])
+            .collect();
+        styled_header
+            .set_inputs(sheet, at(0, 0), &text_rows)
+            .unwrap();
+        styled_header
+            .apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
+            .unwrap();
+        styled_header
+            .sort(sheet, Range::new(at(0, 0), at(3, 0)), ColIdx::clamped(0), false)
+            .unwrap();
+        let sorted_titles: Vec<String> = (0..4)
+            .map(|r| styled_header.input(sheet, at(r, 0)))
+            .collect();
+        assert_eq!(sorted_titles, ["Title", "apple", "banana", "cherry"]);
+        assert!(styled_header.cell(sheet, at(0, 0)).style.bold);
+    }
+
+    #[test]
+    fn sort_sorts_a_numeric_first_row_with_the_rest() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let at = |r: i64, c: i64| CellPos::new(RowIdx::clamped(r), ColIdx::clamped(c));
+        let rows: Vec<Vec<String>> = [["30", "last"], ["10", "first"], ["20", "middle"]]
+            .iter()
+            .map(|r| r.iter().map(ToString::to_string).collect())
+            .collect();
+        book.set_inputs(sheet, at(0, 0), &rows).unwrap();
+        book.apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
+            .unwrap();
+        book.apply_style(
+            sheet,
+            Range::single(at(0, 0)),
+            StyleChange::Fill(Some(Rgb(0xFFE0B2))),
+        )
+        .unwrap();
+
+        let range = Range::new(at(0, 0), at(2, 1));
+        book.sort(sheet, range, ColIdx::clamped(0), false).unwrap();
+        let values: Vec<String> = (0..3).map(|r| book.input(sheet, at(r, 0))).collect();
+        assert_eq!(values, ["10", "20", "30"]);
+        let labels: Vec<String> = (0..3).map(|r| book.input(sheet, at(r, 1))).collect();
+        assert_eq!(labels, ["first", "middle", "last"]);
+        assert!(!book.cell(sheet, at(0, 0)).style.bold);
+        assert_eq!(book.cell(sheet, at(0, 0)).style.fill, None);
+        assert!(book.cell(sheet, at(2, 0)).style.bold);
+        assert_eq!(book.cell(sheet, at(2, 0)).style.fill, Some(Rgb(0xFFE0B2)));
+
+        book.undo().unwrap();
+        let restored: Vec<String> = (0..3).map(|r| book.input(sheet, at(r, 0))).collect();
+        assert_eq!(restored, ["30", "10", "20"]);
+        assert!(book.cell(sheet, at(0, 0)).style.bold);
+        assert_eq!(book.cell(sheet, at(0, 0)).style.fill, Some(Rgb(0xFFE0B2)));
     }
 
     #[test]

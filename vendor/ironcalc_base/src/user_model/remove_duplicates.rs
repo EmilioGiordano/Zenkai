@@ -164,6 +164,12 @@ impl EmptyStyles {
     }
 }
 
+struct PreparedRowMove {
+    target: i32,
+    moved: Vec<(i32, Option<String>, Cell)>,
+    restyled: Vec<(i32, i32)>,
+}
+
 // Every cell a step of [Diff::RemoveDuplicateRows] writes or clears: where each recorded
 // cell was and, for a kept row, where it lands. Cells that were not there before nor after
 // do not change.
@@ -176,6 +182,22 @@ pub(super) fn changed_cells<'a>(
         let above = removed_rows.partition_point(|row| *row < kept.row);
         let kept_row = removed_rows.get(above) != Some(&kept.row);
         let landed = (kept_row && above > 0).then(|| (sheet, kept.row - above as i32, kept.column));
+        std::iter::once((sheet, kept.row, kept.column)).chain(landed)
+    })
+}
+
+// Every cell a step of [Diff::ReorderRows] writes or clears: where each recorded cell was
+// and where its row moves it.
+pub(super) fn reordered_changed_cells<'a>(
+    sheet: u32,
+    moves: &'a [(i32, i32)],
+    old_cells: &'a [KeptCell],
+) -> impl Iterator<Item = (u32, i32, i32)> + 'a {
+    let targets: HashMap<i32, i32> = moves.iter().copied().collect();
+    old_cells.iter().flat_map(move |kept| {
+        let landed = targets
+            .get(&kept.row)
+            .map(|target| (sheet, *target, kept.column));
         std::iter::once((sheet, kept.row, kept.column)).chain(landed)
     })
 }
@@ -287,6 +309,65 @@ impl UserModel<'_> {
         })
     }
 
+    /// Permutes the rows of `area` given by `moves` (`(source_row, target_row)`, 1-based),
+    /// moving values, rewritten formulas and cell formats together as one undo step. Each
+    /// listed row must lie inside `area`, appear at most once on each side, and the same
+    /// set of rows must appear on both sides. Rows not listed in `moves` stay put. Nothing
+    /// is written, nor an undo step added, when every listed row stays where it is.
+    pub fn reorder_rows(&mut self, area: &Area, moves: &[(i32, i32)]) -> Result<(), String> {
+        if !valid_area(area) {
+            return Err("Invalid area".to_string());
+        }
+        self.model.workbook.worksheet(area.sheet)?;
+        if moves.is_empty() {
+            return Ok(());
+        }
+        let row_span = area.row..area.row + area.height;
+        let mut sources: Vec<i32> = moves.iter().map(|(source, _)| *source).collect();
+        let mut targets: Vec<i32> = moves.iter().map(|(_, target)| *target).collect();
+        sources.sort_unstable();
+        targets.sort_unstable();
+        if sources.windows(2).any(|pair| pair[0] == pair[1])
+            || sources != targets
+            || !sources.iter().all(|row| row_span.contains(row))
+        {
+            return Err("Row moves must permute distinct rows within the area".to_string());
+        }
+        let moving: Vec<(i32, i32)> = moves
+            .iter()
+            .copied()
+            .filter(|(source, target)| source != target)
+            .collect();
+        if moving.is_empty() {
+            return Ok(());
+        }
+        let mut touched: Vec<i32> = moving.iter().map(|(_, target)| *target).collect();
+        touched.sort_unstable();
+        if self.array_in_rows(area, touched.iter().copied())?.is_some() {
+            return Err("Cannot sort a range that holds part of an array".to_string());
+        }
+        if self.restyled_slots_for(area, moving.iter().copied())? > MAX_RESTYLED_SLOTS {
+            return Err("Too many styled cells to reorder at once".to_string());
+        }
+        let (old_cells, empty_rows) = self.rows_cells(area, touched.iter().copied())?;
+        if let Err(error) = self.permute_rows(area, &moving) {
+            self.restore_rows_in(area, touched.iter().copied(), &old_cells, &empty_rows)?;
+            return Err(error);
+        }
+        self.push_diff_list(vec![Diff::ReorderRows {
+            sheet: area.sheet,
+            row: area.row,
+            column: area.column,
+            width: area.width,
+            height: area.height,
+            moves: moving,
+            old_cells,
+            empty_rows,
+        }]);
+        self.evaluate_if_not_paused();
+        Ok(())
+    }
+
     // The first merged range overlapping `area`, as (row, column, width, height). A merge
     // that does not read as a range covers no cell the model can tell.
     fn first_merge_in(&self, area: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
@@ -377,9 +458,17 @@ impl UserModel<'_> {
     // The anchor and size of the first array of more than one cell with a cell in `block`,
     // as (row, column, width, height). Moving part of one would split it.
     fn array_in(&self, block: &Area) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        self.array_in_rows(block, block.row..block.row + block.height)
+    }
+
+    fn array_in_rows(
+        &self,
+        block: &Area,
+        rows: impl IntoIterator<Item = i32>,
+    ) -> Result<Option<(i32, i32, i32, i32)>, String> {
         let data = &self.model.workbook.worksheet(block.sheet)?.sheet_data;
         let columns = block.column..block.column + block.width;
-        for row in block.row..block.row + block.height {
+        for row in rows {
             for (column, cell) in data.row_cells(row) {
                 if !columns.contains(&column) {
                     continue;
@@ -424,13 +513,21 @@ impl UserModel<'_> {
             .count() as u32)
     }
 
-    // At most how many empty cells compacting `block` writes to keep the style of the slots
-    // it moves, counted without visiting a slot.
+    // At most how many empty cells moving rows of `block` writes to keep the style of the
+    // slots it moves, counted without visiting a slot.
     fn restyled_slots(&self, block: &Area, removed: &[i32]) -> Result<u64, String> {
+        self.restyled_slots_for(block, moves(block, removed))
+    }
+
+    fn restyled_slots_for(
+        &self,
+        block: &Area,
+        row_moves: impl Iterator<Item = (i32, i32)>,
+    ) -> Result<u64, String> {
         let worksheet = self.model.workbook.worksheet(block.sheet)?;
         let styles = EmptyStyles::of(worksheet, block)?;
         let columns = block.column..block.column + block.width;
-        Ok(moves(block, removed)
+        Ok(row_moves
             .filter(|(source, target)| styles.row(*source) != styles.row(*target))
             .map(|(source, _)| {
                 let present = worksheet
@@ -446,11 +543,19 @@ impl UserModel<'_> {
     // The cells of `block` as they are, and the rows of it that are there without a cell,
     // which count towards the sheet's extent.
     fn block_cells(&self, block: &Area) -> Result<(Vec<KeptCell>, Vec<i32>), String> {
+        self.rows_cells(block, block.row..block.row + block.height)
+    }
+
+    fn rows_cells(
+        &self,
+        block: &Area,
+        rows: impl IntoIterator<Item = i32>,
+    ) -> Result<(Vec<KeptCell>, Vec<i32>), String> {
         let data = &self.model.workbook.worksheet(block.sheet)?.sheet_data;
         let columns = block.column..block.column + block.width;
         let mut cells = Vec::new();
         let mut empty_rows = Vec::new();
-        for row in block.row..block.row + block.height {
+        for row in rows {
             if data.has_row(row) && data.row_len(row) == 0 {
                 empty_rows.push(row);
             }
@@ -477,11 +582,32 @@ impl UserModel<'_> {
         let mut known_formulas = None;
         let mut freed = block.row;
         for (source, target) in moves(block, removed) {
-            self.move_row(block, (source, target), &styles, &mut known_formulas)?;
+            let prepared = self.prepare_row_move(block, (source, target), &styles)?;
+            self.apply_row_move(block, prepared, &mut known_formulas)?;
             freed = target + 1;
         }
         for row in freed..block.row + block.height {
             self.clear_row(block, row)?;
+        }
+        Ok(())
+    }
+
+    // Permutes the rows of `block` listed in `moves` (`(source, target)`), reading every
+    // moving row before writing over any of them so cycles do not overwrite unread sources.
+    pub(super) fn permute_rows(
+        &mut self,
+        block: &Area,
+        moves: &[(i32, i32)],
+    ) -> Result<(), String> {
+        self.fold_spills_in(block, moves.iter().map(|(_, target)| *target))?;
+        let styles = EmptyStyles::of(self.model.workbook.worksheet(block.sheet)?, block)?;
+        let prepared: Vec<PreparedRowMove> = moves
+            .iter()
+            .map(|&(source, target)| self.prepare_row_move(block, (source, target), &styles))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut known_formulas = None;
+        for row_move in prepared {
+            self.apply_row_move(block, row_move, &mut known_formulas)?;
         }
         Ok(())
     }
@@ -493,8 +619,18 @@ impl UserModel<'_> {
         old_cells: &[KeptCell],
         empty_rows: &[i32],
     ) -> Result<(), String> {
-        self.fold_spills(block)?;
-        for row in block.row..block.row + block.height {
+        self.restore_rows_in(block, block.row..block.row + block.height, old_cells, empty_rows)
+    }
+
+    pub(super) fn restore_rows_in(
+        &mut self,
+        block: &Area,
+        rows: impl IntoIterator<Item = i32> + Clone,
+        old_cells: &[KeptCell],
+        empty_rows: &[i32],
+    ) -> Result<(), String> {
+        self.fold_spills_in(block, rows.clone())?;
+        for row in rows {
             self.clear_row(block, row)?;
         }
         let worksheet = self.model.workbook.worksheet_mut(block.sheet)?;
@@ -515,10 +651,18 @@ impl UserModel<'_> {
     // them. Before the cells of `block` are written, each such array is folded back to its
     // anchor cell, so none of its spilled cells is moved or left behind.
     fn fold_spills(&mut self, block: &Area) -> Result<(), String> {
+        self.fold_spills_in(block, block.row..block.row + block.height)
+    }
+
+    fn fold_spills_in(
+        &mut self,
+        block: &Area,
+        rows: impl IntoIterator<Item = i32>,
+    ) -> Result<(), String> {
         let worksheet = self.model.workbook.worksheet_mut(block.sheet)?;
         let columns = block.column..block.column + block.width;
         let mut anchors = Vec::new();
-        for row in block.row..block.row + block.height {
+        for row in rows {
             let cells = worksheet.sheet_data.row_cells(row);
             for (column, cell) in cells.filter(|(column, _)| columns.contains(column)) {
                 if let Some(size) = cell.dynamic_range().filter(|size| *size != (1, 1)) {
@@ -545,15 +689,14 @@ impl UserModel<'_> {
         Ok(())
     }
 
-    // Writes the cells of row `source` of `block` over row `target` of it, formulas rewritten
-    // for their new row, and gives each slot without a cell the style it showed.
-    fn move_row(
-        &mut self,
+    // Reads the cells of row `source` of `block` and rewrites their formulas for `target`,
+    // plus any empty slots whose shown row or column style differs at `target`.
+    fn prepare_row_move(
+        &self,
         block: &Area,
         (source, target): (i32, i32),
         styles: &EmptyStyles,
-        known_formulas: &mut Option<HashMap<String, i32>>,
-    ) -> Result<(), String> {
+    ) -> Result<PreparedRowMove, String> {
         let sheet = block.sheet;
         let columns = block.column..block.column + block.width;
         let moved = self
@@ -579,7 +722,6 @@ impl UserModel<'_> {
             Vec::new()
         } else {
             columns
-                .clone()
                 .filter(|column| {
                     moved
                         .binary_search_by_key(column, |(moved, ..)| *moved)
@@ -589,8 +731,23 @@ impl UserModel<'_> {
                 .filter(|(column, style)| *style != styles.shown(target, *column))
                 .collect()
         };
+        Ok(PreparedRowMove {
+            target,
+            moved,
+            restyled,
+        })
+    }
+
+    fn apply_row_move(
+        &mut self,
+        block: &Area,
+        row_move: PreparedRowMove,
+        known_formulas: &mut Option<HashMap<String, i32>>,
+    ) -> Result<(), String> {
+        let sheet = block.sheet;
+        let target = row_move.target;
         self.clear_row(block, target)?;
-        for (column, formula, mut cell) in moved {
+        for (column, formula, mut cell) in row_move.moved {
             if let Some(formula) = formula {
                 let text = formula.strip_prefix('=').unwrap_or(&formula);
                 let hint = cell.get_formula().unwrap_or(-1);
@@ -610,7 +767,7 @@ impl UserModel<'_> {
                 .update_cell(target, column, cell)?;
         }
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
-        for (column, style) in restyled {
+        for (column, style) in row_move.restyled {
             worksheet.update_cell(target, column, Cell::EmptyCell { s: style })?;
         }
         Ok(())

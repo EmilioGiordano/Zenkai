@@ -127,6 +127,30 @@ impl<'a> UserModel<'a> {
                         empty_rows,
                     )?;
                 }
+                Diff::ReorderRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    moves,
+                    old_cells,
+                    empty_rows,
+                } => {
+                    needs_evaluation = true;
+                    self.restore_rows_in(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        moves.iter().map(|(_, target)| *target),
+                        old_cells,
+                        empty_rows,
+                    )?;
+                }
                 Diff::FillStyle {
                     sheet,
                     row,
@@ -829,6 +853,27 @@ impl<'a> UserModel<'a> {
                             height: *height,
                         },
                         removed_rows,
+                    )?;
+                }
+                Diff::ReorderRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    moves,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.permute_rows(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        moves,
                     )?;
                 }
                 Diff::FillStyle {

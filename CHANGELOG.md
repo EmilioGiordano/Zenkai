@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Quick Sort moves each cell's formatting (number and date formats, fills, borders, fonts and
+  alignment) with its row and restores both values and formats in one undo step, and leaves
+  a detected header row in place as Excel's "My data has headers" guess does
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424)).
 - The toolbar moves the controls that do not fit into a More menu, so nothing is clipped
   with the sidebar open at 1280 px or at a larger interface scale
   ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)).
