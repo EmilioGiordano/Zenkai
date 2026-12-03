@@ -227,7 +227,8 @@ Full gate, the commands CI and the maintainer run in this order:
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo nextest run
+cargo test --doc
 cargo deny check
 cargo build --release
 cargo test --manifest-path vendor/<crate>/Cargo.toml
