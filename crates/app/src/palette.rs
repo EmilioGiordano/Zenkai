@@ -590,14 +590,10 @@ mod tests {
         AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
         AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
         DuplicateSheet, FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList,
-        PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, TabColor,
-        TextToColumns, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
-        ToggleHeadings, UnhideSheet,
-        AutoSumMax, AutoSumMin, CancelFilter, ClearAllFilters, DeleteSheet, DuplicateSheet,
-        FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList, PaintFormat,
-        PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW, RotateDown,
-        RotateUp, RotateVerticalText, TabColor, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas,
-        ToggleGridlines, ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
+        PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
+        RotateDown, RotateUp, RotateVerticalText, TabColor, TextToColumns, ToggleAutoFilter,
+        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleShrinkToFit,
+        UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
