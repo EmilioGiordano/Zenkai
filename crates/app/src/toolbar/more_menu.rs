@@ -8,6 +8,7 @@ use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use super::{FormatPainterButton, menu_items as autosum_items};
 use crate::actions::*;
+use crate::condfmt::menus::condfmt_menu;
 use crate::interface_scale;
 use crate::keymap;
 
@@ -301,6 +302,12 @@ pub(super) fn more_menu(
     let mut menu = menu.scrollable(true).max_h(px(height));
     for id in moved {
         menu = match *id {
+            "condfmt" => menu.submenu(
+                t!("toolbar.conditional_formatting"),
+                window,
+                cx,
+                condfmt_menu,
+            ),
             "autosum" => menu.submenu(t!("toolbar.autosum"), window, cx, |menu, _, _| {
                 autosum_items()
                     .into_iter()
@@ -352,7 +359,7 @@ mod tests {
     #[test]
     fn every_control_that_can_move_has_a_row_or_a_submenu() {
         for id in overflow::movable_ids() {
-            let submenu = matches!(id, "autosum" | "borders" | "orientation");
+            let submenu = matches!(id, "condfmt" | "autosum" | "borders" | "orientation");
             assert!(
                 submenu || moved_row(id, &state(FormatPainterButton::Off)).is_some(),
                 "{id}"
