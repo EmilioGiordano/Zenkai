@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, EngineError, HighlightRule, Preset, RuleAdded, Workbook};
+use zenkai_engine::{EngineError, HighlightRule, Preset, RuleAdded, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId, WorkbookId};
 
@@ -43,8 +43,36 @@ pub(super) struct Adding {
     pub(super) cancel: Arc<AtomicBool>,
 }
 
+// The steps of a background add: nothing is written once it is cancelled, and a cancel that
+// arrives while it writes, or a write that fails, takes the step back.
+fn apply_add(
+    workbook: &mut Workbook,
+    sheet: SheetId,
+    selection: &[Range],
+    rule: &HighlightRule,
+    preset: Preset,
+    cancelled: impl Fn() -> bool,
+) -> (AddOutcome, Result<(), EngineError>) {
+    if cancelled() {
+        return (AddOutcome::Cancelled, Ok(()));
+    }
+    let depth = workbook.undo_depth();
+    let written = workbook.add_highlight_rule(sheet, selection, rule, preset);
+    let stopped = cancelled();
+    let undone = if stopped || written.is_err() {
+        workbook.take_back_past(depth)
+    } else {
+        Ok(())
+    };
+    match (written, undone) {
+        (Ok(_), Ok(())) if stopped => (AddOutcome::Cancelled, Ok(())),
+        (Ok(added), Ok(())) => (AddOutcome::Added(added), Ok(())),
+        (Err(error), Ok(())) | (_, Err(error)) => (AddOutcome::Failed, Err(error)),
+    }
+}
+
 // What the add queues on the document: it runs on the worker and leaves its outcome in the
-// slot for `finish_condfmt`, so a cancel before it runs writes nothing.
+// slot for `finish_condfmt`.
 fn add_rule_edit(
     slot: AddSlot,
     stop: Arc<AtomicBool>,
@@ -54,20 +82,31 @@ fn add_rule_edit(
     preset: Preset,
 ) -> impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static {
     move |workbook| {
-        if stop.load(Ordering::Relaxed) {
-            slot.fill(AddOutcome::Cancelled);
-            return Ok(());
+        let (outcome, result) = apply_add(workbook, sheet, &selection, &rule, preset, || {
+            stop.load(Ordering::Relaxed)
+        });
+        slot.fill(outcome);
+        result
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AddSettled {
+    Pending,
+    Written,
+    NothingWritten(Option<&'static str>),
+}
+
+// A failed add shows the engine's error through the edit batch, so it adds no notice here.
+fn settle_add(outcome: AddOutcome) -> AddSettled {
+    match outcome {
+        AddOutcome::Waiting => AddSettled::Pending,
+        AddOutcome::Added(RuleAdded::Added) => AddSettled::Written,
+        AddOutcome::Added(RuleAdded::AlreadyThere) => {
+            AddSettled::NothingWritten(Some(t!("condfmt.already_there")))
         }
-        match workbook.add_highlight_rule(sheet, &selection, &rule, preset) {
-            Ok(added) => {
-                slot.fill(AddOutcome::Added(added));
-                Ok(())
-            }
-            Err(error) => {
-                slot.fill(AddOutcome::Failed);
-                Err(error)
-            }
-        }
+        AddOutcome::Cancelled => AddSettled::NothingWritten(Some(t!("condfmt.cancelled"))),
+        AddOutcome::Failed => AddSettled::NothingWritten(None),
     }
 }
 
@@ -97,6 +136,7 @@ impl Workspace {
             add_rule_edit(left_by_edit, stop, sheet, selection, rule, preset),
         );
         if !queued {
+            self.refuse_unqueued_condfmt(cx);
             return;
         }
         self.condfmt = CondFmt::Adding(Box::new(Adding {
@@ -126,40 +166,14 @@ impl Workspace {
             return;
         };
         self.end_long_job(LongJob::CondFmt, cx);
-        let cancelled = adding.cancel.load(Ordering::Relaxed);
-        match outcome {
-            AddOutcome::Added(RuleAdded::Added) => {
-                if cancelled {
-                    self.undo_condfmt_add(id, cx);
-                    self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
+        match settle_add(outcome) {
+            AddSettled::Pending | AddSettled::Written => {}
+            AddSettled::NothingWritten(notice) => {
+                self.forget_unchanged_condfmt(id, adding.mark);
+                if let Some(notice) = notice {
+                    self.notify(Severity::Info, notice, cx);
                 }
             }
-            AddOutcome::Added(RuleAdded::AlreadyThere) => {
-                let notice = if cancelled {
-                    t!("condfmt.cancelled")
-                } else {
-                    t!("condfmt.already_there")
-                };
-                self.notify(Severity::Info, notice, cx);
-                self.forget_unchanged_condfmt(id, adding.mark);
-            }
-            AddOutcome::Cancelled => {
-                self.forget_unchanged_condfmt(id, adding.mark);
-                self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
-            }
-            AddOutcome::Failed | AddOutcome::Waiting => {}
-        }
-    }
-
-    fn undo_condfmt_add(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        let Some(document) = self.documents.get_mut(id) else {
-            return;
-        };
-        if document
-            .queue_user_edit(Box::new(|workbook| workbook.undo()))
-            .is_ok()
-        {
-            self.flush_edits(id, cx);
         }
     }
 
@@ -173,13 +187,14 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use zenkai_engine::{Engine, HighlightRule, Preset, RuleAdded, Workbook};
     use zenkai_types::{CellPos, Range, SheetId};
 
-    use super::{AddOutcome, AddSlot, add_rule_edit};
+    use super::{AddOutcome, AddSettled, AddSlot, add_rule_edit, apply_add, settle_add};
 
     const SHEET: SheetId = SheetId(0);
 
@@ -244,5 +259,50 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         assert_eq!(run(&mut book, &stop, ""), (AddOutcome::Failed, false));
         assert!(!highlighted(&book, "A2"));
+    }
+
+    #[test]
+    fn a_cancel_that_arrives_while_the_add_writes_takes_the_step_back() {
+        let mut book = column(&["1", "20"]);
+        let depth = book.undo_depth();
+        let calls = Cell::new(0);
+        let (outcome, result) = apply_add(
+            &mut book,
+            SHEET,
+            &[Range::parse_a1("A1:A2").unwrap()],
+            &HighlightRule::GreaterThan("10".to_string()),
+            Preset::LightRedFill,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+        );
+        assert_eq!(outcome, AddOutcome::Cancelled);
+        assert!(result.is_ok());
+        assert!(!highlighted(&book, "A2"));
+        assert_eq!(book.undo_depth(), depth);
+    }
+
+    #[test]
+    fn what_each_outcome_tells_the_user_and_whether_the_document_is_put_back() {
+        assert_eq!(settle_add(AddOutcome::Waiting), AddSettled::Pending);
+        assert_eq!(
+            settle_add(AddOutcome::Added(RuleAdded::Added)),
+            AddSettled::Written
+        );
+        assert_eq!(
+            settle_add(AddOutcome::Added(RuleAdded::AlreadyThere)),
+            AddSettled::NothingWritten(Some(
+                "An identical rule is already on the sheet, so nothing was added."
+            ))
+        );
+        assert_eq!(
+            settle_add(AddOutcome::Cancelled),
+            AddSettled::NothingWritten(Some("Cancelled. Nothing was changed."))
+        );
+        assert_eq!(
+            settle_add(AddOutcome::Failed),
+            AddSettled::NothingWritten(None)
+        );
     }
 }

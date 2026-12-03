@@ -379,6 +379,18 @@ impl Workspace {
         self.notify(Severity::Warning, t!("condfmt.stale"), cx);
     }
 
+    // The edit was not queued: another job holds the grid. A read-only workbook already told
+    // the user so.
+    pub(super) fn refuse_unqueued_condfmt(&mut self, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .active()
+            .is_some_and(|document| !document.read_only)
+        {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+        }
+    }
+
     // Puts the document back as it was when a rule edit ended up writing nothing.
     pub(super) fn forget_unchanged_condfmt(&mut self, id: WorkbookId, mark: EditMark) {
         let forgotten = self
