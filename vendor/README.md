@@ -846,6 +846,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `Cell::set_formula`) patches, and builds on the bulk row/column line-entries patch and the
   `paint_format` patch, which adds `Worksheet::row_styles`. Tests:
   `src/test/user_model/test_remove_duplicates.rs` and the module's own.
+- `UserModel::reorder_rows` permutes rows of an area, given as `(source, target)` pairs, as
+  Excel's sort moves them: values and formats move together, formulas are rewritten for
+  their new row, and rows left out of the pairs stay where they are, as the rows a filter
+  hides do. One `Diff::ReorderRows` undo step keeps the cells of the rows that move; undo
+  puts them back, redo permutes again from the pairs, a write that fails puts the cells
+  back, and the incremental recalculation reads where each recorded cell was and where it
+  landed. Nothing is written when no row moves. It refuses, changing nothing, pairs that
+  are not a permutation of distinct rows inside the area, an array of more than one cell in
+  the moving rows that evaluation does not spill again, the spill of an array anchored
+  outside them, and more than 4,000,000 empty cells to write for the moved styles; a
+  dynamic array anchored in them is folded and spills again where its anchor lands. It
+  shares the row moving of `remove_duplicate_rows`, split into reading every moving row
+  before writing any (`prepare_row_move`, `apply_row_move`) and narrowed to the rows that
+  move (`rows_cells`, `restore_rows_in`, `fold_spills_in`, `restyled_slots_for`)
+  (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
+  `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
+  `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing, with a typed `PaintFormatError` (`PastSheetEdge`, `PatternNotSupported`, `TooManyCells`), blocks past the sheet edge, patterns that cannot cover whole columns or the whole sheet, more than a million changes (a cell style or a row entry each, counted as planned so memory follows the cap) and plans that would look at more than 2^24 positions, snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles` with a change limit, `Worksheet::row_styles` and `Worksheet::column_styles` read from the first entries) for whole-row, whole-column and whole-sheet ranges, walking only source columns while keeping only cells whose style differs from the covering row or column style, skipping rows outside 1 to 1,048,576 that IronCalc's own reader can leave, checking every cell change before writing so a paint, undo or redo applies whole or not at all, and keeping the first of a row's repeated entries in place when it clears its style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). `Area` derives `Debug` and `PartialEq` so the tests can compare painted areas (`src/expressions/types.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
 - Excel's 1904 date system: `WorkbookSettings::date_system` (`DateSystem::Date1900` or
   `Date1904`, `src/types.rs`), set by the xlsx import. Every conversion in

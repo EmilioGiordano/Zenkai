@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Quick Sort moves each cell's formatting (number and date formats, fills, borders, fonts and
+  alignment) with its row and restores both values and formats in one undo step, and leaves
+  a detected header row in place as Excel's "My data has headers" guess does
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424)).
 - `Ctrl+[` selects the active cell's direct precedents and `Ctrl+]` selects its direct
   dependents on the active sheet, switching sheets when the first precedent lives on another
   sheet; both commands appear in the Edit group of the command palette. The dependents are

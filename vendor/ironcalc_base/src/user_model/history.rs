@@ -426,6 +426,19 @@ pub(crate) enum Diff {
         old_cells: Vec<KeptCell>,
         empty_rows: Vec<i32>,
     },
+    // Rows of an area permuted according to `moves` (`(source, target)`, 1-based, each row
+    // that moved). `old_cells` holds the cells of those rows as they were and `empty_rows`
+    // those of them that were there without a cell. Redo permutes the area again from `moves`.
+    ReorderRows {
+        sheet: u32,
+        row: i32,
+        column: i32,
+        width: i32,
+        height: i32,
+        moves: Vec<(i32, i32)>,
+        old_cells: Vec<KeptCell>,
+        empty_rows: Vec<i32>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -563,6 +576,14 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
                 ..
             }
             | Diff::RemoveDuplicateRows {
+                sheet,
+                row,
+                column,
+                width,
+                height,
+                ..
+            }
+            | Diff::ReorderRows {
                 sheet,
                 row,
                 column,

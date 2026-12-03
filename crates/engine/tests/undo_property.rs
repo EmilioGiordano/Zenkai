@@ -37,6 +37,8 @@ enum Op {
     Height(i64, f32),
     HideRow(i64, bool),
     RemoveDuplicates(i64, i64, i64, i64, i64, bool),
+    // Range corners, the key column's offset in it and whether the order is descending.
+    Sort(i64, i64, i64, i64, i64, bool),
     // Column, first and last row, and whether the pieces go to the next column instead of
     // replacing the source.
     TextToColumns(i64, i64, i64, bool),
@@ -165,6 +167,8 @@ fn op() -> impl Strategy<Value = Op> {
         ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>()).prop_map(
             |((a, b, c, d), key, headers)| Op::RemoveDuplicates(a, b, c, d, key, headers)
         ),
+        ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0..SIDE, any::<bool>())
+            .prop_map(|((a, b, c, d), key, descending)| Op::Sort(a, b, c, d, key, descending)),
         (0..SIDE, 0..SIDE, 0..SIDE, any::<bool>())
             .prop_map(|(c, a, b, beside)| Op::TextToColumns(c, a, b, beside)),
         (
@@ -284,6 +288,13 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
             return book
                 .remove_duplicate_rows(SHEET, target, headers, &[key])
                 .is_ok_and(|rows| rows.removed > 0);
+        }
+        // Rows already in order record no undo step, as in Excel; a refusal changes nothing.
+        Op::Sort(a, b, c, d, key, descending) => {
+            let target = range(*a, *b, *c, *d);
+            let key = target.start.col.offset(key % i64::from(target.cols()));
+            let depth = book.undo_depth();
+            return book.sort(SHEET, target, key, *descending).is_ok() && book.undo_depth() > depth;
         }
         // A refusal, such as a column with nothing to convert, changes nothing.
         Op::TextToColumns(c, a, b, beside) => {
