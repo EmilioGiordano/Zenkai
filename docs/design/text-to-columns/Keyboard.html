@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, keyboard path (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,sans-serif;padding:24px}
+h1{font-size:15px;color:#eee;margin:0 0 4px}h2{font-size:13px;color:#eee;margin:20px 0 8px}p.sub{color:#a3a5ab;max-width:1000px;line-height:1.55}
+.win{position:relative;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:420px;font-size:13px;overflow:hidden;margin-bottom:12px}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:230px;top:44px;width:520px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:12px 14px}
+.dlg h3{margin:0 0 8px;font-size:13px}
+.check{display:flex;align-items:center;gap:8px;height:28px}.box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px}
+.box.on{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.step{display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;width:315px}
+.num{width:20px;height:20px;border-radius:10px;background:#e6b450;color:#111;font-weight:600;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.keys{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.keys th,.keys td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.keys th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}.row{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}
+.tag{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:var(--sheet-accent);color:#06130c;font-size:11px;font-weight:700;text-align:center;line-height:18px;padding:0 5px;margin-right:6px}
+</style></head><body>
+<h1>Text to Columns — keyboard only</h1>
+<p class="sub">Every control is reachable from the keyboard; the mouse is never required. Zenkai dialogs use no <kbd>Alt</kbd>+letter mnemonics, and <kbd>Alt</kbd>+<kbd>N</kbd> and <kbd>Alt</kbd>+<kbd>A</kbd> are already bound in the keymap, so this wizard has none: no underlined letters, no tooltips naming them. The dimmed <kbd>Back</kbd> on step 1 and dimmed <kbd>Next</kbd> on step 3 are never tab stops and both carry <span style="color:#eee">aria-disabled="true"</span> (one rule: announced as unavailable, not hidden); <kbd>Tab</kbd> walks every other stop and <kbd>↑</kbd><kbd>↓</kbd> move inside radio groups and checkbox lists. <kbd>Enter</kbd> always activates the focused button — including on the fixed-width ruler, where break lines use <kbd>Insert</kbd>/<kbd>Space</kbd> instead (resolved). After <kbd>Next</kbd> or <kbd>Back</kbd>, focus lands on the first control of the new step. Step changes, the preview and step-3 columns have screen reader names (listed below). <kbd>Tab</kbd> moves between groups; in a checkbox list <kbd>↑</kbd><kbd>↓</kbd> only move focus and <kbd>Space</kbd> toggles the focused box. <kbd>Other</kbd> is two stops — its checkbox (labelled <b>Other:</b>), then its text field (no visible label, screen reader name "Other delimiter"); typing in the field checks it at once and clearing the field unchecks it, and <kbd>Space</kbd> in the field types a space. In a closed combobox or listbox (qualifier, date order, result columns) <kbd>Enter</kbd> activates the default button too; in the open date order list it picks the highlighted order. <kbd>Enter</kbd> is the default button (<b>Next &gt;</b> steps 1–2, <b>Finish</b> step 3, ring drawn); in the Other box it does nothing. <kbd>Finish</kbd> and <kbd>OK</kbd> are never dimmed: on invalid input they refuse in place with <span style="color:#eee">role="alert"</span>, announced once, and move focus to the cause. <b>Button order follows Excel</b>: the wizard footer reads <kbd>Cancel</kbd>, <kbd>&lt; Back</kbd>, <kbd>Next &gt;</kbd>, <kbd>Finish</kbd> and Tab visits them in that order; Advanced reads <kbd>Cancel</kbd>, <kbd>OK</kbd> (Advanced.html: stops 4 and 5). <b>One return rule</b>: after Cancel or Esc on the Finish-scan alertdialog, focus returns to <b>Finish</b> on every step, and one focus ring is drawn on it.</p>
+<div class="win t-dark" style="height:480px"><div class="tb"><span>Step 2 delimited, focus on the Delimiters group — 10 stops, Semicolon focused, Next is default</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<div class="focus" style="padding:4px 8px;margin:0 -8px"><div class="check"><span><span class="tag">1</span>Tab</span></div>
+<div class="check focus" style="padding:0 8px;margin:0 -8px"><span class="box on">✓</span><span>Semicolon (focused — Space toggles, arrows move focus only)</span></div>
+<div class="check"><span class="box"></span><span>Comma</span></div>
+<div class="check"><span class="box"></span><span>Space</span></div></div>
+<div class="check"><span class="box"></span><span><span class="tag">2</span>Other: (typing in the field checks it; clearing the field unchecks it)</span></div>
+<div class="check"><span style="margin-left:22px"><span class="tag">3</span></span><span style="width:36px;height:24px;border:1px solid var(--muted);border-radius:4px;display:inline-flex;align-items:center;justify-content:center" role="textbox" aria-label="Other delimiter">&nbsp;</span><span>(own stop, no visible label; Space types a space, Enter does nothing)</span></div>
+<div class="check"><span class="box"></span><span><span class="tag">4</span>Treat consecutive delimiters as one</span></div>
+<div class="check"><span><span class="tag">5</span>Text qualifier:</span><span>[" ▾] (combobox with a listbox popup; closed, Enter is Next; Space or Alt+↓ opens its three options)</span></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">6</span>Preview (scrolls) <span style="margin-left:auto"><span class="tag">7</span>Cancel <span class="tag">8</span>Back <span class="tag">9</span>Next (default, ring) <span class="tag">10</span>Finish — 10 stops; dimmed buttons are skipped</span></div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 group, 2 Other box, 3 Other field, 4 consecutive, 5 qualifier, 6 preview, 7 Cancel, 8 Back, 9 Next, 10 Finish</span></div></div>
+<div class="win t-dark" style="height:300px"><div class="tb"><span>Step 1, focus on the Original data type group — 5 stops (Back dimmed, skipped)</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 1 of 3</h3>
+<div class="focus" style="padding:2px 8px;margin:0 -8px"><div class="check"><span><span class="tag">1</span>Delimited (focused — ↑/↓ moves and selects)</span></div>
+<div class="check"><span>Fixed width</span></div></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">2</span>Preview (scrolls) <span style="margin-left:auto"><span class="tag">3</span>Cancel <span class="tag">4</span>Next (default, ring) <span class="tag">5</span>Finish (Back dimmed: not a stop)</span></div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 Original data type, 2 preview, 3 Cancel, 4 Next, 5 Finish</span></div></div>
+<div class="win t-dark"><div class="tb"><span>Step 2 fixed width, focus on the preview — caret at column 12</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<div class="check"><span><span class="tag">1</span>Preview, caret at column 12 (dashed marker)</span></div>
+<div class="check"><span><span class="tag">2</span>Selected break line (separator; ←/→ picks another line)</span></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)">Arrows move the caret; <kbd>Insert</kbd>/<kbd>Space</kbd> adds a line; <kbd>Delete</kbd> removes the selected line; <kbd>Shift</kbd>+arrows move it; <kbd>Enter</kbd> = default button <b>Next &gt;</b> (ring drawn), never a break.</div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">3</span>Cancel <span class="tag">4</span>Back <span class="tag">5</span>Next <span class="tag">6</span>Finish</div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 preview, 2 selected line, 3 Cancel, 4 Back, 5 Next, 6 Finish</span></div></div>
+<div class="win t-dark" style="height:300px"><div class="tb"><span>Step 2 fixed width, every break line deleted — 5 stops (no selected line to reach)</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<div class="check"><span><span class="tag">1</span>Preview, caret at column 12 (dashed marker); no separators exist, so Tab goes straight on</span></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">2</span>Cancel <span class="tag">3</span>Back <span class="tag">4</span>Next <span class="tag">5</span>Finish (writes each row unsplit)</div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 preview, 2 Cancel, 3 Back, 4 Next, 5 Finish</span></div></div>
+<div class="win t-dark"><div class="tb"><span>Step 3, focus on the result columns — 7 stops (date order disabled, not a stop)</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
+<div style="padding:4px 8px;margin:0 -8px" class="focus"><span><span class="tag">1</span>Result columns: ←/→ picks a column, header reads its format</span></div>
+<div class="check"><span><span class="tag">2</span>Format group (↑/↓ selects General, Text, Date, skip)</span></div>
+<div class="check"><span>Date order list (disabled unless Date is chosen — not a stop)</span></div>
+<div class="check"><span><span class="tag">3</span>Destination</span><span class="tag">4</span><span>Advanced…</span></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">5</span>Cancel <span class="tag">6</span>Back <span class="tag">7</span>Finish (Next is dimmed: not a stop)</div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 columns, 2 format, 3 destination, 4 Advanced, 5 Cancel, 6 Back, 7 Finish</span></div></div>
+<div class="win t-dark"><div class="tb"><span>Step 3 with Date chosen, focus on the date order list — 8 stops</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3>
+<div class="check"><span><span class="tag">1</span>Result columns: ←/→ picks a column, header reads Date: MDY</span></div>
+<div class="check"><span><span class="tag">2</span>Format group (↑/↓ selects General, Text, Date, skip)</span></div>
+<div style="padding:4px 8px;margin:0 -8px" class="focus"><span><span class="tag">3</span>Date order list, enabled because Date is chosen: Space or Alt+↓ opens its six orders, ↑/↓ change or highlight, Enter picks (open) or is Finish (closed), Esc closes only the list</span></div>
+<div class="check"><span class="tag">4</span><span>Destination</span><span class="tag">5</span><span>Advanced…</span></div>
+<div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">6</span>Cancel <span class="tag">7</span>Back <span class="tag">8</span>Finish (Next is dimmed: not a stop)</div></div>
+<div class="status"><span>Ready</span><span>Tab stops: 1 columns, 2 format, 3 date order, 4 destination, 5 Advanced, 6 Cancel, 7 Back, 8 Finish</span></div></div>
+<div class="win t-dark" style="height:330px"><div class="tb"><span>Finish-scan alertdialog over the inert wizard — 2 stops, focus opens on Cancel</span></div><div class="dlg" role="alertdialog" aria-modal="true" aria-label="Text to columns"><h3>Text to columns</h3><div class="check"><span>The split will change some values. 1 value in a General column will become a date. Do you want to continue?</span></div><div class="focus" style="padding:4px 8px;margin:0 -8px"><span><span class="tag">1</span>Cancel (focused when the dialog opens: Enter changes nothing; Esc does the same as Cancel)</span></div><div class="check"><span><span class="tag">2</span>OK (closes the dialog and the wizard, runs the split)</span></div><div style="margin-top:6px;font-size:12px;color:var(--muted)"><kbd>Tab</kbd> goes 1, 2, then back to 1; <kbd>Shift</kbd>+<kbd>Tab</kbd> goes 2, 1, then back to 2: focus cycles inside the dialog. The wizard behind is inert: none of its controls is a stop, and the Cancel, Back, Next and Finish of the wizard are skipped. Cancel or <kbd>Esc</kbd> closes the dialog and returns focus to <b>Finish</b> on Step 1, 2 and 3 alike, drawn with one ring; nothing is written.</div></div><div class="status"><span>Ready</span><span>Tab stops: 1 Cancel, 2 OK (cycle; the wizard is skipped)</span></div></div>
+<div class="win t-dark" style="height:360px"><div class="tb"><span>Step 3 after Finish from Step 1 or 2 found a refused destination — focus on Destination, 7 stops</span></div><div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3><div class="check"><span><span class="tag">1</span>Result columns</span></div><div class="check"><span><span class="tag">2</span>Format group (date order list only when Date is chosen)</span></div><div style="padding:4px 8px;margin:0 -8px" class="focus"><span><span class="tag">3</span>Destination (focus lands here when the wizard moves to Step 3: the title change is announced, then the inline error as an alert, or the Warning card for an array or merged range; the card itself is never focused)</span></div><div class="check"><span class="tag">4</span><span>Advanced…</span></div><div style="margin-top:6px;font-size:12px;color:var(--muted)"><span class="tag">5</span>Cancel <span class="tag">6</span>Back <span class="tag">7</span>Finish (Next is dimmed: not a stop). <kbd>Shift</kbd>+<kbd>Tab</kbd> from Destination goes to the format group; <kbd>Tab</kbd> goes on to Advanced. <kbd>Esc</kbd> cancels the wizard.</div></div><div class="status"><span>Ready</span><span>Tab stops: 1 columns, 2 format, 3 destination (focused), 4 Advanced, 5 Cancel, 6 Back, 7 Finish</span></div></div>
+<div class="row">
+<div class="step"><span class="num">1</span><span>Select one column, open the palette, type <i>text to columns</i>, <kbd>Enter</kbd> — or right click, arrows to Text to Columns…, <kbd>Enter</kbd>. Focus opens on step 1's Delimited/Fixed width group.</span></div>
+<div class="step"><span class="num">2</span><span><kbd>↑</kbd><kbd>↓</kbd> choose Delimited/Fixed width; <kbd>Tab</kbd> walks every stop — no <kbd>Alt</kbd> mnemonics. <kbd>Next</kbd>/<kbd>Back</kbd> move focus to the first control of the new step.</span></div>
+<div class="step"><span class="num">3</span><span><kbd>Enter</kbd> on a focused button activates that button; on the ruler it never adds a line. <kbd>Esc</kbd> = Cancel at any step, changes nothing; focus returns to the grid on close.</span></div>
+</div>
+<h2>Screen reader names</h2>
+<table class="keys"><tr><th>Element</th><th>Role</th><th>Name</th></tr>
+<tr><td>Step 1 group</td><td>radiogroup / radio</td><td>"Original data type" / "Delimited", "Fixed width"</td></tr>
+<tr><td>Wizard dialog</td><td>dialog</td><td>"Convert Text to Columns Wizard"; on a whole-column start the name is the visible title, "Convert Text to Columns Wizard - Step 2 of 3 (A1:A52310)" (ttc.title.step_range)</td></tr>
+<tr><td>Wizard step change</td><td>alert</td><td>"Step 2 of 3, delimiters" / "Step 3 of 3, column data format"; also announced when Finish from Step 1 or 2 moves the wizard to Step 3 after a refused destination, followed by the inline error or the Warning card</td></tr>
+<tr><td>Preview (steps 1–3)</td><td>region</td><td>"Preview of the first 100 rows"</td></tr>
+<tr><td>Delimiters</td><td>group</td><td>"Delimiters" (every Step 2 board: the group carries its name)</td></tr>
+<tr><td>Delimiter checkboxes</td><td>checkbox</td><td>"Tab", "Semicolon", …; Other's box checks itself on typing, and clearing its field unchecks it</td></tr>
+<tr><td>Other delimiter field (no visible label)</td><td>textbox</td><td>"Other delimiter" (its own stop; Space types a space, Enter does nothing)</td></tr>
+<tr><td>Qualifier</td><td>combobox with listbox popup</td><td>"Text qualifier" (aria-expanded when open; options ", ', {none}; ↑/↓ highlight, Enter picks and closes, Esc closes only the list)</td></tr>
+<tr><td>Date order</td><td>combobox with listbox popup</td><td>"Date order" (aria-disabled and not a stop unless Date is chosen; aria-expanded when open; options in Excel's order MDY, DMY, YMD, MYD, DYM, YDM; opens on the workbook locale order)</td></tr>
+<tr><td>Advanced fields</td><td>textbox / checkbox</td><td>"Decimal separator", "Thousands separator", "Trailing minus for negative numbers"; the equal-separators error is an alert and focus moves to Decimal</td></tr>
+<tr><td>Finish-scan dialog</td><td>alertdialog</td><td>Name and visible title "Text to columns" (ttc.replace.title); described by its lines (cells replaced, formulas, General losses, text turned into dates, unparsed dates); opens from Step 1, 2 or 3 whenever one count is not zero; modal, the wizard behind is inert; 2 stops, Cancel then OK, Tab and Shift+Tab cycle inside it; focus starts on Cancel and returns to Finish on Esc or Cancel, on every step</td></tr>
+<tr><td>Advanced buttons</td><td>button</td><td>"Cancel" then "OK" (Tab stops 4 and 5); Enter activates the focused one, Esc is Cancel</td></tr>
+<tr><td>Result columns, every column set to skip</td><td>listbox, aria-invalid</td><td>The refusal is an alert: "Every column is set to skip, so Finish would write nothing. Choose a format for at least one column." Finish stays enabled; focus moves to the list</td></tr>
+<tr><td>Busy pill</td><td>status</td><td>"Checking selection…" / "Splitting columns…"; no button, never focused</td></tr>
+<tr><td>Warning card</td><td>alert</td><td>"Warning" and its text (the array, merged, filtered and too-large refusals included); never focused, no Cancel; its close button is named "Close notification" (notice.close, "Cerrar la notificación")</td></tr>
+<tr><td>Step-3 columns</td><td>listbox / option</td><td>"Result columns" / "Column 3, Text"</td></tr>
+<tr><td>Fixed-width break line</td><td>separator</td><td>"Column break at 15, selected" (aria-valuenow 15, min 0, max 25; Tab reaches the selected line, ←/→ picks another)</td></tr>
+<tr><td>Destination error</td><td>alert</td><td>The inline error text; Finish stays enabled and refuses in place, moving focus to the field</td></tr></table>
+<h2>Key table</h2>
+<table class="keys"><tr><th>Key</th><th>Where</th><th>Does</th></tr>
+<tr><td><kbd>Enter</kbd></td><td>Any step</td><td>Default button (Next steps 1–2, Finish step 3, ring drawn); on a focused button activates it; in the Other box does nothing</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Qualifier, date order (closed), result columns (listbox)</td><td>Activates the default button, same as anywhere else; it never picks a value by itself</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Any step</td><td>Cancel: changes nothing, closes the wizard; focus returns to the grid. While the split runs after OK, Esc in the grid rolls it back (no undo step) and the status bar shows the same Info line</td></tr>
+<tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Finish-scan alertdialog</td><td>Cycle Cancel and OK; the inert wizard behind is skipped</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Finish-scan alertdialog</td><td>Same as its Cancel: closes the dialog, focus returns to Finish on Step 1, 2 and 3 alike (one ring), nothing is written</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>While the scan pill shows</td><td>Cancels the scan; the wizard is live again with every choice kept, focus on Finish. A second Esc cancels the wizard. The palette command palette.cancel_text_to_columns does the same. The status bar shows the Info line "Text to columns cancelled. Nothing was written."</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Wizard with a Warning card showing</td><td>Cancels the wizard like anywhere else; the card is not focused and has no Cancel</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Wizard after the too-large Warning card</td><td>Focus is on Finish, the button that was pressed; the card is not focused. Skip a column or change the destination, then Finish again</td></tr>
+<tr><td><kbd>Space</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd></td><td>Date order list</td><td>Opens the six orders; <kbd>↑</kbd><kbd>↓</kbd> highlight, <kbd>Enter</kbd> picks and closes, <kbd>Esc</kbd> closes only the list; closed, <kbd>↑</kbd><kbd>↓</kbd> change the order and <kbd>Enter</kbd> is Finish</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Checkbox lists</td><td>Move focus only; <kbd>Space</kbd> toggles the focused box</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Radio groups (step 1, step-3 format)</td><td>Move and select together</td></tr>
+<tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Step-3 result columns</td><td>Pick the column; its header reads its format</td></tr>
+<tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Fixed-width preview</td><td>Move the caret one column (<kbd>Shift</kbd>+arrows move the selected break)</td></tr>
+<tr><td><kbd>Insert</kbd> / <kbd>Space</kbd></td><td>Fixed-width preview</td><td>Add a break line at the caret</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd></td><td>Fixed-width preview</td><td>Move the selected break line</td></tr>
+<tr><td><kbd>Delete</kbd></td><td>Fixed-width preview</td><td>Removes the selected break line</td></tr>
+<tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Everywhere</td><td>Next / previous Tab stop (stops are numbered on each board; dimmed buttons are skipped)</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Step 1 or 2, destination refused by the scan</td><td>Finish moves the wizard to Step 3 and focus to Destination (every choice kept); there the key table above applies</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Grid, after Finish</td><td>Undoes the whole conversion in one step</td></tr></table>
+</body></html>

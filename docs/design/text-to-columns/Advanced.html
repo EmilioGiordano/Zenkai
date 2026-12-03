@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, Advanced dialog (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:420px;font-size:13px;margin-bottom:12px}
+.tb{height:34px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.back{position:absolute;left:220px;top:56px;width:540px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px 16px 12px;opacity:.55}
+.back h3{margin:0 0 2px;font-size:13px}
+.dlg{position:absolute;left:290px;top:120px;width:400px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 10px;font-size:13px}
+.frow{display:flex;align-items:center;gap:8px;min-height:30px}.frow .fld{width:60px;height:26px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit;text-align:center}
+.frow label{flex:1}
+.cbx{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none}
+.tag{display:inline-block;min-width:18px;height:18px;border-radius:9px;background:#4caf7a;color:#06130c;font-size:11px;font-weight:700;text-align:center;line-height:18px;padding:0 5px;margin-right:6px}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+</style></head><body>
+<h1>Text to Columns — Advanced dialog (dark)</h1>
+<p class="sub"><b>Advanced…</b> opens its own modal dialog over step 3, as in Excel, with <b>Cancel</b> and <b>OK</b>, in that order, as in the Finish-scan alertdialog, paste-special and goal-seek. Tab order: <span class="tag">1</span> Decimal separator → <span class="tag">2</span> Thousands separator → <span class="tag">3</span> Trailing minus → <span class="tag">4</span> Cancel → <span class="tag">5</span> OK. <kbd>Enter</kbd> activates the focused button, <kbd>Esc</kbd> cancels. Closing either way returns focus to the <b>Advanced…</b> button on step 3. The two fields sit under a Separators / Separadores group, as in Excel, and default to the workbook locale (English: <span style="color:#e8e8e8">.</span> and <span style="color:#e8e8e8">,</span>; Spanish workbook below: <span style="color:#e8e8e8">,</span> and <span style="color:#e8e8e8">.</span>). Rule drawn below: the two separators must differ and neither may be empty — <b>OK</b> stays enabled and focusable. Pressing it with equal or empty separators refuses in place with <span style="color:#e8e8e8">role="alert"</span>, announced once, and moves focus to the Decimal separator. A field is validated when it loses focus or on OK, never on every keystroke. The step-3 wizard waits behind; nothing is written until its <kbd>Finish</kbd>.</p>
+<div class="win t-dark" style="height:480px"><div class="tb"><span>Step 3 — Advanced… open (English locale, "." typed in both boxes — OK stays enabled, focus on Decimal)</span></div>
+<div class="back" aria-hidden="true"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3></div>
+<div class="dlg" role="dialog" aria-modal="true" aria-label="Advanced Text Import Settings"><h3>Advanced Text Import Settings</h3>
+<div style="font-size:12px;color:var(--muted);margin-bottom:2px">Separators</div>
+<div class="frow"><span class="tag">1</span><label for="a-dec">Decimal separator:</label><span class="fld focus" id="a-dec">.</span></div>
+<div class="frow"><span class="tag">2</span><label for="a-tho">Thousands separator:</label><span class="fld" id="a-tho">.</span></div>
+<div class="frow"><span class="tag">3</span><span class="cbx"></span><span>Trailing minus for negative numbers</span></div>
+<div style="font-size:12px;color:#f87171;margin:4px 0" role="alert">The decimal and thousands separators must differ and neither may be empty (both boxes drawn "." here).</div>
+<div class="foot"><span class="btn"><span class="tag">4</span>Cancel</span><span class="btn pri"><span class="tag">5</span>OK</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A5</span></div></div>
+<div class="win t-dark"><div class="tb"><span>Step 3 — Advanced… open (workbook locale es: decimal comma)</span></div>
+<div class="back" aria-hidden="true"><h3>Convert Text to Columns Wizard - Step 3 of 3</h3></div>
+<div class="dlg" role="dialog" aria-modal="true" aria-label="Configuración avanzada de importación de texto" lang="es"><h3>Configuración avanzada de importación de texto</h3>
+<div style="font-size:12px;color:var(--muted);margin-bottom:2px">Separadores</div>
+<div class="frow"><label for="a-dec2">Separador decimal:</label><span class="fld" id="a-dec2">,</span></div>
+<div class="frow"><label for="a-tho2">Separador de miles:</label><span class="fld" id="a-tho2">.</span></div>
+<div class="frow"><span class="cbx"></span><span>Signo menos final para números negativos</span></div>
+<div class="foot"><span class="btn">Cancelar</span><span class="btn pri">Aceptar</span></div></div>
+<div class="status"><span>Listo</span><span>Hoja1 &nbsp; A1:A5</span></div></div>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.adv.title</td><td>Advanced Text Import Settings</td><td>Configuración avanzada de importación de texto</td></tr>
+<tr><td>ttc.adv.separators</td><td>Separators</td><td>Separadores</td></tr>
+<tr><td>ttc.adv.decimal</td><td>Decimal separator:</td><td>Separador decimal:</td></tr>
+<tr><td>ttc.adv.thousands</td><td>Thousands separator:</td><td>Separador de miles:</td></tr>
+<tr><td>ttc.adv.trailing</td><td>Trailing minus for negative numbers</td><td>Signo menos final para números negativos</td></tr>
+<tr><td>ttc.adv.separators_equal</td><td>The decimal and thousands separators must differ and neither may be empty.</td><td>Los separadores decimal y de miles deben ser distintos y ninguno puede estar vacío.</td></tr>
+<tr><td>button.cancel / ok (in this order)</td><td>Cancel / OK</td><td>Cancelar / Aceptar</td></tr></table>
+</body></html>
