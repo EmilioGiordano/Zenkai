@@ -516,7 +516,9 @@ proptest! {
             .filter(|(at, _)| !is_hidden(*at))
             .map(|(_, line)| line.clone())
             .collect();
-        expected.sort_by(|a, b| excel_order(&a.key, &b.key, descending));
+        // Ordered by the typed key: a date format shows a number as a date, still a number.
+        let typed = |line: &RowEntry| keys[line.id[1..].parse::<usize>().unwrap()].as_str();
+        expected.sort_by(|a, b| excel_order(typed(a), typed(b), descending));
         let visible: Vec<RowEntry> = after
             .iter()
             .enumerate()
