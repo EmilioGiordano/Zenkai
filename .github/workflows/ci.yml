@@ -5,7 +5,7 @@ on:
     branches: [main, next]
     paths-ignore:
       - "docs/**"
-      - "scripts/**"
+      - "scripts/pr/**"
       - "**.md"
       - ".claude/**"
       - ".agents/**"
@@ -13,7 +13,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "docs/**"
-      - "scripts/**"
+      - "scripts/pr/**"
       - "**.md"
       - ".claude/**"
       - ".agents/**"
@@ -23,7 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Every push to next gets its own group, so a later push never replaces a pending run.
+  group: ci-${{ github.ref == 'refs/heads/next' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/next' }}
 
 env:
@@ -128,21 +129,26 @@ jobs:
           # Two commits so a PR can diff its merge commit against the base.
           fetch-depth: 2
 
-      # A push to next compares with the tip it replaced, which can be several commits back.
+      # A push to next compares with the tip it replaced, which can be several commits back. When
+      # that tip cannot be fetched the range is unknown, so the suites run.
       - name: Find whether vendor/ changed
         id: changed
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          base=HEAD^1
-          if [ "$GITHUB_REF" = refs/heads/next ] && git fetch --depth=1 origin "$BEFORE"; then
-            base=$BEFORE
-          fi
-          if [ "$GITHUB_REF" = refs/heads/main ] || ! git diff --quiet "$base" HEAD -- vendor/; then
-            echo "vendor=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "vendor=false" >> "$GITHUB_OUTPUT"
-          fi
+          vendor=true
+          case "$GITHUB_REF" in
+            refs/heads/main) ;;
+            refs/heads/next)
+              if git fetch --depth=1 origin "$BEFORE" && git diff --quiet "$BEFORE" HEAD -- vendor/; then
+                vendor=false
+              fi
+              ;;
+            *)
+              if git diff --quiet HEAD^1 HEAD -- vendor/; then vendor=false; fi
+              ;;
+          esac
+          echo "vendor=$vendor" >> "$GITHUB_OUTPUT"
 
       - name: Install the toolchain from rust-toolchain.toml
         if: steps.changed.outputs.vendor == 'true'
