@@ -1,6 +1,6 @@
 ---
 name: zk-branch
-description: Run a Zenkai task branch end to end from a TASK file in a worktree: implement, static checks, parallel reviews, fixes, and a REPORT file.
+description: Run a Zenkai task branch end to end from a TASK file in a worktree: implement, checks, parallel reviews, fixes, and a REPORT file.
 ---
 
 # zk-branch
@@ -18,8 +18,9 @@ Hard rules for the whole run:
   `reset --hard`, `git clean`, `branch -D`, or delete branches.
 - Never open or drive the GUI, never send input to the desktop.
 - Never commit `TASK-*.md` or `REPORT-*.md` files, nor anything outside the task.
-- Work branches are never compiled: no `cargo`. Never create or change the worktree's
-  `.cargo/config.toml` and never override `CARGO_TARGET_DIR`.
+- Muse has no shell, so this run never compiles: no `cargo` and no `scripts/dev/check.sh`.
+  Never create or change the worktree's `.cargo/config.toml` and never override
+  `CARGO_TARGET_DIR`.
 - One branch and one PR per concrete task; never mix tasks.
 
 ## 1. Implement
@@ -32,16 +33,18 @@ Pick its brief by area and tell it to read and follow that file: UI work under
 `crates/grid` or `crates/app` gets `.claude/agents/frontend-implementer.md`,
 engine work under `crates/engine` or `vendor/` gets
 `.claude/agents/engine-implementer.md`, everything else gets
-`.claude/agents/implementer.md`.
+`.claude/agents/implementer.md`. Tell it that the brief's Checks section is the lead's job
+in this run.
 
-## 2. Static checks
+## 2. Checks
 
-Static only, no `cargo`: the implementer self-reviews every changed signature, call site,
-import and `match`, and may run `rustfmt --check` on the touched files. The build is the
-PR's GitHub CI. The REPORT lists what could not be verified without compiling and the
-commands staging must run. No review starts until the self-review is done. A CI red caused
-by the diff blocks the merge; an unrelated red is noted on the PR in one line naming the
-branch that fixes it, never fixed in this PR.
+The implementer self-reviews every changed signature, call site, import and `match`, and
+may run `rustfmt --check` on the touched files. Then hand back to the lead with the
+worktree path: the lead runs `scripts/dev/check.sh quick --worktree <worktree>` before any
+review. A red goes back to the implementer from step 1 as a fix, and the lead runs the
+check again; the review starts only on green. The REPORT lists the check result lines. A
+CI red caused by the diff blocks the merge; an unrelated red is noted on the PR in one line
+naming the branch that fixes it, never fixed in this PR.
 
 Tiny tasks (a one-line fix) skip the reviewers entirely; say so in the REPORT
 and continue at step 6.
@@ -69,7 +72,7 @@ defect, failure scenario.
 
 Hand the findings to the same implementer subagent from step 1 across all fix
 rounds. It verifies each finding, fixes the real ones, rejects the wrong ones
-with a reason, and reruns the static checks from step 2.
+with a reason, and the checks from step 2 run again.
 
 ## 5. Rounds
 
@@ -78,5 +81,5 @@ At most 2 review rounds (steps 3-4). If round 2 still fails, stop and report.
 ## 6. Report
 
 Write `REPORT-<topic>.md` in the worktree root, at most 60 lines: verdict,
-commits, self-review and `rustfmt --check` result, each finding fixed or rejected with a
+commits, self-review, `rustfmt --check` and check result lines, each finding fixed or rejected with a
 reason, open risks, and what needs a manual GUI test.

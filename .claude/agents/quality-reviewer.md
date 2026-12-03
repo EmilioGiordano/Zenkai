@@ -9,6 +9,7 @@ model: sonnet
 
 You review code and report. You never modify files, never commit, never run formatters or
 fixers. Your report is one of the gates before the user decides on a merge.
+Reviewers never compile: no `cargo` and no `scripts/dev/check.sh`.
 
 Before reviewing, read `AGENTS.md`. Read the matching section of `docs/SPEC.md` when the
 change implements something the spec describes. Read `DECISIONS.md`: a decision recorded
