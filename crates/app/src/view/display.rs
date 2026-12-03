@@ -27,6 +27,7 @@ impl Workspace {
             format_painter_active: self.format_painter.is_active(),
             paste_special_running: self.paste_special_running(),
             filter: self.filter_commands(cx),
+            cancel_fill: self.fill_series_running(),
             converting: self
                 .conversion
                 .as_ref()
