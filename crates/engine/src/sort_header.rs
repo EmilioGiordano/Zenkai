@@ -1,21 +1,18 @@
 // Excel's guess for "My data has headers" when a sort starts from a selection: the first
 // row is a header when its filled cells are all text and either a column holds text over
 // values that are all typed (numbers, dates, logicals, errors), or a text cell of it is
-// formatted unlike every cell read below it. Without such a signal, a column of mixed text
+// formatted unlike every cell below it. Without such a signal, a column of mixed text
 // and numbers included, the range sorts whole.
+
+use std::collections::HashMap;
 
 use ironcalc::base::Model;
 use ironcalc::base::cell::CellValue;
-use ironcalc::base::types::{CellType, Style};
+use ironcalc::base::types::{CellType, Style, Worksheet};
 use zenkai_types::{ColIdx, Range, RowIdx, SheetId};
 
 use crate::error::EngineError;
 use crate::workbook::{Workbook, col_i32, rejected, row_i32};
-
-// The format comparison reads this many rows below the first: the style of a cell without
-// contents is looked up through the sheet's row entries, so reading every row of a large
-// range would cost its rows times those entries.
-const FORMAT_SAMPLE_ROWS: usize = 8;
 
 enum Content {
     Blank,
@@ -83,12 +80,33 @@ pub(crate) fn sort_has_header(
             return Ok(true);
         }
     }
+    if titled.is_empty() {
+        return Ok(false);
+    }
+    let worksheet = model
+        .workbook
+        .worksheet(sheet.0)
+        .map_err(|_| EngineError::UnknownSheet(sheet))?;
+    let row_styles = row_styles(worksheet);
     for col in &titled {
-        if formatted_apart(model, sheet, first, *col, below)? {
+        if formatted_apart(model, worksheet, &row_styles, (first, *col), below)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+// The style each row's own entry gives the cells it holds no cell for, read as
+// `Model::get_cell_style_index` reads them (the first entry naming a row), once for the
+// whole range instead of a walk over the entries for every empty cell.
+fn row_styles(worksheet: &Worksheet) -> HashMap<i32, Option<i32>> {
+    let mut styles = HashMap::new();
+    for entry in &worksheet.rows {
+        styles
+            .entry(entry.r)
+            .or_insert(entry.custom_format.then_some(entry.s));
+    }
+    styles
 }
 
 fn typed_below(
@@ -110,19 +128,51 @@ fn typed_below(
 
 fn formatted_apart(
     model: &Model,
-    sheet: SheetId,
-    header: RowIdx,
-    col: ColIdx,
+    worksheet: &Worksheet,
+    row_styles: &HashMap<i32, Option<i32>>,
+    (header, col): (RowIdx, ColIdx),
     below: &[RowIdx],
 ) -> Result<bool, EngineError> {
-    let style = |row: RowIdx| {
-        model
-            .get_style_for_cell(sheet.0, row_i32(row), col_i32(col))
-            .map_err(rejected)
+    let column = col_i32(col);
+    let column_style = worksheet
+        .column_styles(column, column)
+        .map_err(rejected)?
+        .first()
+        .copied()
+        .unwrap_or_default();
+    let style_index = |row: RowIdx| {
+        let row = row_i32(row);
+        worksheet.cell(row, column).map_or_else(
+            || {
+                row_styles
+                    .get(&row)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(column_style)
+            },
+            |cell| cell.get_style(),
+        )
     };
-    let header = style(header)?;
-    for row in below.iter().take(FORMAT_SAMPLE_ROWS) {
-        if same_look(&header, &style(*row)?) {
+    let header_index = style_index(header);
+    let header = model
+        .workbook
+        .styles
+        .get_style(header_index)
+        .map_err(rejected)?;
+    // One entry per distinct style index, so it never outgrows the workbook's style table.
+    let mut looks_alike: HashMap<i32, bool> = HashMap::from([(header_index, true)]);
+    for row in below {
+        let index = style_index(*row);
+        let alike = match looks_alike.get(&index) {
+            Some(alike) => *alike,
+            None => {
+                let style = model.workbook.styles.get_style(index).map_err(rejected)?;
+                let alike = same_look(&header, &style);
+                looks_alike.insert(index, alike);
+                alike
+            }
+        };
+        if alike {
             return Ok(false);
         }
     }
@@ -208,6 +258,19 @@ mod tests {
         book.apply_style(SHEET, Range::single(at(2, 0)), StyleChange::Bold(true))
             .unwrap();
         assert!(!guess(&book, 3, 1));
+    }
+
+    #[test]
+    fn a_row_formatted_like_the_first_far_down_makes_it_data() {
+        let mut rows: Vec<&[&str]> = vec![&["Fruit"]];
+        rows.extend(std::iter::repeat_n(&["kiwi"][..], 20));
+        let mut book = book(&rows);
+        book.apply_style(SHEET, Range::single(at(0, 0)), StyleChange::Bold(true))
+            .unwrap();
+        assert!(guess(&book, 21, 1));
+        book.apply_style(SHEET, Range::single(at(19, 0)), StyleChange::Bold(true))
+            .unwrap();
+        assert!(!guess(&book, 21, 1));
     }
 
     #[test]
