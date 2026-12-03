@@ -89,7 +89,7 @@ pub(crate) fn sort_has_header(
         .map_err(|_| EngineError::UnknownSheet(sheet))?;
     let row_styles = row_styles(worksheet);
     for col in &titled {
-        if formatted_apart(model, worksheet, &row_styles, (first, *col), below)? {
+        if formatted_apart(model, (sheet, worksheet), &row_styles, (first, *col), below)? {
             return Ok(true);
         }
     }
@@ -128,7 +128,7 @@ fn typed_below(
 
 fn formatted_apart(
     model: &Model,
-    worksheet: &Worksheet,
+    (sheet, worksheet): (SheetId, &Worksheet),
     row_styles: &HashMap<i32, Option<i32>>,
     (header, col): (RowIdx, ColIdx),
     below: &[RowIdx],
@@ -153,12 +153,15 @@ fn formatted_apart(
             |cell| cell.get_style(),
         )
     };
+    // The model reads a style through a cell; an empty cell walks the row entries, done once
+    // per distinct style here.
+    let style_at = |row: RowIdx| {
+        model
+            .get_style_for_cell(sheet.0, row_i32(row), column)
+            .map_err(rejected)
+    };
     let header_index = style_index(header);
-    let header = model
-        .workbook
-        .styles
-        .get_style(header_index)
-        .map_err(rejected)?;
+    let header = style_at(header)?;
     // One entry per distinct style index, so it never outgrows the workbook's style table.
     let mut looks_alike: HashMap<i32, bool> = HashMap::from([(header_index, true)]);
     for row in below {
@@ -166,8 +169,7 @@ fn formatted_apart(
         let alike = match looks_alike.get(&index) {
             Some(alike) => *alike,
             None => {
-                let style = model.workbook.styles.get_style(index).map_err(rejected)?;
-                let alike = same_look(&header, &style);
+                let alike = same_look(&header, &style_at(*row)?);
                 looks_alike.insert(index, alike);
                 alike
             }
