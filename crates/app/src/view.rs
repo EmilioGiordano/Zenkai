@@ -204,7 +204,7 @@ use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::spinner::Spinner;
-use lifecycle::Lifecycle;
+use lifecycle::{Lifecycle, Persistence};
 use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
@@ -377,6 +377,7 @@ pub struct Workspace {
     pdf_client: crate::pdf::PdfClient,
     text_watch: text_watch::TextWatch,
     lifecycle: Lifecycle,
+    persistence: Persistence,
     // A stronger goal asked while a close was already running; it decides how that close ends.
     pending_goal: Option<CloseGoal>,
     // Saves ahead of closing a tab or the app; `None` when no close waits on a save.
@@ -495,6 +496,7 @@ fn activates_button(event: &KeyDownEvent) -> bool {
 impl Workspace {
     pub fn new(initial: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let mut workspace = Self::assemble(window, cx);
+        workspace.persistence = Persistence::UserFiles;
         workspace.start_memory_sampler(window, cx);
         workspace.start_session(initial, window, cx);
         workspace.load_recent(cx);
@@ -652,6 +654,7 @@ impl Workspace {
             pdf_client: crate::pdf::PdfClient::next_to_exe(),
             text_watch: text_watch::TextWatch::default(),
             lifecycle: Lifecycle::Running,
+            persistence: Persistence::Off,
             pending_goal: None,
             departure: None,
             close_dialog: None,
@@ -2061,6 +2064,9 @@ impl Workspace {
     // Saves can finish out of order; each carries a generation and only the newest
     // one is written.
     fn save_recent(&mut self, cx: &mut Context<Self>) {
+        if self.persistence == Persistence::Off {
+            return;
+        }
         let generation = self.recent_saves.fetch_add(1, Ordering::SeqCst) + 1;
         let latest = self.recent_saves.clone();
         let list = self.recent.clone();

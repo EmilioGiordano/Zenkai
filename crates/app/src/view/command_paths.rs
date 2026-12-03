@@ -80,3 +80,26 @@ fn the_fill_down_shortcut_copies_the_top_cell_and_one_undo_takes_the_copies_back
     assert_eq!(app.input("A2"), "");
     assert_eq!(app.input("A3"), "");
 }
+
+#[gpui_kit::test]
+fn a_harness_workspace_never_writes_the_session_or_the_recent_files(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["1"]));
+    app.update(|workspace, cx| {
+        workspace.persist_session(cx);
+        workspace.remember_recent(std::path::Path::new("book.xlsx"), cx);
+    });
+    app.settle();
+    let (session_kept, session_queued, session_writing, recent_writes) =
+        app.update(|workspace, _| {
+            (
+                workspace.saved_session.is_some(),
+                workspace.unwritten_session.is_some(),
+                workspace.session_writing,
+                workspace
+                    .recent_saves
+                    .load(std::sync::atomic::Ordering::SeqCst),
+            )
+        });
+    assert!(!session_kept && !session_queued && !session_writing);
+    assert_eq!(recent_writes, 0);
+}

@@ -118,4 +118,11 @@ impl<'a> Harness<'a> {
             read(&workbook, document.sheet)
         })
     }
+
+    pub(super) fn update<R>(
+        &mut self,
+        change: impl FnOnce(&mut Workspace, &mut gpui_kit::Context<Workspace>) -> R,
+    ) -> R {
+        self.workspace.update(self.cx, change)
+    }
 }
