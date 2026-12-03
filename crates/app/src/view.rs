@@ -34,6 +34,8 @@ mod agent_review;
 mod chat_dock;
 mod close_dialog;
 mod closing;
+#[cfg(test)]
+mod command_paths;
 mod condfmt;
 mod condfmt_actions;
 mod condfmt_add;
