@@ -1,6 +1,6 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_types::{CellPos, Range, Rotation, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
@@ -79,6 +79,30 @@ fn the_fill_down_shortcut_copies_the_top_cell_and_one_undo_takes_the_copies_back
     app.undo();
     assert_eq!(app.input("A2"), "");
     assert_eq!(app.input("A3"), "");
+}
+
+fn rotation_of(app: &mut Harness<'_>, a1: &str) -> Rotation {
+    app.with_workbook(|workbook, sheet| {
+        workbook
+            .cell(sheet, CellPos::parse_a1(a1).unwrap())
+            .style
+            .rotation
+    })
+}
+
+#[gpui_kit::test]
+fn choosing_vertical_text_twice_turns_it_off_and_one_undo_brings_it_back(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["text", "more"]));
+    app.select("A1:A2");
+    app.dispatch(actions::RotateVerticalText);
+    assert_eq!(rotation_of(&mut app, "A1"), Rotation::Stacked);
+    assert_eq!(rotation_of(&mut app, "A2"), Rotation::Stacked);
+    app.dispatch(actions::RotateVerticalText);
+    assert_eq!(rotation_of(&mut app, "A1"), Rotation::Off);
+    assert_eq!(rotation_of(&mut app, "A2"), Rotation::Off);
+    app.undo();
+    assert_eq!(rotation_of(&mut app, "A1"), Rotation::Stacked);
+    assert_eq!(rotation_of(&mut app, "A2"), Rotation::Stacked);
 }
 
 #[gpui_kit::test]
