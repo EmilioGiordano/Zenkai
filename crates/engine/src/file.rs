@@ -371,7 +371,8 @@ mod tests {
     use crate::fill::FillMode;
     use crate::workbook::Engine;
     use zenkai_types::{
-        BorderPreset, CellPos, CellView, ColIdx, Contents, Range, Rgb, RowIdx, SheetId, StyleChange,
+        BorderPreset, CellPos, CellStyle, CellView, ColIdx, Contents, Range, Rgb, RowIdx, SheetId,
+        StyleChange,
     };
 
     fn number_at(book: &Workbook, pos: CellPos) -> Option<f64> {
@@ -1131,20 +1132,41 @@ line 2"
         assert_eq!(before_a[1].style.num_fmt, "dd/mm/yyyy");
         assert_eq!(before_a[2].style.num_fmt, "m/d/yyyy");
 
+        // A cell's own format: the shown one also takes the shared edge of the cell above or
+        // below, which belongs to that cell and changes with its neighbours.
+        let own = |book: &Workbook, c: i64| -> Vec<(String, CellStyle)> {
+            (0..3)
+                .map(|r| {
+                    let style = book
+                        .model
+                        .get_model()
+                        .get_style_for_cell(
+                            sheet.0,
+                            i32::try_from(r + 1).unwrap(),
+                            i32::try_from(c + 1).unwrap(),
+                        )
+                        .unwrap();
+                    (book.cell(sheet, at(r, c)).text, book.style_view(&style))
+                })
+                .collect()
+        };
+        let own_a = own(&book, 0);
+        let own_b = own(&book, 1);
+
         let range = Range::new(at(0, 0), at(2, 1));
         book.sort(sheet, range, ColIdx::clamped(0), false).unwrap();
-        let expected_a = vec![before_a[1].clone(), before_a[2].clone(), before_a[0].clone()];
-        let expected_b = vec![before_b[1].clone(), before_b[2].clone(), before_b[0].clone()];
-        assert_eq!(column(&book, 0), expected_a);
-        assert_eq!(column(&book, 1), expected_b);
+        let expected_a = vec![own_a[1].clone(), own_a[2].clone(), own_a[0].clone()];
+        let expected_b = vec![own_b[1].clone(), own_b[2].clone(), own_b[0].clone()];
+        assert_eq!(own(&book, 0), expected_a);
+        assert_eq!(own(&book, 1), expected_b);
 
         book.undo().unwrap();
         assert_eq!(column(&book, 0), before_a);
         assert_eq!(column(&book, 1), before_b);
 
         book.redo().unwrap();
-        assert_eq!(column(&book, 0), expected_a);
-        assert_eq!(column(&book, 1), expected_b);
+        assert_eq!(own(&book, 0), expected_a);
+        assert_eq!(own(&book, 1), expected_b);
     }
 
     #[test]
@@ -1193,7 +1215,12 @@ line 2"
             .apply_style(sheet, Range::single(at(0, 0)), StyleChange::Bold(true))
             .unwrap();
         styled_header
-            .sort(sheet, Range::new(at(0, 0), at(3, 0)), ColIdx::clamped(0), false)
+            .sort(
+                sheet,
+                Range::new(at(0, 0), at(3, 0)),
+                ColIdx::clamped(0),
+                false,
+            )
             .unwrap();
         let sorted_titles: Vec<String> = (0..4)
             .map(|r| styled_header.input(sheet, at(r, 0)))
