@@ -42,6 +42,7 @@ mod test_paste_csv;
 mod test_recursive;
 mod test_remove_duplicates;
 mod test_rename_sheet;
+mod test_reorder_rows;
 mod test_row_col_headers;
 mod test_row_column;
 mod test_sheet_state;

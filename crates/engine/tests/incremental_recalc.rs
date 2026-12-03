@@ -52,6 +52,13 @@ enum Op {
         key: i32,
         header_rows: i32,
     },
+    // The rows of the area ordered by `keys`, ties keeping their order, the rows flagged in
+    // `stay` left where they are, as a sort over a filter moves its rows.
+    ReorderRows {
+        area: (u32, i32, i32, i32, i32),
+        keys: Vec<u8>,
+        stay: Vec<bool>,
+    },
     // Pastes in one edit group, evaluated once when it ends, as Text to Columns writes.
     GroupedPastes(Vec<(u32, i32, i32, Vec<Vec<String>>)>),
     Undo,
@@ -104,6 +111,8 @@ fn formula() -> impl Strategy<Value = String> {
         3 => cell().prop_map(|a| format!("=INDIRECT(\"B2\")+{a}")),
         3 => cell().prop_map(|a| format!("=OFFSET({a},1,0)")),
         1 => Just("=SEQUENCE(2)".to_string()),
+        // Spills across columns, past the area of a row reorder that moves it.
+        1 => Just("=SEQUENCE(1,2)".to_string()),
         1 => cell().prop_map(|a| format!("=SEQUENCE(MAX(1,MIN(3,{a})))")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(109,{r})")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(9,{r})")),
@@ -257,9 +266,30 @@ fn op() -> impl Strategy<Value = Op> {
                 key,
                 header_rows,
             }),
+        2 => (
+            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
+                .prop_flat_map(|(s, r, c, h)| (Just((s, r, c, h)), 1..=COLUMNS + 1 - c)),
+            prop::collection::vec(0..4u8, ROWS as usize),
+            prop::collection::vec(prop::bool::weighted(0.2), ROWS as usize)
+        )
+            .prop_map(|(((s, r, c, h), w), keys, stay)| Op::ReorderRows {
+                area: (s, r, c, h, w),
+                keys,
+                stay,
+            }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
+}
+
+// Each row of `area` that does not stay, paired with the row its key sends it to.
+fn row_moves(area: &Area, keys: &[u8], stay: &[bool]) -> Vec<(i32, i32)> {
+    let rows: Vec<i32> = (area.row..area.row + area.height)
+        .filter(|row| !stay[usize::try_from(row - area.row).unwrap()])
+        .collect();
+    let mut sources = rows.clone();
+    sources.sort_by_key(|row| keys[usize::try_from(row - area.row).unwrap()]);
+    sources.into_iter().zip(rows).collect()
 }
 
 fn red_format() -> Dxf {
@@ -568,6 +598,20 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
             )
             .map(|_| ())
             .map_err(|error| error.to_string()),
+        Op::ReorderRows {
+            area: (sheet, row, column, height, width),
+            keys,
+            stay,
+        } => {
+            let area = Area {
+                sheet: *sheet,
+                row: *row,
+                column: *column,
+                width: *width,
+                height: *height,
+            };
+            model.reorder_rows(&area, &row_moves(&area, keys, stay))
+        }
         Op::Undo => model.undo(),
         Op::Redo => model.redo(),
     };

@@ -50,6 +50,7 @@ mod sheet_copy;
 mod sheet_elements;
 mod sheet_settings;
 mod shown_cells;
+mod sort_header;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
@@ -62,6 +63,7 @@ mod text_split;
 mod text_to_columns;
 mod text_write;
 mod theme_slots;
+mod trace;
 #[cfg(test)]
 mod used_end_property;
 mod watch;
@@ -102,6 +104,7 @@ pub use text_losses::general_changes;
 pub use text_preview::PreviewRow;
 pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
+pub use trace::DirectDependents;
 pub use workbook::{
     Copied, Engine, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook, format_preview,
     is_date_format, tiled_extent, tiled_range,

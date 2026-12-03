@@ -15,7 +15,6 @@ use ironcalc::base::{
 };
 use ironcalc::import::load_from_xlsx_bytes;
 
-use crate::auto_filter::SortedRuns;
 use crate::column_units;
 use crate::date_system::DateSystem;
 use crate::duplicates::{HeaderRow, RemovedRows, engine_error};
@@ -42,6 +41,8 @@ use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
+use crate::sort_header::sort_has_header;
+use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
@@ -66,20 +67,6 @@ const COLUMN_WIDTH_FACTOR: f64 = 9.0;
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;
 // Excel's own limit for a number format code.
 const MAX_FORMAT_CODE: usize = 255;
-
-// A cell that keeps a cached value, which no input would give back, moved by a sort to
-// (`row`, `column`), 1-based, with its formula `text` already written for that row.
-pub(crate) struct KeptCell {
-    row: i32,
-    column: i32,
-    text: String,
-    cell: Cell,
-}
-
-pub(crate) struct SortedRows {
-    pub(crate) texts: Vec<Vec<String>>,
-    pub(crate) kept: Vec<KeptCell>,
-}
 
 fn whole_lines(range: Range) -> bool {
     (range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST)
@@ -357,6 +344,8 @@ pub trait Engine: Send {
     fn merged(&self, sheet: SheetId) -> Vec<Range>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
+    fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
+    fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents;
     fn unknown_functions(&self) -> &[String];
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
@@ -1452,18 +1441,7 @@ impl Workbook {
         }
     }
 
-    // The contents of `rows`, which lie in `range`, reordered by the `key` column with
-    // Excel's order: numbers, text (ignoring case), logicals, errors, and blanks always last;
-    // ties keep their order. Formulas are rewritten for the row they land on, as Excel's sort
-    // does; formats stay put. `None` when the rows are in order already.
-    pub(crate) fn sorted_rows(
-        &self,
-        sheet: SheetId,
-        range: Range,
-        rows: &[RowIdx],
-        key: ColIdx,
-        descending: bool,
-    ) -> Result<Option<SortedRows>, EngineError> {
+    pub(crate) fn check_sort_range(&self, sheet: SheetId, range: Range) -> Result<(), EngineError> {
         if range.cell_count() > MAX_FILL_CELLS {
             return Err(rejected(format!(
                 "sorting {} cells at once is not supported",
@@ -1480,6 +1458,23 @@ impl Workbook {
                 "cells in the range are merged; unmerge them before sorting".to_string(),
             ));
         }
+        Ok(())
+    }
+
+    // Pairs of 1-based `(source, target)` rows reordering `rows` (which lie in `range`) by
+    // the `key` column with Excel's order: numbers, text (ignoring case), logicals, errors,
+    // and blanks always last; ties keep their order. `None` when nothing moves.
+    pub(crate) fn sorted_moves(
+        &self,
+        sheet: SheetId,
+        range: Range,
+        rows: &[RowIdx],
+        key: ColIdx,
+        descending: bool,
+    ) -> Result<Option<Vec<(i32, i32)>>, EngineError> {
+        if rows.len() < 2 {
+            return Ok(None);
+        }
         let keys: Vec<SortKey> = rows
             .iter()
             .map(|row| SortKey::of(&self.cell(sheet, CellPos::new(*row, key))))
@@ -1489,8 +1484,9 @@ impl Workbook {
         if order.iter().enumerate().all(|(at, from)| at == *from) {
             return Ok(None);
         }
-        let model = self.model.get_model();
-        let sheet_data = &model
+        let sheet_data = &self
+            .model
+            .get_model()
             .workbook
             .worksheet(sheet.0)
             .map_err(|_| EngineError::UnknownSheet(sheet))?
@@ -1500,55 +1496,36 @@ impl Workbook {
                 "the range holds an array with saved values that cannot be split".to_string(),
             ));
         }
-        // A cell that keeps a cached value moves as it is, with its formula rewritten for its
-        // row like any other, since no input would give the value back.
-        let mut kept = Vec::new();
-        let texts = order
-            .iter()
+        let moves = order
+            .into_iter()
             .zip(rows)
-            .map(|(from, to)| {
-                (range.start.col.get()..=range.end.col.get())
-                    .map(|col| {
-                        let (source_row, column) = (row_i32(rows[*from]), i32::from(col) + 1);
-                        let text = model
-                            .extend_to(sheet.0, source_row, column, row_i32(*to), column)
-                            .map_err(rejected)?;
-                        if let Some(cell) = sheet_data
-                            .get(source_row, column)
-                            .filter(|cell| cell.is_cached_value())
-                        {
-                            kept.push(KeptCell {
-                                row: row_i32(*to),
-                                column,
-                                text: text.clone(),
-                                cell: cell.clone(),
-                            });
-                        }
-                        Ok(text)
-                    })
-                    .collect::<Result<Vec<_>, EngineError>>()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(SortedRows { texts, kept }))
+            .map(|(from, to)| (row_i32(rows[from]), row_i32(*to)))
+            .collect();
+        Ok(Some(moves))
     }
 
-    // Written after the inputs of a sort, in the same undo step.
-    pub(crate) fn write_kept_cells(
+    pub(crate) fn apply_row_moves(
         &mut self,
         sheet: SheetId,
         range: Range,
-        kept: Vec<KeptCell>,
+        moves: &[(i32, i32)],
+        skipped: &HashSet<u32>,
     ) -> Result<(), EngineError> {
-        if kept.is_empty() {
-            return Ok(());
+        let styled = self.range_has_style(sheet, range);
+        self.forget_shown_ignores(sheet, range, skipped);
+        self.log_bookkeeping(sheet, range);
+        let written = self
+            .model
+            .write_removing_within(sheet, range, |model| {
+                model.reorder_rows(&area(sheet, range), moves)
+            })
+            .map_err(rejected);
+        self.settled(written)?;
+        self.model.count_moved_edit();
+        if styled {
+            self.model.count_copy_edit();
         }
-        let cells = kept
-            .into_iter()
-            .map(|kept| (kept.row, kept.column, kept.text, kept.cell))
-            .collect();
-        self.model
-            .write_within(sheet, range, |model| model.set_kept_cells(sheet.0, cells))
-            .map_err(rejected)
+        Ok(())
     }
 
     pub fn new_empty() -> Result<Workbook, EngineError> {
@@ -2356,29 +2333,26 @@ impl Engine for Workbook {
         key: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError> {
+        self.check_sort_range(sheet, range)?;
         // As Excel does, only the rows a filter shows are sorted; those it hides stay put.
         let skipped = self.skipped_rows(sheet, range)?;
-        let rows: Vec<i32> = (range.start.row.get()..=range.end.row.get())
+        let rows: Vec<RowIdx> = (range.start.row.get()..=range.end.row.get())
             .filter(|row| !skipped.contains(row))
-            .map(|row| row_i32(RowIdx::clamped(i64::from(row))))
+            .map(|row| RowIdx::clamped(i64::from(row)))
             .collect();
-        let Some(SortedRuns { runs, kept }) =
-            self.sorted_runs(sheet, range, &rows, key, descending)?
-        else {
+        let (data_rows, target) = match rows.split_first() {
+            Some((_, rest @ [first, ..])) if sort_has_header(self, sheet, range, &rows)? => (
+                rest,
+                Range::new(CellPos::new(*first, range.start.col), range.end),
+            ),
+            _ => (&rows[..], range),
+        };
+        let Some(moves) = self.sorted_moves(sheet, target, data_rows, key, descending)? else {
             return Ok(());
         };
-        let written = match runs.as_slice() {
-            [only] if kept.is_empty() => self.set_inputs(sheet, only.at, &only.rows),
-            _ => self.as_one_undo_step(|book| {
-                runs.iter()
-                    .try_for_each(|run| book.set_inputs(sheet, run.at, &run.rows))?;
-                book.write_kept_cells(sheet, range, kept)
-            }),
-        };
-        written.inspect(|()| self.model.count_moved_edit())
+        self.apply_row_moves(sheet, target, &moves, &skipped)
     }
 
-    // Unlike sort, formats move with their rows, as in Excel's Remove Duplicates.
     fn remove_duplicate_rows(
         &mut self,
         sheet: SheetId,
@@ -3711,6 +3685,14 @@ impl Engine for Workbook {
                 refers_to,
             })
             .collect()
+    }
+
+    fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)> {
+        Workbook::direct_precedents(self, sheet, pos)
+    }
+
+    fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> DirectDependents {
+        Workbook::direct_dependents(self, sheet, pos)
     }
 
     fn unknown_functions(&self) -> &[String] {
