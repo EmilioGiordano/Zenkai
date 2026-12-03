@@ -100,9 +100,11 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # nextest runs every test in its own process but skips doctests, so those run apart.
+      # nextest runs every test in its own process but skips doctests, so those run apart. bash
+      # stops at the first failure; pwsh on Windows would report only the last command's code.
       - name: Test
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref == 'refs/heads/next'
+        shell: bash
         run: |
           cargo nextest run
           cargo test --doc
