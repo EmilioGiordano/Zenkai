@@ -20,6 +20,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kept as they are on save. Ranges over 200,000 cells run in the background and can be
   cancelled with Esc
   ([#418](https://github.com/EmilioGiordano/Zenkai/issues/418)).
+- Fill Series (palette, Edit group) fills rows or columns from the cells of the selection as
+  Excel's Home, Fill, Series does: Linear, Growth, Date and AutoFill, Date unit, Step
+  value and Stop value. It asks before replacing cells, shows the busy pill on large fills,
+  which Esc or Cancel filling stops, and is one undo step
+  ([#420](https://github.com/EmilioGiordano/Zenkai/issues/420)).
 - Numbers stored as text show a green triangle, and Alt+Shift+F10 or the cell's error button
   offers Convert to Number and Ignore Error, also in the palette. Conversion keeps as text
   the numbers that would lose digits, and ignored errors are saved in xlsx as Excel does

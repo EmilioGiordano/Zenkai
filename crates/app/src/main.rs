@@ -36,6 +36,7 @@ mod entry;
 mod failure;
 mod file_search;
 mod files;
+mod fill_series;
 mod filter;
 mod find;
 mod focus_ring;

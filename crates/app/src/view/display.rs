@@ -30,6 +30,7 @@ impl Workspace {
             rotation: RotationCommands {
                 cancel: self.rotation_job.is_some(),
             },
+            cancel_fill: self.fill_series_running(),
             converting: self
                 .conversion
                 .as_ref()

@@ -4129,7 +4129,9 @@ fn has_day_or_year_letter(code: &str) -> bool {
     false
 }
 
-pub(crate) fn is_date_format(code: &str) -> bool {
+// Read by the Fill Series dialog for its default Type; the table stays here so the
+// check cannot drift from the engine.
+pub fn is_date_format(code: &str) -> bool {
     use ironcalc::base::formatter::parser::{ParsePart, Parser, TextToken};
     // The lexer reads only lowercase d, m and y; Excel accepts "YYYY-MM-DD" too. Brackets
     // keep their case because "Color 3" and "[H]" are read as written.

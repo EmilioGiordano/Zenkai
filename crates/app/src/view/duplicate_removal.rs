@@ -87,6 +87,7 @@ impl Workspace {
             || self.goal_seek_is_solving()
             || self.paste_special_blocks_editing()
             || self.rotation_is_running()
+            || self.fill_series_blocks_editing()
     }
 
     // Called when a batch of `id` ends: the removal reports once its own batch has.

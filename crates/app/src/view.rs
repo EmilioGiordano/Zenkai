@@ -44,6 +44,12 @@ mod error_convert_render;
 mod error_convert_report;
 mod error_ignore;
 mod fill_handle;
+mod fill_series;
+mod fill_series_actions;
+mod fill_series_controls;
+mod fill_series_dialog;
+mod fill_series_fields;
+mod fill_series_run;
 mod filters;
 mod format_alignment_tab;
 mod format_cells;
@@ -299,6 +305,9 @@ pub struct Workspace {
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
     fill_status: fill_handle::FillStatus,
+    fill_series: fill_series::Session,
+    fill_series_requests: u64,
+    fill_series_busy: Option<SharedString>,
     // The title is rebuilt on the next frame, which has the window the end of a removal lacks.
     retitle: bool,
     generate: Option<generate::GenerateSession>,
@@ -560,6 +569,9 @@ impl Workspace {
             goal_seek_requests: 0,
             fill_run: None,
             fill_status: fill_handle::FillStatus::default(),
+            fill_series: fill_series::Session::default(),
+            fill_series_requests: 0,
+            fill_series_busy: None,
             retitle: false,
             generate: None,
             colors,
@@ -1652,6 +1664,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
@@ -1671,6 +1684,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
                     this.clear_calculating(cx);
                     return;
@@ -1725,6 +1739,7 @@ impl Workspace {
                 this.finish_removal(id, cx);
                 this.finish_paste_special(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
                 this.finish_undo_transient(id, cx);
                 this.flush_edits(id, cx);
@@ -4403,6 +4418,7 @@ impl Render for Workspace {
         let root = Self::with_duplicates_actions(root, cx);
         let root = Self::with_error_actions(root, cx);
         let root = Self::with_goal_seek_actions(root, cx);
+        let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
         let theme = cx.theme();
         root.relative()
@@ -4427,6 +4443,9 @@ impl Render for Workspace {
                 }
                 if self.rotation_job.is_some() {
                     context.add("Rotating");
+                }
+                if self.fill_series_running() {
+                    context.add("FillingSeries");
                 }
                 if self
                     .conversion
@@ -5207,6 +5226,7 @@ impl Render for Workspace {
             .children(self.render_paste_warning(window, cx))
             .children(self.render_duplicates(window, cx))
             .children(self.render_goal_seek(window, cx))
+            .children(self.render_fill_series(window, cx))
             .children(self.render_close_dialog(cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))

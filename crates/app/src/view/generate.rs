@@ -30,7 +30,7 @@ fn today() -> Option<Date> {
 
 impl Workspace {
     pub(super) fn open_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generate.is_some() || self.user_is_editing(cx) {
+        if self.generate.is_some() || self.fill_series_is_open() || self.user_is_editing(cx) {
             return;
         }
         let Some(document) = self.documents.active() else {

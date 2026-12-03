@@ -21,6 +21,7 @@ pub enum Availability {
     PasteSpecialRunning,
     Filter(Applies),
     Rotation,
+    CancelFill,
     Converting,
 }
 
@@ -76,6 +77,7 @@ pub struct Toggles {
     pub paste_special_running: bool,
     pub filter: FilterCommands,
     pub rotation: RotationCommands,
+    pub cancel_fill: bool,
     pub converting: bool,
 }
 
@@ -109,6 +111,7 @@ impl Toggles {
             Availability::PasteSpecialRunning => self.paste_special_running,
             Availability::Filter(applies) => self.filter.enabled(applies),
             Availability::Rotation => self.rotation.cancel,
+            Availability::CancelFill => self.cancel_fill,
             Availability::Converting => self.converting,
         }
     }
@@ -140,6 +143,13 @@ fn item(label: &'static str, action: impl Action) -> Entry {
 fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> Entry {
     Entry {
         availability: Availability::Filter(applies),
+        ..item(label, action)
+    }
+}
+
+fn cancel_fill_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::CancelFill,
         ..item(label, action)
     }
 }
@@ -223,6 +233,7 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
         | Availability::PasteSpecialRunning
         | Availability::Filter(_)
         | Availability::Rotation
+        | Availability::CancelFill
         | Availability::Converting => command.disabled(!enabled),
         Availability::Always => command,
     };
@@ -276,7 +287,9 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
                 item(t!("palette.fill_right"), FillRight),
+                item(t!("palette.fill_series"), FillSeries),
                 item(t!("palette.fill_down_to_data"), FillDownToData),
+                cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
                 item(t!("palette.sort_ascending"), SortAscending),
@@ -619,6 +632,7 @@ mod tests {
             cancel: false,
         },
         rotation: RotationCommands { cancel: false },
+        cancel_fill: false,
         converting: false,
     };
 
@@ -632,6 +646,7 @@ mod tests {
             paste_special_running: false,
             filter: FilterCommands::default(),
             rotation: RotationCommands::default(),
+            cancel_fill: false,
             converting: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
@@ -741,6 +756,7 @@ mod tests {
             paste_special_running: false,
             filter: FilterCommands::default(),
             rotation: RotationCommands::default(),
+            cancel_fill: false,
             converting: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
