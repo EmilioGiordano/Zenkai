@@ -400,3 +400,37 @@ fn sort_sorts_a_numeric_first_row_with_the_rest_and_its_formats() {
     assert_eq!(column_inputs(&book, 0, 3), ["30", "10", "20"]);
     assert!(book.cell(SHEET, pos(0, 0)).style.bold);
 }
+
+#[test]
+fn a_first_row_taken_for_a_header_stays_exactly_as_it_was() {
+    let mut book = Workbook::new_empty().unwrap();
+    let input = rows(&[&["zeta", "nine"], &["beta", "2"], &["alpha", "1"]]);
+    book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
+    book.apply_style(
+        SHEET,
+        Range::new(pos(0, 0), pos(0, 1)),
+        StyleChange::Bold(true),
+    )
+    .unwrap();
+    let first_row = |book: &Workbook| -> Vec<(String, CellView)> {
+        (0..2)
+            .map(|col| {
+                let at = pos(0, col);
+                (book.input(SHEET, at), book.cell(SHEET, at))
+            })
+            .collect()
+    };
+    let before = first_row(&book);
+    // A text row over a column of numbers reads as a header, as in Excel; it is left out
+    // of the sort, never changed or lost.
+    book.sort(
+        SHEET,
+        Range::new(pos(0, 0), pos(2, 1)),
+        ColIdx::clamped(0),
+        false,
+    )
+    .unwrap();
+    assert_eq!(first_row(&book), before);
+    assert_eq!(column_inputs(&book, 0, 3), ["zeta", "alpha", "beta"]);
+    assert_eq!(column_inputs(&book, 1, 3), ["nine", "1", "2"]);
+}
