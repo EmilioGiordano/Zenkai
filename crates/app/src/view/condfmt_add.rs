@@ -2,9 +2,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, HighlightRule, RuleAdded};
+use zenkai_engine::{Engine, EngineError, HighlightRule, Preset, RuleAdded, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::WorkbookId;
+use zenkai_types::{Range, SheetId, WorkbookId};
 
 use super::condfmt::CondFmt;
 use super::{Severity, Workspace};
@@ -43,6 +43,34 @@ pub(super) struct Adding {
     pub(super) cancel: Arc<AtomicBool>,
 }
 
+// What the add queues on the document: it runs on the worker and leaves its outcome in the
+// slot for `finish_condfmt`, so a cancel before it runs writes nothing.
+fn add_rule_edit(
+    slot: AddSlot,
+    stop: Arc<AtomicBool>,
+    sheet: SheetId,
+    selection: [Range; 1],
+    rule: HighlightRule,
+    preset: Preset,
+) -> impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static {
+    move |workbook| {
+        if stop.load(Ordering::Relaxed) {
+            slot.fill(AddOutcome::Cancelled);
+            return Ok(());
+        }
+        match workbook.add_highlight_rule(sheet, &selection, &rule, preset) {
+            Ok(added) => {
+                slot.fill(AddOutcome::Added(added));
+                Ok(())
+            }
+            Err(error) => {
+                slot.fill(AddOutcome::Failed);
+                Err(error)
+            }
+        }
+    }
+}
+
 impl Workspace {
     pub(super) fn start_condfmt_add(
         &mut self,
@@ -63,22 +91,11 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
         self.forget_review_range(sheet, selection[0], cx);
-        let queued = self.edit(window, cx, move |workbook| {
-            if stop.load(Ordering::Relaxed) {
-                left_by_edit.fill(AddOutcome::Cancelled);
-                return Ok(());
-            }
-            match workbook.add_highlight_rule(sheet, &selection, &rule, preset) {
-                Ok(added) => {
-                    left_by_edit.fill(AddOutcome::Added(added));
-                    Ok(())
-                }
-                Err(error) => {
-                    left_by_edit.fill(AddOutcome::Failed);
-                    Err(error)
-                }
-            }
-        });
+        let queued = self.edit(
+            window,
+            cx,
+            add_rule_edit(left_by_edit, stop, sheet, selection, rule, preset),
+        );
         if !queued {
             return;
         }
@@ -151,5 +168,81 @@ impl Workspace {
             self.condfmt = CondFmt::Idle;
             self.end_long_job(LongJob::CondFmt, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use zenkai_engine::{Engine, HighlightRule, Preset, RuleAdded, Workbook};
+    use zenkai_types::{CellPos, Range, SheetId};
+
+    use super::{AddOutcome, AddSlot, add_rule_edit};
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    fn column(values: &[&str]) -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows: Vec<Vec<String>> = values.iter().map(|value| vec![value.to_string()]).collect();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        book
+    }
+
+    fn highlighted(book: &Workbook, a1: &str) -> bool {
+        book.shown_style(SHEET, pos(a1)).unwrap().fill.is_some()
+    }
+
+    fn run(book: &mut Workbook, stop: &Arc<AtomicBool>, value: &str) -> (AddOutcome, bool) {
+        let slot = AddSlot::new();
+        let edit = add_rule_edit(
+            slot.clone(),
+            Arc::clone(stop),
+            SHEET,
+            [Range::parse_a1("A1:A2").unwrap()],
+            HighlightRule::GreaterThan(value.to_string()),
+            Preset::LightRedFill,
+        );
+        let queued = edit(book);
+        (slot.read(), queued.is_ok())
+    }
+
+    #[test]
+    fn the_queued_add_writes_the_rule_once_and_one_undo_removes_it() {
+        let mut book = column(&["1", "20"]);
+        let stop = Arc::new(AtomicBool::new(false));
+        assert_eq!(
+            run(&mut book, &stop, "10"),
+            (AddOutcome::Added(RuleAdded::Added), true)
+        );
+        assert!(highlighted(&book, "A2") && !highlighted(&book, "A1"));
+        assert_eq!(
+            run(&mut book, &stop, "10"),
+            (AddOutcome::Added(RuleAdded::AlreadyThere), true)
+        );
+        book.undo().unwrap();
+        assert!(!highlighted(&book, "A2"));
+    }
+
+    #[test]
+    fn a_cancel_before_the_queued_add_runs_writes_nothing() {
+        let mut book = column(&["1", "20"]);
+        let stop = Arc::new(AtomicBool::new(false));
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(run(&mut book, &stop, "10"), (AddOutcome::Cancelled, true));
+        assert!(!highlighted(&book, "A2"));
+    }
+
+    #[test]
+    fn a_rule_the_engine_refuses_fails_the_edit_and_writes_nothing() {
+        let mut book = column(&["1", "20"]);
+        let stop = Arc::new(AtomicBool::new(false));
+        assert_eq!(run(&mut book, &stop, ""), (AddOutcome::Failed, false));
+        assert!(!highlighted(&book, "A2"));
     }
 }
