@@ -434,3 +434,24 @@ fn a_first_row_taken_for_a_header_stays_exactly_as_it_was() {
     assert_eq!(column_inputs(&book, 0, 3), ["zeta", "alpha", "beta"]);
     assert_eq!(column_inputs(&book, 1, 3), ["nine", "1", "2"]);
 }
+
+#[test]
+fn a_refused_sort_keeps_the_ignored_number_text_errors() {
+    let mut book = Workbook::new_empty().unwrap();
+    let input = rows(&[&["Key", "=SEQUENCE(3)"], &["'2"], &["'1"]]);
+    book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
+    let ignored = [pos(1, 0), pos(2, 0)];
+    book.ignore_number_text(SHEET, &ignored, true).unwrap();
+    let marks = |book: &Workbook| ignored.map(|at| book.number_text_ignored(SHEET, at));
+    let inputs = column_inputs(&book, 0, 3);
+
+    let range = Range::new(pos(1, 0), pos(2, 1));
+    assert!(book.sort(SHEET, range, ColIdx::clamped(0), false).is_err());
+    assert_eq!(marks(&book), [true, true]);
+
+    book.toggle_auto_filter(SHEET, Range::new(pos(0, 0), pos(2, 1)))
+        .unwrap();
+    assert!(book.sort_filter(SHEET, ColIdx::clamped(0), false).is_err());
+    assert_eq!(marks(&book), [true, true]);
+    assert_eq!(column_inputs(&book, 0, 3), inputs);
+}
