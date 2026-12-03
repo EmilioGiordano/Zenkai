@@ -38,9 +38,15 @@ branch=$(git -C "$worktree" rev-parse --abbrev-ref HEAD)
 [ "$branch" = HEAD ] && branch=$(basename "$worktree")
 branch=${branch//\//-}
 
+index= holding=
+release() { [ -n "$holding" ] && rm -f "$lock/owner" && rmdir "$lock"; }
+cleanup() { [ -n "$index" ] && rm -f "$index"; release; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 # The snapshot is taken before waiting for the lock, so the worktree can keep changing meanwhile.
 # A temporary index keeps the real one untouched; starting from a copy reuses its stat cache.
-index=$(mktemp) || exit 2
+index=$(mktemp "${TMPDIR:-/tmp}/zenkai-index.XXXXXX") || exit 2
 cp "$(git -C "$worktree" rev-parse --path-format=absolute --git-path index)" "$index" || rm -f "$index"
 GIT_INDEX_FILE=$index git -C "$worktree" add -A -- . ':!.claude/worktrees' || exit 2
 tree=$(GIT_INDEX_FILE=$index git -C "$worktree" write-tree) || exit 2
@@ -49,10 +55,6 @@ rm -f "$index"
 base=$(git -C "$worktree" merge-base HEAD origin/next 2>/dev/null ||
   git -C "$worktree" merge-base HEAD origin/main) || exit 2
 
-holding=
-release() { [ -n "$holding" ] && rm -f "$lock/owner" && rmdir "$lock"; }
-trap release EXIT
-trap 'exit 130' INT TERM
 announced=
 until mkdir "$lock" 2>/dev/null; do
   owner=$(cat "$lock/owner" 2>/dev/null)
