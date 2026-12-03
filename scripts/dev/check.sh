@@ -110,6 +110,8 @@ fi
 # read-tree rewrites only the files that differ, so mtimes stay truthful for cargo; checkout
 # then restores any file a previous run rewrote (Cargo.lock) whose index entry did not change.
 git -C "$checkout" read-tree --reset -u "$tree" && git -C "$checkout" checkout -- . || exit 2
+# Files a run left behind, such as proptest regression seeds, would leak into the next branch.
+git -C "$checkout" clean -fdq || exit 2
 cd "$checkout" || exit 2
 
 meta=$(cargo metadata --no-deps --format-version 1) || exit 2
