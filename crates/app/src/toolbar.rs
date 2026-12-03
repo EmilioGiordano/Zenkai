@@ -17,7 +17,7 @@ use crate::focus_ring::inset_focus_ring;
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
-mod more_menu;
+pub(crate) mod more_menu;
 mod overflow;
 
 use more_menu::{MoreState, borders_rows, more_menu, orientation_rows};
