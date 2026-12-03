@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
-use zenkai_types::{CellPos, ColIdx, HAlign, Range, Rgb, RowIdx, Underline, VAlign, ValueKind};
+use zenkai_types::{
+    CellPos, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, Underline, VAlign, ValueKind,
+};
 
 use crate::center_runs::{LaidRun, RunRows};
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
 use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
 use crate::paint_failure::PaintFailure;
+use crate::rotated_text::{self, Drawn, Face, Placement, Wrapped};
 
 const CELL_PADDING: f32 = 4.0;
 const SHRINK_PADDING: f32 = 6.0;
@@ -455,7 +458,9 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 if cell.style.border_right {
                     window.paint_quad(fill(rect(origin, x + w - 1.0, *y, 1.0, *h), c.foreground));
                 }
-                if cell.text.is_empty() || frame.center_runs.covers(pos) {
+                // A rotated cell never joins a centre run: it paints its own cell,
+                // clipped, instead of spilling over the run.
+                if cell.text.is_empty() || (!is_rotated(cell) && frame.center_runs.covers(pos)) {
                     continue;
                 }
                 let reserve = header_reserve(frame, pos, *w, *h);
@@ -595,7 +600,25 @@ fn overflows_right(cell: &GridCell) -> bool {
     cell.kind == ValueKind::Text
         && !cell.style.wrap
         && !cell.style.shrink
+        && !is_rotated(cell)
         && matches!(cell.style.align, HAlign::General | HAlign::Left)
+}
+
+fn is_stacked(cell: &GridCell) -> bool {
+    matches!(cell.style.rotation, Rotation::Stacked)
+}
+
+// A file-only value outside the drawable range (`Rotation::Kept`) is neither angled nor
+// stacked, so it draws flat, like rotation off.
+fn angled_degrees(cell: &GridCell) -> Option<i16> {
+    match cell.style.rotation {
+        Rotation::Degrees(degrees) => Some(degrees),
+        _ => None,
+    }
+}
+
+fn is_rotated(cell: &GridCell) -> bool {
+    is_stacked(cell) || angled_degrees(cell).is_some()
 }
 
 fn text_run(frame: &Frame, cell: &GridCell, len: usize, color: Hsla) -> TextRun {
@@ -718,6 +741,216 @@ fn single_line(
     Some((line, metrics.line_height))
 }
 
+// Shrink scales the unrotated fit first, then the text rotates: a line shrunk below a
+// pixel shows nothing, like single-line text.
+fn shrink_for_rotation(
+    frame: &Frame,
+    cell: &GridCell,
+    metrics: &TextMetrics,
+    avail: Pixels,
+    window: &mut Window,
+) -> Option<TextMetrics> {
+    let line = shaped_line(frame, cell, shown_text(cell), metrics, window);
+    let shrink_room = (avail - px(2.0 * SHRINK_PADDING * frame.zoom)).max(px(1.0));
+    if cell.style.shrink && line.width > shrink_room {
+        let font_size = px(f32::from(metrics.font_size) * shrink_scale(shrink_room, line.width));
+        if font_size < px(1.0) {
+            return None;
+        }
+        return Some(TextMetrics {
+            color: metrics.color,
+            font_size,
+            line_height: font_size * 1.3,
+            padding: metrics.padding,
+        });
+    }
+    Some(TextMetrics {
+        color: metrics.color,
+        font_size: metrics.font_size,
+        line_height: metrics.line_height,
+        padding: metrics.padding,
+    })
+}
+
+// Stacked (Vertical Text): one upright character per line, centred in the cell and
+// clipped to it, as in Excel. A rotated cell never joins a centre run, so this always
+// paints the cell's own text.
+fn paint_stacked_text(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window) else {
+        return;
+    };
+    let chars: Vec<char> = shown_text(cell).chars().collect();
+    if chars.is_empty() {
+        return;
+    }
+    let height = shrunk.line_height * (chars.len() as f32);
+    let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
+    let first = first_visible_line(
+        f32::from(y),
+        f32::from(bounds.origin.y),
+        f32::from(shrunk.line_height),
+    );
+    y += shrunk.line_height * (first as f32);
+    window.with_content_mask(Some(cell_clip(bounds)), |window| {
+        for character in chars.into_iter().skip(first) {
+            if y > bounds.origin.y + bounds.size.height {
+                break;
+            }
+            let line = shaped_line(frame, cell, character.to_string().into(), &shrunk, window);
+            let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
+            if let Err(error) = line.paint(
+                point(x, y),
+                shrunk.line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) && PaintFailure::CellText.first_occurrence()
+            {
+                tracing::warn!(%error, "failed to paint stacked cell text");
+            }
+            y += shrunk.line_height;
+        }
+    });
+}
+
+// Lines above the cell are skipped before they are shaped: a 2,000 character cell with
+// bottom alignment starts far above the top and only its last lines show.
+fn first_visible_line(first_top: f32, cell_top: f32, line_height: f32) -> usize {
+    if line_height <= 0.0 || first_top >= cell_top {
+        return 0;
+    }
+    (((cell_top - first_top) / line_height).ceil() as usize).saturating_sub(1)
+}
+
+// Angled text never spills into neighbours and never shows `####`: a rotated number
+// draws clipped like any rotated text. The line turns about its own centre, which sits at
+// the centre of the cell, with shrink applied to the unrotated fit first.
+fn paint_angled_text(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    degrees: i16,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if cell.style.wrap && cell.kind == ValueKind::Text {
+        paint_angled_wrapped(frame, cell, bounds, metrics, degrees, window, cx);
+        return;
+    }
+    let Some(shrunk) = shrink_for_rotation(frame, cell, metrics, bounds.size.width, window) else {
+        return;
+    };
+    let line = shaped_line(frame, cell, shown_text(cell), &shrunk, window);
+    let face = rotated_face(frame, cell, &shrunk);
+    let at = placement(bounds, degrees);
+    let drawn = window.with_content_mask(Some(cell_clip(bounds)), |window| {
+        rotated_text::paint_line(&line, &face, &at, window, cx)
+    });
+    match drawn {
+        Ok(Drawn::Rotated) => {}
+        // Over the sprite budget the text stays readable: upright, centred, clipped.
+        Ok(Drawn::Flat) => {
+            let x = bounds.origin.x + (bounds.size.width - line.width) / 2.0;
+            let y = bounds.origin.y + (bounds.size.height - shrunk.line_height) / 2.0;
+            window.with_content_mask(Some(cell_clip(bounds)), |window| {
+                if let Err(error) = line.paint(
+                    point(x, y),
+                    shrunk.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) && PaintFailure::CellText.first_occurrence()
+                {
+                    tracing::warn!(%error, "failed to paint flat rotated cell text");
+                }
+            });
+        }
+        Err(error) => {
+            if PaintFailure::CellText.first_occurrence() {
+                tracing::warn!(%error, "failed to paint rotated cell text");
+            }
+        }
+    }
+}
+
+// Wrap breaks at the cell width as upright wrapped text does, and the block of lines
+// turns as one piece; Wrap wins over Shrink, as upright.
+fn paint_angled_wrapped(
+    frame: &Frame,
+    cell: &GridCell,
+    bounds: Bounds<Pixels>,
+    metrics: &TextMetrics,
+    degrees: i16,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let width = (bounds.size.width - metrics.padding * 2.0).max(px(1.0));
+    let text = shown_text(cell);
+    let Some(lines) = shape_wrapped(frame, cell, metrics, &text, width, window) else {
+        return;
+    };
+    let wrapped = Wrapped {
+        lines: &lines,
+        text: &text,
+        width,
+        align: wrap_align(cell),
+    };
+    let face = rotated_face(frame, cell, metrics);
+    let at = placement(bounds, degrees);
+    let drawn = window.with_content_mask(Some(cell_clip(bounds)), |window| {
+        rotated_text::paint_wrapped(&wrapped, &face, &at, window, cx)
+    });
+    match drawn {
+        Ok(Drawn::Rotated) => {}
+        Ok(Drawn::Flat) => paint_wrapped_text(frame, cell, bounds, metrics, window, cx),
+        Err(error) => {
+            if PaintFailure::WrappedText.first_occurrence() {
+                tracing::warn!(%error, "failed to paint rotated wrapped cell text");
+            }
+        }
+    }
+}
+
+fn placement(bounds: Bounds<Pixels>, degrees: i16) -> Placement {
+    Placement {
+        center: bounds.center(),
+        cell: bounds.size,
+        degrees,
+    }
+}
+
+fn rotated_face<'a>(frame: &'a Frame, cell: &GridCell, metrics: &TextMetrics) -> Face<'a> {
+    Face {
+        family: &frame.font,
+        font_size: metrics.font_size,
+        line_height: metrics.line_height,
+        color: metrics.color,
+        bold: cell.style.bold,
+        italic: cell.style.italic,
+        underline: cell.style.underline != Underline::None,
+        strike: cell.style.strike,
+    }
+}
+
+fn cell_clip(bounds: Bounds<Pixels>) -> ContentMask<Pixels> {
+    ContentMask {
+        bounds: Bounds::new(
+            bounds.origin,
+            size(bounds.size.width - px(1.0), bounds.size.height - px(1.0)),
+        ),
+    }
+}
+
 fn paint_cell_text(
     frame: &Frame,
     cell: &GridCell,
@@ -727,6 +960,14 @@ fn paint_cell_text(
     cx: &mut App,
 ) {
     let metrics = text_metrics(frame, cell);
+    if is_stacked(cell) {
+        paint_stacked_text(frame, cell, bounds, &metrics, window, cx);
+        return;
+    }
+    if let Some(degrees) = angled_degrees(cell) {
+        paint_angled_text(frame, cell, bounds, &metrics, degrees, window, cx);
+        return;
+    }
     if cell.style.wrap && cell.kind == ValueKind::Text {
         paint_wrapped_text(frame, cell, bounds, &metrics, window, cx);
         return;
@@ -813,6 +1054,9 @@ fn paint_center_runs(
                     .is_some_and(|next| !next.text.is_empty())
         };
         for laid in runs {
+            if is_rotated(&laid.starter) {
+                continue;
+            }
             let start = CellPos::new(*row, laid.run.start);
             if editing == Some(start) || merged(start) {
                 continue;
@@ -961,6 +1205,38 @@ fn shrink_scale(available: Pixels, shaped: Pixels) -> f32 {
     (f32::from(available) / shaped).min(1.0)
 }
 
+fn wrap_align(cell: &GridCell) -> TextAlign {
+    match cell.style.align {
+        HAlign::Center | HAlign::CenterContinuous => TextAlign::Center,
+        HAlign::Right => TextAlign::Right,
+        HAlign::Left | HAlign::General => TextAlign::Left,
+    }
+}
+
+fn shape_wrapped(
+    frame: &Frame,
+    cell: &GridCell,
+    metrics: &TextMetrics,
+    text: &SharedString,
+    width: Pixels,
+    window: &mut Window,
+) -> Option<Vec<WrappedLine>> {
+    let run = text_run(frame, cell, text.len(), metrics.color);
+    let shaped =
+        window
+            .text_system()
+            .shape_text(text.clone(), metrics.font_size, &[run], Some(width), None);
+    match shaped {
+        Ok(lines) => Some(lines.into_iter().collect()),
+        Err(error) => {
+            if PaintFailure::WrappedShape.first_occurrence() {
+                tracing::warn!(%error, "failed to shape wrapped cell text");
+            }
+            None
+        }
+    }
+}
+
 // Wrapped text breaks at the cell width and stays inside the cell, as in Excel; lines
 // that do not fit the row height are clipped.
 fn paint_wrapped_text(
@@ -974,29 +1250,14 @@ fn paint_wrapped_text(
     let (padding, line_height) = (metrics.padding, metrics.line_height);
     let width = (bounds.size.width - padding * 2.0).max(px(1.0));
     let text = shown_text(cell);
-    let run = text_run(frame, cell, text.len(), metrics.color);
-    let shaped =
-        window
-            .text_system()
-            .shape_text(text, metrics.font_size, &[run], Some(width), None);
-    let lines = match shaped {
-        Ok(lines) => lines,
-        Err(error) => {
-            if PaintFailure::WrappedShape.first_occurrence() {
-                tracing::warn!(%error, "failed to shape wrapped cell text");
-            }
-            return;
-        }
+    let Some(lines) = shape_wrapped(frame, cell, metrics, &text, width, window) else {
+        return;
     };
     let height = lines
         .iter()
         .map(|line| line.size(line_height).height)
         .fold(px(0.0), |total, h| total + h);
-    let align = match cell.style.align {
-        HAlign::Center | HAlign::CenterContinuous => TextAlign::Center,
-        HAlign::Right => TextAlign::Right,
-        HAlign::Left | HAlign::General => TextAlign::Left,
-    };
+    let align = wrap_align(cell);
     let mut y = vertical_origin(cell.style.valign, bounds, height, frame.zoom);
     let clip = Bounds::new(
         bounds.origin,
@@ -1390,12 +1651,15 @@ fn paint_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, Rows, range_rect, run_span, shrink_scale};
+    use super::{
+        Columns, Rows, angled_degrees, first_visible_line, is_rotated, is_stacked, overflows_right,
+        range_rect, run_span, shrink_scale,
+    };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
     use gpui_kit::{point, px};
-    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, RowIdx, ValueKind};
+    use zenkai_types::{CellPos, CellStyle, ColIdx, HAlign, Range, Rotation, RowIdx, ValueKind};
 
     fn row(index: u32) -> RowIdx {
         RowIdx::clamped(i64::from(index))
@@ -1525,11 +1789,53 @@ mod tests {
     }
 
     #[test]
+    fn rotated_text_never_spills_right() {
+        let text = |rotation| GridCell {
+            text: "Region".into(),
+            kind: ValueKind::Text,
+            style: CellStyle {
+                rotation,
+                ..CellStyle::default()
+            },
+            number_as_text: false,
+        };
+        assert!(overflows_right(&text(Rotation::Off)));
+        assert!(overflows_right(&text(Rotation::Kept(200))));
+        for rotation in [
+            Rotation::Degrees(45),
+            Rotation::Degrees(-45),
+            Rotation::Degrees(90),
+            Rotation::Degrees(-90),
+            Rotation::Stacked,
+        ] {
+            assert!(is_rotated(&text(rotation)), "{rotation:?}");
+            assert!(!overflows_right(&text(rotation)), "{rotation:?}");
+        }
+        assert!(!is_rotated(&text(Rotation::Off)));
+        assert!(!is_rotated(&text(Rotation::Kept(200))));
+        assert!(!is_stacked(&text(Rotation::Degrees(45))));
+        assert!(is_stacked(&text(Rotation::Stacked)));
+        assert_eq!(angled_degrees(&text(Rotation::Degrees(-45))), Some(-45));
+        assert_eq!(angled_degrees(&text(Rotation::Stacked)), None);
+        assert_eq!(angled_degrees(&text(Rotation::Kept(200))), None);
+    }
+
+    #[test]
     fn shrink_scale_fits_at_full_size_and_scales_down_without_a_minimum() {
         assert_eq!(shrink_scale(px(100.0), px(50.0)), 1.0);
         assert_eq!(shrink_scale(px(100.0), px(100.0)), 1.0);
         assert_eq!(shrink_scale(px(50.0), px(200.0)), 0.25);
         assert_eq!(shrink_scale(px(12.0), px(96.0)), 0.125);
         assert_eq!(shrink_scale(px(100.0), px(0.0)), 1.0);
+    }
+
+    #[test]
+    fn stacked_text_skips_the_lines_above_the_cell_before_shaping_them() {
+        assert_eq!(first_visible_line(50.0, 40.0, 10.0), 0);
+        assert_eq!(first_visible_line(40.0, 40.0, 10.0), 0);
+        assert_eq!(first_visible_line(0.0, 100.0, 10.0), 9);
+        assert_eq!(first_visible_line(-25.0, 100.0, 10.0), 12);
+        assert_eq!(first_visible_line(-20_000.0, 0.0, 13.0), 1538);
+        assert_eq!(first_visible_line(0.0, 100.0, 0.0), 0);
     }
 }

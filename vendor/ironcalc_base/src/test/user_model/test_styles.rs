@@ -315,7 +315,8 @@ fn basic_alignment() {
             horizontal: HorizontalAlignment::Center,
             vertical: VerticalAlignment::Bottom,
             wrap_text: false,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
 
@@ -329,7 +330,8 @@ fn basic_alignment() {
             horizontal: HorizontalAlignment::CenterContinuous,
             vertical: VerticalAlignment::Bottom,
             wrap_text: false,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
 
@@ -351,7 +353,8 @@ fn basic_alignment() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Distributed,
             wrap_text: false,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
 
@@ -365,7 +368,8 @@ fn basic_alignment() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Justify,
             wrap_text: false,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
 
@@ -382,7 +386,8 @@ fn basic_alignment() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Justify,
             wrap_text: false,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
 }
@@ -459,7 +464,8 @@ fn basic_wrap_text() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: true,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
     model.undo().unwrap();
@@ -475,7 +481,8 @@ fn basic_wrap_text() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: true,
-            shrink_to_fit: false
+            shrink_to_fit: false,
+            text_rotation: None
         })
     );
 
@@ -509,7 +516,8 @@ fn basic_shrink_to_fit() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: false,
-            shrink_to_fit: true
+            shrink_to_fit: true,
+            text_rotation: None
         })
     );
     model.undo().unwrap();
@@ -523,8 +531,53 @@ fn basic_shrink_to_fit() {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
             wrap_text: false,
-            shrink_to_fit: true
+            shrink_to_fit: true,
+            text_rotation: None
         })
+    );
+}
+
+#[test]
+fn text_rotation_sets_clears_and_keeps_its_raw_value() {
+    let mut model = new_empty_user_model();
+    let range = Area {
+        sheet: 0,
+        row: 1,
+        column: 1,
+        width: 1,
+        height: 1,
+    };
+    model
+        .update_range_style(&range, "alignment.text_rotation", "45")
+        .unwrap();
+    assert_eq!(
+        model.get_cell_style(0, 1, 1).unwrap().alignment,
+        Some(Alignment {
+            text_rotation: Some(45),
+            ..Default::default()
+        })
+    );
+    model
+        .update_range_style(&range, "alignment.text_rotation", "")
+        .unwrap();
+    assert_eq!(
+        model.get_cell_style(0, 1, 1).unwrap().alignment,
+        Some(Alignment::default())
+    );
+    model
+        .update_range_style(&range, "alignment.text_rotation", "200")
+        .unwrap();
+    assert_eq!(
+        model.get_cell_style(0, 1, 1).unwrap().alignment,
+        Some(Alignment {
+            text_rotation: Some(200),
+            ..Default::default()
+        })
+    );
+    model.undo().unwrap();
+    assert_eq!(
+        model.get_cell_style(0, 1, 1).unwrap().alignment,
+        Some(Alignment::default())
     );
 }
 

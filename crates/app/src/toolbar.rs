@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::preferences::InterfaceScale;
 use zenkai_i18n::t;
-use zenkai_types::{CellStyle, HAlign, Underline, VAlign};
+use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
 use crate::focus_ring::inset_focus_ring;
@@ -321,6 +321,7 @@ pub fn render(
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let rotation = style.rotation;
     h_flex()
         .h(rem_px(36.0))
         .px_2()
@@ -491,6 +492,57 @@ pub fn render(
                 ToggleShrinkToFit,
             )
             .selected(style.shrink),
+        )
+        .child(
+            Button::new("orientation")
+                .ghost()
+                .compact()
+                .icon(IconName::ArrowUpRight)
+                .accessibility_label(t!("toolbar.orientation"))
+                .tooltip(t!("toolbar.orientation"))
+                .selected(matches!(rotation, Rotation::Degrees(_) | Rotation::Stacked))
+                .dropdown_menu(move |menu, _, _| {
+                    // The check follows the active cell; a mixed selection checks nothing.
+                    // Rows carry a click handler and no action, so the menu draws no
+                    // shortcut hint, like the AutoSum menu.
+                    let label = |text: &'static str, current: Rotation| {
+                        if rotation == current {
+                            format!("✓ {text}")
+                        } else {
+                            text.to_string()
+                        }
+                    };
+                    let row = |text: String, action: Box<dyn Action>| {
+                        PopupMenuItem::new(text).on_click(move |_, window, cx| {
+                            window.dispatch_action(action.boxed_clone(), cx)
+                        })
+                    };
+                    menu.item(row(
+                        label(t!("orientation.ccw"), Rotation::Degrees(45)),
+                        Box::new(RotateCCW),
+                    ))
+                    .item(row(
+                        label(t!("orientation.cw"), Rotation::Degrees(-45)),
+                        Box::new(RotateCW),
+                    ))
+                    .item(row(
+                        label(t!("orientation.vertical_text"), Rotation::Stacked),
+                        Box::new(RotateVerticalText),
+                    ))
+                    .item(row(
+                        label(t!("orientation.up"), Rotation::Degrees(90)),
+                        Box::new(RotateUp),
+                    ))
+                    .item(row(
+                        label(t!("orientation.down"), Rotation::Degrees(-90)),
+                        Box::new(RotateDown),
+                    ))
+                    .separator()
+                    .item(row(
+                        t!("orientation.format_alignment").to_string(),
+                        Box::new(FormatCellsAlignment),
+                    ))
+                }),
         )
         .child(separator(cx))
         .child(tool(

@@ -410,11 +410,19 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                 None => VerticalAlignment::default(),
             };
 
+            // `textRotation` 255 is stacked; 1..180 are angles; 181..254 are outside the
+            // ECMA range but seen in the wild and kept as read. Absent, 0 and garbage read as flat.
+            let text_rotation = match alignment_node.attribute("textRotation") {
+                None | Some("0") => None,
+                Some(raw) => raw.parse::<u16>().ok(),
+            };
+
             Some(Alignment {
                 horizontal,
                 vertical,
                 wrap_text,
                 shrink_to_fit,
+                text_rotation,
             })
         } else {
             None
@@ -649,6 +657,7 @@ pub(super) fn parse_dxf(
                     vertical,
                     wrap_text,
                     shrink_to_fit,
+                    text_rotation: None,
                 });
             }
             _ => {}
