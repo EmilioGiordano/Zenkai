@@ -1,3 +1,5 @@
 [profile.default]
 # A run takes minutes: report every failing test at once instead of stopping at the first.
 fail-fast = false
+# Some tests build sheets of hundreds of MB; 16 at once can exhaust a 16 GB machine.
+test-threads = 8

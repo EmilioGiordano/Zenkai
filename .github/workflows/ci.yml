@@ -24,7 +24,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/next' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -96,7 +96,7 @@ jobs:
 
       - name: Install cargo-nextest
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref == 'refs/heads/next'
-        uses: taiki-e/install-action@v2.49.0
+        uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-nextest
 
