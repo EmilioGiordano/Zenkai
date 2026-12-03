@@ -38,9 +38,15 @@ branch=$(git -C "$worktree" rev-parse --abbrev-ref HEAD)
 [ "$branch" = HEAD ] && branch=$(basename "$worktree")
 branch=${branch//\//-}
 
-index= holding=
-me="$$ $(date +%s) check.sh $mode $branch"
-release() { [ -n "$holding" ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$me" ] && rm -f "$lock/owner" && rmdir "$lock"; }
+index= holding= me=
+# A holder interrupted before writing its owner still removes its own empty lock.
+release() {
+  [ -n "$holding" ] || return
+  local owner
+  owner=$(cat "$lock/owner" 2>/dev/null)
+  [ "$owner" = "$me" ] || [ -z "$owner" ] || return
+  rm -f "$lock"/owner* && rmdir "$lock"
+}
 cleanup() { [ -n "$index" ] && rm -f "$index"; release; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -94,6 +100,8 @@ until mkdir "$lock" 2>/dev/null; do
   sleep 5
 done
 holding=1
+# Stamped when the lock is taken, so time spent waiting never makes a live holder look stale.
+me="$$ $(date +%s) check.sh $mode $branch"
 echo "$me" >"$lock/owner.$$" && mv "$lock/owner.$$" "$lock/owner" || exit 2
 
 if [ ! -e "$checkout/.git" ]; then
