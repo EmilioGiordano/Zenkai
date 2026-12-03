@@ -220,3 +220,8 @@ artifact of any `bench.yml` run (the artifact is uploaded even when the check fa
 
 The scripts in `scripts/pr` (bash, `gh`, `jq`) open draft PRs, post reviews and reply in
 threads; the standards are in `AGENTS.md`. `scripts/pr/test.sh` checks them in dry-run.
+
+`.gitattributes` merges `CHANGELOG.md`, the locale catalogs and `vendor/README.md` by union,
+keeping the lines of both sides. A key changed on both sides of a catalog comes out twice and
+the i18n test `both_catalogs_parse` fails on it. After a union merge, the lead reads the
+`CHANGELOG.md` diff.
