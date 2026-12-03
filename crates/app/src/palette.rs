@@ -327,6 +327,8 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.insert_line_break"), InsertLineBreak),
                 item(t!("palette.select_region"), SelectCurrentRegion),
                 item(t!("palette.select_visible_cells"), SelectVisibleCells),
+                item(t!("palette.select_precedents"), SelectPrecedents),
+                item(t!("palette.select_dependents"), SelectDependents),
                 item(t!("palette.pdf_select_page"), SelectPdfPage),
             ],
         ),
@@ -644,9 +646,9 @@ mod tests {
         AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
         DuplicateSheet, FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList,
         PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
-        RotateDown, RotateUp, RotateVerticalText, TabColor, TextToColumns, ToggleAutoFilter,
-        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleShrinkToFit,
-        UnhideSheet,
+        RotateDown, RotateUp, RotateVerticalText, SelectDependents, SelectPrecedents, TabColor,
+        TextToColumns, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
+        ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -1216,5 +1218,36 @@ mod tests {
             assert!(model.default_keys(command).is_empty());
             assert!(command.home().is_some());
         }
+    }
+
+    #[test]
+    fn trace_jumps_appear_in_the_edit_group_with_their_default_shortcuts() {
+        let groups = table();
+        let edit = groups
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        assert!(names.contains(&SelectPrecedents.name()));
+        assert!(names.contains(&SelectDependents.name()));
+        let model = crate::keymap::Model::build();
+        let precedents = model.command(SelectPrecedents.name()).unwrap();
+        let dependents = model.command(SelectDependents.name()).unwrap();
+        let precedent_keys: Vec<String> = model
+            .default_keys(precedents)
+            .into_iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        let dependent_keys: Vec<String> = model
+            .default_keys(dependents)
+            .into_iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        assert_eq!(precedent_keys, ["ctrl-["]);
+        assert_eq!(dependent_keys, ["ctrl-]"]);
     }
 }

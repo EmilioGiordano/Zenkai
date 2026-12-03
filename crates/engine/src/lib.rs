@@ -62,6 +62,7 @@ mod text_split;
 mod text_to_columns;
 mod text_write;
 mod theme_slots;
+mod trace;
 #[cfg(test)]
 mod used_end_property;
 mod watch;

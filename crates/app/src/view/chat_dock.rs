@@ -56,6 +56,7 @@ impl Workspace {
             Open, NewWorkbook, NextDocument, PreviousDocument, ReopenClosedDocument,
             NextSheet, PreviousSheet, NewSheet, DuplicateSheet, DeleteSheet, RenameSheet,
             MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
+            SelectPrecedents, SelectDependents,
             GenerateData, InsertChart, RemoveDuplicates,
             ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
             ZoomReset, Undo, Redo, PasteValues, PasteSpecial,

@@ -191,6 +191,7 @@ pub struct Frame {
     pub shown_rows: Vec<RowIdx>,
     pub shown_cols: Vec<ColIdx>,
     pub selection: Range,
+    pub extra_selections: Vec<Range>,
     pub active: CellPos,
     pub editor: Option<Editor>,
     pub marquee: Option<Range>,
@@ -1360,11 +1361,24 @@ fn paint_selection(
         ),
     );
     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
+        let border = if frame.focused { 2.0 } else { 1.0 };
+        for extra in &frame.extra_selections {
+            if let Some(area) = range_rect(*extra, columns, rows, origin) {
+                window.paint_quad(fill(area, c.selection));
+                window.paint_quad(quad(
+                    area,
+                    px(0.0),
+                    transparent_black(),
+                    px(border),
+                    c.accent,
+                    BorderStyle::Solid,
+                ));
+            }
+        }
         if let Some(area) = range_rect(frame.selection, columns, rows, origin) {
             if frame.selection.cell_count() > 1 {
                 window.paint_quad(fill(area, c.selection));
             }
-            let border = if frame.focused { 2.0 } else { 1.0 };
             window.paint_quad(quad(
                 area,
                 px(0.0),
@@ -1376,6 +1390,7 @@ fn paint_selection(
             // Only where it can be grabbed: the selection's own corner, not a clipped edge.
             let end = frame.selection.end;
             if frame.editor.is_none()
+                && frame.extra_selections.is_empty()
                 && columns.find(end.col).is_some()
                 && rows.find(end.row).is_some()
             {
@@ -1498,7 +1513,11 @@ fn paint_headers(
         if *w <= 0.0 {
             continue;
         }
-        let active = (sel.start.col..=sel.end.col).contains(col);
+        let active = (sel.start.col..=sel.end.col).contains(col)
+            || frame
+                .extra_selections
+                .iter()
+                .any(|extra| (extra.start.col..=extra.end.col).contains(col));
         let area = rect(origin, *x, 0.0, *w, header_h);
         let text_color = if active {
             window.paint_quad(fill(area, c.header_active));
@@ -1525,7 +1544,11 @@ fn paint_headers(
         if *h <= 0.0 {
             continue;
         }
-        let active = (sel.start.row..=sel.end.row).contains(row);
+        let active = (sel.start.row..=sel.end.row).contains(row)
+            || frame
+                .extra_selections
+                .iter()
+                .any(|extra| (extra.start.row..=extra.end.row).contains(row));
         let area = rect(origin, 0.0, *y, header_w, *h);
         let text_color = if active {
             window.paint_quad(fill(area, c.header_active));

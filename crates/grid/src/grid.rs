@@ -311,6 +311,7 @@ pub struct Grid {
     shown_cols: Vec<ColIdx>,
     bounds: Bounds<Pixels>,
     selection: Selection,
+    extra_ranges: Vec<Range>,
     editor: Option<Editor>,
     zoom: f32,
     dragging: bool,
@@ -386,6 +387,7 @@ impl Grid {
                 active: CellPos::default(),
                 corner: CellPos::default(),
             },
+            extra_ranges: Vec::new(),
             editor: None,
             zoom: 1.0,
             dragging: false,
@@ -443,6 +445,10 @@ impl Grid {
 
     pub fn selection(&self) -> Selection {
         self.selection
+    }
+
+    pub fn extra_ranges(&self) -> &[Range] {
+        &self.extra_ranges
     }
 
     pub fn layout(&self) -> &Layout {
@@ -555,6 +561,7 @@ impl Grid {
             active: CellPos::default(),
             corner: CellPos::default(),
         };
+        self.extra_ranges.clear();
         self.viewport_changed(cx);
         cx.emit(GridEvent::SelectionChanged);
     }
@@ -569,6 +576,7 @@ impl Grid {
 
     pub fn restore_view(&mut self, state: ViewState, cx: &mut Context<Self>) {
         self.selection = state.selection;
+        self.extra_ranges.clear();
         self.top = self.layout.row_from(state.top);
         self.left = self.layout.col_from(state.left);
         self.tab_start = None;
@@ -736,7 +744,23 @@ impl Grid {
             active: range.start,
             corner: range.end,
         };
+        self.extra_ranges.clear();
         self.scroll_into_view(range.start, cx);
+        cx.emit(GridEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    pub fn select_ranges(&mut self, ranges: &[Range], cx: &mut Context<Self>) {
+        let Some((first, rest)) = ranges.split_first() else {
+            return;
+        };
+        self.tab_start = None;
+        self.selection = Selection {
+            active: first.start,
+            corner: first.end,
+        };
+        self.extra_ranges = rest.to_vec();
+        self.scroll_into_view(first.start, cx);
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -744,6 +768,7 @@ impl Grid {
     pub fn select(&mut self, active: CellPos, corner: CellPos, cx: &mut Context<Self>) {
         self.tab_start = None;
         self.selection = Selection { active, corner };
+        self.extra_ranges.clear();
         let (row, col) = reveal_axes(active, corner);
         self.reveal(row, col, cx);
         cx.emit(GridEvent::SelectionChanged);
@@ -754,6 +779,7 @@ impl Grid {
     pub fn select_in_place(&mut self, active: CellPos, corner: CellPos, cx: &mut Context<Self>) {
         self.tab_start = None;
         self.selection = Selection { active, corner };
+        self.extra_ranges.clear();
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -1217,7 +1243,10 @@ impl Grid {
 
     // The fill handle: the small square at the bottom-right corner of the selection.
     fn on_fill_handle(&self, position: Point<Pixels>) -> bool {
-        if self.editor.is_some() || self.painter != PainterMode::Off {
+        if self.editor.is_some()
+            || self.painter != PainterMode::Off
+            || !self.extra_ranges.is_empty()
+        {
             return false;
         }
         let end = self.selection.range().end;
@@ -1484,7 +1513,11 @@ impl Grid {
         let hit = self.hit(event.position);
         self.menu_target = menu_target_of(&hit);
         match hit {
-            Hit::Cell(pos) if !range.contains(pos) => self.select(pos, pos, cx),
+            Hit::Cell(pos)
+                if !range.contains(pos) && !self.extra_ranges.iter().any(|r| r.contains(pos)) =>
+            {
+                self.select(pos, pos, cx)
+            }
             Hit::RowHeader(row)
                 if !(whole_rows && (range.start.row..=range.end.row).contains(&row)) =>
             {
@@ -1592,6 +1625,7 @@ impl Grid {
                     let corner = CellPos::new(row, ColIdx::LAST);
                     if self.selection.active != active || self.selection.corner != corner {
                         self.selection = Selection { active, corner };
+                        self.extra_ranges.clear();
                         cx.emit(GridEvent::SelectionChanged);
                         cx.notify();
                     }
@@ -1608,6 +1642,7 @@ impl Grid {
                     let corner = CellPos::new(RowIdx::LAST, col);
                     if self.selection.active != active || self.selection.corner != corner {
                         self.selection = Selection { active, corner };
+                        self.extra_ranges.clear();
                         cx.emit(GridEvent::SelectionChanged);
                         cx.notify();
                     }
@@ -1618,6 +1653,7 @@ impl Grid {
                     && pos != self.selection.corner
                 {
                     self.selection.corner = pos;
+                    self.extra_ranges.clear();
                     cx.emit(GridEvent::SelectionChanged);
                     cx.notify();
                 }
@@ -1912,6 +1948,7 @@ impl Grid {
             active: CellPos::new(RowIdx::default(), ColIdx::default()),
             corner: CellPos::new(RowIdx::LAST, ColIdx::LAST),
         };
+        self.extra_ranges.clear();
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -2026,6 +2063,7 @@ impl Render for Grid {
             shown_rows: self.shown_rows.clone(),
             shown_cols: self.shown_cols.clone(),
             selection: self.selection.range(),
+            extra_selections: self.extra_ranges.clone(),
             active: self.selection.active,
             editor: self.editor.clone(),
             marquee: self.marquee,
@@ -2155,6 +2193,7 @@ impl Render for Grid {
                     active: CellPos::new(RowIdx::default(), col),
                     corner: CellPos::new(RowIdx::LAST, g.selection.corner.col),
                 };
+                g.extra_ranges.clear();
                 cx.emit(GridEvent::SelectionChanged);
                 cx.notify();
             }))
@@ -2164,6 +2203,7 @@ impl Render for Grid {
                     active: CellPos::new(row, ColIdx::default()),
                     corner: CellPos::new(g.selection.corner.row, ColIdx::LAST),
                 };
+                g.extra_ranges.clear();
                 cx.emit(GridEvent::SelectionChanged);
                 cx.notify();
             }))

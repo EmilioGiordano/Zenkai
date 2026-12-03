@@ -55,7 +55,7 @@ enum Taint {
 }
 
 pub(crate) struct Dependencies {
-    index: DependencyIndex,
+    pub(crate) index: DependencyIndex,
     spills: Vec<Spill>,
     // The cells a circular reference was found at when the index was built.
     circular: Vec<CellKey>,

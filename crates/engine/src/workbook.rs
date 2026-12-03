@@ -357,6 +357,8 @@ pub trait Engine: Send {
     fn merged(&self, sheet: SheetId) -> Vec<Range>;
     fn used_end(&self, sheet: SheetId) -> CellPos;
     fn defined_names(&self) -> Vec<DefinedName>;
+    fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)>;
+    fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> Vec<CellPos>;
     fn unknown_functions(&self) -> &[String];
     fn filled_cells(&self, sheet: SheetId) -> Vec<CellPos>;
     // The first `limit` filled cells inside `range`, by row; the rest of the sheet is not read.
@@ -3711,6 +3713,14 @@ impl Engine for Workbook {
                 refers_to,
             })
             .collect()
+    }
+
+    fn direct_precedents(&self, sheet: SheetId, pos: CellPos) -> Vec<(SheetId, Range)> {
+        Workbook::direct_precedents(self, sheet, pos)
+    }
+
+    fn direct_dependents(&self, sheet: SheetId, pos: CellPos) -> Vec<CellPos> {
+        Workbook::direct_dependents(self, sheet, pos)
     }
 
     fn unknown_functions(&self) -> &[String] {

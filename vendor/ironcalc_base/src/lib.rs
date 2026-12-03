@@ -72,6 +72,7 @@ pub mod open_budget;
 mod range_cells;
 mod styles;
 mod text_limit;
+mod trace;
 mod tz;
 mod units;
 mod unknown_functions;
