@@ -274,9 +274,15 @@ mod tests {
     #[test]
     fn conditional_formatting_moves_to_more_with_the_sidebar_open_at_1280() {
         let open = moved_controls(100, 1280.0, 248.0, false);
-        assert!(open.contains(&"condfmt") && open.contains(&"filter"), "{open:?}");
+        assert!(
+            open.contains(&"condfmt") && open.contains(&"filter"),
+            "{open:?}"
+        );
         let hidden = moved_controls(100, 1280.0, 0.0, false);
-        assert!(!hidden.contains(&"condfmt") && !hidden.contains(&"filter"), "{hidden:?}");
+        assert!(
+            !hidden.contains(&"condfmt") && !hidden.contains(&"filter"),
+            "{hidden:?}"
+        );
     }
 
     #[test]

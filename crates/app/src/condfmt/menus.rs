@@ -88,10 +88,7 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [(
-                "Clear Rules from Selected Cells",
-                ClearCondRules.name()
-            )]
+            [("Clear Rules from Selected Cells", ClearCondRules.name())]
         );
     }
 }
