@@ -13,7 +13,7 @@ use crate::filter::apply::{Ended, JobOutcome};
 use crate::filter::list_state::Outcome;
 use crate::filter::list_view::{FilterListEvent, FilterListView};
 use crate::filter::texts::{button_label, column_name};
-use crate::filter::toggle_range::toggle_range;
+use crate::filter::toggle_range::{FilterTarget, filter_target};
 use crate::job_pill::LongJob;
 use crate::palette::FilterCommands;
 use crate::region;
@@ -62,6 +62,23 @@ pub(super) fn filter_bar(workbook: &Workbook, sheet: SheetId) -> Option<Arc<Filt
     Some(Arc::new(FilterBar { view, labels }))
 }
 
+// Runs on the worker: on a table of a million rows the scan for the region is long.
+fn filter_current_region(
+    workbook: &mut Workbook,
+    sheet: SheetId,
+    active: CellPos,
+) -> Result<(), EngineError> {
+    let region = {
+        let contents = workbook.contents(sheet)?;
+        region::used_region(active, workbook.used_end(sheet), |pos| {
+            contents(pos).is_filled()
+        })
+    };
+    let region =
+        region.ok_or_else(|| EngineError::Rejected(t!("filter.region_too_large").to_string()))?;
+    workbook.toggle_auto_filter(sheet, region)
+}
+
 impl Workspace {
     pub(super) fn toggle_auto_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.active_sheet() else {
@@ -69,37 +86,37 @@ impl Workspace {
         };
         self.close_filter_list(window, cx);
         let selection = self.grid.read(cx).selection();
-        let range = match self.filter_view() {
-            Some(view) => Some(Some(view.range)),
+        let active = selection.active;
+        let target = match self.filter_view() {
+            Some(view) => Some(FilterTarget::Range(view.range)),
             None => self
                 .documents
                 .active()
                 .and_then(Document::workbook)
                 .and_then(|workbook| {
                     let contents = document::contents_of(&workbook, sheet)?;
-                    let region =
-                        region::current_region(selection.active, |pos| contents(pos).is_filled());
-                    let filled = contents(selection.active).is_filled();
-                    Some(toggle_range(
+                    let around = region::any_filled_around(active, |pos| contents(pos).is_filled());
+                    Some(filter_target(
                         selection.range(),
-                        region,
                         workbook.used_end(sheet),
-                        filled,
+                        around,
                     ))
                 }),
         };
-        let range = match range {
-            Some(Some(range)) => range,
-            Some(None) => {
+        match target {
+            Some(FilterTarget::Range(range)) => {
+                self.edit(window, cx, move |wb| wb.toggle_auto_filter(sheet, range));
+            }
+            Some(FilterTarget::CurrentRegion) => {
+                self.edit(window, cx, move |wb| {
+                    filter_current_region(wb, sheet, active)
+                });
+            }
+            Some(FilterTarget::Nothing) => {
                 self.notify(Severity::Info, t!("filter.nothing_to_filter"), cx);
-                return;
             }
-            None => {
-                self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-                return;
-            }
-        };
-        self.edit(window, cx, move |wb| wb.toggle_auto_filter(sheet, range));
+            None => self.notify(Severity::Warning, t!("notice.still_calculating"), cx),
+        }
     }
 
     pub(super) fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
