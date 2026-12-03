@@ -71,7 +71,9 @@ already taken about the UI.
   directly and never override `CARGO_TARGET_DIR`. Report the `==` result lines.
 - When the task changes the workbook, deliver a test of the feature's main user path too: the
   command that changes the workbook, end to end as far as the app allows today, through the
-  real entry function that queues the edit, not only the inner function.
+  real entry function that queues the edit, not only the inner function. In `crates/app` that
+  means the app harness (`view/harness.rs`): open a Workspace, dispatch the command's actions,
+  read the cells back, undo once and read again.
 
 ## Commits
 

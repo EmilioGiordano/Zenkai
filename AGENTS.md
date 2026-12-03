@@ -260,5 +260,8 @@ grow them with every bug found:
 - For changes to the engine, file I/O or the agent security boundary, a second review by a
   model of a family other than the implementer's, given only the spec, this file and the
   diff.
+- Every command that changes the workbook ships a test through the app harness
+  (`crates/app/src/view/harness.rs`): its actions dispatched in a real Workspace, the cells
+  read back through the engine, one undo and a second read.
 - Design judgment (UX, scope, trade-offs) stays with the maintainer: manual testing of a build
   and the approved mockups in `docs/design/`.
