@@ -1163,6 +1163,12 @@ impl<'a> Model<'a> {
 
     // -----------------------------------------------------------------------
 
+    /// Whether a conditional formatting rule gave something to (`sheet`, `row`, `column`) in
+    /// the last evaluation. Without it the cell shows its own style.
+    pub fn is_conditionally_formatted(&self, sheet: u32, row: i32, column: i32) -> bool {
+        !self.cf_results(sheet, row, column).is_empty()
+    }
+
     /// Returns the extended cell style for (`sheet`, `row`, `column`), including
     /// any conditional-formatting overlay computed by the last evaluate() call.
     pub fn get_extended_style_for_cell(

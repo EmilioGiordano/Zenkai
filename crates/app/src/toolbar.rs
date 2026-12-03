@@ -16,6 +16,12 @@ use crate::focus_ring::inset_focus_ring;
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
+mod more_menu;
+mod overflow;
+
+use more_menu::{MoreState, borders_rows, more_menu, orientation_rows};
+use overflow::{Slot, drawn, moved_controls};
+
 fn tool(
     cx: &App,
     id: &'static str,
@@ -311,50 +317,103 @@ fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement 
         )
 }
 
+pub struct BarState<'a> {
+    pub style: &'a CellStyle,
+    pub filtered: bool,
+    pub painter: FormatPainterButton,
+    pub side_panels_px: f32,
+}
+
+struct Control {
+    id: &'static str,
+    slot: Slot,
+    element: AnyElement,
+}
+
+impl Control {
+    fn button(id: &'static str, element: AnyElement) -> Control {
+        Control {
+            id,
+            slot: Slot::Control,
+            element,
+        }
+    }
+
+    fn gap(id: &'static str, element: AnyElement) -> Control {
+        Control {
+            id,
+            slot: Slot::Separator,
+            element,
+        }
+    }
+}
+
 pub fn render(
-    style: &CellStyle,
+    state: BarState<'_>,
     colors: &ColorPickers,
     painter: impl IntoElement,
-    filtered: bool,
     autosum_focus: &AutoSumFocus,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
+    let BarState {
+        style,
+        filtered,
+        painter: painter_state,
+        side_panels_px,
+    } = state;
     let theme = cx.theme();
     let rotation = style.rotation;
-    h_flex()
-        .h(rem_px(36.0))
-        .px_2()
-        .gap_0p5()
-        .items_center()
-        .bg(theme.title_bar)
-        .border_b_1()
-        .border_color(theme.border)
-        .child(tool(
-            cx,
+    let scale = interface_scale::shown(cx);
+    let window_px = f32::from(window.viewport_size().width);
+    let moved = moved_controls(
+        scale.percent(),
+        window_px,
+        side_panels_px,
+        scale != InterfaceScale::default(),
+    );
+    let show = |id: &str| !moved.contains(&id);
+    // In toolbar order; a separator shows only with a shown control on both sides.
+    let items: Vec<Control> = vec![
+        Control::button(
             "new",
-            IconName::FilePlus,
-            t!("toolbar.new"),
-            NewWorkbook,
-        ))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "new",
+                IconName::FilePlus,
+                t!("toolbar.new"),
+                NewWorkbook,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "open",
-            IconName::FolderOpen,
-            t!("toolbar.open"),
-            Open,
-        ))
-        .child(tool(cx, "save", IconName::Save, t!("toolbar.save"), Save))
-        .child(separator(cx))
-        .child(tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo))
-        .child(tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo))
-        .child(separator(cx))
-        .child(painter)
-        .child(separator(cx))
-        .child(
-            tool(cx, "bold", IconName::Bold, t!("toolbar.bold"), ToggleBold).selected(style.bold),
-        )
-        .child(
+            tool(cx, "open", IconName::FolderOpen, t!("toolbar.open"), Open).into_any_element(),
+        ),
+        Control::button(
+            "save",
+            tool(cx, "save", IconName::Save, t!("toolbar.save"), Save).into_any_element(),
+        ),
+        Control::gap("sep0", separator(cx).into_any_element()),
+        Control::button(
+            "undo",
+            tool(cx, "undo", IconName::Undo2, t!("toolbar.undo"), Undo).into_any_element(),
+        ),
+        Control::button(
+            "redo",
+            tool(cx, "redo", IconName::Redo2, t!("toolbar.redo"), Redo).into_any_element(),
+        ),
+        Control::gap("sep1", separator(cx).into_any_element()),
+        Control::button("painter", painter.into_any_element()),
+        Control::gap("sep2", separator(cx).into_any_element()),
+        Control::button(
+            "bold",
+            tool(cx, "bold", IconName::Bold, t!("toolbar.bold"), ToggleBold)
+                .selected(style.bold)
+                .into_any_element(),
+        ),
+        Control::button(
+            "italic",
             tool(
                 cx,
                 "italic",
@@ -362,9 +421,11 @@ pub fn render(
                 t!("toolbar.italic"),
                 ToggleItalic,
             )
-            .selected(style.italic),
-        )
-        .child(
+            .selected(style.italic)
+            .into_any_element(),
+        ),
+        Control::button(
+            "underline",
             tool(
                 cx,
                 "underline",
@@ -372,37 +433,40 @@ pub fn render(
                 t!("toolbar.underline"),
                 ToggleUnderline,
             )
-            .selected(style.underline != Underline::None),
-        )
-        .child(separator(cx))
-        .child(
+            .selected(style.underline != Underline::None)
+            .into_any_element(),
+        ),
+        Control::gap("sep3", separator(cx).into_any_element()),
+        Control::button(
+            "font-color",
             ColorPicker::new(&colors.font)
                 .icon(IconName::Baseline)
                 .accessibility_label(t!("toolbar.font_color"))
-                .small(),
-        )
-        .child(
+                .small()
+                .into_any_element(),
+        ),
+        Control::button(
+            "fill-color",
             ColorPicker::new(&colors.fill)
                 .icon(IconName::PaintBucket)
                 .accessibility_label(t!("toolbar.fill_color"))
-                .small(),
-        )
-        .child(
+                .small()
+                .into_any_element(),
+        ),
+        Control::button(
+            "borders",
             Button::new("borders")
                 .ghost()
                 .compact()
                 .icon(IconName::Grid2x2)
                 .accessibility_label(t!("toolbar.borders"))
                 .tooltip(t!("toolbar.borders"))
-                .dropdown_menu(|menu, _, _| {
-                    menu.menu(t!("toolbar.border_bottom"), Box::new(BorderBottom))
-                        .menu(t!("toolbar.borders_all"), Box::new(BordersAll))
-                        .menu(t!("toolbar.borders_outside"), Box::new(BordersOutside))
-                        .menu(t!("toolbar.borders_none"), Box::new(BordersNone))
-                }),
-        )
-        .child(separator(cx))
-        .child(
+                .dropdown_menu(|menu, _, _| borders_rows(menu))
+                .into_any_element(),
+        ),
+        Control::gap("sep4", separator(cx).into_any_element()),
+        Control::button(
+            "align-left",
             tool(
                 cx,
                 "align-left",
@@ -410,9 +474,11 @@ pub fn render(
                 t!("toolbar.align_left"),
                 AlignLeft,
             )
-            .selected(style.align == HAlign::Left),
-        )
-        .child(
+            .selected(style.align == HAlign::Left)
+            .into_any_element(),
+        ),
+        Control::button(
+            "align-center",
             tool(
                 cx,
                 "align-center",
@@ -420,9 +486,11 @@ pub fn render(
                 t!("toolbar.align_center"),
                 AlignCenter,
             )
-            .selected(style.align == HAlign::Center),
-        )
-        .child(
+            .selected(style.align == HAlign::Center)
+            .into_any_element(),
+        ),
+        Control::button(
+            "align-right",
             tool(
                 cx,
                 "align-right",
@@ -430,9 +498,11 @@ pub fn render(
                 t!("toolbar.align_right"),
                 AlignRight,
             )
-            .selected(style.align == HAlign::Right),
-        )
-        .child(
+            .selected(style.align == HAlign::Right)
+            .into_any_element(),
+        ),
+        Control::button(
+            "align-center-across-selection",
             tool(
                 cx,
                 "align-center-across-selection",
@@ -440,10 +510,12 @@ pub fn render(
                 t!("toolbar.align_center_across_selection"),
                 AlignCenterAcrossSelection,
             )
-            .selected(style.align == HAlign::CenterContinuous),
-        )
-        .child(separator(cx))
-        .child(
+            .selected(style.align == HAlign::CenterContinuous)
+            .into_any_element(),
+        ),
+        Control::gap("sep5", separator(cx).into_any_element()),
+        Control::button(
+            "align-top",
             tool(
                 cx,
                 "align-top",
@@ -451,9 +523,11 @@ pub fn render(
                 t!("toolbar.align_top"),
                 AlignTop,
             )
-            .selected(style.valign == VAlign::Top),
-        )
-        .child(
+            .selected(style.valign == VAlign::Top)
+            .into_any_element(),
+        ),
+        Control::button(
+            "align-middle",
             tool(
                 cx,
                 "align-middle",
@@ -461,9 +535,11 @@ pub fn render(
                 t!("toolbar.align_middle"),
                 AlignMiddle,
             )
-            .selected(style.valign == VAlign::Center),
-        )
-        .child(
+            .selected(style.valign == VAlign::Center)
+            .into_any_element(),
+        ),
+        Control::button(
+            "align-bottom",
             tool(
                 cx,
                 "align-bottom",
@@ -471,9 +547,11 @@ pub fn render(
                 t!("toolbar.align_bottom"),
                 AlignBottom,
             )
-            .selected(style.valign == VAlign::Bottom),
-        )
-        .child(
+            .selected(style.valign == VAlign::Bottom)
+            .into_any_element(),
+        ),
+        Control::button(
+            "wrap",
             tool(
                 cx,
                 "wrap",
@@ -481,9 +559,11 @@ pub fn render(
                 t!("toolbar.wrap_text"),
                 ToggleWrapText,
             )
-            .selected(style.wrap),
-        )
-        .child(
+            .selected(style.wrap)
+            .into_any_element(),
+        ),
+        Control::button(
+            "shrink-to-fit",
             tool(
                 cx,
                 "shrink-to-fit",
@@ -491,9 +571,11 @@ pub fn render(
                 t!("toolbar.shrink_to_fit"),
                 ToggleShrinkToFit,
             )
-            .selected(style.shrink),
-        )
-        .child(
+            .selected(style.shrink)
+            .into_any_element(),
+        ),
+        Control::button(
+            "orientation",
             Button::new("orientation")
                 .ghost()
                 .compact()
@@ -501,101 +583,90 @@ pub fn render(
                 .accessibility_label(t!("toolbar.orientation"))
                 .tooltip(t!("toolbar.orientation"))
                 .selected(matches!(rotation, Rotation::Degrees(_) | Rotation::Stacked))
-                .dropdown_menu(move |menu, _, _| {
-                    // The check follows the active cell; a mixed selection checks nothing.
-                    // Rows carry a click handler and no action, so the menu draws no
-                    // shortcut hint, like the AutoSum menu.
-                    let label = |text: &'static str, current: Rotation| {
-                        if rotation == current {
-                            format!("✓ {text}")
-                        } else {
-                            text.to_string()
-                        }
-                    };
-                    let row = |text: String, action: Box<dyn Action>| {
-                        PopupMenuItem::new(text).on_click(move |_, window, cx| {
-                            window.dispatch_action(action.boxed_clone(), cx)
-                        })
-                    };
-                    menu.item(row(
-                        label(t!("orientation.ccw"), Rotation::Degrees(45)),
-                        Box::new(RotateCCW),
-                    ))
-                    .item(row(
-                        label(t!("orientation.cw"), Rotation::Degrees(-45)),
-                        Box::new(RotateCW),
-                    ))
-                    .item(row(
-                        label(t!("orientation.vertical_text"), Rotation::Stacked),
-                        Box::new(RotateVerticalText),
-                    ))
-                    .item(row(
-                        label(t!("orientation.up"), Rotation::Degrees(90)),
-                        Box::new(RotateUp),
-                    ))
-                    .item(row(
-                        label(t!("orientation.down"), Rotation::Degrees(-90)),
-                        Box::new(RotateDown),
-                    ))
-                    .separator()
-                    .item(row(
-                        t!("orientation.format_alignment").to_string(),
-                        Box::new(FormatCellsAlignment),
-                    ))
-                }),
-        )
-        .child(separator(cx))
-        .child(tool(
-            cx,
+                .dropdown_menu(move |menu, _, _| orientation_rows(menu, rotation))
+                .into_any_element(),
+        ),
+        Control::gap("sep6", separator(cx).into_any_element()),
+        Control::button(
             "general",
-            IconName::CaseSensitive,
-            t!("toolbar.format_general"),
-            FormatGeneral,
-        ))
-        .child(tool(
-            cx,
-            "more-decimals",
-            IconName::DecimalsArrowRight,
-            t!("toolbar.increase_decimal"),
-            IncreaseDecimal,
-        ))
-        .child(tool(
-            cx,
-            "fewer-decimals",
-            IconName::DecimalsArrowLeft,
-            t!("toolbar.decrease_decimal"),
-            DecreaseDecimal,
-        ))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "general",
+                IconName::CaseSensitive,
+                t!("toolbar.format_general"),
+                FormatGeneral,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
+            "increase",
+            tool(
+                cx,
+                "more-decimals",
+                IconName::DecimalsArrowRight,
+                t!("toolbar.increase_decimal"),
+                IncreaseDecimal,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
+            "decrease",
+            tool(
+                cx,
+                "fewer-decimals",
+                IconName::DecimalsArrowLeft,
+                t!("toolbar.decrease_decimal"),
+                DecreaseDecimal,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "number",
-            IconName::Hash,
-            t!("toolbar.format_number"),
-            FormatNumber,
-        ))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "number",
+                IconName::Hash,
+                t!("toolbar.format_number"),
+                FormatNumber,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "currency",
-            IconName::DollarSign,
-            t!("toolbar.format_currency"),
-            FormatCurrency,
-        ))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "currency",
+                IconName::DollarSign,
+                t!("toolbar.format_currency"),
+                FormatCurrency,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "percent",
-            IconName::Percent,
-            t!("toolbar.format_percent"),
-            FormatPercent,
-        ))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "percent",
+                IconName::Percent,
+                t!("toolbar.format_percent"),
+                FormatPercent,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "date",
-            IconName::Calendar,
-            t!("toolbar.format_date"),
-            FormatDate,
-        ))
-        .child(separator(cx))
-        .child(
+            tool(
+                cx,
+                "date",
+                IconName::Calendar,
+                t!("toolbar.format_date"),
+                FormatDate,
+            )
+            .into_any_element(),
+        ),
+        Control::gap("sep7", separator(cx).into_any_element()),
+        Control::button(
+            "filter",
             tool(
                 cx,
                 "filter",
@@ -603,40 +674,101 @@ pub fn render(
                 t!("toolbar.filter"),
                 ToggleAutoFilter,
             )
-            .selected(filtered),
-        )
-        .child(autosum(autosum_focus, window, cx))
-        .child(tool(
-            cx,
+            .selected(filtered)
+            .into_any_element(),
+        ),
+        Control::button(
+            "autosum",
+            autosum(autosum_focus, window, cx).into_any_element(),
+        ),
+        Control::button(
             "chart",
-            IconName::ChartColumn,
-            t!("toolbar.chart"),
-            InsertChart,
-        ))
-        .child(separator(cx))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "chart",
+                IconName::ChartColumn,
+                t!("toolbar.chart"),
+                InsertChart,
+            )
+            .into_any_element(),
+        ),
+        Control::gap("sep8", separator(cx).into_any_element()),
+        Control::button(
             "zoom-out",
-            IconName::ZoomOut,
-            t!("toolbar.zoom_out"),
-            ZoomOut,
-        ))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "zoom-out",
+                IconName::ZoomOut,
+                t!("toolbar.zoom_out"),
+                ZoomOut,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "zoom-in",
-            IconName::ZoomIn,
-            t!("toolbar.zoom_in"),
-            ZoomIn,
-        ))
-        .child(div().flex_1())
-        .children(interface_size(cx))
-        .child(tool(
-            cx,
+            tool(
+                cx,
+                "zoom-in",
+                IconName::ZoomIn,
+                t!("toolbar.zoom_in"),
+                ZoomIn,
+            )
+            .into_any_element(),
+        ),
+        Control::button(
             "theme",
-            IconName::SunMoon,
-            t!("toolbar.theme"),
-            ToggleTheme,
-        ))
+            tool(
+                cx,
+                "theme",
+                IconName::SunMoon,
+                t!("toolbar.theme"),
+                ToggleTheme,
+            )
+            .into_any_element(),
+        ),
+    ];
+    let slots: Vec<(Slot, bool)> = items
+        .iter()
+        .map(|control| (control.slot, show(control.id)))
+        .collect();
+    let keep = drawn(&slots);
+    let mut bar = h_flex()
+        .h(rem_px(36.0))
+        .px_2()
+        .gap_0p5()
+        .items_center()
+        .bg(theme.title_bar)
+        .border_b_1()
+        .border_color(theme.border);
+    for (control, keep) in items.into_iter().zip(keep) {
+        if keep {
+            bar = bar.child(control.element);
+        }
+    }
+    bar = bar.child(div().flex_1());
+    if let Some(pill) = interface_size(cx) {
+        bar = bar.child(pill.into_any_element());
+    }
+    if !moved.is_empty() {
+        let kept = moved.clone();
+        let more_state = MoreState {
+            style: style.clone(),
+            filtered,
+            painter: painter_state,
+        };
+        bar = bar.child(
+            Button::new("more")
+                .ghost()
+                .compact()
+                .label("»")
+                .accessibility_label(t!("toolbar.more"))
+                .tooltip(t!("toolbar.more"))
+                .dropdown_menu(move |menu, window, cx| {
+                    more_menu(&kept, &more_state, menu, window, cx)
+                }),
+        );
+    }
+    bar
 }
 
 #[cfg(test)]
@@ -645,7 +777,7 @@ mod tests {
     use gpui_kit::component::menu::PopupMenuItem;
     use gpui_kit::{Action, px};
 
-    use super::{aggregate_rows, menu_items, ring_layers};
+    use super::{aggregate_rows, menu_items, overflow, ring_layers};
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
 
     #[test]
@@ -692,5 +824,26 @@ mod tests {
         assert!(layers.iter().all(|layer| layer.inset));
         assert_eq!(layers[0].color, theme.ring);
         assert_eq!(layers[1].color, theme.foreground);
+    }
+
+    // The ids the bar draws are only in `render`, so the list the overflow model uses is
+    // compared with them in the source: a control added to one and not the other fails here.
+    #[test]
+    fn the_bar_draws_the_controls_the_overflow_model_counts_in_the_same_order() {
+        let source = include_str!("toolbar.rs");
+        let render = source.split("#[cfg(test)]").next().unwrap();
+        let mut drawn = Vec::new();
+        for kind in ["Control::button(", "Control::gap("] {
+            for (at, _) in render.match_indices(kind) {
+                let rest = render[at + kind.len()..].trim_start();
+                if let Some(quoted) = rest.strip_prefix('"') {
+                    let id = &quoted[..quoted.find('"').unwrap()];
+                    drawn.push((at, id));
+                }
+            }
+        }
+        drawn.sort();
+        let drawn: Vec<&str> = drawn.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(drawn, overflow::bar_ids());
     }
 }

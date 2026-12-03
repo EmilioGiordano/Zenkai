@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The toolbar moves the controls that do not fit into a More menu, so nothing is clipped
+  with the sidebar open at 1280 px or at a larger interface scale
+  ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)).
+- Cells show the format their conditional formatting rules give them, with Excel's dark
+  red text lifted on a dark sheet
+  ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
 - The engine splits one column into several as Excel's Convert Text to Columns does: by Tab,
   Semicolon, Comma, Space or another character (consecutive ones as one, `"` or `'` as text
   qualifier) or by fixed widths, each piece General, Text, a date in one of six orders, or
