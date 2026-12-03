@@ -1,0 +1,129 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Rotación de texto, español, Zenkai Dark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:22px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px;line-height:1.5}
+ol.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+table.str{border-collapse:collapse;font-size:12px;max-width:1100px;margin-top:8px}
+table.str th,table.str td{border:1px solid #3a3b3f;padding:4px 10px;text-align:left;vertical-align:top}
+table.str th{color:#a3a5ab;font-weight:500;background:#141416}
+table.str td{color:#d6d6d8}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption,.cap{font-size:12px;line-height:1.5;color:#a3a5ab;max-width:600px}
+figcaption b,.cap b{color:#e4e4e6}
+.sheet{display:flex;flex-wrap:wrap;gap:24px 20px;align-items:flex-start;margin-top:12px}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--field:#a3a3a3;--line:#262626;--accent:#4caf7a;--ring:#737373;--sel:#1d4ed8;--onsel:#ffffff;--needle:#e6b450;--tick:#a3a3a3;--err:#f87171;--warn:#facc15;--btn:#262626;--btnline:transparent;--prim:#fafafa;--onprim:#171717;--hover:#262626;--shadow:0 10px 15px -3px rgba(0,0,0,.5);--grid:#1b1b1b;--badge:#e6b450;--onbadge:#111}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--field:#737373;--line:#e5e5e5;--accent:#217346;--ring:#a3a3a3;--sel:#1d4ed8;--onsel:#ffffff;--needle:#8a6d1b;--tick:#595959;--err:#dc2626;--warn:#b98e08;--btn:#e5e5e5;--btnline:transparent;--prim:#171717;--onprim:#fafafa;--hover:#f5f5f5;--shadow:0 10px 15px -3px rgba(0,0,0,.1);--grid:#efefef;--badge:#8a6d1b;--onbadge:#fff}
+.t-hc{--bg:#000000;--bar:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--field:#ffffff;--line:#ffffff;--accent:#ffff00;--ring:#ffff00;--sel:#ffff00;--onsel:#000000;--needle:#ffff00;--tick:#ffffff;--err:#ff6b6b;--warn:#ffff00;--btn:#000000;--btnline:#ffffff;--prim:#ffff00;--onprim:#000000;--hover:#333333;--shadow:none;--grid:#999999;--badge:#ffff00;--onbadge:#000}
+
+.dlg{position:relative;width:560px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--text);font-size:13px}
+.tabs{display:flex;gap:4px;height:36px;border-bottom:1px solid var(--line);padding:0 16px}
+.tab{position:relative;display:flex;align-items:center;height:36px;padding:0 16px;font-size:14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;border-radius:4px 4px 0 0}
+.tab.on{color:var(--text);font-weight:500;border-bottom-color:var(--text)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.body{display:flex;flex-direction:column;gap:12px;padding:16px;position:relative}
+.grp{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.grp .t{font-size:12px;color:var(--muted);margin-bottom:2px}
+.row2{display:flex;gap:24px}
+.col2{display:flex;flex-direction:column;gap:8px;flex:1;min-width:0}
+.lbl{font-size:14px;line-height:20px}
+.dd{position:relative;height:32px;display:flex;align-items:center;padding:0 8px;border:1px solid var(--field);border-radius:6px;font-size:14px;gap:8px}
+.dd .v{flex:1}
+.chk{position:relative;display:flex;align-items:center;gap:8px;height:28px;font-size:14px;align-self:flex-start;padding:0 6px;margin:0 -6px;border-radius:4px}
+.cb{position:relative;width:16px;height:16px;flex:none;border-radius:4px;border:1px solid var(--field);display:flex;align-items:center;justify-content:center}
+.cb svg{width:12px;height:12px;stroke:var(--text);fill:none;stroke-width:2.2;stroke-linecap:round}
+.dash{font-weight:600}
+.fld{position:relative;height:32px;width:110px;display:flex;align-items:center;padding:0 4px 0 8px;border:1px solid var(--field);border-radius:6px;font-size:14px;gap:4px}
+.fld .v{flex:1}
+.fld.bad{border:2px solid var(--err);padding-left:7px}
+.spin{display:flex;flex-direction:column}
+.spin span{font-size:9px;line-height:1;padding:1px 5px;color:var(--muted)}
+.anchor{position:relative;width:120px;height:100px;flex:none}
+.dial{position:relative;width:120px;height:100px;border:1px solid var(--line);border-radius:8px;background:var(--bar);overflow:hidden}
+.dial .pivot{position:absolute;left:14px;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:var(--muted)}
+.dial .arm{position:absolute;left:17px;top:50%;width:0;height:0;transform-origin:0 0}
+.dial .needle{position:absolute;left:0;top:-1px;width:34px;height:2px;background:var(--needle)}
+.dial .txt{position:absolute;font-size:10px;line-height:12px;color:var(--text);white-space:nowrap}
+.dial .arm .txt{left:8px;top:-17px}
+.dial .tick{position:absolute;font-size:10px;line-height:12px;color:var(--tick)}
+.dim{opacity:.45}
+.hint{font-size:12px;color:var(--muted);line-height:1.5;min-height:18px}
+.alert{display:flex;gap:6px;align-items:flex-start;font-size:12px;line-height:16px;color:var(--err)}
+.alert svg{flex:none;margin-top:1px}
+.foot{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 16px}
+.btn{position:relative;height:32px;min-width:76px;padding:0 16px;border-radius:6px;background:var(--btn);color:var(--text);border:1px solid var(--btnline);font:inherit;font-size:14px;display:inline-flex;align-items:center;justify-content:center}
+.btn.primary{background:var(--prim);color:var(--onprim);font-weight:500}
+.btn.default{box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--text)}
+.num{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:9px;background:var(--badge);color:var(--onbadge);font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:7;line-height:1}
+.cb .num{left:-8px;top:-13px}
+.pop{position:absolute;top:34px;left:0;right:0;background:var(--bg);border:1px solid var(--field);border-radius:6px;z-index:5;font-size:14px}
+.pop div{padding:6px 8px}.pop .hot{background:var(--sel);color:var(--onsel)}
+
+.surf{position:relative;overflow:hidden;background:var(--bg);color:var(--text);font-size:14px;border:1px solid #3a3b3f}
+.notice{position:absolute;right:12px;bottom:12px;width:440px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600}
+.notice .hd svg{color:var(--warn)}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px}
+.notice .tx{font-size:14px;line-height:20px}
+.pill{position:absolute;left:0;right:0;top:16px;display:flex;justify-content:center}
+.pill>div{display:flex;gap:8px;align-items:center;padding:8px 16px;border-radius:6px;border:1px solid var(--line);background:var(--bg);box-shadow:var(--shadow)}
+.spinner{width:14px;height:14px;border-radius:7px;border:2px solid var(--line);border-top-color:var(--text)}
+.sbar{position:absolute;left:0;right:0;bottom:0;height:24px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--muted);background:var(--bar);border-top:1px solid var(--line)}
+.pal{position:absolute;left:135px;top:12px;width:350px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:var(--shadow);overflow:hidden}
+.psearch{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-bottom:1px solid var(--line);font-size:14px}
+.psearch svg{color:var(--muted)}
+.psearch .caret{width:1px;height:16px;background:var(--text);margin-left:-6px}
+.pg{padding:6px 12px 2px;font-size:12px;color:var(--muted)}
+.prow{display:flex;align-items:center;gap:10px;height:28px;margin:0 4px;padding:0 8px;border-radius:4px;font-size:14px}
+.prow.hot{background:var(--hover);outline:1px solid var(--ring)}
+.prow.dimr{color:var(--muted)}
+.plist{padding:0 0 4px}
+.stack{display:flex;flex-direction:column;gap:10px;padding:14px}
+.stack .lab{font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:3px}
+.stack .pl{display:inline-flex;gap:8px;align-items:center;padding:8px 16px;border-radius:6px;border:1px solid var(--line);background:var(--bg)}
+.gridmini{position:absolute;left:0;top:0;right:0;bottom:24px}
+
+.menu{width:280px;padding:4px;border-radius:8px;background:var(--bg);border:1px solid var(--line);color:var(--text)}
+.mi{display:flex;align-items:center;gap:10px;height:28px;padding:0 8px;border-radius:4px;font-size:14px}
+.mi.hot{background:var(--hover)}
+.mi .t{flex:1}.mi .ck{width:16px}
+.msep{height:1px;margin:4px -4px;background:var(--line)}
+</style></head><body>
+<h1>Rotación de texto, español (Zenkai Dark)</h1>
+<p class="sub">Comprueba las longitudes: el menú, el diálogo (normal y con grados no válidos), la píldora y la paleta en español, con el registro informal de <code>es.properties</code> (Alinea, Elige, Usa, escribe).</p>
+<div class="sheet t-dark">
+<figure style="width:280px"><div class="menu" role="menu" aria-label="Orientación"><div class="mi hot"><span class="ck">&#10003;</span><span class="t">Ángulo ascendente</span></div><div class="mi"><span class="ck"></span><span class="t">Ángulo descendente</span></div><div class="mi"><span class="ck"></span><span class="t">Texto vertical</span></div><div class="mi"><span class="ck"></span><span class="t">Girar texto hacia arriba</span></div><div class="mi"><span class="ck"></span><span class="t">Girar texto hacia abajo</span></div><div class="msep"></div><div class="mi"><span class="ck"></span><span class="t">Formato de alineación de celdas…</span></div></div><figcaption>Menú Orientación con Ángulo ascendente (45&deg;) marcado: los cinco preajustes completos y la fila de formato. El botón se llama <i>Orientación</i>, como la pestaña.</figcaption></figure>
+<figure style="width:560px"><div class="dlg" role="dialog" aria-label="Formato de celdas: Alineación" style=""><div class="tabs" role="tablist"><span class="tab" role="tab">Número</span><span class="tab on focus" role="tab">Alineación</span><span class="tab" role="tab">Fuente</span></div><div class="body"><div class="grp"><div class="t">Alineación del texto</div><div class="row2"><div class="col2"><span class="lbl">Horizontal</span><div class="dd"><span class="v">Centrar</span><span>&#9662;</span></div></div><div class="col2"><span class="lbl">Vertical</span><div class="dd"><span class="v">Inferior</span><span>&#9662;</span></div></div></div></div><div class="grp"><div class="t">Control del texto</div><div class="row2"><div class="col2"><div class="chk"><span class="cb"></span><span>Ajustar texto</span></div></div><div class="col2"><div class="chk"><span class="cb"></span><span>Reducir hasta ajustar</span></div></div></div></div><div class="grp"><div class="t">Orientación</div><div class="row2"><div class="anchor"><div class="dial" role="slider" aria-label="Ángulo de orientación"><span class="tick" style="left:56px;top:3px">+90</span><span class="tick" style="right:6px;top:43px">0</span><span class="tick" style="left:56px;bottom:3px">&minus;90</span><div class="pivot"></div><div class="arm" style="transform:rotate(-45deg)"><div class="needle"></div><div class="txt">Texto</div></div></div></div><div class="col2"><span class="lbl">Grados</span><div class="fld" role="spinbutton"><span class="v">45</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="chk"><span class="cb"></span><span>Texto vertical</span></div></div></div></div><div class="hint">Solo se aplican a las celdas seleccionadas los ajustes que cambies.</div></div><div class="foot"><span class="btn" role="button">Cancelar</span><span class="btn primary default" role="button">Aceptar</span></div></div><figcaption>Pestaña Alineación (segunda, orden de Excel): los desplegables usan las palabras del diálogo de Excel (Centrar, Inferior, Superior; claves nuevas <code>format.align.h_*</code> y <code>format.align.v_*</code>). La muestra <i>Texto</i> va junto a la aguja y no tapa la marca +90.</figcaption></figure>
+<figure style="width:560px"><div class="dlg" role="dialog" aria-label="Formato de celdas: Alineación" style=""><div class="tabs" role="tablist"><span class="tab" role="tab">Número</span><span class="tab on" role="tab">Alineación</span><span class="tab" role="tab">Fuente</span></div><div class="body"><div class="grp"><div class="t">Alineación del texto</div><div class="row2"><div class="col2"><span class="lbl">Horizontal</span><div class="dd"><span class="v">Centrar</span><span>&#9662;</span></div></div><div class="col2"><span class="lbl">Vertical</span><div class="dd"><span class="v">Inferior</span><span>&#9662;</span></div></div></div></div><div class="grp"><div class="t">Control del texto</div><div class="row2"><div class="col2"><div class="chk"><span class="cb"></span><span>Ajustar texto</span></div></div><div class="col2"><div class="chk"><span class="cb"></span><span>Reducir hasta ajustar</span></div></div></div></div><div class="grp"><div class="t">Orientación</div><div class="row2"><div class="anchor"><div class="dial" role="slider" aria-label="Ángulo de orientación"><span class="tick" style="left:56px;top:3px">+90</span><span class="tick" style="right:6px;top:43px">0</span><span class="tick" style="left:56px;bottom:3px">&minus;90</span><div class="pivot"></div></div></div><div class="col2"><span class="lbl">Grados</span><div class="fld bad focus" role="spinbutton" aria-invalid="true"><span class="v">4x5</span><span class="spin"><span>&#9650;</span><span>&#9660;</span></span></div><div class="alert" role="alert"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg><span>Grados no válidos: escribe un número del −90 al 90.</span></div><div class="chk"><span class="cb"></span><span>Texto vertical</span></div></div></div></div></div><div class="foot"><span class="btn" role="button">Cancelar</span><span class="btn primary default" role="button">Aceptar</span></div></div><figcaption><b>Grados no válidos, en el propio diálogo.</b> Igual que en inglés (Notices.html): una sola línea <code>role=alert</code> bajo el campo Grados, con icono y texto; <i>Aceptar</i> sigue activo; al pulsarlo el foco vuelve a Grados (anillo grueso y borde de peligro de 2 px). Sin tarjeta de aviso, así que se anuncia una sola vez. El rango usa el signo menos (&minus;), no el guion.</figcaption></figure>
+<figure style="width:560px"><div class="surf t-dark" style="width:560px;height:110px;"><div class="pill"><div><span class="spinner"></span><span>Girando la columna B…</span></div></div><div class="sbar">Girando la columna B…</div></div><figcaption>Píldora en español: sin botón, sin foco y sin recuentos; la edición queda bloqueada. Otros textos: <i>Girando el texto…</i>, <i>Girando las columnas B a D…</i>, <i>Girando las filas 1 a 13…</i>, <i>Girando toda la hoja…</i>.</figcaption></figure>
+<figure style="width:560px"><div class="surf t-dark" style="width:560px;height:170px;"><div class="pal"><div class="psearch"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>cancelar</span><span class="caret"></span></div><div class="pg">Formato</div><div class="plist"><div class="prow hot">Cancelar la rotación en segundo plano</div></div></div><div class="sbar">Girando la columna B…</div></div><figcaption>Paleta en español: cuadro de búsqueda, grupo <i>Formato</i> y la fila <i>Cancelar la rotación en segundo plano</i>; solo existe mientras se muestra la píldora. <span class="k">Esc</span> en la cuadrícula hace lo mismo.</figcaption></figure>
+<figure style="width:560px"><div class="surf t-dark" style="width:560px;height:60px;"><div class="sbar">Rotación cancelada. No se cambió nada.</div></div><figcaption>Cancelar tras la píldora: solo texto en la barra de estado, nunca una tarjeta.</figcaption></figure>
+</div>
+<ol class="legend">
+<li>Horizontal y Vertical usan las palabras del diálogo de Excel (<i>Centrar</i>, <i>Inferior</i>, <i>Superior</i>); donde el catálogo existente decía otra cosa (<i>Alinear en la parte inferior</i>) hay claves nuevas (<code>format.align.h_*</code>, <code>format.align.v_*</code>). El grupo se titula <i>Alineación del texto</i>, como en Excel.</li>
+<li><i>Girar texto hacia arriba/abajo</i> son los nombres de la cinta de Excel en español; <i>Ángulo ascendente/descendente</i> los de sus preajustes.</li>
+<li>Los recuentos futuros usarían separadores españoles (82.000 de 200.001); hoy la píldora no lleva recuentos.</li>
+</ol>
+<table class="str"><tr><th>Clave</th><th>English</th><th>Español</th></tr>
+<tr><td>toolbar.orientation</td><td>Orientation</td><td>Orientación</td></tr>
+<tr><td>orientation.ccw / palette.rotate_ccw</td><td>Angle Counterclockwise</td><td>Ángulo ascendente</td></tr>
+<tr><td>orientation.cw / palette.rotate_cw</td><td>Angle Clockwise</td><td>Ángulo descendente</td></tr>
+<tr><td>orientation.vertical_text / palette.rotate_vertical</td><td>Vertical Text</td><td>Texto vertical</td></tr>
+<tr><td>orientation.up / palette.rotate_up</td><td>Rotate Text Up</td><td>Girar texto hacia arriba</td></tr>
+<tr><td>orientation.down / palette.rotate_down</td><td>Rotate Text Down</td><td>Girar texto hacia abajo</td></tr>
+<tr><td>orientation.format_alignment</td><td>Format Cell Alignment&hellip;</td><td>Formato de alineación de celdas…</td></tr>
+<tr><td>format.tab.alignment</td><td>Alignment</td><td>Alineación</td></tr>
+<tr><td>notice.invalid_degrees</td><td>Invalid degrees: enter a number from &minus;90 to 90.</td><td>Grados no válidos: escribe un número del &minus;90 al 90.</td></tr>
+<tr><td>notice.rotation_cancelled</td><td>Rotation cancelled. Nothing was changed.</td><td>Rotación cancelada. No se cambió nada.</td></tr>
+<tr><td>busy.rotating</td><td>Rotating text&hellip;</td><td>Girando el texto…</td></tr>
+<tr><td>busy.rotating_column</td><td>Rotating column {column}&hellip;</td><td>Girando la columna {column}…</td></tr><tr><td>busy.rotating_columns</td><td>Rotating columns {first} to {last}&hellip;</td><td>Girando las columnas {first} a {last}…</td></tr><tr><td>busy.rotating_rows</td><td>Rotating rows {first} to {last}&hellip;</td><td>Girando las filas {first} a {last}…</td></tr><tr><td>busy.rotating_sheet</td><td>Rotating the whole sheet&hellip;</td><td>Girando toda la hoja…</td></tr><tr><td>palette.cancel_rotation</td><td>Cancel background rotation</td><td>Cancelar la rotación en segundo plano</td></tr></table>
+
+</body></html>

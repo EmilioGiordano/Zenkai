@@ -83,6 +83,7 @@ impl Workspace {
             Session::Idle => {}
         }
         if self.format_dialog.is_some()
+            || self.fill_series_is_open()
             || self.size_dialog.is_some()
             || self.unhide.is_some()
             || self.tab_color.is_some()

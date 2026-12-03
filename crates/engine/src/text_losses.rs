@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicBool;
 
 use crate::date_system::DateSystem;
 use crate::error::EngineError;
-use crate::text_convert::{ColumnFormat, Converted, NumberMarks, convert, general};
+use crate::text_convert::{
+    ColumnFormat, Converted, NumberMarks, convert_within, general, kept_text,
+};
 use crate::text_numbers::{CalendarDate, read_number, read_typed_date};
 use crate::text_source::{SourceRows, unless_cancelled};
 use crate::text_to_columns::TextToColumns;
@@ -21,7 +23,9 @@ pub(crate) struct Losses {
 }
 
 impl Losses {
-    fn count(&mut self, text: &str, format: ColumnFormat, job: &TextToColumns, days: DateSystem) {
+    fn count(&mut self, piece: &str, format: ColumnFormat, job: &TextToColumns, days: DateSystem) {
+        let spaces = job.split.spaces();
+        let text = kept_text(piece, format, spaces);
         match format {
             ColumnFormat::General => {
                 self.zeros += u64::from(leading_zero_loss(text, job.marks));
@@ -31,11 +35,8 @@ impl Losses {
                     u64::from(general_date(text, job.marks).is_some_and(|date| date.fits(days)));
             }
             ColumnFormat::Date(_) => {
-                self.unparsed += match convert(text, format, job.marks, job.split.spaces()) {
-                    Some(Converted::Text(_)) => 1,
-                    Some(Converted::Date(date)) => u64::from(!date.fits(days)),
-                    _ => 0,
-                };
+                let converted = convert_within(piece, format, job.marks, spaces, days);
+                self.unparsed += u64::from(matches!(converted, Some(Converted::Text(_))));
             }
             ColumnFormat::Text | ColumnFormat::Skip => {}
         }
@@ -184,6 +185,7 @@ mod tests {
             "2/29/2025",
             "1/2/202",
             " 1/2/2026",
+            "1/2/2026 ",
             "1/2/1899",
             "1/2-3/4",
         ] {

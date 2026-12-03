@@ -91,6 +91,8 @@ impl Workspace {
                 .text_splitting
                 .as_ref()
                 .is_some_and(|splitting| Some(splitting.document) == self.documents.active_id())
+            || self.rotation_is_running()
+            || self.fill_series_blocks_editing()
     }
 
     // Called when a batch of `id` ends: the removal reports once its own batch has.

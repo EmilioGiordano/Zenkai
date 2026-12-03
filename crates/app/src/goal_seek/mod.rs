@@ -3,5 +3,5 @@ mod check;
 mod guard;
 mod report;
 
-pub(crate) use check::{Checked, Field, Fields, Place, Refusal, check};
+pub(crate) use check::{Checked, Field, Fields, Place, Refusal, check, number_of};
 pub(crate) use report::{closest_text, headline, refusal_text};

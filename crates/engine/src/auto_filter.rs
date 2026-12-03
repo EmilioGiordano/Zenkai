@@ -494,12 +494,9 @@ impl Workbook {
     }
 
     // The rows of `range` an edit over it skips: in a filter that hides rows, as in Excel,
-    // every hidden row of its data, the ones hidden by hand too. 0-based.
-    pub(crate) fn skipped_rows(
-        &self,
-        sheet: SheetId,
-        range: Range,
-    ) -> Result<HashSet<u32>, EngineError> {
+    // every hidden row of its data, the ones hidden by hand too. 0-based. Read by the
+    // Fill Series dialog so its seed checks skip the same rows the engine will.
+    pub fn skipped_rows(&self, sheet: SheetId, range: Range) -> Result<HashSet<u32>, EngineError> {
         let Some(span) = self.skipped_span(sheet, range)? else {
             return Ok(HashSet::new());
         };

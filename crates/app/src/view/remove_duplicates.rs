@@ -92,6 +92,7 @@ impl Workspace {
             Duplicates::Idle => {}
         }
         if self.format_dialog.is_some()
+            || self.fill_series_is_open()
             || self.size_dialog.is_some()
             || self.paste_special.is_some()
             || self.unhide.is_some()

@@ -48,6 +48,7 @@ impl Workbook {
         let ws = worksheet(self.model.get_model(), sheet)?;
         let targets = TargetFormats::of(self, ws, plan.block);
         let spaces = job.split.spaces();
+        let days = self.date_system();
         let kept = kept_pieces(job, rows.widest);
         let mut writes = Vec::new();
         for row_run in rows.rows.chunk_by(|a, b| b.row.get() == a.row.get() + 1) {
@@ -69,7 +70,7 @@ impl Workbook {
                             let text = source_row.pieces.get(*piece).map_or("", String::as_str);
                             let col = plan.block.start.col.offset(packed as i64);
                             let target = targets.at(ws, CellPos::new(row, col));
-                            cell_input(text, job.format(*piece), job.marks, spaces, target)
+                            cell_input(text, job.format(*piece), job.marks, spaces, days, target)
                         })
                         .collect())
                 })
@@ -105,7 +106,11 @@ impl Workbook {
                         return Err(EngineError::Cancelled);
                     }
                     paste_run(model, sheet, write.origin, &write.rows)
-                })
+                })?;
+                if cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
+                Ok(())
             })
         });
         if result.is_err() && self.model.undo_depth() > depth {
@@ -183,7 +188,14 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::atomic::AtomicU32;
 
+    use ironcalc::base::{Model, UserModel};
+
     use super::*;
+    use crate::date_system::DateSystem;
+    use crate::saved::SavedSlot;
+    use crate::sheet_settings::Carried;
+    use crate::text_convert::{ColumnFormat, ImportDateOrder};
+    use crate::workbook::evaluated_user_model;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -212,8 +224,8 @@ mod tests {
         book
     }
 
-    fn planned(book: &Workbook) -> (Range, Vec<BlockWrite>) {
-        let job = TextToColumns::new(Range::parse_a1("A1:A3").unwrap());
+    fn planned(book: &Workbook, source: &str) -> (Range, Vec<BlockWrite>) {
+        let job = TextToColumns::new(Range::parse_a1(source).unwrap());
         let cancel = AtomicBool::new(false);
         let rows = book
             .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
@@ -222,7 +234,6 @@ mod tests {
         let writes = book
             .block_writes(SHEET, &job, &rows, &plan, &cancel)
             .unwrap();
-        assert_eq!(writes.len(), 2);
         (plan.block, writes)
     }
 
@@ -238,9 +249,32 @@ mod tests {
     }
 
     #[test]
+    fn a_date_before_1904_stays_its_text_in_a_1904_workbook() {
+        let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+        model.workbook.settings.date_system = DateSystem::Date1904.into();
+        let mut book = evaluated_user_model(
+            UserModel::from_model(model),
+            Carried::default(),
+            SavedSlot::default(),
+            Vec::new(),
+        );
+        book.set_input(SHEET, pos("A1"), "'31/12/1903\t2/1/1904")
+            .unwrap();
+        let mut job = TextToColumns::new(Range::parse_a1("A1").unwrap());
+        job.formats = vec![ColumnFormat::Date(ImportDateOrder::Dmy); 2];
+        let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
+        let done = book
+            .text_to_columns(SHEET, &job, &cancel, &rows_read)
+            .unwrap();
+        assert_eq!(done.plan.date_unparsed, 1);
+        assert_eq!(book.cell(SHEET, pos("A1")).text, "31/12/1903");
+        assert_eq!(book.cell(SHEET, pos("B1")).number, Some(1.0));
+    }
+
+    #[test]
     fn only_the_written_rows_lose_their_ignored_errors() {
         let mut book = two_rectangles();
-        let (block, writes) = planned(&book);
+        let (block, writes) = planned(&book, "A1:A3");
         book.write_blocks(SHEET, block, &writes, || false).unwrap();
         assert_eq!(ignored(&book), [false, true, false]);
         book.undo().unwrap();
@@ -250,7 +284,8 @@ mod tests {
     #[test]
     fn a_cancel_after_the_first_rectangle_takes_the_write_back_whole() {
         let mut book = two_rectangles();
-        let (block, writes) = planned(&book);
+        let (block, writes) = planned(&book, "A1:A3");
+        assert_eq!(writes.len(), 2);
         let before = cells(&book);
         let depth = book.model.undo_depth();
         let id = book.sheet_key(SHEET).unwrap();
@@ -282,10 +317,31 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_during_the_only_rectangle_takes_it_back() {
+        let mut book = two_rectangles();
+        let (block, writes) = planned(&book, "A1");
+        assert_eq!(writes.len(), 1);
+        let before = cells(&book);
+        let depth = book.model.undo_depth();
+        let mut polls = 0;
+        let cancelled = book.write_blocks(SHEET, block, &writes, || {
+            polls += 1;
+            polls == 2
+        });
+        assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+        assert_eq!(cells(&book), before);
+        assert_eq!(book.model.undo_depth(), depth);
+        assert!(!book.model.can_redo());
+        assert_eq!(ignored(&book), [true, true, true]);
+        book.undo().unwrap();
+        assert_eq!(book.input(SHEET, pos("E9")), "");
+    }
+
+    #[test]
     fn a_cancel_before_the_first_rectangle_leaves_the_history_alone() {
         let mut book = two_rectangles();
         book.undo().unwrap();
-        let (block, writes) = planned(&book);
+        let (block, writes) = planned(&book, "A1:A3");
         let before = cells(&book);
         let cancelled = book.write_blocks(SHEET, block, &writes, || true);
         assert!(matches!(cancelled, Err(EngineError::Cancelled)));
