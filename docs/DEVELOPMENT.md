@@ -118,15 +118,16 @@ Setup, `cargo fmt`, `clippy` and `test` are in [CONTRIBUTING.md](../CONTRIBUTING
 
 ```bash
 scripts/dev/check.sh quick                        # fmt --check, clippy -D warnings
-scripts/dev/check.sh test -- <nextest filter>     # quick, then the matching tests
+scripts/dev/check.sh test -- <nextest filter>     # quick, then the matching tests, no doctests
 scripts/dev/check.sh full                         # quick, every test, doctests, vendor suites
 scripts/dev/check.sh quick --worktree <path> --crates zenkai-engine,zenkai
 ```
 
 - Crates: the workspace members changed since `git merge-base HEAD origin/next` (or
-  `origin/main`), plus the members that depend on them. A change to the root manifests or
-  `Cargo.lock` selects all of them. `--crates` overrides.
-- Vendor suites run in `full` only, and only when `vendor/` changed.
+  `origin/main`), plus the members that depend on them. A changed path outside every member
+  that is not documentation (`*.md`, `docs/`, `.github/`, `scripts/pr/`) selects all of them.
+  `--crates` overrides. With no crate selected, `test` and `full` print `== no crates selected`.
+- Vendor suites run in `full` only, and only when `vendor/` changed, with `--crates` too.
 - It builds a snapshot: the worktree's tree with uncommitted and untracked files, loaded into
   one build checkout. Only the files that differ are rewritten, so cargo rebuilds only what
   changed. The real index is untouched; the worktree can keep changing while it waits.
@@ -134,7 +135,8 @@ scripts/dev/check.sh quick --worktree <path> --crates zenkai-engine,zenkai
   `~/.cache/zenkai-check` elsewhere. It holds `tree/` (a detached `git worktree`), `target/`,
   `logs/<branch>-<step>.log` and `lock/`. Never inside OneDrive.
 - One check at a time per machine: the script takes `lock/` and waits while another check
-  holds it. A lock whose process is gone is taken over. Do not run `cargo` beside it.
+  holds it. A lock is taken over when its process is gone, when it is older than 3 hours
+  (Windows reuses pids), or when it has no owner after 5 minutes. Do not run `cargo` beside it.
 - Output: one `==` line per step, the first 40 error lines and the log path on failure; exit
   code 1 on any failure, 2 on a usage or setup error.
 - Needs `jq` and, for `test` and `full`, cargo-nextest: `cargo install cargo-nextest --locked`.
@@ -193,8 +195,8 @@ $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine 
 
 GitHub Actions, in `.github/workflows/`:
 
-- `ci.yml` (pull requests and pushes to `main` and `next`, skipped when only docs, scripts,
-  Markdown, `.claude` or `.agents` change): draft PRs run `cargo fmt --check` and `cargo clippy
+- `ci.yml` (pull requests and pushes to `main` and `next`, skipped when only docs, `scripts/pr`,
+  Markdown, `.claude` or `.agents` change; each push to `next` runs to the end): draft PRs run `cargo fmt --check` and `cargo clippy
   --all-targets -- -D warnings` on Linux. Ready PRs and pushes to `next` add `cargo nextest
   run` and `cargo test --doc` and run on Linux, Windows and macOS, plus the `vendor/` crates'
   own tests when `vendor/` changed. A push to `main` only warms the cache on all three: it runs
