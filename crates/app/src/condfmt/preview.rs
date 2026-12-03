@@ -19,6 +19,7 @@ impl StylePreview {
                     text: "".into(),
                     kind: ValueKind::Empty,
                     style: CellStyle::default(),
+                    number_as_text: false,
                 })
                 .style = style.clone();
         }
@@ -35,6 +36,7 @@ mod tests {
             text: "1".to_string().into(),
             kind: ValueKind::Number,
             style: CellStyle::default(),
+            number_as_text: false,
         }
     }
 
