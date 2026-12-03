@@ -9,6 +9,7 @@ use zenkai_types::{
 };
 
 use crate::center_runs::{LaidRun, RunRows};
+use crate::extra_areas::VisibleExtras;
 use crate::filter_button::{self, ButtonColors, ButtonState, FilterBar, Rect as ButtonRect};
 use crate::grid::{EditMode, Editor, GridCell};
 use crate::layout::Layout;
@@ -191,7 +192,7 @@ pub struct Frame {
     pub shown_rows: Vec<RowIdx>,
     pub shown_cols: Vec<ColIdx>,
     pub selection: Range,
-    pub extra_selections: Vec<Range>,
+    pub extra_selections: Arc<[Range]>,
     pub active: CellPos,
     pub editor: Option<Editor>,
     pub marquee: Option<Range>,
@@ -519,11 +520,13 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             window.paint_quad(fill(rect(origin, x + w - 1.0, 0.0, 1.0, bottom), divider));
         }
 
-        paint_selection(frame, &columns, &rows, origin, bounds, window);
+        let extras = visible_extras(frame, &columns, &rows);
+        paint_selection(frame, &extras, &columns, &rows, origin, bounds, window);
         paint_filter_buttons(frame, &columns, &rows, origin, bounds, window);
         if frame.headings {
             paint_headers(
                 frame,
+                &extras,
                 &columns,
                 &rows,
                 origin,
@@ -1340,8 +1343,18 @@ fn range_rect(
     (x1 > x0 && y1 > y0).then(|| rect(origin, x0, y0, x1 - x0, y1 - y0))
 }
 
+fn visible_extras(frame: &Frame, columns: &Columns, rows: &Rows) -> VisibleExtras {
+    if frame.extra_selections.is_empty() {
+        return VisibleExtras::default();
+    }
+    let visible_columns: Vec<ColIdx> = columns.xs.iter().map(|(col, _, _)| *col).collect();
+    let visible_rows: Vec<RowIdx> = rows.ys.iter().map(|(row, _, _)| *row).collect();
+    VisibleExtras::find(&frame.extra_selections, &visible_columns, &visible_rows)
+}
+
 fn paint_selection(
     frame: &Frame,
+    extras: &VisibleExtras,
     columns: &Columns,
     rows: &Rows,
     origin: Point<Pixels>,
@@ -1362,7 +1375,7 @@ fn paint_selection(
     );
     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
         let border = if frame.focused { 2.0 } else { 1.0 };
-        for extra in &frame.extra_selections {
+        for extra in &extras.areas {
             if let Some(area) = range_rect(*extra, columns, rows, origin) {
                 window.paint_quad(fill(area, c.selection));
                 window.paint_quad(quad(
@@ -1485,6 +1498,7 @@ fn paint_selection(
 #[allow(clippy::too_many_arguments)]
 fn paint_headers(
     frame: &Frame,
+    extras: &VisibleExtras,
     columns: &Columns,
     rows: &Rows,
     origin: Point<Pixels>,
@@ -1508,16 +1522,12 @@ fn paint_headers(
     let font_size = px(12.0 * z);
     let sel = frame.selection;
     let blue_rows = frame.filter.as_deref().and_then(FilterBar::blue_rows);
-    for (col, x, w) in &columns.xs {
+    for (index, (col, x, w)) in columns.xs.iter().enumerate() {
         // Hidden columns have no width and no label.
         if *w <= 0.0 {
             continue;
         }
-        let active = (sel.start.col..=sel.end.col).contains(col)
-            || frame
-                .extra_selections
-                .iter()
-                .any(|extra| (extra.start.col..=extra.end.col).contains(col));
+        let active = (sel.start.col..=sel.end.col).contains(col) || extras.covers_column(index);
         let area = rect(origin, *x, 0.0, *w, header_h);
         let text_color = if active {
             window.paint_quad(fill(area, c.header_active));
@@ -1540,15 +1550,11 @@ fn paint_headers(
             cx,
         );
     }
-    for (row, y, h) in &rows.ys {
+    for (index, (row, y, h)) in rows.ys.iter().enumerate() {
         if *h <= 0.0 {
             continue;
         }
-        let active = (sel.start.row..=sel.end.row).contains(row)
-            || frame
-                .extra_selections
-                .iter()
-                .any(|extra| (extra.start.row..=extra.end.row).contains(row));
+        let active = (sel.start.row..=sel.end.row).contains(row) || extras.covers_row(index);
         let area = rect(origin, 0.0, *y, header_w, *h);
         let text_color = if active {
             window.paint_quad(fill(area, c.header_active));
