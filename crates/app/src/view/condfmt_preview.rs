@@ -1,88 +1,89 @@
 use gpui_kit::*;
-use zenkai_engine::{EngineError, RulePreview};
-use zenkai_types::{CellPos, Range};
+use zenkai_engine::{Preset, Repeats};
+use zenkai_types::Range;
 
 use super::Workspace;
 use super::condfmt::{CondFmt, PreviewNote};
-use crate::condfmt::{build_rule, preview::StylePreview};
+use crate::condfmt::build_rule;
+use crate::condfmt::preview::{Computed, StylePreview, compute};
 use crate::document::Document;
+
+// What the preview was last computed from: the same key means the same cells, so a cell
+// refresh that changes none of it runs nothing.
+#[derive(Clone, PartialEq)]
+pub(super) struct PreviewKey {
+    generation: u64,
+    shown: Vec<Range>,
+    first: String,
+    second: String,
+    preset: Preset,
+    repeats: Repeats,
+}
 
 impl Workspace {
     pub(super) fn request_condfmt_preview(&mut self, cx: &mut Context<Self>) {
-        let CondFmt::Dialog(dialog) = &mut self.condfmt else {
-            return;
-        };
-        let (first, second) = dialog.texts(cx);
-        let snapshot = (first, second, dialog.preset, dialog.unique);
-        if dialog.preview_snapshot.as_ref() == Some(&snapshot) {
-            return;
+        if self.update_condfmt_preview(cx) {
+            self.fetch_cells(crate::refresh::CellsRefresh::Merge, cx);
+            cx.notify();
         }
-        dialog.preview_snapshot = Some(snapshot);
-        self.refresh_condfmt_preview(cx);
     }
 
-    pub(super) fn refresh_condfmt_preview(&mut self, cx: &mut Context<Self>) {
-        self.update_condfmt_preview(cx);
-        self.fetch_cells(crate::refresh::CellsRefresh::Merge, cx);
-        cx.notify();
-    }
-
-    fn evaluate_condfmt_preview(
-        &self,
-        shown: Option<Range>,
-        cx: &App,
-    ) -> Option<Result<RulePreview, EngineError>> {
+    // Reads the rule over the cells the grid caches; true when the preview was recomputed.
+    pub(super) fn update_condfmt_preview(&mut self, cx: &mut Context<Self>) -> bool {
         let CondFmt::Dialog(dialog) = &self.condfmt else {
-            return None;
+            return false;
         };
-        let document = self.documents.active()?;
+        let Some(document) = self.documents.active() else {
+            return false;
+        };
         if !dialog.origin.is_current(document) {
-            return None;
+            return false;
         }
         let (first, second) = dialog.texts(cx);
-        let rule = build_rule(dialog.kind, &first, &second, dialog.unique);
-        let mut workbook = document.workbook_mut()?;
-        Some(workbook.preview_highlight_rule(
+        let key = PreviewKey {
+            generation: document.generation(),
+            shown: self.grid.read(cx).cached_ranges(),
+            first,
+            second,
+            preset: dialog.preset,
+            repeats: dialog.repeats,
+        };
+        if dialog.preview_key.as_ref() == Some(&key) {
+            return false;
+        }
+        let rule = build_rule(dialog.kind, &key.first, &key.second, key.repeats);
+        let Some(mut workbook) = document.workbook_mut() else {
+            return false;
+        };
+        let computed = compute(
+            &mut workbook,
             dialog.origin.sheet,
             &dialog.selection,
             &rule,
-            dialog.preset,
-            shown.unwrap_or(dialog.selection[0]),
-        ))
-    }
-
-    // Reads the rule over the cells the grid draws, so it runs again when they change.
-    pub(super) fn update_condfmt_preview(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.condfmt, CondFmt::Dialog(_)) {
-            return;
-        }
-        let shown = self
-            .grid
-            .read(cx)
-            .cached_ranges()
-            .into_iter()
-            .reduce(union_ranges);
-        let Some(outcome) = self.evaluate_condfmt_preview(shown, cx) else {
-            return;
-        };
+            key.preset,
+            &key.shown,
+        );
+        drop(workbook);
         let CondFmt::Dialog(dialog) = &mut self.condfmt else {
-            return;
+            return false;
         };
-        match outcome {
-            Ok(RulePreview::Cells(cells)) => {
+        dialog.preview_key = Some(key);
+        match computed {
+            Computed::Cells(cells) => {
                 dialog.preview = cells;
                 dialog.preview_note = PreviewNote::Live;
             }
-            Ok(RulePreview::TooManyCells) => {
+            Computed::TooMany => {
                 dialog.preview.clear();
                 dialog.preview_note = PreviewNote::TooMany;
             }
-            Err(error) => {
-                tracing::debug!(%error, "no live preview for the rule");
+            Computed::Unavailable => {
                 dialog.preview.clear();
                 dialog.preview_note = PreviewNote::Unavailable;
             }
+            Computed::Unchanged => {}
         }
+        true
     }
 
     pub(super) fn condfmt_preview_cells(&self, document: &Document) -> Option<StylePreview> {
@@ -96,17 +97,4 @@ impl Workspace {
             cells: dialog.preview.clone(),
         })
     }
-}
-
-fn union_ranges(first: Range, second: Range) -> Range {
-    Range::new(
-        CellPos::new(
-            first.start.row.min(second.start.row),
-            first.start.col.min(second.start.col),
-        ),
-        CellPos::new(
-            first.end.row.max(second.end.row),
-            first.end.col.max(second.end.col),
-        ),
-    )
 }

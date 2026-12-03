@@ -7,7 +7,7 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::condfmt::{CondFmt, Dialog};
-use crate::condfmt::preset_name;
+use crate::condfmt::{REPEATS, preset_index, preset_name, repeats_index, repeats_name};
 use crate::focus_ring::focus_ring;
 use crate::interface_scale::rem_px;
 
@@ -40,17 +40,21 @@ impl Combo {
     fn labels(self) -> Vec<&'static str> {
         match self {
             Combo::Presets => Preset::ALL.into_iter().map(preset_name).collect(),
-            Combo::Repeats => vec![t!("condfmt.duplicate_option"), t!("condfmt.unique_option")],
+            Combo::Repeats => REPEATS.into_iter().map(repeats_name).collect(),
         }
     }
 
     fn selected(self, dialog: &Dialog) -> usize {
         match self {
-            Combo::Presets => Preset::ALL
-                .iter()
-                .position(|preset| *preset == dialog.preset)
-                .unwrap_or_default(),
-            Combo::Repeats => usize::from(dialog.unique),
+            Combo::Presets => preset_index(dialog.preset),
+            Combo::Repeats => repeats_index(dialog.repeats),
+        }
+    }
+
+    fn current_label(self, dialog: &Dialog) -> &'static str {
+        match self {
+            Combo::Presets => preset_name(dialog.preset),
+            Combo::Repeats => repeats_name(dialog.repeats),
         }
     }
 
@@ -170,7 +174,11 @@ impl Workspace {
                     dialog.preset = *preset;
                 }
             }
-            Combo::Repeats => dialog.unique = index == 1,
+            Combo::Repeats => {
+                if let Some(repeats) = REPEATS.get(index) {
+                    dialog.repeats = *repeats;
+                }
+            }
         }
         dialog.open_list = None;
         window.focus(combo.focus(dialog), cx);
@@ -189,7 +197,7 @@ impl Workspace {
         let open = dialog.open_list.filter(|open| open.combo == combo);
         let selected = combo.selected(dialog);
         let labels = combo.labels();
-        let current = labels.get(selected).copied().unwrap_or_default();
+        let current = combo.current_label(dialog);
         let focus = combo.focus(dialog);
         let field = h_flex()
             .id(combo.id())

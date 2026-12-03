@@ -55,18 +55,41 @@ pub fn other_rule_text(kind: OtherRule, count: usize) -> String {
     }
 }
 
-pub fn build_rule(kind: RuleKind, first: &str, second: &str, unique: bool) -> HighlightRule {
+pub const REPEATS: [Repeats; 2] = [Repeats::Duplicate, Repeats::Unique];
+
+pub fn repeats_name(repeats: Repeats) -> &'static str {
+    match repeats {
+        Repeats::Duplicate => t!("condfmt.duplicate_option"),
+        Repeats::Unique => t!("condfmt.unique_option"),
+    }
+}
+
+pub fn repeats_index(repeats: Repeats) -> usize {
+    match repeats {
+        Repeats::Duplicate => 0,
+        Repeats::Unique => 1,
+    }
+}
+
+pub fn preset_index(preset: Preset) -> usize {
+    match preset {
+        Preset::LightRedFillDarkRedText => 0,
+        Preset::YellowFillDarkYellowText => 1,
+        Preset::GreenFillDarkGreenText => 2,
+        Preset::LightRedFill => 3,
+        Preset::RedText => 4,
+        Preset::RedBorder => 5,
+    }
+}
+
+pub fn build_rule(kind: RuleKind, first: &str, second: &str, repeats: Repeats) -> HighlightRule {
     match kind {
         RuleKind::GreaterThan => HighlightRule::GreaterThan(first.to_string()),
         RuleKind::LessThan => HighlightRule::LessThan(first.to_string()),
         RuleKind::Between => HighlightRule::Between(first.to_string(), second.to_string()),
         RuleKind::EqualTo => HighlightRule::EqualTo(first.to_string()),
         RuleKind::TextContains => HighlightRule::TextContains(first.to_string()),
-        RuleKind::Duplicates => HighlightRule::Duplicates(if unique {
-            Repeats::Unique
-        } else {
-            Repeats::Duplicate
-        }),
+        RuleKind::Duplicates => HighlightRule::Duplicates(repeats),
     }
 }
 
@@ -75,23 +98,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_kind_builds_its_rule_shape() {
-        assert!(matches!(
-            build_rule(RuleKind::GreaterThan, "1", "", false),
-            HighlightRule::GreaterThan(_)
-        ));
-        assert!(matches!(
-            build_rule(RuleKind::Between, "1", "2", false),
-            HighlightRule::Between(_, _)
-        ));
-        assert!(matches!(
-            build_rule(RuleKind::Duplicates, "", "", true),
-            HighlightRule::Duplicates(Repeats::Unique)
-        ));
-        assert!(matches!(
-            build_rule(RuleKind::Duplicates, "", "", false),
+    fn every_kind_builds_its_own_rule_shape_from_its_own_values() {
+        let build = |kind| build_rule(kind, "a", "b", Repeats::Duplicate);
+        assert_eq!(
+            build(RuleKind::GreaterThan),
+            HighlightRule::GreaterThan("a".to_string())
+        );
+        assert_eq!(
+            build(RuleKind::LessThan),
+            HighlightRule::LessThan("a".to_string())
+        );
+        assert_eq!(
+            build(RuleKind::Between),
+            HighlightRule::Between("a".to_string(), "b".to_string())
+        );
+        assert_eq!(
+            build(RuleKind::EqualTo),
+            HighlightRule::EqualTo("a".to_string())
+        );
+        assert_eq!(
+            build(RuleKind::TextContains),
+            HighlightRule::TextContains("a".to_string())
+        );
+        assert_eq!(
+            build(RuleKind::Duplicates),
             HighlightRule::Duplicates(Repeats::Duplicate)
-        ));
+        );
+    }
+
+    #[test]
+    fn duplicates_carries_the_chosen_repeats() {
+        for repeats in REPEATS {
+            assert_eq!(
+                build_rule(RuleKind::Duplicates, "", "", repeats),
+                HighlightRule::Duplicates(repeats)
+            );
+        }
+    }
+
+    #[test]
+    fn the_combo_indexes_follow_the_lists_they_pick_from() {
+        for (index, preset) in Preset::ALL.into_iter().enumerate() {
+            assert_eq!(preset_index(preset), index);
+        }
+        for (index, repeats) in REPEATS.into_iter().enumerate() {
+            assert_eq!(repeats_index(repeats), index);
+        }
     }
 
     #[test]

@@ -150,10 +150,6 @@ impl Workspace {
     }
 
     pub(super) fn finish_condfmt(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
-        if matches!(self.condfmt, CondFmt::Dialog(_)) {
-            self.refresh_condfmt_preview(cx);
-            return;
-        }
         let outcome = match &self.condfmt {
             CondFmt::Adding(adding) if adding.document == id => adding.slot.read(),
             _ => return,

@@ -2,11 +2,14 @@ use std::sync::atomic::Ordering;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use zenkai_engine::{EngineError, HighlightRule, Preset, ValueField, ValueProblem, ValueRefused};
+use zenkai_engine::{
+    EngineError, HighlightRule, Preset, Repeats, ValueField, ValueProblem, ValueRefused,
+};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, CellStyle, Range, WorkbookId};
 
 use super::condfmt_combo::OpenList;
+use super::condfmt_preview::PreviewKey;
 use super::remove_duplicates::Origin;
 use super::{Severity, Workspace};
 use crate::condfmt::reference::{absolute, with_clicked_cell};
@@ -27,11 +30,11 @@ pub(super) struct Dialog {
     pub(super) first: Entity<InputState>,
     pub(super) second: Entity<InputState>,
     pub(super) preset: Preset,
-    pub(super) unique: bool,
+    pub(super) repeats: Repeats,
     pub(super) refused: Option<String>,
     pub(super) preview: Vec<(CellPos, CellStyle)>,
     pub(super) preview_note: PreviewNote,
-    pub(super) preview_snapshot: Option<(String, String, Preset, bool)>,
+    pub(super) preview_key: Option<PreviewKey>,
     pub(super) open_list: Option<OpenList>,
     pub(super) focus: FocusHandle,
     pub(super) list_focus: FocusHandle,
@@ -238,11 +241,11 @@ impl Workspace {
             first,
             second,
             preset: Preset::LightRedFillDarkRedText,
-            unique: false,
+            repeats: Repeats::Duplicate,
             refused: None,
             preview: Vec::new(),
             preview_note: PreviewNote::Live,
-            preview_snapshot: None,
+            preview_key: None,
             open_list: None,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_stop(true),
@@ -332,7 +335,7 @@ impl Workspace {
             return Some(Check::Stale);
         }
         let (first, second) = dialog.texts(cx);
-        let rule = build_rule(dialog.kind, &first, &second, dialog.unique);
+        let rule = build_rule(dialog.kind, &first, &second, dialog.repeats);
         let Some(mut workbook) = document.workbook_mut() else {
             return Some(Check::Busy);
         };
