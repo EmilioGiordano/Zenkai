@@ -2,9 +2,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
-use zenkai_engine::ClearedRules;
+use zenkai_engine::{ClearedRules, EngineError, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{Range, WorkbookId};
+use zenkai_types::{Range, SheetId, WorkbookId};
 
 use super::condfmt::CondFmt;
 use super::remove_duplicates::Origin;
@@ -54,6 +54,32 @@ pub(super) struct Clearing {
     pub(super) slot: ClearSlot,
     pub(super) mark: EditMark,
     pub(super) cancel: Arc<AtomicBool>,
+}
+
+// What Clear Rules queues on the document: it runs on the worker and leaves its outcome in
+// the slot for `finish_clear_condfmt`, so a cancel before it runs writes nothing.
+fn clear_rules_edit(
+    slot: ClearSlot,
+    stop: Arc<AtomicBool>,
+    sheet: SheetId,
+    selection: [Range; 1],
+) -> impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static {
+    move |workbook| {
+        if stop.load(Ordering::Relaxed) {
+            slot.fill(ClearOutcome::Cancelled);
+            return Ok(());
+        }
+        match workbook.clear_rules(sheet, &selection) {
+            Ok(cleared) => {
+                slot.fill(ClearOutcome::Cleared(cleared));
+                Ok(())
+            }
+            Err(error) => {
+                slot.fill(ClearOutcome::Failed);
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Workspace {
@@ -135,22 +161,11 @@ impl Workspace {
         let left_by_edit = slot.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
-        let queued = self.edit(window, cx, move |workbook| {
-            if stop.load(Ordering::Relaxed) {
-                left_by_edit.fill(ClearOutcome::Cancelled);
-                return Ok(());
-            }
-            match workbook.clear_rules(sheet, &selection) {
-                Ok(cleared) => {
-                    left_by_edit.fill(ClearOutcome::Cleared(cleared));
-                    Ok(())
-                }
-                Err(error) => {
-                    left_by_edit.fill(ClearOutcome::Failed);
-                    Err(error)
-                }
-            }
-        });
+        let queued = self.edit(
+            window,
+            cx,
+            clear_rules_edit(left_by_edit, stop, sheet, selection),
+        );
         if queued {
             self.condfmt = CondFmt::Clearing(Box::new(Clearing {
                 document: document_id,
@@ -217,5 +232,83 @@ impl Workspace {
             self.condfmt = CondFmt::Idle;
             self.end_long_job(LongJob::ClearingRules, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use zenkai_engine::{Engine, HighlightRule, Preset, Workbook};
+    use zenkai_types::{CellPos, Range, SheetId};
+
+    use super::{ClearOutcome, ClearSlot, clear_rules_edit};
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    fn range(a1: &str) -> [Range; 1] {
+        [Range::parse_a1(a1).unwrap()]
+    }
+
+    fn highlighted_column() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = vec![vec!["1".to_string()], vec!["20".to_string()]];
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        book.add_highlight_rule(
+            SHEET,
+            &range("A1:A2"),
+            &HighlightRule::GreaterThan("10".to_string()),
+            Preset::LightRedFill,
+        )
+        .unwrap();
+        book
+    }
+
+    fn highlighted(book: &Workbook) -> bool {
+        book.shown_style(SHEET, pos("A2")).unwrap().fill.is_some()
+    }
+
+    fn run(book: &mut Workbook, stop: &Arc<AtomicBool>, selection: &str) -> ClearOutcome {
+        let slot = ClearSlot::new();
+        let edit = clear_rules_edit(slot.clone(), Arc::clone(stop), SHEET, range(selection));
+        edit(book).unwrap();
+        slot.read()
+    }
+
+    #[test]
+    fn the_queued_clear_removes_the_rules_and_one_undo_brings_them_back() {
+        let mut book = highlighted_column();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ClearOutcome::Cleared(cleared) = run(&mut book, &stop, "A1:A2") else {
+            panic!("the clear did not report its outcome");
+        };
+        assert_eq!((cleared.removed, cleared.trimmed), (1, 0));
+        assert!(!highlighted(&book));
+        book.undo().unwrap();
+        assert!(highlighted(&book));
+    }
+
+    #[test]
+    fn a_selection_inside_a_rule_trims_it_to_the_cells_outside() {
+        let mut book = highlighted_column();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ClearOutcome::Cleared(cleared) = run(&mut book, &stop, "A1") else {
+            panic!("the clear did not report its outcome");
+        };
+        assert_eq!((cleared.removed, cleared.trimmed), (0, 1));
+        assert!(highlighted(&book));
+    }
+
+    #[test]
+    fn a_cancel_before_the_queued_clear_runs_keeps_every_rule() {
+        let mut book = highlighted_column();
+        let stop = Arc::new(AtomicBool::new(true));
+        assert_eq!(run(&mut book, &stop, "A1:A2"), ClearOutcome::Cancelled);
+        assert!(highlighted(&book));
     }
 }
