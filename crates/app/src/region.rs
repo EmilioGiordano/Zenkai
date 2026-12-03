@@ -5,9 +5,9 @@ use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 // Generous for a data block, small enough that the scan never stalls the UI thread.
 pub(crate) const MAX_REGION_CELLS: u64 = 2_000_000;
 
-// The scan on a worker reads cells, not area: a dense table costs about one read per row,
-// so this covers a full sheet of data and still ends on a hostile sparse one.
-pub(crate) const MAX_REGION_PROBES: u64 = 40_000_000;
+// The scan on a worker reads cells, not area: a dense table costs a few reads per row and
+// column of its used area, while a staircase of cells costs the square of that.
+const PROBES_PER_USED_LINE: u64 = 64;
 
 struct Limits {
     last: CellPos,
@@ -21,8 +21,7 @@ struct Grown {
 }
 
 /// Excel's current region: the block around `active` bounded by empty rows and columns
-/// (diagonal neighbours count, as in Excel). It stops growing past `MAX_REGION_CELLS`, so it
-/// is for the UI thread; a table that large goes through `used_region`.
+/// (diagonal neighbours count, as in Excel).
 pub fn current_region(active: CellPos, filled: impl Fn(CellPos) -> bool) -> Range {
     let sheet_end = CellPos::new(
         RowIdx::clamped(i64::from(MAX_ROWS) - 1),
@@ -36,9 +35,7 @@ pub fn current_region(active: CellPos, filled: impl Fn(CellPos) -> bool) -> Rang
     grow(active, &limits, filled).range
 }
 
-/// The same region without a size cap, read only inside the used area (`used_end` is its
-/// last cell) and limited by the number of cells read instead. `None` when the scan hit
-/// that limit, so a caller never acts on a region that stopped short.
+// `None` when the scan hit its limit, so a caller never acts on a region that stopped short.
 pub fn used_region(
     active: CellPos,
     used_end: CellPos,
@@ -47,14 +44,13 @@ pub fn used_region(
     let limits = Limits {
         last: used_end,
         cells: u64::MAX,
-        probes: MAX_REGION_PROBES,
+        probes: PROBES_PER_USED_LINE
+            * (u64::from(used_end.row.get()) + u64::from(used_end.col.get()) + 2),
     };
     let grown = grow(active, &limits, filled);
     grown.complete.then_some(grown.range)
 }
 
-/// Whether the cell or any of its eight neighbours has contents, which is what makes a
-/// current region more than the cell itself.
 pub fn any_filled_around(active: CellPos, filled: impl Fn(CellPos) -> bool) -> bool {
     let (row, col) = (i64::from(active.row.get()), i64::from(active.col.get()));
     (row - 1..=row + 1).any(|r| {
@@ -185,9 +181,9 @@ mod tests {
     }
 
     #[test]
-    fn a_table_past_the_area_cap_is_cut_by_the_ui_thread_scan() {
+    fn the_ui_thread_scan_stays_within_its_cap() {
         let region = current_region(pos("A1"), in_table);
-        assert!(region.cols() < TABLE_COLS);
+        assert!(region.cell_count() <= MAX_REGION_CELLS + u64::from(MAX_ROWS));
     }
 
     #[test]
