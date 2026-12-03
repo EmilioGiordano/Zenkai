@@ -198,3 +198,37 @@ fn sort_by_a_column_of_blanks_leaves_the_range_untouched() {
     book.sort(SHEET, range, ColIdx::clamped(0), true).unwrap();
     assert_eq!(column_inputs(&book, 1, 2), ["z", "a"]);
 }
+
+#[test]
+fn sort_moves_a_dynamic_array_with_its_row_where_it_spills_again() {
+    let mut book = Workbook::new_empty().unwrap();
+    let input = rows(&[&["3", "=SEQUENCE(1,2)"], &["1", "x", "p"], &["2", "y", "q"]]);
+    book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
+    let shown = |book: &Workbook, col: i64| -> Vec<String> {
+        (0..3)
+            .map(|row| book.cell(SHEET, pos(row, col)).text)
+            .collect()
+    };
+    assert_eq!(shown(&book, 2), ["2", "p", "q"]);
+
+    let range = Range::new(pos(0, 0), pos(2, 2));
+    book.sort(SHEET, range, ColIdx::clamped(0), false).unwrap();
+    assert_eq!(column_inputs(&book, 0, 3), ["1", "2", "3"]);
+    assert_eq!(column_inputs(&book, 1, 3), ["x", "y", "=SEQUENCE(1,2)"]);
+    assert_eq!(shown(&book, 2), ["p", "q", "2"]);
+
+    book.undo().unwrap();
+    assert_eq!(column_inputs(&book, 1, 3), ["=SEQUENCE(1,2)", "x", "y"]);
+    assert_eq!(shown(&book, 2), ["2", "p", "q"]);
+}
+
+#[test]
+fn sort_refuses_a_spill_reaching_in_from_a_row_that_stays_and_changes_nothing() {
+    let mut book = Workbook::new_empty().unwrap();
+    let input = rows(&[&["", "=SEQUENCE(3)"], &["2"], &["1"]]);
+    book.set_inputs(SHEET, pos(0, 0), &input).unwrap();
+    let range = Range::new(pos(1, 0), pos(2, 1));
+    assert!(book.sort(SHEET, range, ColIdx::clamped(0), false).is_err());
+    assert_eq!(column_inputs(&book, 0, 3), ["", "2", "1"]);
+    assert_eq!(book.cell(SHEET, pos(2, 1)).text, "3");
+}
