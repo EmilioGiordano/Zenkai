@@ -55,15 +55,16 @@ fn fill_series_fills_the_selection_and_one_undo_empties_it_again(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_greater_than_rule_highlights_only_the_cells_above_the_value(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, column(&["1", "20"]));
-    app.select("A1:A2");
+    let mut app = Harness::open(cx, column(&["1", "5", "20"]));
+    app.select("A1:A3");
     app.dispatch(actions::CondGreaterThan);
     app.type_text("10");
     app.dispatch(actions::ApplyCondFmt);
-    assert!(highlighted(&mut app, "A2"));
+    assert!(highlighted(&mut app, "A3"));
+    assert!(!highlighted(&mut app, "A2"));
     assert!(!highlighted(&mut app, "A1"));
     app.undo();
-    assert!(!highlighted(&mut app, "A2"));
+    assert!(!highlighted(&mut app, "A3"));
 }
 
 #[gpui_kit::test]
