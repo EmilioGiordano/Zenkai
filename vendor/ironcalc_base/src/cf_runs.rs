@@ -6,7 +6,8 @@ use crate::{
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
-        precedent_rects, precedents_by_offset, CellKey, OffsetPrecedent, PrecedentRect,
+        precedent_rects, precedents_by_offset, reads_hidden_rows, CellKey, OffsetPrecedent,
+        PrecedentRect,
     },
     expressions::{parser::Node, types::CellReferenceRC},
     types::Cell,
@@ -595,6 +596,10 @@ impl Model<'_> {
             // Evaluating the rule does nothing when there is no formula to parse.
             return (Reads::Nothing, None);
         };
+        // Hiding or showing rows changes no cell, so nothing would tell such a rule to update.
+        if reads_hidden_rows(&node) {
+            return (Reads::Always, None);
+        }
         let far = ranges
             .iter()
             .map(|&(_, _, row, column)| (row, column))
@@ -626,6 +631,9 @@ impl Model<'_> {
             let Some(node) = self.parse_cf_formula(sheet, body, (1, 1)) else {
                 return Reads::Always;
             };
+            if reads_hidden_rows(&node) {
+                return Reads::Always;
+            }
             match precedent_rects(&node, (sheet, 1, 1), (sheet, 1, 1)) {
                 Some(found) => rects.extend(found),
                 None => return Reads::Always,

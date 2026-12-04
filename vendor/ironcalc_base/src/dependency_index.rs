@@ -32,6 +32,8 @@ struct References {
     // Reads cells it cannot name beforehand, which not every volatile formula does: NOW
     // and RAND read nothing.
     reads_at_run_time: bool,
+    // Leaves hidden rows out, so hiding or showing a row changes its result.
+    reads_hidden_rows: bool,
 }
 
 impl References {
@@ -40,6 +42,7 @@ impl References {
             found: Vec::new(),
             volatile: false,
             reads_at_run_time: false,
+            reads_hidden_rows: false,
         };
         references.visit(node, cell);
         references
@@ -120,6 +123,7 @@ impl References {
                 }
                 self.volatile |= is_volatile(kind);
                 self.reads_at_run_time |= reads_at_run_time(kind);
+                self.reads_hidden_rows |= matches!(kind, Function::Subtotal);
             }
             Node::LambdaDefKind { body, .. } => self.visit(body, cell),
             Node::LambdaCallKind { lambda, args } => {
@@ -220,6 +224,12 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
             *last_column = first_column.saturating_add(width);
         }
     }
+}
+
+// Whether hiding or showing a row can change what the formula gives, which no reference
+// of it tells.
+pub(crate) fn reads_hidden_rows(node: &Node) -> bool {
+    References::of(node, (0, 1, 1)).reads_hidden_rows
 }
 
 // (sheet, first row, first column, last row, last column)
