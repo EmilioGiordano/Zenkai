@@ -8,6 +8,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::notice_card::{EDGE_GAP, STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use crate::actions::CloseMessages;
+use crate::calm::Calm;
 use crate::interface_scale::rem_px;
 
 const PANEL_WIDTH: f32 = 480.0;
@@ -83,6 +84,8 @@ impl Workspace {
 
     pub(super) fn render_messages(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let panel = self.messages.as_ref()?;
+        let calm = Calm::of(cx);
+        let wash = calm.row_wash;
         let theme = cx.theme();
         let chosen = self.notices.index_of(panel.selected);
         let rows: Vec<_> = self
@@ -110,18 +113,19 @@ impl Workspace {
                     .rounded_md()
                     .border_1()
                     .border_color(if selected {
-                        theme.ring
+                        calm.focus_border
                     } else {
-                        theme.transparent
+                        transparent_black()
                     })
-                    .when(selected, |row| row.bg(theme.accent))
+                    .when(selected, |row| row.bg(calm.secondary_active))
+                    .when(!selected, |row| row.hover(move |style| style.bg(wash)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_message(id, cx)))
                     .child(
                         div()
                             .w(rem_px(TIME_WIDTH))
                             .flex_none()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(calm.muted_text)
                             .child(notice.time.clone()),
                     )
                     .child(Icon::new(icon).text_color(color).flex_none())
@@ -129,11 +133,16 @@ impl Workspace {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().child(notice.text.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(calm.ink)
+                                    .child(notice.text.clone()),
+                            )
                             .children(notice.detail().map(|detail| {
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(calm.muted_text)
                                     .child(detail.clone())
                             })),
                     )
@@ -151,7 +160,7 @@ impl Workspace {
             div()
                 .p_2()
                 .text_sm()
-                .text_color(theme.muted_foreground)
+                .text_color(calm.muted_text)
                 .child(t!("messages.empty"))
                 .into_any_element()
         } else {
@@ -186,7 +195,7 @@ impl Workspace {
                         .flex()
                         .justify_end()
                         .child(
-                            v_flex()
+                            calm.shell(v_flex())
                                 .id("messages-panel")
                                 .track_focus(&panel.focus)
                                 .role(Role::Dialog)
@@ -196,22 +205,20 @@ impl Workspace {
                                 .max_h(rem_px(PANEL_MAX_HEIGHT))
                                 .gap_2()
                                 .p_3()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.popover)
-                                .text_color(theme.popover_foreground)
-                                .shadow_lg()
-                                .focus_visible(|panel| panel.border_color(theme.ring))
+                                .focus_visible(|panel| panel.border_color(calm.focus_border))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     h_flex()
                                         .gap_2()
+                                        .pb_2()
+                                        .border_b_1()
+                                        .border_color(calm.hairline)
                                         .items_center()
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(calm.ink)
                                                 .child(t!("messages.title")),
                                         )
                                         .child(

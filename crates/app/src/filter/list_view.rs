@@ -24,8 +24,11 @@ use super::placement::{
 };
 use super::texts::{has_line_break, one_line};
 use crate::actions::*;
-use crate::focus_ring::{focus_field, focus_ring, inset_focus_ring, keyboard_in_use};
+use crate::calm::{Calm, FieldMode, field_surface};
+use crate::focus_ring::keyboard_in_use;
 use crate::interface_scale;
+use crate::view::dialog_button::{ButtonLook, button_face, disabled_dialog_button};
+use crate::view::dialog_controls::{announce_disabled, check_box_mark};
 
 const SPINNER_AFTER: Duration = Duration::from_millis(150);
 // A search is read once typing pauses this long, so each key does not scan the column.
@@ -377,30 +380,14 @@ impl FilterListView {
     }
 
     fn check_box(&self, state: CheckState, cx: &App) -> Div {
-        let theme = cx.theme();
-        let filled = state != CheckState::Unchecked;
+        use gpui_kit::component::IconName as CheckIcon;
+        let calm = Calm::of(cx);
         let mark = match state {
-            CheckState::Checked => Some(IconName::Check),
-            CheckState::Mixed => Some(IconName::Minus),
+            CheckState::Checked => Some(CheckIcon::Check),
+            CheckState::Mixed => Some(CheckIcon::Minus),
             CheckState::Unchecked => None,
         };
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_none()
-            .size(px(14.0))
-            .rounded(px(3.0))
-            .border_2()
-            .border_color(if filled {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            })
-            .when(filled, |this| {
-                this.bg(theme.primary).text_color(theme.primary_foreground)
-            })
-            .children(mark.map(|icon| Icon::new(icon).size_2p5()))
+        check_box_mark(mark, false, &calm)
     }
 
     fn row_label(&self, index: usize) -> SharedString {
@@ -427,9 +414,10 @@ impl FilterListView {
     }
 
     fn render_rows(&self, range: IndexRange<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let calm = Calm::of(cx);
         let scale = interface_scale::shown(cx).factor();
         let typing = keyboard_in_use(cx);
-        let hover = cx.theme().accent;
+        let wash = calm.row_wash;
         range
             .map(|index| {
                 let label = self.row_label(index);
@@ -439,8 +427,7 @@ impl FilterListView {
                     CheckState::Unchecked => t!("filter.aria_unchecked", value = label),
                     CheckState::Mixed => t!("filter.aria_mixed", value = label),
                 };
-                let ring_row = (self.stop == Stop::List && self.cursor == index && typing)
-                    .then(|| inset_focus_ring(cx.theme()));
+                let ring = self.stop == Stop::List && self.cursor == index && typing;
                 h_flex()
                     .id(("filter-row", index))
                     .role(Role::ListBoxOption)
@@ -449,9 +436,10 @@ impl FilterListView {
                     .px(px(10.0))
                     .gap_2()
                     .items_center()
+                    .text_color(calm.ink)
                     .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
-                    .when_some(ring_row, |row, ring| row.shadow(ring))
+                    .hover(move |row| row.bg(wash))
+                    .when(ring, |row| row.shadow(calm.inset_focus()))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         let before = this.hover_row;
                         if *hovered {
@@ -484,12 +472,17 @@ impl FilterListView {
         controls: &Controls,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover = cx.theme().accent;
+        let calm = Calm::of(cx);
+        let wash = calm.row_wash;
         let enabled = controls.menu[index];
         let ring =
-            (enabled && self.stop == Stop::Menu && self.menu_item == index && keyboard_in_use(cx))
-                .then(|| focus_ring(cx.theme()));
-        h_flex()
+            enabled && self.stop == Stop::Menu && self.menu_item == index && keyboard_in_use(cx);
+        let tone = if enabled {
+            calm
+        } else {
+            calm.unavailable_tone()
+        };
+        let row = h_flex()
             .id(("filter-menu", index))
             .role(Role::Button)
             .aria_label(label.clone())
@@ -499,10 +492,10 @@ impl FilterListView {
             .gap_2()
             .items_center()
             .rounded_md()
-            .when(!enabled, |row| row.opacity(0.5))
+            .text_color(tone.ink)
             .when(enabled, |row| {
                 row.cursor_pointer()
-                    .hover(move |row| row.bg(hover))
+                    .hover(move |row| row.bg(wash))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu_item = index;
                         if let Some(item) = MenuItem::at(index) {
@@ -510,53 +503,69 @@ impl FilterListView {
                         }
                     }))
             })
-            .when_some(ring, |row, ring| row.shadow(ring))
+            .when(ring, |row| {
+                row.bg(calm.dialog_bg).shadow(calm.flush_focus())
+            })
             .child(Icon::new(icon).size_4())
-            .child(label)
-            .into_any_element()
+            .child(label);
+        if enabled {
+            row.into_any_element()
+        } else {
+            announce_disabled(calm.unavailable(row)).into_any_element()
+        }
     }
 
     fn separator(&self, cx: &App) -> AnyElement {
         div()
             .h(px(1.0))
             .my(px(4.0))
-            .bg(cx.theme().border)
+            .bg(Calm::of(cx).hairline)
             .into_any_element()
     }
 
     fn render_search(&self, controls: &Controls, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        div()
-            .mx(px(8.0))
-            .my(px(6.0))
-            .h(px(MENU_ROW))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .bg(theme.popover)
-            .when(!controls.search, |this| this.opacity(0.5))
-            .when(self.stop == Stop::Search, |this| focus_field(this, cx))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.search)
-                        .small()
-                        .px_0()
-                        .appearance(false)
-                        .cleanable(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .disabled(!controls.search),
-                ),
-            )
-            .into_any_element()
+        let calm = Calm::of(cx);
+        let mode = if !controls.search {
+            FieldMode::Disabled
+        } else if self.stop == Stop::Search {
+            FieldMode::Focused
+        } else {
+            FieldMode::Rest
+        };
+        let field = field_surface(
+            div()
+                .id("filter-search")
+                .mx(px(8.0))
+                .my(px(6.0))
+                .h(px(MENU_ROW))
+                .px(px(8.0))
+                .flex()
+                .items_center(),
+            &calm,
+            mode,
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(&self.search)
+                    .small()
+                    .px_0()
+                    .appearance(false)
+                    .cleanable(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .disabled(!controls.search),
+            ),
+        );
+        if controls.search {
+            field.into_any_element()
+        } else {
+            announce_disabled(field).into_any_element()
+        }
     }
 
     fn render_body(&self, scale: f32, rows: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let calm = Calm::of(cx);
+        let muted = calm.muted_text;
         let frame = div()
             .id("filter-list")
             .role(Role::ListBox)
@@ -565,8 +574,9 @@ impl FilterListView {
             .mx(px(8.0))
             .h(px(rows as f32 * ROW_HEIGHT * scale + 2.0))
             .border_1()
-            .border_color(border)
+            .border_color(calm.hairline)
             .rounded_md()
+            .bg(calm.field_bg)
             .overflow_hidden();
         let phase = self.state.phase();
         let spinner_due = self
@@ -586,7 +596,7 @@ impl FilterListView {
                 let indicator = if cx.reduce_motion() {
                     div().into_any_element()
                 } else {
-                    Spinner::new().color(cx.theme().primary).into_any_element()
+                    Spinner::new().color(calm.primary_bg).into_any_element()
                 };
                 frame
                     .child(
@@ -606,6 +616,7 @@ impl FilterListView {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(calm.ink)
                                 .child(t!("filter.error_title")),
                         )
                         .child(
@@ -626,6 +637,7 @@ impl FilterListView {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(calm.ink)
                                 .child(t!("filter.foreign_title")),
                         )
                         .child(
@@ -670,29 +682,18 @@ impl FilterListView {
     }
 
     fn render_retry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ring =
-            (self.stop == Stop::Retry && keyboard_in_use(cx)).then(|| focus_ring(cx.theme()));
-        let (secondary, secondary_foreground, border) = {
-            let theme = cx.theme();
-            (theme.secondary, theme.secondary_foreground, theme.border)
-        };
-        div()
-            .id("filter-retry")
-            .role(Role::Button)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(MENU_ROW))
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .bg(secondary)
-            .text_color(secondary_foreground)
-            .cursor_pointer()
-            .when_some(ring, |this, ring| this.shadow(ring))
-            .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
-            .child(t!("filter.retry"))
-            .into_any_element()
+        let calm = Calm::of(cx);
+        let ring = self.stop == Stop::Retry && keyboard_in_use(cx);
+        button_face(
+            "filter-retry",
+            t!("filter.retry"),
+            ButtonLook::Compact,
+            ring,
+            &calm,
+        )
+        .h(px(MENU_ROW))
+        .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
+        .into_any_element()
     }
 
     fn footer_button(
@@ -701,48 +702,32 @@ impl FilterListView {
         controls: &Controls,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let calm = Calm::of(cx);
         let label = button.label();
         let enabled = button.enabled(controls);
-        let ring = (self.stop == button.stop() && enabled && keyboard_in_use(cx))
-            .then(|| focus_ring(cx.theme()));
         let primary = button == FooterButton::Ok;
-        let (face, text, border) = {
-            let theme = cx.theme();
-            if primary {
-                (theme.primary, theme.primary_foreground, theme.primary)
-            } else {
-                (theme.secondary, theme.secondary_foreground, theme.border)
-            }
+        if !enabled {
+            return disabled_dialog_button(button.id(), label, cx)
+                .flex_1()
+                .h(px(MENU_ROW))
+                .into_any_element();
+        }
+        let ring = self.stop == button.stop() && keyboard_in_use(cx);
+        let look = if primary {
+            ButtonLook::Primary
+        } else {
+            ButtonLook::Standard
         };
-        div()
-            .id(button.id())
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .flex()
+        button_face(button.id(), label, look, ring, &calm)
             .flex_1()
-            .items_center()
-            .justify_center()
             .h(px(MENU_ROW))
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .bg(face)
-            .text_color(text)
-            .when(primary, |this| this.font_weight(FontWeight::SEMIBOLD))
-            .when(!enabled, |this| this.opacity(0.5))
-            .when(enabled, |this| this.cursor_pointer())
-            .when_some(ring, |this, ring| this.shadow(ring))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !enabled {
-                    return;
-                }
                 if primary {
                     this.apply(cx);
                 } else {
                     cx.emit(FilterListEvent::Close);
                 }
             }))
-            .child(label)
             .into_any_element()
     }
 }
@@ -811,15 +796,7 @@ impl Render for FilterListView {
         if activates_with_space(self.stop) {
             context.add("FilterButtons");
         }
-        let (popover, popover_foreground, border, muted) = {
-            let theme = cx.theme();
-            (
-                theme.popover,
-                theme.popover_foreground,
-                theme.border,
-                theme.muted_foreground,
-            )
-        };
+        let calm = Calm::of(cx);
         let sort_up = self.menu_row(
             0,
             IconName::ArrowDownAZ,
@@ -848,7 +825,8 @@ impl Render for FilterListView {
         let separator_a = self.separator(cx);
         let separator_b = self.separator(cx);
         let drawn_at = self.popover_bounds.clone();
-        let surface = v_flex()
+        let surface = calm
+            .shell(v_flex())
             .id("filter-popover")
             .relative()
             .role(Role::Dialog)
@@ -857,14 +835,9 @@ impl Render for FilterListView {
             .track_focus(&self.focus)
             .occlude()
             .w(px(WIDTH * scale))
+            .px_0()
             .py(px(4.0))
-            .bg(popover)
-            .text_color(popover_foreground)
             .text_sm()
-            .border_1()
-            .border_color(border)
-            .rounded_lg()
-            .shadow_lg()
             .on_action(cx.listener(|this, _: &CloseFilterList, window, cx| this.escape(window, cx)))
             .on_action(
                 cx.listener(|_, _: &DismissFilterList, _, cx| cx.emit(FilterListEvent::Close)),
@@ -911,7 +884,7 @@ impl Render for FilterListView {
                     .px(px(2.0))
                     .pt(px(2.0))
                     .text_xs()
-                    .text_color(muted)
+                    .text_color(calm.muted_text)
                     .when(self.state.truncated(), |note| {
                         note.child(t!("filter.not_all_shown"))
                     }),
@@ -1017,9 +990,9 @@ impl Render for FilterListView {
                                 .max_w(px(360.0))
                                 .rounded_md()
                                 .border_1()
-                                .border_color(border)
-                                .bg(popover)
-                                .text_color(popover_foreground)
+                                .border_color(calm.hairline_strong)
+                                .bg(calm.dialog_bg)
+                                .text_color(calm.ink)
                                 .text_xs()
                                 .shadow_md()
                                 .child(text),

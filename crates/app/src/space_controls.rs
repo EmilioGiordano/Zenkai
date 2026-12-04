@@ -1,12 +1,13 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, Selectable, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::space_appearance::{
     ApplyTo, Intensity, Look, MAX_INTENSITY, Opacity, Resolved, Rgba, SpaceStyle,
@@ -14,13 +15,14 @@ use crate::space_appearance::{
 use crate::space_parts::{Contrast, Fill, parts};
 use crate::space_settings;
 use crate::spaces::SpaceColor;
+use crate::view::dialog_controls::{OPTION_GAP, OPTION_HEIGHT, check_box, option_row};
 
 const SAMPLE: u32 = 0x5b8def;
 
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_xs()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(Calm::of(cx).muted_text)
         .child(text.into())
 }
 
@@ -210,30 +212,78 @@ pub fn intensity_row(
         )
 }
 
+fn apply_check(
+    id: (&'static str, usize),
+    (label, checked, next): (&'static str, bool, ApplyTo),
+    focus: &FocusHandle,
+    on_change: impl Fn(ApplyTo, &mut Window, &mut App) + Clone + 'static,
+    (window, cx): (&Window, &App),
+) -> Stateful<Div> {
+    let calm = Calm::of(cx);
+    let ring = keyboard_focus(focus, window, cx);
+    let on_key = on_change.clone();
+    option_row(
+        div()
+            .id(id)
+            .track_focus(focus)
+            .role(Role::CheckBox)
+            .aria_label(label)
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .self_start()
+            .min_h(rem_px(OPTION_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(rem_px(OPTION_GAP))
+            .cursor_pointer(),
+        ring,
+        &calm,
+    )
+    .on_click(move |_, window, cx| on_change(next, window, cx))
+    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key.as_str() == "space" {
+            on_key(next, window, cx);
+            cx.stop_propagation();
+        }
+    })
+    .child(check_box(checked, ring, &calm))
+    .child(div().text_sm().text_color(calm.ink).child(label))
+}
+
 pub fn apply_to_checkboxes(
     prefix: &'static str,
     apply_to: ApplyTo,
+    (header_focus, workbooks_focus): (&FocusHandle, &FocusHandle),
     on_change: impl Fn(ApplyTo, &mut Window, &mut App) + Clone + 'static,
+    window: &Window,
     cx: &App,
 ) -> Div {
-    let header_change = on_change.clone();
     v_flex()
-        .gap_2()
+        .gap_1()
         .child(caption(t!("space.apply_to"), cx))
-        .child(
-            Checkbox::new((prefix, 0usize))
-                .checked(apply_to.header())
-                .label(t!("space.apply_header"))
-                .on_click(move |checked, window, cx| {
-                    header_change(ApplyTo::of(*checked, apply_to.workbooks()), window, cx)
-                }),
-        )
-        .child(
-            Checkbox::new((prefix, 1usize))
-                .checked(apply_to.workbooks())
-                .label(t!("space.apply_workbooks"))
-                .on_click(move |checked, window, cx| {
-                    on_change(ApplyTo::of(apply_to.header(), *checked), window, cx)
-                }),
-        )
+        .child(apply_check(
+            (prefix, 0usize),
+            (
+                t!("space.apply_header"),
+                apply_to.header(),
+                ApplyTo::of(!apply_to.header(), apply_to.workbooks()),
+            ),
+            header_focus,
+            on_change.clone(),
+            (window, cx),
+        ))
+        .child(apply_check(
+            (prefix, 1usize),
+            (
+                t!("space.apply_workbooks"),
+                apply_to.workbooks(),
+                ApplyTo::of(apply_to.header(), !apply_to.workbooks()),
+            ),
+            workbooks_focus,
+            on_change,
+            (window, cx),
+        ))
 }

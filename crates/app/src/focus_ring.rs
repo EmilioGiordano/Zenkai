@@ -4,10 +4,8 @@ use gpui_kit::{
     MouseDownEvent, Styled, Window, canvas, px,
 };
 
-use crate::calm::Calm;
 use crate::contrast::readable;
 
-const GAP: f32 = 1.0;
 const LINE: f32 = 1.0;
 const LINE_CONTRAST: f32 = 3.0;
 const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
@@ -109,17 +107,6 @@ fn layer(color: Hsla, reach: f32) -> BoxShadow {
     BoxShadow::new(px(0.0), px(0.0), color).spread_radius(px(reach))
 }
 
-// Shadows paint in list order, so the outer line comes first and the gap covers the inside
-// of it: what is left is a 1px line around a 1px gap in the dialog background.
-pub(crate) fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
-    #[cfg(test)]
-    note_ring_drawn();
-    vec![
-        layer(line_color(theme), GAP + LINE),
-        layer(theme.popover, GAP),
-    ]
-}
-
 // The same line for an element with no room around it, such as a list row: drawn inside
 // its edge.
 pub(crate) fn inset_focus_ring(theme: &Theme) -> Vec<BoxShadow> {
@@ -128,33 +115,12 @@ pub(crate) fn inset_focus_ring(theme: &Theme) -> Vec<BoxShadow> {
     vec![layer(line_color(theme), LINE).inset()]
 }
 
-// A text field keeps its border and turns it to the focus colour while it has focus, from
-// the mouse or the keyboard; a halo around it makes the second pixel and the soft edge.
-pub(crate) fn focus_field<E: Styled>(field: E, cx: &App) -> E {
-    let calm = Calm::of(cx);
-    field
-        .border_color(calm.focus_border)
-        .shadow(calm.field_focus())
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Theme;
-    use gpui_kit::{Hsla, Styled, TestAppContext, div, px, rgb};
+    use gpui_kit::{Hsla, px, rgb};
 
-    use super::{focus_field, focus_ring, inset_focus_ring, line_color};
-    use crate::calm::Calm;
-
-    #[test]
-    fn the_ring_is_a_one_pixel_line_around_a_one_pixel_gap_painted_outermost_first() {
-        let theme = Theme::default();
-        let layers = focus_ring(&theme);
-        let spreads: Vec<_> = layers.iter().map(|layer| layer.spread_radius).collect();
-        assert_eq!(spreads, [px(2.0), px(1.0)]);
-        assert_eq!(layers[0].color, line_color(&theme));
-        assert_eq!(layers[1].color, theme.popover);
-        assert!(layers.iter().all(|layer| !layer.inset));
-    }
+    use super::{inset_focus_ring, line_color};
 
     #[test]
     fn a_ring_colour_that_vanishes_into_the_sheet_background_is_pulled_away_from_it_too() {
@@ -188,22 +154,5 @@ mod tests {
         let color = line_color(&theme);
         assert_ne!(color, theme.popover);
         assert!(crate::contrast::ratio(color, theme.popover) >= 3.0 - 0.05);
-    }
-
-    #[gpui_kit::test]
-    fn a_focused_text_field_takes_the_focus_colour_and_a_halo_with_no_inset_line(
-        cx: &mut TestAppContext,
-    ) {
-        let calm = Calm::new(&Theme::default(), false);
-        let (border, shadows) = cx.update(|cx| {
-            cx.set_global(calm);
-            let mut field = focus_field(div(), cx);
-            (field.style().border_color, field.style().box_shadow.clone())
-        });
-        assert_eq!(border, Some(calm.focus_border));
-        let shadows = shadows.expect("a focused field has a halo");
-        let spreads: Vec<_> = shadows.iter().map(|layer| layer.spread_radius).collect();
-        assert_eq!(spreads, [px(4.0), px(1.0)]);
-        assert!(shadows.iter().all(|layer| !layer.inset));
     }
 }
