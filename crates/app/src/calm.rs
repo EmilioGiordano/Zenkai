@@ -23,6 +23,7 @@ const GAP_HALO_REACH: f32 = 5.0;
 const GAP_LINE_REACH: f32 = 3.0;
 const GAP_REACH: f32 = 1.0;
 const HIGH_CONTRAST_RING_REACH: f32 = 3.0;
+const INSET_RING_REACH: f32 = 2.0;
 const FIELD_DISABLED_OPACITY: f32 = 0.45;
 const BUTTON_DISABLED_OPACITY: f32 = 0.40;
 const HIGH_CONTRAST_DISABLED: u32 = 0xA0_A0_A0;
@@ -354,6 +355,12 @@ impl Calm {
     // A control that has no border to grow: a 1px gap in the surface it sits on, then the ring.
     pub(crate) fn gap_focus(&self, gap: Hsla) -> Vec<BoxShadow> {
         counted(self.rings(self.focus_border, self.focus_halo, Ring::Gap(gap)))
+    }
+
+    // A cell with no room around it, such as a header of a table: the line is drawn inside its
+    // edge, so the fill and the bar of a selection stay inside it.
+    pub(crate) fn inset_focus(&self) -> Vec<BoxShadow> {
+        counted(vec![layer(self.focus_border, INSET_RING_REACH).inset()])
     }
 
     // Shadows paint in list order: the widest first, each next one covering the inside of it.
