@@ -1,14 +1,15 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
 use zenkai_engine::Preset;
 use zenkai_i18n::t;
 
 use super::Workspace;
 use super::condfmt::{CondFmt, Dialog};
+use super::dialog_controls::list_option;
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::condfmt::{REPEATS, preset_index, preset_name, repeats_index, repeats_name};
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 30.0;
@@ -193,59 +194,61 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let open = dialog.open_list.filter(|open| open.combo == combo);
         let selected = combo.selected(dialog);
         let labels = combo.labels();
         let current = combo.current_label(dialog);
         let focus = combo.focus(dialog);
-        let field = h_flex()
-            .id(combo.id())
-            .key_context(if open.is_some() {
-                "CondFmtComboOpen"
+        let keyboard = keyboard_focus(focus, window, cx);
+        let field = field_surface(
+            h_flex().id(combo.id()),
+            &calm,
+            if keyboard {
+                FieldMode::KeyboardFocused
             } else {
-                "CondFmtCombo"
-            })
-            .track_focus(focus)
-            .role(Role::ComboBox)
-            .aria_label(combo.name())
-            .aria_value(current)
-            .aria_expanded(open.is_some())
-            .w_full()
-            .h(rem_px(FIELD_HEIGHT))
-            .px(rem_px(8.0))
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .bg(theme.popover)
-            .cursor_pointer()
-            .when(keyboard_focus(focus, window, cx), |field| {
-                field.shadow(focus_ring(theme))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    this.toggle_condfmt_list(combo, window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(current),
-            )
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size_3p5()
-                    .text_color(theme.muted_foreground),
-            );
+                FieldMode::Rest
+            },
+        )
+        .key_context(if open.is_some() {
+            "CondFmtComboOpen"
+        } else {
+            "CondFmtCombo"
+        })
+        .track_focus(focus)
+        .role(Role::ComboBox)
+        .aria_label(combo.name())
+        .aria_value(current)
+        .aria_expanded(open.is_some())
+        .w_full()
+        .h(rem_px(FIELD_HEIGHT))
+        .px(rem_px(8.0))
+        .gap_2()
+        .items_center()
+        .text_color(calm.ink)
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.toggle_condfmt_list(combo, window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(current),
+        )
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size_3p5()
+                .text_color(calm.muted_text),
+        );
         let list = open.map(|open| {
             deferred(
                 v_flex()
@@ -258,42 +261,41 @@ impl Workspace {
                     .right_0()
                     .occlude()
                     .p_1()
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
+                    .bg(calm.dialog_bg)
+                    .text_color(calm.ink)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(calm.hairline_strong)
                     .rounded_md()
                     .shadow_md()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(labels.iter().enumerate().map(|(index, label)| {
                         let highlighted = open.highlighted == index;
-                        h_flex()
-                            .id((combo.list_id(), index))
-                            .role(Role::ListBoxOption)
-                            .aria_label(*label)
-                            .aria_selected(index == selected)
-                            .h(rem_px(ROW_HEIGHT))
-                            .px(rem_px(8.0))
-                            .gap_2()
-                            .items_center()
-                            .rounded_sm()
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(highlighted, |row| {
-                                row.bg(theme.accent).text_color(theme.accent_foreground)
-                            })
-                            .hover(|row| row.bg(theme.list_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                    this.pick_condfmt_item(combo, index, window, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(div().w(rem_px(CHECK_WIDTH)).flex_none().children(
-                                (index == selected).then(|| Icon::new(IconName::Check).size_3p5()),
-                            ))
-                            .child(*label)
+                        list_option(
+                            h_flex()
+                                .id((combo.list_id(), index))
+                                .role(Role::ListBoxOption)
+                                .aria_label(*label)
+                                .aria_selected(index == selected)
+                                .h(rem_px(ROW_HEIGHT))
+                                .px(rem_px(8.0))
+                                .gap_2()
+                                .items_center()
+                                .text_sm()
+                                .cursor_pointer(),
+                            highlighted,
+                            &calm,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                this.pick_condfmt_item(combo, index, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(div().w(rem_px(CHECK_WIDTH)).flex_none().children(
+                            (index == selected).then(|| Icon::new(IconName::Check).size_3p5()),
+                        ))
+                        .child(*label)
                     })),
             )
             .priority(1)

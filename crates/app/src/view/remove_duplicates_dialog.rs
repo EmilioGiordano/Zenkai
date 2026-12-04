@@ -1,23 +1,24 @@
 use std::ops;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, IconName, Theme};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::HeaderRow;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::{OPTION_GAP, check_box, dialog_panel, option_row, washed_row};
 use super::remove_duplicates::{Dialog, Duplicates};
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::remove_duplicates_warning::toggled;
 use crate::actions::{
     ApplyRemoveDuplicates, CloseRemoveDuplicates, FocusNextControl, FocusPreviousControl,
     SelectAllDuplicateColumns, UnselectAllDuplicateColumns,
 };
-use crate::contrast::{composite, readable};
+use crate::calm::Calm;
 use crate::dedupe::{DIALOG_TOP, LIST_ROW_HEIGHT, list_height, list_rows};
-use crate::focus_ring::{focus_ring, inset_focus_ring, keyboard_focus};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 
@@ -34,18 +35,6 @@ const ROW_PADDING: f32 = 8.0;
 const SCROLL_GUTTER: f32 = 8.0;
 // The scrollbar's own inset on each side of its thumb.
 const THUMB_INSET: f32 = 2.0;
-// WCAG AA for text, and for an icon as a graphic.
-const TEXT_CONTRAST: f32 = 4.5;
-const ICON_CONTRAST: f32 = 3.0;
-
-fn secondary_text(theme: &Theme) -> Hsla {
-    readable(
-        theme.muted_foreground,
-        theme.popover,
-        theme.foreground,
-        TEXT_CONTRAST,
-    )
-}
 
 impl Workspace {
     pub(super) fn render_duplicates(
@@ -71,71 +60,63 @@ impl Workspace {
         rows: ops::Range<usize>,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Vec<Checkbox> {
+    ) -> Vec<Stateful<Div>> {
         let Duplicates::Dialog(dialog) = &self.duplicates else {
             return Vec::new();
         };
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let list_focused = dialog.list_focus.is_focused(window);
         let list_ring = keyboard_focus(&dialog.list_focus, window, cx);
-        // One colour that reads on the resting row and on the hovered one, which is the
-        // hover colour drawn over the popover.
-        let hovered = composite(theme.list_hover, theme.popover);
-        let letter = readable(
-            secondary_text(theme),
-            hovered,
-            theme.foreground,
-            TEXT_CONTRAST,
-        );
         rows.map(|index| {
             let label = dialog.state.label(index);
             let focused = list_focused && dialog.state.focused() == index;
             let checked = dialog.state.is_checked(index);
-            Checkbox::new(("duplicate-column", index))
-                .checked(checked)
-                .role(Role::ListBoxOption)
-                .aria_selected(checked)
-                .when(dialog.state.focused() == index, |row| {
-                    row.aria_active_descendant()
-                })
-                .tab_stop(false)
-                .focus_ring(false)
-                .accessibility_label(label.accessible)
-                .w_full()
-                .h(rem_px(LIST_ROW_HEIGHT))
-                .flex_none()
-                .px(rem_px(ROW_PADDING))
-                .items_center()
-                .when(focused, |row| row.bg(theme.list_hover))
-                .when(focused && list_ring, |row| {
-                    row.shadow(inset_focus_ring(theme))
-                })
-                .hover(|style| style.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                    this.click_duplicate_column(index, window, cx)
-                }))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_sm()
-                                .child(label.text),
-                        )
-                        .children(label.letter.map(|letter_text| {
-                            div()
-                                .flex_none()
-                                .text_sm()
-                                .text_color(letter)
-                                .child(format!("({letter_text})"))
-                        })),
-                )
+            washed_row(
+                div()
+                    .id(("duplicate-column", index))
+                    .role(Role::ListBoxOption)
+                    .aria_selected(checked)
+                    .aria_label(label.accessible)
+                    .when(dialog.state.focused() == index, |row| {
+                        row.aria_active_descendant()
+                    })
+                    .w_full()
+                    .h(rem_px(LIST_ROW_HEIGHT))
+                    .flex_none()
+                    .px(rem_px(ROW_PADDING))
+                    .flex()
+                    .items_center()
+                    .gap(rem_px(OPTION_GAP))
+                    .rounded_sm(),
+                focused,
+                &calm,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.click_duplicate_column(index, window, cx)
+            }))
+            .child(check_box(checked, focused && list_ring, &calm))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label.text),
+                    )
+                    .children(label.letter.map(|letter_text| {
+                        div()
+                            .flex_none()
+                            .text_color(calm.muted_text)
+                            .child(format!("({letter_text})"))
+                    })),
+            )
         })
         .collect()
     }
@@ -146,16 +127,15 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let state = &dialog.state;
         let unit = f32::from(rem_px(1.0).to_pixels(window.rem_size()));
         let shown_rows = list_rows(f32::from(window.viewport_size().height) / unit);
-        let secondary = secondary_text(theme);
         let refused = state.refused();
         let slot_color = if refused {
-            readable(theme.danger, theme.popover, theme.foreground, TEXT_CONTRAST)
+            calm.danger_text
         } else {
-            secondary
+            calm.muted_text
         };
         let slot = h_flex()
             .id("duplicates-slot")
@@ -173,40 +153,38 @@ impl Workspace {
                     .size_3p5()
                     .flex_none()
                     .mt_0p5()
-                    .text_color(readable(
-                        theme.danger,
-                        theme.popover,
-                        theme.foreground,
-                        ICON_CONTRAST,
-                    ))
+                    .text_color(calm.danger_text)
             }))
             .child(div().flex_1().min_w_0().child(if refused {
                 t!("dedupe.no_column")
             } else {
                 t!("dedupe.hint")
             }));
-        let headers_check = div()
-            .id("duplicates-headers")
-            .key_context("RemoveDuplicatesHeaders")
-            .track_focus(&dialog.headers_focus)
-            .self_start()
-            .h(rem_px(CONTROL_ROW_HEIGHT))
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .when(keyboard_focus(&dialog.headers_focus, window, cx), |row| {
-                row.shadow(focus_ring(theme))
-            })
-            .child(
-                Checkbox::new("duplicates-headers-check")
-                    .checked(state.headers() == HeaderRow::Present)
-                    .label(t!("dedupe.has_headers"))
-                    .tab_stop(false)
-                    .focus_ring(false)
-                    .on_click(cx.listener(|this, checked: &bool, window, cx| {
-                        this.click_duplicate_headers(*checked, window, cx)
-                    })),
-            );
+        let has_headers = state.headers() == HeaderRow::Present;
+        let headers_ring = keyboard_focus(&dialog.headers_focus, window, cx);
+        let headers_check = option_row(
+            div()
+                .id("duplicates-headers")
+                .key_context("RemoveDuplicatesHeaders")
+                .track_focus(&dialog.headers_focus)
+                .role(Role::CheckBox)
+                .aria_label(t!("dedupe.has_headers"))
+                .aria_toggled(toggled(has_headers))
+                .self_start()
+                .h(rem_px(CONTROL_ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(rem_px(OPTION_GAP))
+                .text_sm(),
+            headers_ring,
+            &calm,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.click_duplicate_headers(!has_headers, window, cx)
+        }))
+        .child(check_box(has_headers, headers_ring, &calm))
+        .child(t!("dedupe.has_headers"));
+        let list_ring = keyboard_focus(&dialog.list_focus, window, cx);
         let list = div()
             .id("duplicates-list-box")
             .key_context("RemoveDuplicatesList")
@@ -218,10 +196,15 @@ impl Workspace {
             .h(rem_px(list_height(shown_rows)))
             .flex_none()
             .border_1()
-            .border_color(theme.muted_foreground)
+            .border_color(if list_ring {
+                calm.keyboard_border()
+            } else {
+                calm.hairline
+            })
             .rounded_md()
             .overflow_hidden()
-            .bg(theme.popover)
+            .bg(calm.field_bg)
+            .when(list_ring, |frame| frame.shadow(calm.flush_focus()))
             .child(
                 div().size_full().pr(rem_px(SCROLL_GUTTER)).child(
                     uniform_list(
@@ -238,7 +221,7 @@ impl Workspace {
             .child(scroll_thumb::overlay_of_width(
                 &dialog.scroll,
                 "duplicates-scrollbar",
-                theme.muted_foreground,
+                calm.muted_text,
                 SCROLL_GUTTER - 2.0 * THUMB_INSET,
             ));
         let footer = h_flex()
@@ -251,49 +234,37 @@ impl Workspace {
                 div()
                     .flex_1()
                     .text_xs()
-                    .text_color(secondary)
+                    .text_color(calm.muted_text)
                     .child(state.counter()),
             )
             .child(dialog_button(
-                ("duplicates-cancel", "duplicates-cancel-button"),
+                "duplicates-cancel",
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseRemoveDuplicates),
             ))
             .child(dialog_button(
-                ("duplicates-ok", "duplicates-ok-button"),
+                "duplicates-ok",
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ApplyRemoveDuplicates),
             ));
-        let panel = v_flex()
+        let panel = dialog_panel(&calm, DEDUPE_WIDTH)
             .id("duplicates-dialog")
             .key_context("RemoveDuplicatesDialog")
             .track_focus(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(t!("dedupe.title"))
-            .occlude()
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_duplicates_focus(true, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_duplicates_focus(false, window, cx)
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .w(rem_px(DEDUPE_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
             .child(
                 v_flex()
                     .gap_2()
@@ -301,14 +272,14 @@ impl Workspace {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
+                            .text_color(calm.ink)
                             .child(t!("dedupe.title")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .line_height(rem_px(TEXT_LINE_HEIGHT))
-                            .text_color(secondary)
+                            .text_color(calm.muted_text)
                             .child(state.scope()),
                     ),
             )
@@ -318,26 +289,26 @@ impl Workspace {
                     .flex_none()
                     .text_sm()
                     .line_height(rem_px(TEXT_LINE_HEIGHT))
-                    .text_color(theme.foreground)
+                    .text_color(calm.ink)
                     .child(t!("dedupe.intro")),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .child(dialog_button(
-                        ("duplicates-all", "duplicates-all-button"),
+                        "duplicates-all",
                         t!("dedupe.select_all"),
                         &dialog.all_focus,
                         ButtonLook::Compact,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(SelectAllDuplicateColumns),
                     ))
                     .child(dialog_button(
-                        ("duplicates-none", "duplicates-none-button"),
+                        "duplicates-none",
                         t!("dedupe.unselect_all"),
                         &dialog.none_focus,
                         ButtonLook::Compact,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(UnselectAllDuplicateColumns),
                     )),
             )

@@ -1,5 +1,4 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::ColumnFormat;
@@ -8,11 +7,12 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::text_columns::Wizard;
 use super::text_columns_combo::Combo;
-use super::text_columns_widgets::{group_box, legend, muted, plain_radio};
+use super::text_columns_widgets::{group_box, legend, plain_radio};
 use crate::actions::{
     TextToColumnsFormatDate, TextToColumnsFormatGeneral, TextToColumnsFormatSkip,
     TextToColumnsFormatText,
 };
+use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 
 impl Workspace {
@@ -22,7 +22,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let selected = wizard.selected_format();
         let order = wizard.order(wizard.selected_column);
         let formats = [
@@ -47,11 +47,11 @@ impl Workspace {
                 selected == format,
                 ring && selected == format,
                 label,
-                theme,
+                &calm,
                 action,
             )
         };
-        group_box(theme)
+        group_box(&calm)
             .id("ttc-format")
             .key_context("TextColumnsFormat")
             .track_focus(&wizard.format_focus)
@@ -71,7 +71,7 @@ impl Workspace {
                 }
                 cx.stop_propagation();
             }))
-            .child(legend(t!("ttc.format"), theme))
+            .child(legend(t!("ttc.format"), &calm))
             .child(radio(
                 ColumnFormat::General,
                 "ttc-format-general",
@@ -105,7 +105,7 @@ impl Workspace {
             .when(
                 selected == ColumnFormat::General && !examples.is_empty(),
                 |group| {
-                    group.child(div().mt_1().text_xs().text_color(muted(theme)).child(
+                    group.child(div().mt_1().text_xs().text_color(calm.muted_text).child(
                         t!("ttc.format.general_note", examples = examples.join(", ")).to_string(),
                     ))
                 },

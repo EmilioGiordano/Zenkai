@@ -1,24 +1,24 @@
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::h_flex;
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::*;
 use zenkai_engine::{Loss, Operation};
 use zenkai_i18n::t;
 
+use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::dialog_panel;
 use super::notice_card::severity_icon;
 use super::paste_special_run::{PasteRun, Stage};
-use super::size_dialog::{ButtonLook, dialog_button};
 use super::{Severity, Workspace};
 use crate::actions::{
     ClosePasteSpecialWarning, ConfirmPasteSpecialWarning, FocusNextControl, FocusPreviousControl,
 };
-use crate::contrast::readable;
+use crate::calm::Calm;
 use crate::interface_scale::rem_px;
 use crate::internal_clip::special::Content;
 
 const WARNING_WIDTH: f32 = 440.0;
 const WARNING_TOP: f32 = 96.0;
 const TEXT_LINE_HEIGHT: f32 = 20.0;
-const TEXT_CONTRAST: f32 = 4.5;
 
 fn content_label(content: Content) -> &'static str {
     match content {
@@ -99,12 +99,7 @@ impl Workspace {
             return None;
         };
         let theme = cx.theme();
-        let secondary = readable(
-            theme.muted_foreground,
-            theme.popover,
-            theme.foreground,
-            TEXT_CONTRAST,
-        );
+        let calm = Calm::of(cx);
         let (icon, color) = severity_icon(Severity::Warning, theme);
         let scope = self.paste_scope_text(run);
         let rows = alert.losses.iter().map(|loss| {
@@ -123,58 +118,46 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("paste-warning-cancel", "paste-warning-cancel-button"),
+                "paste-warning-cancel",
                 t!("button.cancel"),
                 &alert.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ClosePasteSpecialWarning),
             ))
             .child(dialog_button(
-                ("paste-warning-continue", "paste-warning-continue-button"),
+                "paste-warning-continue",
                 t!("button.continue"),
                 &alert.continue_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ConfirmPasteSpecialWarning),
             ));
-        let panel = v_flex()
+        let panel = dialog_panel(&calm, WARNING_WIDTH)
             .id("paste-special-warning")
             .key_context("PasteSpecialWarning")
             .track_focus(&alert.focus)
             .role(Role::AlertDialog)
             .aria_label(t!("paste_special.warn_title"))
             .aria_description(scope.clone())
-            .occlude()
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_paste_warning_focus(true, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_paste_warning_focus(false, window, cx)
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .w(rem_px(WARNING_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
             .child(
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
+                    .text_color(calm.ink)
                     .child(t!("paste_special.warn_title")),
             )
             .child(
                 div()
                     .text_sm()
                     .line_height(rem_px(TEXT_LINE_HEIGHT))
-                    .text_color(secondary)
+                    .text_color(calm.muted_text)
                     .child(scope),
             )
             .children(rows)

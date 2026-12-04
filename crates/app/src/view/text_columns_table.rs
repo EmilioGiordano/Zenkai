@@ -1,6 +1,6 @@
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::scroll::ScrollbarAxis;
-use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::{ColumnFormat, Converted, PreviewRow, Spaces};
@@ -8,8 +8,10 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::text_columns::{Wizard, order_label};
-use super::text_columns_widgets::{ROW_HEIGHT, muted};
-use crate::focus_ring::{inset_focus_ring, keyboard_focus};
+use super::text_columns_widgets::{ROW_HEIGHT, TEXT_CONTRAST};
+use crate::calm::Calm;
+use crate::contrast::readable;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 
@@ -22,7 +24,6 @@ const FEW_COLUMNS: usize = 4;
 const GLYPH_WIDTH: f32 = 7.2;
 const CELL_PADDING: f32 = 14.0;
 const THUMB_ROOM: f32 = 10.0;
-const TINT: f32 = 0.2;
 
 pub(super) fn header_text(wizard: &Wizard, column: usize) -> String {
     match wizard.format(column) {
@@ -109,7 +110,7 @@ struct CellLook {
     header: bool,
 }
 
-fn cell(text: String, note: Option<&'static str>, look: &CellLook, theme: &Theme) -> Div {
+fn cell(text: String, note: Option<&'static str>, look: &CellLook, calm: &Calm) -> Div {
     let CellLook {
         width,
         ring,
@@ -117,7 +118,16 @@ fn cell(text: String, note: Option<&'static str>, look: &CellLook, theme: &Theme
         skipped,
         header,
     } = *look;
-    let muted_text = muted(theme);
+    let muted_text = if selected {
+        readable(
+            calm.muted_text,
+            calm.secondary_active,
+            calm.ink,
+            TEXT_CONTRAST,
+        )
+    } else {
+        calm.muted_text
+    };
     div()
         .w(rem_px(width))
         .h(rem_px(ROW_HEIGHT))
@@ -128,15 +138,15 @@ fn cell(text: String, note: Option<&'static str>, look: &CellLook, theme: &Theme
         .gap_1()
         .border_r_1()
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(calm.hairline)
         .when(header, |cell| {
-            cell.bg(theme.muted).text_xs().text_color(muted_text)
+            cell.bg(calm.table_head_bg).text_xs().text_color(muted_text)
         })
         .when(!header, |cell| cell.font_family("monospace").text_xs())
-        .when(selected, |cell| cell.bg(theme.primary.opacity(TINT)))
+        .when(selected, |cell| cell.bg(calm.secondary_active))
         .when(header && selected, |cell| {
             cell.relative()
-                .text_color(theme.foreground)
+                .text_color(calm.ink)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     div()
@@ -145,10 +155,10 @@ fn cell(text: String, note: Option<&'static str>, look: &CellLook, theme: &Theme
                         .right_0()
                         .bottom_0()
                         .h(px(2.0))
-                        .bg(theme.primary),
+                        .bg(calm.ink),
                 )
         })
-        .when(ring, |cell| cell.shadow(inset_focus_ring(theme)))
+        .when(ring, |cell| cell.shadow(calm.inset_focus()))
         .when(skipped, |cell| cell.text_color(muted_text))
         .child(
             div()
@@ -177,7 +187,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let scroll = if result {
             &wizard.columns_scroll
         } else {
@@ -218,7 +228,7 @@ impl Workspace {
                         .child(div().child(row.text.clone()))
                         .child(
                             div()
-                                .text_color(muted(theme))
+                                .text_color(calm.muted_text)
                                 .child(t!("ttc.preview.not_text_kept")),
                         ),
                 );
@@ -249,7 +259,7 @@ impl Workspace {
                     text.to_string(),
                     stays_text.then(|| t!("ttc.preview.stays_text")),
                     &look,
-                    theme,
+                    &calm,
                 );
                 line = line.child(if result {
                     body.on_mouse_down(
@@ -273,7 +283,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let ring = keyboard_focus(&wizard.columns_focus, window, cx);
         let shift = wizard.columns_scroll.offset().x.min(px(0.0));
         let mut headers = h_flex().flex_none().ml(shift);
@@ -287,7 +297,7 @@ impl Workspace {
                 header: true,
             };
             headers = headers.child(
-                cell(header_text(wizard, column), None, &look, theme)
+                cell(header_text(wizard, column), None, &look, &calm)
                     .id(("ttc-column", column))
                     .debug_selector(|| format!("ttc-column-{column}"))
                     .role(Role::ListBoxOption)
@@ -317,6 +327,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
+        let calm = Calm::of(cx);
         let region = div()
             .id((id, 1usize))
             .track_scroll(scroll)
@@ -331,7 +342,8 @@ impl Workspace {
                 .min_w_0()
                 .border_t_1()
                 .border_l_1()
-                .border_color(theme.border),
+                .border_color(calm.hairline)
+                .bg(calm.field_bg),
         )
         .children(headers)
         .child(div().relative().child(region).child(scroll_thumb::overlay(
@@ -340,5 +352,53 @@ impl Workspace {
             ScrollbarAxis::Both,
             theme.muted_foreground,
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Styled;
+    use gpui_kit::component::Theme;
+
+    use super::{CellLook, cell};
+    use crate::calm::Calm;
+    use crate::focus_ring::take_rings_drawn;
+
+    fn header(selected: bool, ring: bool, calm: &Calm) -> gpui_kit::Div {
+        let look = CellLook {
+            width: 80.0,
+            ring,
+            selected,
+            skipped: false,
+            header: true,
+        };
+        cell("General".to_string(), None, &look, calm)
+    }
+
+    #[test]
+    fn the_selected_column_is_a_neutral_fill_and_not_the_theme_primary() {
+        let calm = Calm::new(&Theme::default(), false);
+        let mut selected = header(true, false, &calm);
+        assert_eq!(
+            selected.style().background,
+            Some(calm.secondary_active.into())
+        );
+        let mut resting = header(false, false, &calm);
+        assert_eq!(resting.style().background, Some(calm.table_head_bg.into()));
+    }
+
+    #[test]
+    fn the_keyboard_ring_of_a_header_is_the_calm_focus_line_drawn_inside_the_cell() {
+        let calm = Calm::new(&Theme::default(), false);
+        take_rings_drawn();
+        let mut resting = header(true, false, &calm);
+        assert!(resting.style().box_shadow.is_none());
+        assert_eq!(take_rings_drawn(), 0);
+        let mut ringed = header(true, true, &calm);
+        let layers = ringed.style().box_shadow.clone().unwrap_or_default();
+        assert_eq!(layers.len(), 1);
+        assert!(layers[0].inset);
+        assert_eq!(layers[0].color, calm.focus_border);
+        assert_eq!(take_rings_drawn(), 1);
     }
 }

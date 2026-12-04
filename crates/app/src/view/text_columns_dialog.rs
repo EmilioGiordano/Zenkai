@@ -1,21 +1,21 @@
-use gpui_kit::base::{Disableable, h_flex};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme, FocusableExt, Theme};
+use gpui_kit::base::h_flex;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::goal_seek_dialog::{dialog_panel, scrim_with_click};
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::dialog_button::{ButtonLook, dialog_button, disabled_dialog_button};
+use super::dialog_controls::dialog_panel;
+use super::goal_seek_dialog::scrim_with_click;
 use super::text_columns::{Phase, Session, Step, Wizard};
-use super::text_columns_widgets::{footer, muted};
+use super::text_columns_widgets::footer;
 use crate::actions::{
     CloseTextToColumns, FocusNextControl, FocusPreviousControl, TextToColumnsAdvanced,
     TextToColumnsBack, TextToColumnsFinish, TextToColumnsNext,
 };
+use crate::calm::Calm;
 use crate::dialog_focus;
-use crate::interface_scale::rem_px;
 
 const WIZARD_WIDTH: f32 = 520.0;
 
@@ -49,6 +49,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
+        let calm = Calm::of(cx);
         let inert = wizard.phase == Phase::Scanning
             || wizard.phase == Phase::Confirming
             || wizard.advanced_open;
@@ -58,8 +59,7 @@ impl Workspace {
             Step::Three => self.render_text_step_three(wizard, window, cx),
         };
         let footer = self.render_text_footer(wizard, window, cx);
-        let panel = dialog_panel(theme)
-            .w(rem_px(WIZARD_WIDTH))
+        let panel = dialog_panel(&calm, WIZARD_WIDTH)
             .id("text-columns-dialog")
             .debug_selector(|| "text-columns-dialog".to_string())
             .key_context("TextColumnsWizard")
@@ -89,7 +89,7 @@ impl Workspace {
                             .flex_none()
                             .text_sm()
                             .whitespace_nowrap()
-                            .text_color(muted(theme))
+                            .text_color(calm.muted_text)
                             .child(wizard.step_text()),
                     ),
             )
@@ -144,46 +144,46 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let last = wizard.step == Step::Three;
-        footer(theme)
+        footer(&calm)
             .when(last, |footer| {
                 footer.child(dialog_button(
-                    ("ttc-advanced", "ttc-advanced-button"),
+                    "ttc-advanced",
                     t!("ttc.advanced"),
                     &wizard.advanced_focus,
                     ButtonLook::Standard,
-                    (window, theme, cx),
+                    (window, cx),
                     || Box::new(TextToColumnsAdvanced),
                 ))
             })
             .child(div().flex_1())
             .child(dialog_button(
-                ("ttc-cancel", "ttc-cancel-button"),
+                "ttc-cancel",
                 t!("button.cancel"),
                 &wizard.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseTextToColumns),
             ))
             .child(step_button(
-                ("ttc-back", "ttc-back-button"),
+                "ttc-back",
                 (t!("ttc.back"), wizard.step != Step::One),
                 &wizard.back_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(TextToColumnsBack),
             ))
             .child(step_button(
-                ("ttc-next", "ttc-next-button"),
+                "ttc-next",
                 (t!("ttc.next"), !last),
                 &wizard.next_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(TextToColumnsNext),
             ))
             .child(dialog_button(
-                ("ttc-finish", "ttc-finish-button"),
+                "ttc-finish",
                 t!("ttc.finish"),
                 &wizard.finish_focus,
                 if last {
@@ -191,38 +191,26 @@ impl Workspace {
                 } else {
                     ButtonLook::Standard
                 },
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(TextToColumnsFinish),
             ))
             .into_any_element()
     }
 }
 
-// Back on the first step and Next on the last stay on screen, plain and disabled, so the
+// Back on the first step and Next on the last stay on screen, dimmed and disabled, so the
 // buttons do not move between steps and a screen reader hears that they do nothing.
 fn step_button(
-    (id, button_id): (&'static str, &'static str),
+    id: &'static str,
     (label, enabled): (&'static str, bool),
     focus: &FocusHandle,
     look: ButtonLook,
-    (window, theme, cx): (&Window, &Theme, &App),
+    (window, cx): (&Window, &App),
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
     if enabled {
-        return dialog_button(
-            (id, button_id),
-            label,
-            focus,
-            look,
-            (window, theme, cx),
-            action,
-        );
+        dialog_button(id, label, focus, look, (window, cx), action)
+    } else {
+        disabled_dialog_button(id, label, cx)
     }
-    div().id(id).rounded_md().child(
-        Button::new(button_id)
-            .label(label)
-            .disabled(true)
-            .tab_stop(false)
-            .focus_ring(false),
-    )
 }

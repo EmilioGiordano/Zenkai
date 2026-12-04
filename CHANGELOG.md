@@ -37,6 +37,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   theme's ring colour, and it shows only after a key press, not after a click. A text field
   turns its border to the ring colour while it has focus, 2 px in High Contrast
   ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
+- Dialogs have a calmer look: neutral hairline borders on fields, comboboxes and buttons, a
+  soft halo instead of a saturated outline on focus, a neutral primary button and neutral
+  checked marks, muted secondary text, and sections that sit straight on the dialog with a
+  hairline between them, in Text to Columns, Series, Goal Seek, Paste Special, Remove Duplicates
+  (the other dialogs get the new buttons for now). The keyboard focus ring on a radio or a checkbox
+  is a ring set off by a gap over a washed row, and it still shows only after a key press. The
+  keyboard-highlighted row of a list has a bar at its left edge. High Contrast keeps white lines,
+  yellow focus and boxed sections
+  ([#473](https://github.com/EmilioGiordano/Zenkai/issues/473)).
 - Choosing the checked Orientation option again (Angle Counterclockwise, Angle Clockwise,
   Vertical Text, Rotate Text Up, Rotate Text Down), from the More menu or the command palette,
   turns the text back to 0 degrees in one undo step, as Excel does

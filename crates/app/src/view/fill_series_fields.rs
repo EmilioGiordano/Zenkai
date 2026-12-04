@@ -1,22 +1,25 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_controls::{
+    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, announce_disabled, option_row, radio_circle,
+    unavailable_option_row,
+};
 use super::fill_series::Dialog;
-use super::remove_duplicates_warning::{radio_circle, toggled};
+use super::remove_duplicates_warning::toggled;
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::fill_series::{Axis, Kind, Unit};
-use crate::focus_ring::{focus_field, focus_ring, keyboard_focus};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 30.0;
 const LABEL_WIDTH: f32 = 96.0;
-const OPTION_HEIGHT: f32 = 26.0;
 const LABEL_LINE_HEIGHT: f32 = 20.0;
-const EXAMPLE_LINE_HEIGHT: f32 = 17.0;
+const EXAMPLE_LINE_HEIGHT: f32 = 16.0;
 
 struct FillOption {
     id: (&'static str, usize),
@@ -24,6 +27,7 @@ struct FillOption {
     example: Option<&'static str>,
     selected: bool,
     ring: bool,
+    enabled: bool,
 }
 
 fn axis_label(axis: Axis) -> &'static str {
@@ -64,23 +68,28 @@ impl Workspace {
     fn fill_series_option(
         &self,
         option: FillOption,
-        theme: &Theme,
         cx: &Context<Self>,
         pick: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        let calm = if option.enabled {
+            Calm::of(cx)
+        } else {
+            Calm::of(cx).unavailable_tone()
+        };
+        let ring = option.ring && option.selected;
         let row = h_flex()
             .id(option.id)
             .role(Role::RadioButton)
             .aria_label(option.label)
             .aria_toggled(toggled(option.selected))
-            .gap_2()
-            .px_1p5()
-            .rounded_sm()
-            .text_sm()
-            .when(option.ring && option.selected, |row| {
-                row.shadow(focus_ring(theme))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)));
+            .gap(rem_px(OPTION_GAP))
+            .text_sm();
+        let row = if option.enabled {
+            option_row(row, ring, &calm)
+        } else {
+            unavailable_option_row(row)
+        };
+        let row = row.on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)));
         match option.example {
             Some(example) => {
                 let text = v_flex()
@@ -95,22 +104,21 @@ impl Workspace {
                         div()
                             .id(("fill-series-example", option.id.1))
                             .debug_selector(move || example.to_string())
-                            .mt(rem_px(1.0))
                             .text_xs()
                             .line_height(rem_px(EXAMPLE_LINE_HEIGHT))
-                            .text_color(theme.foreground)
+                            .text_color(calm.muted_text)
                             .child(example),
                     );
                 row.aria_description(example)
                     .items_start()
-                    .py(rem_px(3.0))
-                    .child(radio_circle(option.selected, theme).mt(rem_px(2.0)))
+                    .py(rem_px(DESCRIBED_PADDING))
+                    .child(radio_circle(option.selected, ring, &calm).mt(rem_px(2.0)))
                     .child(text)
             }
             None => row
                 .h(rem_px(OPTION_HEIGHT))
                 .items_center()
-                .child(radio_circle(option.selected, theme))
+                .child(radio_circle(option.selected, ring, &calm))
                 .child(option.label),
         }
     }
@@ -121,7 +129,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
         let ring = keyboard_focus(&dialog.axis_focus, window, cx);
         v_flex()
             .id("fill-series-axis-options")
@@ -140,8 +147,9 @@ impl Workspace {
                             example: None,
                             selected: dialog.axis == axis,
                             ring,
+                            enabled: true,
                         };
-                        self.fill_series_option(option, theme, cx, move |this, window, cx| {
+                        self.fill_series_option(option, cx, move |this, window, cx| {
                             this.pick_fill_axis(axis, window, cx)
                         })
                     }),
@@ -154,7 +162,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
         let ring = keyboard_focus(&dialog.kind_focus, window, cx);
         v_flex()
             .id("fill-series-kind-options")
@@ -173,8 +180,9 @@ impl Workspace {
                             example: Some(kind_example(kind)),
                             selected: dialog.kind == kind,
                             ring,
+                            enabled: true,
                         };
-                        self.fill_series_option(option, theme, cx, move |this, window, cx| {
+                        self.fill_series_option(option, cx, move |this, window, cx| {
                             this.pick_fill_kind(kind, window, cx)
                         })
                     }),
@@ -187,13 +195,13 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
         let enabled = dialog.kind == Kind::Date;
         let ring = enabled && keyboard_focus(&dialog.unit_focus, window, cx);
         v_flex()
             .id("fill-series-unit-options")
             .key_context("FillSeriesUnit")
             .when(enabled, |options| options.track_focus(&dialog.unit_focus))
+            .when(!enabled, announce_disabled)
             .role(Role::RadioGroup)
             .aria_label(t!("series.date_unit"))
             .children(
@@ -207,8 +215,9 @@ impl Workspace {
                             example: None,
                             selected: dialog.unit == unit,
                             ring,
+                            enabled,
                         };
-                        self.fill_series_option(option, theme, cx, move |this, _, cx| {
+                        self.fill_series_option(option, cx, move |this, _, cx| {
                             this.pick_fill_unit(unit, cx)
                         })
                     }),
@@ -224,7 +233,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         if !enabled {
             return h_flex()
                 .items_center()
@@ -246,7 +254,7 @@ impl Workspace {
                         .items_center()
                         .rounded_md()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(Calm::of(cx).muted_text)
                         .child(t!("series.not_used")),
                 )
                 .into_any_element();
@@ -263,30 +271,26 @@ impl Workspace {
                     .child(label),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(rem_px(FIELD_HEIGHT))
-                    .px(rem_px(8.0))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if invalid {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .bg(theme.popover)
-                    .when(focused && !invalid, |field| focus_field(field, theme, cx))
-                    .child(
-                        Input::new(input)
-                            .px_0()
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .aria_label(label),
-                    ),
+                field_surface(
+                    div()
+                        .id(label)
+                        .flex_1()
+                        .min_w_0()
+                        .h(rem_px(FIELD_HEIGHT))
+                        .px(rem_px(8.0))
+                        .flex()
+                        .items_center(),
+                    &Calm::of(cx),
+                    FieldMode::of(focused, invalid),
+                )
+                .child(
+                    Input::new(input)
+                        .px_0()
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .aria_label(label),
+                ),
             )
             .into_any_element()
     }

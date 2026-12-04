@@ -11,7 +11,7 @@ const MIN_LIST_ROWS: usize = 3;
 pub(crate) const DIALOG_TOP: f32 = 48.0;
 // Everything in the dialog that is not the list: title, intro, buttons, header check, hint,
 // footer (with its 2 px margin), padding, border and gaps.
-const NON_LIST_HEIGHT: f32 = 347.0;
+const NON_LIST_HEIGHT: f32 = 379.0;
 
 pub(crate) fn list_rows(window_height: f32) -> usize {
     let room = window_height - DIALOG_TOP - NON_LIST_HEIGHT - LIST_BORDER;
@@ -500,10 +500,10 @@ mod tests {
     #[test]
     fn the_list_shrinks_row_by_row_in_a_short_window_down_to_three() {
         assert_eq!(list_rows(900.0), 5);
-        assert_eq!(list_rows(537.0), 5);
-        assert_eq!(list_rows(536.0), 4);
-        assert_eq!(list_rows(509.0), 4);
-        assert_eq!(list_rows(508.0), 3);
+        assert_eq!(list_rows(569.0), 5);
+        assert_eq!(list_rows(568.0), 4);
+        assert_eq!(list_rows(541.0), 4);
+        assert_eq!(list_rows(540.0), 3);
         assert_eq!(list_rows(100.0), 3);
         assert_eq!(list_height(5), 142.0);
         assert_eq!(list_height(3), 86.0);
