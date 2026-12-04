@@ -1,7 +1,9 @@
 use gpui_kit::{Action, ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, DEFAULT_COL_WIDTH, HAlign, Rotation, SheetId};
+use zenkai_types::{
+    CellPos, DEFAULT_COL_WIDTH, FontName, FontSize, HAlign, Rotation, SheetId, StyleChange,
+};
 
 use super::harness::Harness;
 use crate::actions;
@@ -73,6 +75,34 @@ fn delete_clears_every_area_and_one_undo_restores_them_all(cx: &mut TestAppConte
     assert_eq!(inputs(&mut app), ["1", "2", "3", "4", "5"]);
 }
 
+// A1:A2 hold numbers and C1:C2 is one array formula over them.
+fn numbers_and_an_array() -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("array.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 1.0).unwrap();
+    sheet.write_number(1, 0, 2.0).unwrap();
+    sheet.write_array_formula(0, 2, 1, 2, "{=A1:A2*2}").unwrap();
+    source.save(&path).unwrap();
+    zenkai_engine::open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn delete_where_a_later_area_cuts_an_array_takes_the_earlier_area_back(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers_and_an_array());
+    let depth = undo_depth(&mut app);
+    let array = app.input("C1");
+    assert!(array.contains("A1:A2"), "the array is there: {array}");
+    app.select_areas(&["A1:A2", "C2:C2"]);
+    app.press("delete");
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(app.input("A2"), "2");
+    assert_eq!(app.input("C1"), array);
+    assert_eq!(undo_depth(&mut app), depth, "no undo step was left");
+    assert!(!app.notice_texts().is_empty(), "the refusal is shown");
+}
+
 #[gpui_kit::test]
 fn bold_applies_to_every_area_and_one_undo_takes_it_from_all(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, two_columns());
@@ -127,6 +157,18 @@ fn auto_fit_column_width_reaches_every_area_in_one_undo_step(cx: &mut TestAppCon
     assert!(width_of_c(&mut app) > before, "column C was fitted");
     app.undo();
     assert_eq!(width_of_c(&mut app), before, "one undo takes it back");
+}
+
+#[gpui_kit::test]
+fn a_command_that_refuses_several_areas_says_nothing_while_a_notes_tab_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, two_columns());
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.update(|workspace, _| workspace.documents.open_notes());
+    let refused = app.update(|workspace, cx| workspace.refuse_several_areas(cx));
+    assert!(!refused);
+    assert!(app.notice_texts().is_empty());
 }
 
 fn assert_refused<A: Action>(cx: &mut TestAppContext, action: A) {
@@ -226,6 +268,10 @@ fn too_many_cells_notice() -> String {
     t!("notice.fill_too_many_cells").to_string()
 }
 
+fn too_many_styled_cells_notice() -> String {
+    t!("notice.style_too_many_cells").to_string()
+}
+
 // Two areas of 1,500,000 cells, away from the cells the tests look at.
 const HUGE_AREAS: [&str; 2] = ["A1:A2", "C1:E500000"];
 
@@ -235,7 +281,7 @@ fn a_style_command_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mu
     let depth = undo_depth(&mut app);
     app.select_areas(&HUGE_AREAS);
     app.dispatch(actions::ToggleBold);
-    assert!(app.notice_texts().contains(&too_many_cells_notice()));
+    assert!(app.notice_texts().contains(&too_many_styled_cells_notice()));
     assert!(!is_bold(&mut app, "A1"), "the first area was not written");
     assert_eq!(undo_depth(&mut app), depth, "no undo step was left");
 }
@@ -248,7 +294,12 @@ fn each_area_under_the_budget_but_not_their_sum_is_refused_for_every_style_comma
     let depth = undo_depth(&mut app);
     app.select_areas(&["A1:A600000", "C1:C600000"]);
     app.dispatch(actions::IncreaseDecimal);
+    assert!(app.notice_texts().contains(&too_many_styled_cells_notice()));
     app.dispatch(actions::RotateCW);
+    assert!(
+        app.update(|workspace, _| workspace.rotation_job.is_none()),
+        "the rotation job ended before anything is read"
+    );
     app.dispatch(actions::ClearFormats);
     app.dispatch(actions::ClearAll);
     assert_eq!(undo_depth(&mut app), depth);
@@ -285,7 +336,7 @@ fn format_cells_ok_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mu
         }
     });
     app.dispatch(actions::ApplyNumberFormat);
-    assert!(app.notice_texts().contains(&too_many_cells_notice()));
+    assert!(app.notice_texts().contains(&too_many_styled_cells_notice()));
     let aligned = app.with_workbook(|workbook, _| workbook.cell(SHEET, at("A1")).style.align);
     assert_ne!(aligned, HAlign::Center, "the first area was not written");
     assert_eq!(undo_depth(&mut app), depth);
@@ -439,4 +490,69 @@ fn rotating_reaches_every_area_in_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(undo_depth(&mut app), depth + 1);
     app.undo();
     assert_eq!(rotation(&mut app, "C2"), Rotation::Off);
+}
+
+fn font_of(app: &mut Harness<'_>, a1: &str) -> (String, Option<f32>) {
+    app.with_workbook(|workbook, sheet| {
+        let style = workbook.cell(sheet, at(a1)).style;
+        (style.font_name, style.font_size)
+    })
+}
+
+#[gpui_kit::test]
+fn format_cells_sets_the_font_one_area_already_has_on_the_other_areas_too(cx: &mut TestAppContext) {
+    let mut book = two_columns();
+    for (cells, name, points) in [("A1:A2", "Arial", 14.0), ("C1:C2", "Calibri", 11.0)] {
+        let area = zenkai_types::Range::parse_a1(cells).unwrap();
+        book.apply_style(
+            SHEET,
+            area,
+            StyleChange::FontName(FontName::new(name).unwrap()),
+        )
+        .unwrap();
+        book.apply_style(
+            SHEET,
+            area,
+            StyleChange::FontSize(FontSize::from_points(points).unwrap()),
+        )
+        .unwrap();
+    }
+    let mut app = Harness::open(cx, book);
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.dispatch(actions::FormatCellsFont);
+    app.update(|workspace, _| {
+        let dialog = workspace.format_dialog.as_ref().unwrap();
+        assert!(
+            dialog.font.draft.name_original.is_none(),
+            "the name differs"
+        );
+        assert!(
+            dialog.font.draft.size_original.is_none(),
+            "the size differs"
+        );
+    });
+    app.update_in_window(|workspace, window, cx| {
+        let dialog = workspace.format_dialog.as_ref().unwrap();
+        dialog
+            .font
+            .name
+            .update(cx, |state, cx| state.set_value("Arial", window, cx));
+        dialog
+            .font
+            .size
+            .update(cx, |state, cx| state.set_value("14", window, cx));
+    });
+    app.dispatch(actions::ApplyNumberFormat);
+    for cell in ["A1", "A2", "C1", "C2"] {
+        assert_eq!(
+            font_of(&mut app, cell),
+            ("Arial".to_string(), Some(14.0)),
+            "{cell}"
+        );
+    }
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(font_of(&mut app, "C2"), ("Calibri".to_string(), Some(11.0)));
+    assert_eq!(font_of(&mut app, "A1"), ("Arial".to_string(), Some(14.0)));
 }

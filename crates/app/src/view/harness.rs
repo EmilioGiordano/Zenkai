@@ -226,6 +226,20 @@ impl<'a> Harness<'a> {
         })
     }
 
+    pub(super) fn update_in_window<R>(
+        &mut self,
+        change: impl FnOnce(
+            &mut Workspace,
+            &mut gpui_kit::Window,
+            &mut gpui_kit::Context<Workspace>,
+        ) -> R,
+    ) -> R {
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        let result = self.workspace.update_in(&mut window, change);
+        self.settle();
+        result
+    }
+
     pub(super) fn update<R>(
         &mut self,
         change: impl FnOnce(&mut Workspace, &mut gpui_kit::Context<Workspace>) -> R,
