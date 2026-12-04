@@ -190,7 +190,6 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
-    // The press without its release: the element takes the focus and nothing is activated.
     // One notch of the wheel down for each line, over the middle of what `selector` drew.
     pub(super) fn wheel_down_over(&mut self, selector: &'static str, lines: f32) {
         let center = self
@@ -206,6 +205,7 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    // The press without its release: the element takes the focus and nothing is activated.
     pub(super) fn mouse_down_center(&mut self, selector: &'static str) {
         let center = self
             .drawn_bounds(selector)
