@@ -41,8 +41,6 @@ pub(super) enum ListMove {
     Last,
 }
 
-// A quote is drawn large so the two can be told apart, and carries its name for a screen
-// reader; the other items are their own text.
 enum Item {
     Quote {
         glyph: &'static str,
@@ -334,8 +332,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    // Drawn in the window's overlay layer, so no group box clips it; anchored, so it flips
-    // above the field when the window has no room below.
     fn text_combo_list(
         &self,
         combo: Combo,

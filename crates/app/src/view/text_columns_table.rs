@@ -13,7 +13,6 @@ use crate::focus_ring::{inset_focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 
-// The table shows this many rows before it scrolls, and draws a few more around them.
 const SHOWN_ROWS: usize = 6;
 const SPARE_ROWS: usize = 2;
 const WIDE_COLUMN: f32 = 72.0;
@@ -36,8 +35,6 @@ pub(super) fn header_text(wizard: &Wizard, column: usize) -> String {
     }
 }
 
-// The name the live line gives the selected column in full, so a cut header is never the only
-// place its format shows.
 pub(super) fn format_name(wizard: &Wizard, column: usize) -> String {
     match wizard.format(column) {
         ColumnFormat::Date(order) => {
@@ -55,8 +52,6 @@ fn piece(row: &PreviewRow, column: usize) -> &str {
     }
 }
 
-// A table of a few columns fits its text; a wide one gives every column the same room and
-// cuts what does not fit.
 pub(super) fn column_widths(wizard: &Wizard, result: bool) -> Vec<f32> {
     let shown = wizard.shown_columns().max(1);
     let wide = shown > FEW_COLUMNS;
@@ -320,32 +315,30 @@ impl Workspace {
         (headers, table): (Option<Div>, Div),
         decorate: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let region = div()
-            .id(id)
+            .id((id, 1usize))
             .track_scroll(scroll)
             .overflow_scroll()
             .max_h(rem_px(ROW_HEIGHT * SHOWN_ROWS as f32 + 2.0))
             .rounded_sm()
             .child(table);
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .border_t_1()
-            .border_l_1()
-            .border_color(theme.border)
-            .children(headers)
-            .child(
-                div()
-                    .relative()
-                    .child(decorate(region))
-                    .child(scroll_thumb::overlay(
-                        scroll,
-                        thumb_id,
-                        ScrollbarAxis::Both,
-                        theme.muted_foreground,
-                    )),
-            )
+        decorate(
+            v_flex()
+                .id(id)
+                .w_full()
+                .min_w_0()
+                .border_t_1()
+                .border_l_1()
+                .border_color(theme.border),
+        )
+        .children(headers)
+        .child(div().relative().child(region).child(scroll_thumb::overlay(
+            scroll,
+            thumb_id,
+            ScrollbarAxis::Both,
+            theme.muted_foreground,
+        )))
     }
 }

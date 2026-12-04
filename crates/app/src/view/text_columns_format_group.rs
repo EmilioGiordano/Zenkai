@@ -16,8 +16,6 @@ use crate::actions::{
 use crate::focus_ring::keyboard_focus;
 
 impl Workspace {
-    // The four formats are one Tab stop and the arrows pick; the date order is a stop of its
-    // own, and only while Date is the picked format.
     pub(super) fn render_text_format_group(
         &self,
         wizard: &Wizard,
