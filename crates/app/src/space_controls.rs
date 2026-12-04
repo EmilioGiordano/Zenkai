@@ -258,7 +258,18 @@ pub fn intensity_row(
     on_step: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
     (window, cx): (&Window, &App),
 ) -> Div {
-    let down = on_step.clone();
+    // A step button at its limit turns into a disabled one that takes no focus, and Escape
+    // needs the focus to stay inside the panel: hand it to the other button.
+    let (to_down, to_up) = (down_focus.clone(), up_focus.clone());
+    let step = move |up: bool, window: &mut Window, cx: &mut App| {
+        on_step(up, window, cx);
+        match intensity.stepped(up).percent() {
+            0 => window.focus(&to_up, cx),
+            MAX_INTENSITY => window.focus(&to_down, cx),
+            _ => {}
+        }
+    };
+    let down = step.clone();
     let less = if intensity.percent() == 0 {
         disabled_dialog_button("intensity-down", "−", ButtonLook::Square, cx)
     } else {
@@ -270,6 +281,7 @@ pub fn intensity_row(
             (window, cx),
             move |window, cx| down(false, window, cx),
         )
+        .debug_selector(|| "intensity-down".to_string())
     };
     let more = if intensity.percent() == MAX_INTENSITY {
         disabled_dialog_button("intensity-up", "+", ButtonLook::Square, cx)
@@ -280,8 +292,9 @@ pub fn intensity_row(
             up_focus,
             ButtonLook::Square,
             (window, cx),
-            move |window, cx| on_step(true, window, cx),
+            move |window, cx| step(true, window, cx),
         )
+        .debug_selector(|| "intensity-up".to_string())
     };
     v_flex()
         .gap_2()

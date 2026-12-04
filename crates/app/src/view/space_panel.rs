@@ -471,6 +471,7 @@ mod tests {
     use zenkai_engine::Workbook;
 
     use crate::actions;
+    use crate::space_appearance::{Intensity, MAX_INTENSITY};
     use crate::view::harness::Harness;
 
     #[gpui_kit::test]
@@ -491,5 +492,25 @@ mod tests {
         assert!(app.is_focused(&panel), "the focus moved to the panel");
         app.press("escape");
         assert!(app.update(|workspace, _| workspace.space_panel.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn stepping_the_intensity_to_a_limit_keeps_the_focus_in_the_panel(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+        app.dispatch(actions::CustomizeSpace);
+        for (start, button) in [(5, "intensity-down"), (MAX_INTENSITY - 5, "intensity-up")] {
+            app.update_in(|workspace, _, cx| {
+                workspace.edit_custom(cx, |custom| {
+                    custom.look.intensity = Intensity::from(i64::from(start))
+                })
+            });
+            app.click_center(button);
+            app.press("escape");
+            assert!(
+                app.update(|workspace, _| workspace.space_panel.is_none()),
+                "Escape did not close the panel after {button} reached its limit"
+            );
+            app.dispatch(actions::CustomizeSpace);
+        }
     }
 }
