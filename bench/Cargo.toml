@@ -20,6 +20,7 @@ calamine = "=0.39.0"
 zenkai-datagen = { path = "../crates/datagen" }
 zenkai-engine = { path = "../crates/engine" }
 zenkai-formats = { path = "../crates/formats" }
+zenkai-grid = { path = "../crates/grid" }
 zenkai-types = { path = "../crates/types" }
 tempfile = "3"
 

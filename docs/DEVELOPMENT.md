@@ -191,6 +191,16 @@ xlsx readers (IronCalc's and the fast one, which the Settings switch "Fast xlsx 
 $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine --test reader_differential
 ```
 
+Where the time and heap of AutoFilter commands go on a large file: it opens the file, filters
+the first sheet by one value of a column, clears, filters by another, copies the visible
+cells, undoes and turns the filter off. Each stage prints its time and heap growth, the
+engine's `filter_*` and `copy_*` spans inside it, and the UI-thread view rebuild that follows
+each edit:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage filter big.xlsx B City03 C P-00012
+```
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:
