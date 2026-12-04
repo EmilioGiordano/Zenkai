@@ -11,6 +11,7 @@ use zenkai_types::{
 };
 
 use super::areas::{Budget, in_areas_step};
+use super::format_summary::{alignment_across_areas, font_across_areas};
 use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
@@ -99,7 +100,6 @@ impl Workspace {
         let tab = tab.unwrap_or(self.format_tab);
         let active = self.grid.read(cx).selection().active;
         let areas = self.selected_areas(cx);
-        let range = self.primary_area(cx);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -115,7 +115,7 @@ impl Workspace {
             tab,
             view,
             date_system,
-            areas,
+            areas: areas.clone(),
             sheet,
             generation,
         };
@@ -125,12 +125,13 @@ impl Workspace {
                     cx.background_executor()
                         .spawn(async move {
                             let workbook = shared.read().unwrap_or_else(PoisonError::into_inner);
-                            let font = workbook.font_summary(sheet, range).unwrap_or_else(|error| {
-                                tracing::warn!(%error, "could not summarise the fonts of the selection");
-                                None
-                            });
-                            let alignment =
-                                workbook.alignment_summary(sheet, range).unwrap_or_else(|error| {
+                            let font = font_across_areas(&workbook, sheet, &areas)
+                                .unwrap_or_else(|error| {
+                                    tracing::warn!(%error, "could not summarise the fonts of the selection");
+                                    None
+                                });
+                            let alignment = alignment_across_areas(&workbook, sheet, &areas)
+                                .unwrap_or_else(|error| {
                                     tracing::warn!(%error, "could not summarise the alignment of the selection");
                                     None
                                 });

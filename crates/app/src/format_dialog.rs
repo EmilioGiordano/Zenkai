@@ -68,7 +68,7 @@ pub(crate) struct FormatDialog {
     pub(crate) sample: f64,
     // The sample is a serial of the workbook's date system when the code shows a date.
     pub(crate) date_system: DateSystem,
-    // Every selected area: OK applies to all of them. The fields open from the first.
+    // Every selected area: OK applies to all of them. The fields open from all of them, blank where they differ.
     pub(crate) areas: Vec<Range>,
     pub(crate) sheet: SheetId,
     pub(crate) generation: u64,

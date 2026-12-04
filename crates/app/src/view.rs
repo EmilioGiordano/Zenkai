@@ -71,6 +71,7 @@ mod format_dial;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
+mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
 mod messages;
