@@ -83,7 +83,7 @@ impl Lines {
         }
         remove_sizes_in(&mut self.sizes, first, last);
         let upper = last.saturating_add(1);
-        while let Some((next_start, next_end)) = first_run_in(&self.hidden, first, upper) {
+        while let Some((next_start, next_end)) = self.hidden.range(first..=upper).next().map(copied_run) {
             self.hidden.remove(&next_start);
             end = end.max(next_end);
         }
@@ -378,21 +378,10 @@ fn copied_run((&start, &end): (&u32, &u32)) -> (u32, u32) {
     (start, end)
 }
 
-fn first_size_in(sizes: &BTreeMap<u32, f32>, first: u32, last: u32) -> Option<u32> {
-    sizes.range(first..=last).next().map(|(&index, _)| index)
-}
-
 fn remove_sizes_in(sizes: &mut BTreeMap<u32, f32>, first: u32, last: u32) {
-    if sizes.is_empty() {
-        return;
-    }
-    while let Some(index) = first_size_in(sizes, first, last) {
+    while let Some(index) = sizes.range(first..=last).next().map(|(&index, _)| index) {
         sizes.remove(&index);
     }
-}
-
-fn first_run_in(hidden: &BTreeMap<u32, u32>, first: u32, last: u32) -> Option<(u32, u32)> {
-    hidden.range(first..=last).next().map(copied_run)
 }
 
 fn col_of(index: u32) -> ColIdx {
