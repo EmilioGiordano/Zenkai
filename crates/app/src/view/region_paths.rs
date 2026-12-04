@@ -5,6 +5,7 @@ use zenkai_types::{CellPos, Range, SheetId};
 
 use super::command_paths::{notice_texts, staircase};
 use super::harness::Harness;
+use super::region_scan::IN_PLACE_USED_CELLS;
 use super::remove_duplicates::Duplicates;
 use crate::actions;
 
@@ -12,8 +13,6 @@ const SHEET: SheetId = SheetId(0);
 const TABLE_ROWS: usize = 1_000_001;
 const WHOLE: &str = "A1:C1000001";
 
-// Column A runs past the million rows; the other two hold a few rows, so the table stays
-// cheap to build while its region is 3,000,003 cells, past the old 2,000,000 cap.
 fn long_table() -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
     let ids: Vec<Vec<String>> = std::iter::once("ID".to_string())
@@ -76,19 +75,23 @@ fn refuses_to_select_a_region_it_cannot_find(cx: &mut TestAppContext, steps: u32
     assert!(notice_texts(&mut app).contains(&t!("region.too_scattered").to_string()));
 }
 
-// 90,000 cells of used area are scanned in place, 160,000 on the worker.
+const SMALL_STEPS: u32 = 300;
+const LARGE_STEPS: u32 = 400;
+const _: () = assert!(SMALL_STEPS * SMALL_STEPS <= IN_PLACE_USED_CELLS as u32);
+const _: () = assert!(LARGE_STEPS * LARGE_STEPS > IN_PLACE_USED_CELLS as u32);
+
 #[gpui_kit::test]
 fn a_region_over_budget_in_a_small_sheet_is_refused_and_the_selection_stays(
     cx: &mut TestAppContext,
 ) {
-    refuses_to_select_a_region_it_cannot_find(cx, 300);
+    refuses_to_select_a_region_it_cannot_find(cx, SMALL_STEPS);
 }
 
 #[gpui_kit::test]
 fn a_region_over_budget_in_a_large_sheet_is_refused_and_the_selection_stays(
     cx: &mut TestAppContext,
 ) {
-    refuses_to_select_a_region_it_cannot_find(cx, 400);
+    refuses_to_select_a_region_it_cannot_find(cx, LARGE_STEPS);
 }
 
 #[gpui_kit::test]
@@ -156,4 +159,139 @@ fn remove_duplicates_refuses_a_region_it_cannot_find(cx: &mut TestAppContext) {
     app.select("A1");
     app.dispatch(actions::RemoveDuplicates);
     assert!(notice_texts(&mut app).contains(&t!("dedupe.too_large").to_string()));
+}
+
+const SORT_ROWS: usize = 20_000;
+
+fn descending_column_on_a_wide_used_area() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    let column: Vec<Vec<String>> = (1..=SORT_ROWS)
+        .rev()
+        .map(|value| vec![value.to_string()])
+        .collect();
+    book.set_inputs(SHEET, CellPos::default(), &column).unwrap();
+    book.set_input(SHEET, CellPos::parse_a1("F1").unwrap(), "x")
+        .unwrap();
+    book
+}
+
+fn edit_cell(app: &mut Harness<'_>, a1: &'static str) {
+    let pos = CellPos::parse_a1(a1).unwrap();
+    let queued = app.update_in(|workspace, window, cx| {
+        workspace.edit(window, cx, move |workbook| {
+            workbook.set_input(SHEET, pos, "edited")
+        })
+    });
+    assert!(queued, "the edit to {a1} is queued");
+}
+
+fn move_selection(app: &mut Harness<'_>, a1: &str) {
+    let pos = CellPos::parse_a1(a1).unwrap();
+    app.update_in(|workspace, _, cx| {
+        workspace
+            .grid
+            .update(cx, |grid, cx| grid.select(pos, pos, cx))
+    });
+}
+
+fn said(app: &mut Harness<'_>, text: &str) -> bool {
+    notice_texts(app).iter().any(|notice| notice == text)
+}
+
+#[gpui_kit::test]
+fn an_edit_before_the_scan_ends_drops_the_region_with_a_notice(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, long_table());
+    app.select("B2");
+    app.dispatch_unsettled(actions::SelectCurrentRegion);
+    edit_cell(&mut app, "E1");
+    app.settle();
+    assert_eq!(selected(&mut app), Range::parse_a1("B2").unwrap());
+    assert!(said(&mut app, t!("region.stale")));
+}
+
+#[gpui_kit::test]
+fn a_selection_move_before_the_scan_ends_drops_the_region_without_a_notice(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, long_table());
+    app.select("B2");
+    app.dispatch_unsettled(actions::SelectCurrentRegion);
+    move_selection(&mut app, "C3");
+    app.settle();
+    assert_eq!(selected(&mut app), Range::parse_a1("C3").unwrap());
+    assert!(!said(&mut app, t!("region.stale")));
+}
+
+#[gpui_kit::test]
+fn an_edit_before_the_scan_ends_leaves_the_sort_unwritten(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, descending_column_on_a_wide_used_area());
+    app.select("A5");
+    app.dispatch_unsettled(actions::SortAscending);
+    edit_cell(&mut app, "H1");
+    app.settle();
+    assert_eq!(app.input("A1"), SORT_ROWS.to_string());
+    assert_eq!(selected(&mut app), Range::parse_a1("A5").unwrap());
+    assert!(said(&mut app, t!("region.stale")));
+}
+
+#[gpui_kit::test]
+fn a_selection_move_before_the_scan_ends_leaves_the_sort_unwritten(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, descending_column_on_a_wide_used_area());
+    app.select("A5");
+    app.dispatch_unsettled(actions::SortAscending);
+    move_selection(&mut app, "A9");
+    app.settle();
+    assert_eq!(app.input("A1"), SORT_ROWS.to_string());
+    assert_eq!(selected(&mut app), Range::parse_a1("A9").unwrap());
+    assert!(!said(&mut app, t!("region.stale")));
+}
+
+#[gpui_kit::test]
+fn dispatching_the_sort_twice_while_it_scans_sorts_once_without_a_notice(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, descending_column_on_a_wide_used_area());
+    app.select("A5");
+    app.dispatch_unsettled(actions::SortAscending);
+    app.dispatch_unsettled(actions::SortAscending);
+    app.settle();
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(app.input("A20000"), SORT_ROWS.to_string());
+    assert_eq!(
+        selected(&mut app),
+        Range::parse_a1(&format!("A1:A{SORT_ROWS}")).unwrap()
+    );
+    assert!(!said(&mut app, t!("region.stale")));
+}
+
+#[gpui_kit::test]
+fn an_edit_queued_before_ctrl_a_on_a_small_sheet_is_waited_for(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, small_table());
+    app.select("B2");
+    edit_cell(&mut app, "A4");
+    app.dispatch_unsettled(actions::SelectCurrentRegion);
+    assert_eq!(selected(&mut app), Range::parse_a1("B2").unwrap());
+    assert!(said(&mut app, t!("notice.still_calculating")));
+    app.dispatch(actions::SelectCurrentRegion);
+    assert_eq!(selected(&mut app), Range::parse_a1("A1:B4").unwrap());
+}
+
+#[gpui_kit::test]
+fn an_edit_queued_before_the_sort_on_a_small_sheet_is_waited_for(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, small_table());
+    app.select("B2");
+    edit_cell(&mut app, "A4");
+    app.dispatch_unsettled(actions::SortDescending);
+    assert!(said(&mut app, t!("notice.still_calculating")));
+    app.settle();
+    assert_eq!(app.input("A2"), "Ana");
+}
+
+#[gpui_kit::test]
+fn opening_generate_data_twice_while_it_scans_opens_one_dialog(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, long_table());
+    app.select("B2");
+    app.dispatch_unsettled(actions::GenerateData);
+    app.dispatch_unsettled(actions::GenerateData);
+    app.settle();
+    assert!(app.update(|workspace, _| workspace.render_generate().is_some()));
+    assert!(!said(&mut app, t!("region.stale")));
 }
