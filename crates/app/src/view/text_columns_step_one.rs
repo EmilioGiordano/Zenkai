@@ -1,12 +1,12 @@
 use gpui_kit::base::v_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_controls::SECTION_GAP;
 use super::text_columns::Wizard;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{SECTION_GAP, group_box, lead, legend, radio_row};
+use super::text_columns_widgets::{group_box, lead, legend, radio_row};
 use crate::actions::{TextToColumnsDelimited, TextToColumnsFixed};
 use crate::calm::Calm;
 use crate::interface_scale::rem_px;
@@ -18,8 +18,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let delimited = wizard.kind == Kind::Delimited;
         let delimited_focus = wizard.choice_focus.clone().tab_stop(delimited);
         let fixed_focus = wizard.fixed_focus.clone().tab_stop(!delimited);
@@ -46,7 +45,7 @@ impl Workspace {
                         &delimited_focus,
                         delimited,
                         (t!("ttc.step1.delimited"), t!("ttc.step1.delimited.desc")),
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(TextToColumnsDelimited),
                     ))
                     .child(radio_row(
@@ -54,7 +53,7 @@ impl Workspace {
                         &fixed_focus,
                         !delimited,
                         (t!("ttc.step1.fixed"), t!("ttc.step1.fixed.desc")),
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(TextToColumnsFixed),
                     )),
             )

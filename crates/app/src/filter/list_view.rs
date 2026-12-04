@@ -538,9 +538,7 @@ impl FilterListView {
             .border_color(theme.muted_foreground)
             .bg(theme.popover)
             .when(!controls.search, |this| this.opacity(0.5))
-            .when(self.stop == Stop::Search, |this| {
-                focus_field(this, theme, cx)
-            })
+            .when(self.stop == Stop::Search, |this| focus_field(this, cx))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.search)

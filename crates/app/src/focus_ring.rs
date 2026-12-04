@@ -130,26 +130,11 @@ pub(crate) fn inset_focus_ring(theme: &Theme) -> Vec<BoxShadow> {
 
 // A text field keeps its border and turns it to the focus colour while it has focus, from
 // the mouse or the keyboard; a halo around it makes the second pixel and the soft edge.
-pub(crate) fn focus_field<E: Styled>(field: E, theme: &Theme, cx: &App) -> E {
-    let calm = Calm::of(theme, cx);
+pub(crate) fn focus_field<E: Styled>(field: E, cx: &App) -> E {
+    let calm = Calm::of(cx);
     field
         .border_color(calm.focus_border)
-        .shadow(calm.flush_focus())
-}
-
-// A control with a border of its own: combo, secondary button, scrollable frame.
-pub(crate) fn flush_ring(calm: &Calm) -> Vec<BoxShadow> {
-    #[cfg(test)]
-    note_ring_drawn();
-    calm.flush_focus()
-}
-
-// A control with no border to grow, such as a radio, a checkbox or a primary button: `gap` is
-// the surface behind it.
-pub(crate) fn gap_ring(calm: &Calm, gap: Hsla) -> Vec<BoxShadow> {
-    #[cfg(test)]
-    note_ring_drawn();
-    calm.gap_focus(gap)
+        .shadow(calm.field_focus())
 }
 
 #[cfg(test)]
@@ -157,7 +142,7 @@ mod tests {
     use gpui_kit::component::Theme;
     use gpui_kit::{Hsla, Styled, TestAppContext, div, px, rgb};
 
-    use super::{flush_ring, focus_field, focus_ring, gap_ring, inset_focus_ring, line_color};
+    use super::{focus_field, focus_ring, inset_focus_ring, line_color};
     use crate::calm::Calm;
 
     #[test]
@@ -209,29 +194,16 @@ mod tests {
     fn a_focused_text_field_takes_the_focus_colour_and_a_halo_with_no_inset_line(
         cx: &mut TestAppContext,
     ) {
-        let theme = Theme::default();
+        let calm = Calm::new(&Theme::default(), false);
         let (border, shadows) = cx.update(|cx| {
-            let mut field = focus_field(div(), &theme, cx);
+            cx.set_global(calm);
+            let mut field = focus_field(div(), cx);
             (field.style().border_color, field.style().box_shadow.clone())
         });
-        let calm = Calm::new(&theme, false);
         assert_eq!(border, Some(calm.focus_border));
         let shadows = shadows.expect("a focused field has a halo");
         let spreads: Vec<_> = shadows.iter().map(|layer| layer.spread_radius).collect();
         assert_eq!(spreads, [px(4.0), px(1.0)]);
         assert!(shadows.iter().all(|layer| !layer.inset));
-    }
-
-    #[gpui_kit::test]
-    fn the_rings_of_the_calm_controls_count_as_drawn_so_the_keyboard_only_tests_see_them(
-        cx: &mut TestAppContext,
-    ) {
-        let calm = Calm::new(&Theme::default(), false);
-        cx.update(|_| {
-            super::take_rings_drawn();
-            let rings = [flush_ring(&calm), gap_ring(&calm, calm.row_wash)];
-            assert_eq!(rings.len(), 2);
-            assert_eq!(super::take_rings_drawn(), 2);
-        });
     }
 }

@@ -131,19 +131,19 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(div().key_context("FormatButton").child(dialog_button(
-                ("format-cancel", "format-cancel-button"),
+                "format-cancel",
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseFormatDialog),
             )))
             .child(div().key_context("FormatButton").child(dialog_button(
-                ("format-ok", "format-ok-button"),
+                "format-ok",
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ApplyNumberFormat),
             )));
         let panel =

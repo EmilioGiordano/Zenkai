@@ -25,6 +25,7 @@ fn on_screen(cx: &App) -> &OnScreen {
 
 pub fn init(cx: &mut App) {
     cx.set_global(OnScreen::default());
+    crate::calm::refresh(cx);
 }
 
 pub fn shown(cx: &App) -> ThemeChoice {
@@ -57,6 +58,7 @@ pub fn show(choice: ThemeChoice, cx: &mut App) {
     } else {
         crate::theme_palettes::apply(choice, cx);
     }
+    crate::calm::refresh(cx);
     cx.update_global::<OnScreen, _>(|screen, _| screen.shown = Some(choice));
 }
 

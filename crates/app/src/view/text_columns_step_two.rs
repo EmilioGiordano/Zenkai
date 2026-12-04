@@ -5,18 +5,19 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_controls::SECTION_GAP;
 use super::text_columns::{Phase, Wizard};
 use super::text_columns_combo::Combo;
 use super::text_columns_model::Kind;
 use super::text_columns_widgets::{
-    FieldState, SECTION_GAP, check_row, group_box, lead, legend, section_divider, text_field,
+    FieldState, check_row, group_box, lead, legend, section_divider, text_field,
 };
 use crate::actions::{
     TextToColumnsComma, TextToColumnsConsecutive, TextToColumnsOther, TextToColumnsSemicolon,
     TextToColumnsSpace, TextToColumnsTab,
 };
 use crate::calm::Calm;
-use crate::focus_ring::{gap_ring, keyboard_focus};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const RULER_CELL: f32 = 14.0;
@@ -41,8 +42,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let group = [
             &wizard.tab_focus,
             &wizard.semicolon_focus,
@@ -173,7 +173,7 @@ impl Workspace {
     ) -> AnyElement {
         v_flex()
             .gap(rem_px(SECTION_GAP))
-            .child(lead(t!("ttc.step2.set_widths"), &Calm::of(cx.theme(), cx)))
+            .child(lead(t!("ttc.step2.set_widths"), &Calm::of(cx)))
             .child(self.render_text_ruler(wizard, window, cx))
             .child(self.render_text_preview(wizard, window, cx))
             .into_any_element()
@@ -186,7 +186,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let characters: Vec<char> = wizard.preview.longest_line.chars().collect();
         let cells = characters.len() + 1;
         let caret_shown = wizard.ruler_focus.is_focused(window);
@@ -300,7 +300,7 @@ impl Workspace {
                     .role(Role::Group)
                     .aria_label(t!("ttc.step2.ruler_help"))
                     .rounded_sm()
-                    .when(ring, |frame| frame.shadow(gap_ring(&calm, calm.dialog_bg)))
+                    .when(ring, |frame| frame.shadow(calm.gap_focus(calm.dialog_bg)))
                     .child(ruler),
             )
             .into_any_element()

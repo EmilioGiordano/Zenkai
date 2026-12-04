@@ -1,5 +1,4 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::ColumnFormat;
@@ -23,8 +22,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let selected = wizard.selected_format();
         let order = wizard.order(wizard.selected_column);
         let formats = [

@@ -184,7 +184,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let scroll = if result {
             &wizard.columns_scroll
         } else {
@@ -281,7 +281,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let ring = keyboard_focus(&wizard.columns_focus, window, cx);
         let shift = wizard.columns_scroll.offset().x.min(px(0.0));
         let mut headers = h_flex().flex_none().ml(shift);
@@ -325,7 +325,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let region = div()
             .id((id, 1usize))
             .track_scroll(scroll)

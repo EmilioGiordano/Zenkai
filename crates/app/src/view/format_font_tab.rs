@@ -234,7 +234,7 @@ impl Workspace {
                 theme.muted_foreground
             })
             .bg(theme.background)
-            .when(focused && !invalid, |field| focus_field(field, theme, cx))
+            .when(focused && !invalid, |field| focus_field(field, cx))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(state)

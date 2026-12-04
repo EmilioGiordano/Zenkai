@@ -5,10 +5,11 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_controls::SECTION_GAP;
 use super::text_columns::{Phase, Wizard, absolute};
 use super::text_columns_table::format_name;
 use super::text_columns_widgets::{
-    FieldState, FieldWidth, SECTION_GAP, TEXT_CONTRAST, field_row, lead, legend, section_divider,
+    FieldState, FieldWidth, TEXT_CONTRAST, field_row, lead, legend, section_divider,
 };
 use crate::calm::Calm;
 use crate::contrast::readable;
@@ -21,8 +22,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         v_flex()
             .gap(rem_px(SECTION_GAP))
             .child(lead(t!("ttc.step3.select"), &calm))
@@ -48,7 +48,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let table = self.text_table(wizard, true, window, cx);
         let headers = self.text_table_headers(wizard, window, cx);
         let frame = self.text_table_frame(
@@ -105,7 +105,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let note = match (&wizard.destination_error, &wizard.destination_valid) {
             (Some(error), _) => h_flex()
                 .id("ttc-destination-error")

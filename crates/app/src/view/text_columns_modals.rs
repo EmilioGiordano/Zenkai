@@ -7,7 +7,8 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
-use super::goal_seek_dialog::{dialog_panel, scrim};
+use super::dialog_controls::dialog_panel;
+use super::goal_seek_dialog::{DIALOG_WIDTH, scrim};
 use super::text_columns::Wizard;
 use super::text_columns_report::confirm_lines;
 use super::text_columns_widgets::{
@@ -29,8 +30,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
-        let panel = dialog_panel(&calm)
+        let calm = Calm::of(cx);
+        let panel = dialog_panel(&calm, DIALOG_WIDTH)
             .id("text-columns-advanced")
             .debug_selector(|| "text-columns-advanced".to_string())
             .key_context("TextColumnsAdvanced")
@@ -101,19 +102,19 @@ impl Workspace {
                 footer(&calm)
                     .justify_end()
                     .child(dialog_button(
-                        ("ttc-adv-cancel", "ttc-adv-cancel-button"),
+                        "ttc-adv-cancel",
                         t!("button.cancel"),
                         &wizard.advanced_cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(CloseTextToColumns),
                     ))
                     .child(dialog_button(
-                        ("ttc-adv-ok", "ttc-adv-ok-button"),
+                        "ttc-adv-ok",
                         t!("button.ok"),
                         &wizard.advanced_ok_focus,
                         ButtonLook::Primary,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(TextToColumnsAdvancedOk),
                     )),
             );
@@ -128,12 +129,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let mut lines = v_flex().gap_1().text_sm();
         for line in confirm_lines(plan) {
             lines = lines.child(div().child(line));
         }
-        let panel = dialog_panel(&calm)
+        let panel = dialog_panel(&calm, DIALOG_WIDTH)
             .id("text-columns-confirm")
             .debug_selector(|| "text-columns-confirm".to_string())
             .key_context("TextColumnsConfirm")
@@ -158,19 +159,19 @@ impl Workspace {
                 footer(&calm)
                     .justify_end()
                     .child(dialog_button(
-                        ("ttc-confirm-cancel", "ttc-confirm-cancel-button"),
+                        "ttc-confirm-cancel",
                         t!("button.cancel"),
                         &wizard.confirm_cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(CloseTextToColumns),
                     ))
                     .child(dialog_button(
-                        ("ttc-confirm-ok", "ttc-confirm-ok-button"),
+                        "ttc-confirm-ok",
                         t!("button.ok"),
                         &wizard.confirm_ok_focus,
                         ButtonLook::Primary,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(ConfirmTextToColumns),
                     )),
             );

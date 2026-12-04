@@ -64,7 +64,7 @@ fn field_row(
                 .border_1()
                 .border_color(theme.muted_foreground)
                 .bg(theme.popover)
-                .when(focused, |field| focus_field(field, theme, cx))
+                .when(focused, |field| focus_field(field, cx))
                 .child(
                     Input::new(input)
                         .px_0()
@@ -225,19 +225,19 @@ impl Workspace {
                     .gap_2()
                     .justify_end()
                     .child(dialog_button(
-                        ("condfmt-cancel", "condfmt-cancel-button"),
+                        "condfmt-cancel",
                         t!("button.cancel"),
                         &dialog.cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(CloseCondFmt),
                     ))
                     .child(dialog_button(
-                        ("condfmt-ok", "condfmt-ok-button"),
+                        "condfmt-ok",
                         t!("button.ok"),
                         &dialog.ok_focus,
                         ButtonLook::Primary,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(ApplyCondFmt),
                     )),
             );
@@ -293,19 +293,19 @@ impl Workspace {
                     .gap_2()
                     .justify_end()
                     .child(dialog_button(
-                        ("condfmt-clear-cancel", "condfmt-clear-cancel-button"),
+                        "condfmt-clear-cancel",
                         t!("button.cancel"),
                         &alert.cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(CloseCondFmt),
                     ))
                     .child(dialog_button(
-                        ("condfmt-clear-ok", "condfmt-clear-ok-button"),
+                        "condfmt-clear-ok",
                         t!("button.ok"),
                         &alert.ok_focus,
                         ButtonLook::Primary,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(ConfirmClearCondRules),
                     )),
             );

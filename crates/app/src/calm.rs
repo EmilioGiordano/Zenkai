@@ -1,25 +1,30 @@
 // The calm dialog style (docs/design/calm-style): every colour a dialog primitive draws,
 // derived from the theme so each palette gets it, and the focus shadows built from them.
 
-use gpui_kit::component::Theme;
-use gpui_kit::{App, BoxShadow, Hsla, Rgba, StatefulInteractiveElement, Styled, px, rgb};
+use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::{App, BoxShadow, Global, Hsla, Rgba, StatefulInteractiveElement, Styled, px, rgb};
 use zenkai_grid::HighContrast;
 
-use crate::contrast::{mix, readable};
-use crate::focus_ring::flush_ring;
+use crate::contrast::{composite, mix, ratio, readable};
 use crate::interface_scale::rem_px;
 
 const TEXT_CONTRAST: f32 = 4.5;
 const MUTED_ON_WASH_CONTRAST: f32 = 4.85;
 const LINE_CONTRAST: f32 = 3.0;
+const NEUTRAL_FOCUS_CONTRAST: f32 = 7.0;
+const NEUTRAL_FOCUS_MIX: f32 = 0.6;
+const NEUTRAL_RING_SATURATION: f32 = 0.12;
+const HOVER_BORDER_STEP: f32 = 0.5;
 const FOCUS_DESATURATION: f32 = 0.40;
+const HALO_STEPS: u8 = 100;
 const FLUSH_HALO_REACH: f32 = 4.0;
 const FLUSH_LINE_REACH: f32 = 1.0;
 const GAP_HALO_REACH: f32 = 5.0;
 const GAP_LINE_REACH: f32 = 3.0;
 const GAP_REACH: f32 = 1.0;
 const HIGH_CONTRAST_RING_REACH: f32 = 3.0;
-const DISABLED_OPACITY: f32 = 0.45;
+const FIELD_DISABLED_OPACITY: f32 = 0.45;
+const BUTTON_DISABLED_OPACITY: f32 = 0.40;
 const SHELL_PADDING: f32 = 20.0;
 const SHELL_RADIUS: f32 = 10.0;
 const NEAR_BLACK: f32 = 10.0 / 255.0;
@@ -50,13 +55,72 @@ pub(crate) struct Calm {
     light_shadow: bool,
 }
 
-pub(crate) fn high_contrast(cx: &App) -> bool {
+impl Global for Calm {}
+
+fn high_contrast(cx: &App) -> bool {
     cx.try_global::<HighContrast>().is_some_and(|high| high.0)
 }
 
+// Derives the tokens again from the theme on screen. Whatever changes the theme or High
+// Contrast calls this, so a frame only reads them.
+pub(crate) fn refresh(cx: &mut App) {
+    let calm = Calm::new(cx.theme(), high_contrast(cx));
+    cx.set_global(calm);
+}
+
+fn halo_alpha(dark: bool) -> f32 {
+    if dark { 0.22 } else { 0.16 }
+}
+
+fn ring_is_neutral(theme: &Theme) -> bool {
+    theme.ring.s < NEUTRAL_RING_SATURATION
+}
+
+// `color` pulled toward `toward`, surface by surface, until it reads at `minimum(surface)`.
+// Every surface pulls the same way, so a later one never undoes an earlier one.
+fn readable_on_all(
+    color: Hsla,
+    surfaces: &[Hsla],
+    toward: Hsla,
+    minimum: impl Fn(Hsla) -> f32,
+) -> Hsla {
+    surfaces.iter().fold(color, |color, surface| {
+        readable(color, *surface, toward, minimum(*surface))
+    })
+}
+
+// The focus line: the theme's ring softened toward the muted ink or, when that ring is grey
+// and would only repeat the resting border, a neutral line derived from the ink and well
+// above it. Then pulled toward the ink until it also reads against its own halo.
+fn focus_color(theme: &Theme, surfaces: &[Hsla], dark: bool) -> Hsla {
+    let ink = theme.foreground;
+    let (start, minimum) = if ring_is_neutral(theme) {
+        (
+            mix(theme.popover, ink, NEUTRAL_FOCUS_MIX),
+            NEUTRAL_FOCUS_CONTRAST,
+        )
+    } else {
+        (
+            mix(theme.ring, theme.muted_foreground, FOCUS_DESATURATION),
+            LINE_CONTRAST,
+        )
+    };
+    let line = readable_on_all(start, surfaces, ink, |_| minimum);
+    let alpha = halo_alpha(dark);
+    (0..=HALO_STEPS)
+        .map(|step| mix(line, ink, f32::from(step) / f32::from(HALO_STEPS)))
+        .find(|candidate| {
+            surfaces.iter().all(|surface| {
+                let halo = composite(candidate.opacity(alpha), *surface);
+                ratio(*candidate, halo) >= LINE_CONTRAST
+            })
+        })
+        .unwrap_or(ink)
+}
+
 impl Calm {
-    pub(crate) fn of(theme: &Theme, cx: &App) -> Calm {
-        Calm::new(theme, high_contrast(cx))
+    pub(crate) fn of(cx: &App) -> Calm {
+        *cx.global::<Calm>()
     }
 
     pub(crate) fn new(theme: &Theme, high_contrast: bool) -> Calm {
@@ -74,24 +138,32 @@ impl Calm {
         } else {
             from_popover(0.06, 0.04)
         };
-        let focus_border = if high_contrast {
-            theme.ring
-        } else {
-            soft_focus(theme, wash)
-        };
         let field_bg = if dark && !high_contrast {
             mix(popover, ink, 0.04)
         } else {
             popover
         };
+        // What a bordered control can sit on: its own fill, the dialog and a washed row.
+        let surfaces = [field_bg, popover, wash];
+        let focus_border = if high_contrast {
+            theme.ring
+        } else {
+            let with_sheet = [field_bg, popover, theme.background, wash];
+            focus_color(theme, &with_sheet, dark)
+        };
         let control_border = if high_contrast {
             ink
         } else {
-            let on_field = readable(from_popover(0.38, 0.47), field_bg, ink, LINE_CONTRAST);
-            let on_dialog = readable(on_field, popover, ink, LINE_CONTRAST);
-            readable(on_dialog, wash, ink, LINE_CONTRAST)
+            readable_on_all(from_popover(0.38, 0.47), &surfaces, ink, |_| LINE_CONTRAST)
         };
-        let danger_text = readable(theme.danger, popover, ink, TEXT_CONTRAST);
+        let border_hover = if high_contrast {
+            ink
+        } else {
+            readable_on_all(from_popover(0.52, 0.60), &surfaces, ink, |surface| {
+                LINE_CONTRAST.max(ratio(control_border, surface) + HOVER_BORDER_STEP)
+            })
+        };
+        let danger_text = readable_on_all(theme.danger, &surfaces, ink, |_| TEXT_CONTRAST);
         let muted_text = if high_contrast {
             ink
         } else {
@@ -106,10 +178,11 @@ impl Calm {
                 theme.button_primary_foreground,
             )
         } else {
+            let label_reads = |fill: Hsla| readable(fill, popover, ink, TEXT_CONTRAST);
             (
                 from_ink(0.03, 0.06),
-                from_ink(0.12, 0.16),
-                from_ink(0.20, 0.24),
+                label_reads(from_ink(0.12, 0.16)),
+                label_reads(from_ink(0.20, 0.24)),
                 popover,
             )
         };
@@ -131,14 +204,10 @@ impl Calm {
                 ink.opacity(if dark { 0.18 } else { 0.22 })
             },
             control_border,
-            border_hover: if high_contrast {
-                ink
-            } else {
-                from_popover(0.52, 0.60)
-            },
+            border_hover,
             row_wash: wash,
             focus_border,
-            focus_halo: focus_border.opacity(if dark { 0.22 } else { 0.16 }),
+            focus_halo: focus_border.opacity(halo_alpha(dark)),
             secondary_active: if high_contrast {
                 wash
             } else {
@@ -155,14 +224,32 @@ impl Calm {
         }
     }
 
-    // A dimmed control; high contrast keeps full strength and greys the lines and text instead.
+    // The label of a primary button under the pointer: high contrast fills it grey, so the
+    // black label becomes white.
+    pub(crate) fn primary_hover_label(&self) -> Hsla {
+        if self.high_contrast {
+            self.ink
+        } else {
+            self.primary_fg
+        }
+    }
+
+    // A dimmed field; high contrast keeps full strength and greys the lines and text instead.
     pub(crate) fn disabled<E: Styled>(&self, control: E) -> E {
+        self.dimmed(control, FIELD_DISABLED_OPACITY)
+    }
+
+    pub(crate) fn disabled_button<E: Styled>(&self, button: E) -> E {
+        self.dimmed(button, BUTTON_DISABLED_OPACITY)
+    }
+
+    fn dimmed<E: Styled>(&self, control: E, opacity: f32) -> E {
         if self.high_contrast {
             control
                 .border_color(hex(0xA0_A0_A0))
                 .text_color(hex(0xA0_A0_A0))
         } else {
-            control.opacity(DISABLED_OPACITY)
+            control.opacity(opacity)
         }
     }
 
@@ -205,20 +292,36 @@ impl Calm {
         }
     }
 
+    // A text field keeps its focus whatever moved it there, so this is not a keyboard ring and
+    // is not counted as one.
+    pub(crate) fn field_focus(&self) -> Vec<BoxShadow> {
+        self.rings(self.focus_border, self.focus_halo, Ring::Flush)
+    }
+
+    pub(crate) fn field_invalid_focus(&self) -> Vec<BoxShadow> {
+        self.rings(self.danger_text, self.danger_halo, Ring::Flush)
+    }
+
+    // The border a control with a ring of its own keeps: high contrast has a white one and the
+    // yellow ring around it.
+    pub(crate) fn keyboard_border(&self) -> Hsla {
+        if self.high_contrast {
+            self.control_border
+        } else {
+            self.focus_border
+        }
+    }
+
     // A control with a 1px border of its own: the ring grows that border to two pixels
     // outward, so nothing around it moves. The fill must be opaque, or the shadow shows
     // through the control.
     pub(crate) fn flush_focus(&self) -> Vec<BoxShadow> {
-        self.rings(self.focus_border, self.focus_halo, Ring::Flush)
-    }
-
-    pub(crate) fn flush_invalid(&self) -> Vec<BoxShadow> {
-        self.rings(self.danger_text, self.danger_halo, Ring::Flush)
+        counted(self.field_focus())
     }
 
     // A control that has no border to grow: a 1px gap in the surface it sits on, then the ring.
     pub(crate) fn gap_focus(&self, gap: Hsla) -> Vec<BoxShadow> {
-        self.rings(self.focus_border, self.focus_halo, Ring::Gap(gap))
+        counted(self.rings(self.focus_border, self.focus_halo, Ring::Gap(gap)))
     }
 
     // Shadows paint in list order: the widest first, each next one covering the inside of it.
@@ -245,9 +348,18 @@ enum Ring {
     Gap(Hsla),
 }
 
+// Counts the rings a frame asked for, so a test reads what render drew and not what a
+// predicate says it should draw.
+fn counted(rings: Vec<BoxShadow>) -> Vec<BoxShadow> {
+    #[cfg(test)]
+    crate::focus_ring::note_ring_drawn();
+    rings
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldMode {
     Rest,
+    Disabled,
     Focused,
     KeyboardFocused,
     Invalid,
@@ -285,20 +397,21 @@ pub(crate) fn field_surface<E: Styled + StatefulInteractiveElement>(
                     if high_contrast { style.bg(wash) } else { style }
                 })
         }
+        FieldMode::Disabled => calm.disabled(
+            field
+                .border_color(calm.control_border)
+                .shadow(calm.rest_shadow()),
+        ),
         FieldMode::Focused => field
             .border_color(calm.focus_border)
-            .shadow(calm.flush_focus()),
+            .shadow(calm.field_focus()),
         FieldMode::KeyboardFocused => field
-            .border_color(if calm.high_contrast {
-                calm.control_border
-            } else {
-                calm.focus_border
-            })
-            .shadow(flush_ring(calm)),
+            .border_color(calm.keyboard_border())
+            .shadow(calm.flush_focus()),
         FieldMode::Invalid => field.border_color(calm.danger_text),
         FieldMode::InvalidFocused => field
             .border_color(calm.danger_text)
-            .shadow(calm.flush_invalid()),
+            .shadow(calm.field_invalid_focus()),
     }
 }
 
@@ -321,15 +434,6 @@ fn layer(color: Hsla, reach: f32) -> BoxShadow {
     BoxShadow::new(px(0.0), px(0.0), color).spread_radius(px(reach))
 }
 
-// The theme's ring colour, softened toward the muted ink and then pulled back wherever it
-// stops reading at 3:1 on the surfaces a focused control can sit on.
-fn soft_focus(theme: &Theme, wash: Hsla) -> Hsla {
-    let softened = mix(theme.ring, theme.muted_foreground, FOCUS_DESATURATION);
-    let on_dialog = readable(softened, theme.popover, theme.foreground, LINE_CONTRAST);
-    let on_sheet = readable(on_dialog, theme.background, theme.foreground, LINE_CONTRAST);
-    readable(on_sheet, wash, theme.foreground, LINE_CONTRAST)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -338,8 +442,10 @@ mod tests {
     use gpui_kit::{Hsla, InteractiveElement, Styled, TestAppContext, div, px, rgb};
     use zenkai_agent::preferences::ThemeChoice;
 
-    use super::{Calm, FieldMode, field_surface};
-    use crate::contrast::{quantised, ratio};
+    use super::{Calm, FieldMode, field_surface, ring_is_neutral};
+    use crate::contrast::{composite, quantised, ratio};
+
+    const EPSILON: f32 = 0.05;
 
     fn hex_of(color: Hsla) -> u32 {
         let rgb = color.to_rgb();
@@ -377,86 +483,92 @@ mod tests {
         theme
     }
 
-    // The default ring is neutral grey, so the focus colour is a grey that reads at 3:1 and the
-    // halo around it carries the rest of the signal.
-    #[test]
-    fn the_dark_tokens_are_the_ones_derived_from_the_default_theme() {
-        let calm = Calm::new(&zenkai(ThemeMode::Dark), false);
-        let tokens = [
-            (calm.dialog_bg, 0x0A0A0A),
-            (calm.field_bg, 0x141414),
-            (calm.muted_text, 0xA3A3A3),
-            (calm.control_border, 0x656565),
-            (calm.border_hover, 0x878787),
-            (calm.row_wash, 0x181818),
-            (calm.focus_border, 0x868686),
-            (calm.primary_bg, 0xF3F3F3),
-            (calm.primary_hover, 0xDDDDDD),
-            (calm.primary_active, 0xCACACA),
-            (calm.primary_fg, 0x0A0A0A),
-            (calm.secondary_active, 0x222222),
-            (calm.danger_text, 0xF87171),
-        ];
-        let wrong: Vec<String> = tokens
+    fn tokens_that_differ(tokens: &[(&str, Hsla, u32)]) -> Vec<String> {
+        tokens
             .iter()
-            .enumerate()
-            .filter(|(_, (color, expected))| hex_of(*color) != *expected)
-            .map(|(at, (color, _))| format!("#{at}={:06x}", hex_of(*color)))
-            .collect();
+            .filter(|(_, color, expected)| hex_of(*color) != *expected)
+            .map(|(name, color, _)| format!("{name}={:06x}", hex_of(*color)))
+            .collect()
+    }
+
+    // Only what the README fixes: the focus and danger colours depend on the theme's own ring
+    // and red and are held by the contrast tests instead.
+    #[test]
+    fn the_dark_tokens_are_the_ones_the_readme_lists() {
+        let calm = Calm::new(&zenkai(ThemeMode::Dark), false);
+        let wrong = tokens_that_differ(&[
+            ("dialog_bg", calm.dialog_bg, 0x0A0A0A),
+            ("field_bg", calm.field_bg, 0x141414),
+            ("muted_text", calm.muted_text, 0xA3A3A3),
+            ("control_border", calm.control_border, 0x656565),
+            ("border_hover", calm.border_hover, 0x878787),
+            ("row_wash", calm.row_wash, 0x181818),
+            ("primary_bg", calm.primary_bg, 0xF3F3F3),
+            ("primary_hover", calm.primary_hover, 0xDDDDDD),
+            ("primary_active", calm.primary_active, 0xCACACA),
+            ("primary_fg", calm.primary_fg, 0x0A0A0A),
+            ("secondary_active", calm.secondary_active, 0x222222),
+        ]);
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
-    fn the_light_tokens_are_the_ones_derived_from_the_default_theme() {
+    fn the_light_tokens_are_the_ones_the_readme_lists() {
         let calm = Calm::new(&zenkai(ThemeMode::Light), false);
-        let tokens = [
-            (calm.dialog_bg, 0xFFFFFF),
-            (calm.field_bg, 0xFFFFFF),
-            (calm.muted_text, 0x6B6B6B),
-            (calm.control_border, 0x8C8C8C),
-            (calm.border_hover, 0x6C6C6C),
-            (calm.row_wash, 0xF5F5F5),
-            (calm.focus_border, 0x8D8D8D),
-            (calm.primary_bg, 0x191919),
-            (calm.primary_hover, 0x313131),
-            (calm.primary_active, 0x454545),
-            (calm.primary_fg, 0xFFFFFF),
-            (calm.secondary_active, 0xEBEBEB),
-            (calm.danger_text, 0xD63E3E),
-        ];
-        let wrong: Vec<String> = tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, (color, expected))| hex_of(*color) != *expected)
-            .map(|(at, (color, _))| format!("#{at}={:06x}", hex_of(*color)))
-            .collect();
+        let wrong = tokens_that_differ(&[
+            ("dialog_bg", calm.dialog_bg, 0xFFFFFF),
+            ("field_bg", calm.field_bg, 0xFFFFFF),
+            ("muted_text", calm.muted_text, 0x6B6B6B),
+            ("control_border", calm.control_border, 0x8C8C8C),
+            ("border_hover", calm.border_hover, 0x6C6C6C),
+            ("row_wash", calm.row_wash, 0xF5F5F5),
+            ("primary_bg", calm.primary_bg, 0x191919),
+            ("primary_hover", calm.primary_hover, 0x313131),
+            ("primary_active", calm.primary_active, 0x454545),
+            ("primary_fg", calm.primary_fg, 0xFFFFFF),
+            ("secondary_active", calm.secondary_active, 0xEBEBEB),
+        ]);
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
     fn high_contrast_keeps_white_lines_a_grey_wash_and_a_yellow_primary() {
         let calm = Calm::new(&high_contrast(), true);
-        let tokens = [
-            (calm.dialog_bg, 0x000000),
-            (calm.field_bg, 0x000000),
-            (calm.muted_text, 0xFFFFFF),
-            (calm.hairline, 0xFFFFFF),
-            (calm.control_border, 0xFFFFFF),
-            (calm.border_hover, 0xFFFFFF),
-            (calm.row_wash, 0x333333),
-            (calm.focus_border, 0xFFFF00),
-            (calm.primary_bg, 0xFFFF00),
-            (calm.primary_hover, 0x333333),
-            (calm.primary_active, 0xFFFFFF),
-            (calm.primary_fg, 0x000000),
-        ];
-        let wrong: Vec<String> = tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, (color, expected))| hex_of(*color) != *expected)
-            .map(|(at, (color, _))| format!("#{at}={:06x}", hex_of(*color)))
-            .collect();
+        let wrong = tokens_that_differ(&[
+            ("dialog_bg", calm.dialog_bg, 0x000000),
+            ("field_bg", calm.field_bg, 0x000000),
+            ("muted_text", calm.muted_text, 0xFFFFFF),
+            ("hairline", calm.hairline, 0xFFFFFF),
+            ("control_border", calm.control_border, 0xFFFFFF),
+            ("border_hover", calm.border_hover, 0xFFFFFF),
+            ("row_wash", calm.row_wash, 0x333333),
+            ("focus_border", calm.focus_border, 0xFFFF00),
+            ("primary_bg", calm.primary_bg, 0xFFFF00),
+            ("primary_hover", calm.primary_hover, 0x333333),
+            ("primary_active", calm.primary_active, 0xFFFFFF),
+            ("primary_fg", calm.primary_fg, 0x000000),
+        ]);
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    // The default ring is grey, which would be the resting border again: the focus line is a
+    // neutral one well above the border, read at 7:1 on every surface it sits on.
+    #[test]
+    fn the_focus_of_the_default_themes_is_well_above_the_resting_and_the_hover_border() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = zenkai(mode);
+            assert!(ring_is_neutral(&theme), "{mode:?}");
+            let calm = Calm::new(&theme, false);
+            for surface in [calm.dialog_bg, calm.field_bg, calm.row_wash] {
+                let focus = ratio(calm.focus_border, surface);
+                assert!(focus >= 7.0 - EPSILON, "{mode:?} focus {focus:.2}");
+                let hover = ratio(calm.border_hover, surface);
+                assert!(
+                    focus >= hover + 1.0,
+                    "{mode:?} focus {focus:.2} hover {hover:.2}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -487,7 +599,7 @@ mod tests {
         assert_eq!(layers[0].color, calm.focus_halo);
         assert_eq!(layers[1].color, calm.focus_border);
         assert!(layers.iter().all(|layer| !layer.inset));
-        let invalid = calm.flush_invalid();
+        let invalid = calm.field_invalid_focus();
         assert_eq!(invalid[0].color, calm.danger_halo);
         assert_eq!(invalid[1].color, calm.danger_text);
     }
@@ -542,6 +654,25 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_field_is_dimmed_with_no_ring_and_high_contrast_greys_it() {
+        let calm = Calm::new(&zenkai(ThemeMode::Dark), false);
+        let mut field = field_surface(div().id("field"), &calm, FieldMode::Disabled);
+        assert_eq!(field.style().opacity, Some(0.45));
+        assert!(
+            field
+                .style()
+                .box_shadow
+                .clone()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        let calm = Calm::new(&high_contrast(), true);
+        let mut field = field_surface(div().id("field"), &calm, FieldMode::Disabled);
+        assert_eq!(field.style().border_color.map(hex_of), Some(0xA0A0A0));
+        assert_eq!(field.style().opacity, None);
+    }
+
+    #[test]
     fn a_keyboard_focused_combo_is_ringed_and_counted_but_a_mouse_focused_field_is_not() {
         let calm = Calm::new(&zenkai(ThemeMode::Light), false);
         crate::focus_ring::take_rings_drawn();
@@ -550,6 +681,15 @@ mod tests {
         let (_, shadows) = surface(&calm, FieldMode::KeyboardFocused);
         assert_eq!(spreads(&shadows), [px(4.0), px(1.0)]);
         assert_eq!(crate::focus_ring::take_rings_drawn(), 1);
+    }
+
+    #[test]
+    fn the_flush_and_the_gap_rings_both_count_as_drawn_so_the_keyboard_only_tests_see_them() {
+        let calm = Calm::new(&zenkai(ThemeMode::Dark), false);
+        crate::focus_ring::take_rings_drawn();
+        calm.flush_focus();
+        calm.gap_focus(calm.row_wash);
+        assert_eq!(crate::focus_ring::take_rings_drawn(), 2);
     }
 
     #[test]
@@ -578,22 +718,50 @@ mod tests {
             crate::theme::init(cx);
             for choice in ThemeChoice::ALL {
                 crate::theme::show(choice, cx);
-                let calm = Calm::of(cx.theme(), cx);
+                let calm = Calm::of(cx);
+                let neutral = ring_is_neutral(cx.theme());
                 let surfaces = [calm.dialog_bg, calm.field_bg, calm.row_wash];
                 for surface in surfaces {
                     let text = ratio(quantised(calm.muted_text), surface);
-                    assert!(text >= 4.5 - 0.05, "{choice:?} muted text {text:.2}");
-                    let ring = ratio(quantised(calm.focus_border), surface);
-                    assert!(ring >= 3.0 - 0.05, "{choice:?} focus {ring:.2}");
-                }
-                for surface in surfaces {
+                    assert!(text >= 4.5 - EPSILON, "{choice:?} muted text {text:.2}");
+                    let error = ratio(quantised(calm.danger_text), surface);
+                    assert!(error >= 4.5 - EPSILON, "{choice:?} error {error:.2}");
                     let line = ratio(quantised(calm.control_border), surface);
-                    assert!(line >= 3.0 - 0.05, "{choice:?} control border {line:.2}");
+                    assert!(line >= 3.0 - EPSILON, "{choice:?} control border {line:.2}");
+                    let hover = ratio(quantised(calm.border_hover), surface);
+                    assert!(hover >= 3.0 - EPSILON, "{choice:?} hover border {hover:.2}");
+                    assert!(
+                        hover >= line - EPSILON,
+                        "{choice:?} hover {hover:.2} line {line:.2}"
+                    );
+                    if !calm.high_contrast {
+                        assert!(hover > line, "{choice:?} hover {hover:.2} line {line:.2}");
+                    }
+                    let ring = ratio(quantised(calm.focus_border), surface);
+                    let floor = if neutral { 7.0 } else { 3.0 };
+                    assert!(ring >= floor - EPSILON, "{choice:?} focus {ring:.2}");
+                    if neutral {
+                        assert!(ring > hover, "{choice:?} focus {ring:.2} hover {hover:.2}");
+                    }
+                    let halo = composite(calm.focus_halo, surface);
+                    let edge = ratio(quantised(calm.focus_border), halo);
+                    assert!(
+                        edge >= 3.0 - EPSILON,
+                        "{choice:?} focus on its halo {edge:.2}"
+                    );
                 }
-                let error = ratio(quantised(calm.danger_text), calm.dialog_bg);
-                assert!(error >= 4.5 - 0.05, "{choice:?} error {error:.2}");
-                let label = ratio(quantised(calm.primary_fg), calm.primary_bg);
-                assert!(label >= 4.5 - 0.05, "{choice:?} primary label {label:.2}");
+                for (fill, label, name) in [
+                    (calm.primary_bg, calm.primary_fg, "primary"),
+                    (
+                        calm.primary_hover,
+                        calm.primary_hover_label(),
+                        "primary hover",
+                    ),
+                    (calm.primary_active, calm.primary_fg, "primary active"),
+                ] {
+                    let reading = ratio(quantised(label), quantised(fill));
+                    assert!(reading >= 4.5 - EPSILON, "{choice:?} {name} {reading:.2}");
+                }
             }
         });
     }

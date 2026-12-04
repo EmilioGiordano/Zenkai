@@ -123,19 +123,19 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("paste-warning-cancel", "paste-warning-cancel-button"),
+                "paste-warning-cancel",
                 t!("button.cancel"),
                 &alert.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ClosePasteSpecialWarning),
             ))
             .child(dialog_button(
-                ("paste-warning-continue", "paste-warning-continue-button"),
+                "paste-warning-continue",
                 t!("button.continue"),
                 &alert.continue_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ConfirmPasteSpecialWarning),
             ));
         let panel = v_flex()
