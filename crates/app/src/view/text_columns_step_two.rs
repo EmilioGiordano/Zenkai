@@ -300,6 +300,7 @@ impl Workspace {
                     .role(Role::Group)
                     .aria_label(t!("ttc.step2.ruler_help"))
                     .rounded_sm()
+                    .bg(calm.dialog_bg)
                     .when(ring, |frame| frame.shadow(calm.gap_focus(calm.dialog_bg)))
                     .child(ruler),
             )

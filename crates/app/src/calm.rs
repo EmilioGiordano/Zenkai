@@ -182,7 +182,7 @@ impl Calm {
         } else {
             let label_reads = |fill: Hsla| readable(fill, popover, ink, TEXT_CONTRAST);
             (
-                from_ink(0.03, 0.06),
+                label_reads(from_ink(0.03, 0.06)),
                 label_reads(from_ink(0.12, 0.16)),
                 label_reads(from_ink(0.20, 0.24)),
                 popover,

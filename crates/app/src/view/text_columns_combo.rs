@@ -325,7 +325,11 @@ impl Workspace {
         .child(
             Icon::new(IconName::ChevronDown)
                 .size_3p5()
-                .text_color(calm.muted_text),
+                .text_color(if enabled {
+                    calm.muted_text
+                } else {
+                    calm.unavailable_tone().muted_text
+                }),
         );
         let layers = open
             .filter(|_| enabled)
