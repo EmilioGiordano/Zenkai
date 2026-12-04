@@ -45,15 +45,15 @@ fn row_hidden(app: &mut Harness<'_>, row: u32) -> bool {
     })
 }
 
-fn generation(workspace: &Workspace) -> Option<u64> {
-    workspace.documents.active().map(Document::generation)
+fn edit_count(workspace: &Workspace) -> Option<u64> {
+    workspace.documents.active().map(Document::edit_count)
 }
 
 #[gpui_kit::test]
 fn ok_on_a_filter_list_left_as_it_opened_does_not_filter_again(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, filtered_cities(40));
     assert!(row_hidden(&mut app, 2));
-    let before = app.update(|workspace, _| generation(workspace));
+    let before = app.update(|workspace, _| edit_count(workspace));
     app.select("B1");
     app.dispatch(actions::OpenFilterList);
     assert!(app.update(|workspace, _| workspace.filter_list.is_some()));
@@ -61,11 +61,22 @@ fn ok_on_a_filter_list_left_as_it_opened_does_not_filter_again(cx: &mut TestAppC
     app.update(|workspace, _| {
         assert!(workspace.filter_list.is_none());
         assert!(workspace.filter_job.is_none());
-        assert_eq!(generation(workspace), before);
+        assert_eq!(edit_count(workspace), before);
     });
     assert!(row_hidden(&mut app, 2));
     app.undo();
     assert!(!row_hidden(&mut app, 2));
+}
+
+#[gpui_kit::test]
+fn a_filter_written_through_the_workspace_moves_the_edit_count(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_cities(40));
+    let before = app.update(|workspace, _| edit_count(workspace));
+    app.select("B1");
+    app.dispatch(actions::ClearAllFilters);
+    assert!(!row_hidden(&mut app, 2));
+    let after = app.update(|workspace, _| edit_count(workspace));
+    assert!(after > before);
 }
 
 #[derive(Clone, Default)]
