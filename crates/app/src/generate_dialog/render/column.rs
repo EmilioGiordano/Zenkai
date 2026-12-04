@@ -1,6 +1,5 @@
 use super::*;
 use crate::interface_scale::rem_px;
-use crate::view::activates_button;
 use crate::view::dialog_controls::toggled;
 use zenkai_i18n::t;
 
@@ -26,17 +25,20 @@ fn trigger(
     let focus = stop_of(spec.id, window, cx);
     let ring = keyboard_focus(&focus, window, cx);
     let press = std::rc::Rc::new(pressing(cx, open_panel));
-    let on_key = press.clone();
-    field_surface(
-        h_flex().id(spec.id),
-        &calm,
-        if ring {
-            FieldMode::KeyboardFocused
-        } else {
-            FieldMode::Rest
-        },
+    let on_down = press.clone();
+    pressable(
+        field_surface(
+            h_flex().id(spec.id),
+            &calm,
+            if ring {
+                FieldMode::KeyboardFocused
+            } else {
+                FieldMode::Rest
+            },
+        ),
+        &focus,
+        move |window, cx| press(window, cx),
     )
-    .track_focus(&focus)
     .role(Role::ComboBox)
     .aria_label(spec.aria)
     .aria_value(spec.shown.clone())
@@ -50,10 +52,9 @@ fn trigger(
     .text_sm()
     .text_color(calm.ink)
     .cursor_pointer()
-    .on_click(move |_, window, cx| press(window, cx))
     .on_key_down(move |event: &KeyDownEvent, window, cx| {
-        if activates_button(event) || event.keystroke.key.as_str() == "down" {
-            on_key(window, cx);
+        if event.keystroke.key.as_str() == "down" {
+            on_down(window, cx);
             cx.stop_propagation();
         }
     })
@@ -81,33 +82,27 @@ fn menu_row(
     let calm = Calm::of(cx);
     let focus = stop_of(id, window, cx);
     let highlighted = keyboard_focus(&focus, window, cx);
-    let press = std::rc::Rc::new(pressing(cx, pick));
-    let on_key = press.clone();
-    list_option(
-        h_flex()
-            .id(id)
-            .role(Role::ListBoxOption)
-            .aria_label(label.to_string())
-            .aria_selected(chosen)
-            .h(rem_px(MENU_ROW_HEIGHT))
-            .px(rem_px(8.0))
-            .gap_3()
-            .items_center()
-            .justify_between()
-            .text_sm()
-            .cursor_pointer()
-            .when(chosen, |row| row.font_weight(FontWeight::SEMIBOLD)),
-        highlighted,
-        &calm,
+    pressable(
+        list_option(
+            h_flex()
+                .id(id)
+                .role(Role::ListBoxOption)
+                .aria_label(label.to_string())
+                .aria_selected(chosen)
+                .h(rem_px(MENU_ROW_HEIGHT))
+                .px(rem_px(8.0))
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .text_sm()
+                .cursor_pointer()
+                .when(chosen, |row| row.font_weight(FontWeight::SEMIBOLD)),
+            highlighted,
+            &calm,
+        ),
+        &focus,
+        pressing(cx, pick),
     )
-    .track_focus(&focus)
-    .on_click(move |_, window, cx| press(window, cx))
-    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-        if activates_button(event) {
-            on_key(window, cx);
-            cx.stop_propagation();
-        }
-    })
     .child(label.to_string())
     .child(
         div()

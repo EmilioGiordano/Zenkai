@@ -18,8 +18,8 @@ use crate::calm::{Calm, FieldMode, field_surface};
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::view::dialog_button::{
-    ButtonLook, choice_button, dialog_button, disabled_dialog_button, press_button, pressing,
-    stop_of,
+    ButtonLook, choice_button, dialog_button, disabled_dialog_button, press_button, pressable,
+    pressing, stop_of,
 };
 use crate::view::dialog_controls::{
     FieldState, OPTION_GAP, OPTION_HEIGHT, SECTION_GAP, announce_disabled, check_box, dialog_panel,
