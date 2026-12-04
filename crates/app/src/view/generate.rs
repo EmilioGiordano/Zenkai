@@ -8,7 +8,6 @@ use zenkai_i18n::t;
 use zenkai_types::Range;
 
 use super::{Severity, Workspace};
-use crate::document;
 use crate::generate_dialog::{DialogEvent, GenerateDialog, Layout, Opening, Target};
 
 pub(super) struct GenerateSession {
@@ -62,37 +61,45 @@ impl Workspace {
             .map(|info| info.name.clone())
             .unwrap_or_default();
         let selection = self.selection(cx);
-        let Some(workbook) = document.workbook() else {
+        if document.workbook().is_none() {
             self.notify(Severity::Warning, t!("generate.recalculating"), cx);
             return;
-        };
-        let layout = {
-            let Some(contents) = document::contents_of(&workbook, sheet) else {
-                return;
-            };
-            Layout::from_selection(
-                selection,
-                workbook.used_end(sheet),
-                |pos| contents(pos).is_filled(),
-                |pos| workbook.input(sheet, pos),
-            )
-        };
-        drop(workbook);
-        let opening = Opening {
-            layout,
-            seed: fresh_seed(),
-            today,
-            target,
-            sheet_name: sheet_name.into(),
-        };
-        let dialog = cx.new(|cx| GenerateDialog::new(opening, window, cx));
-        let events = cx.subscribe_in(&dialog, window, Self::on_generate_event);
-        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
-        self.generate = Some(GenerateSession {
-            dialog,
-            _events: events,
-        });
-        cx.notify();
+        }
+        let sheet_name: SharedString = sheet_name.into();
+        self.read_sheet_then(
+            window,
+            cx,
+            move |workbook, sheet| {
+                let contents = workbook.contents(sheet)?;
+                Ok(Layout::from_selection(
+                    selection,
+                    workbook.used_end(sheet),
+                    |pos| contents(pos).is_filled(),
+                    |pos| workbook.input(sheet, pos),
+                ))
+            },
+            move |this, layout, window, cx| {
+                let Some(layout) = layout else {
+                    this.notify(Severity::Warning, t!("region.too_scattered"), cx);
+                    return;
+                };
+                let opening = Opening {
+                    layout,
+                    seed: fresh_seed(),
+                    today,
+                    target,
+                    sheet_name,
+                };
+                let dialog = cx.new(|cx| GenerateDialog::new(opening, window, cx));
+                let events = cx.subscribe_in(&dialog, window, Self::on_generate_event);
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                this.generate = Some(GenerateSession {
+                    dialog,
+                    _events: events,
+                });
+                cx.notify();
+            },
+        );
     }
 
     fn on_generate_event(
