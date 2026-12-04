@@ -276,21 +276,24 @@ impl CachedModel {
         if let Some(rows) = cache.get(&sheet) {
             return Ok(read(rows));
         }
-        let _span = tracing::info_span!("hidden_rows_index").entered();
-        let ws = self
-            .model
-            .get_model()
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?;
-        let mut seen = HashSet::with_capacity(ws.rows.len());
-        let mut hidden = Vec::new();
-        for row in &ws.rows {
-            if seen.insert(row.r) && row.hidden {
-                hidden.push(row.r);
+        let hidden = {
+            let _span = tracing::info_span!("hidden_rows_index").entered();
+            let ws = self
+                .model
+                .get_model()
+                .workbook
+                .worksheet(sheet.0)
+                .map_err(|_| EngineError::UnknownSheet(sheet))?;
+            let mut seen = HashSet::with_capacity(ws.rows.len());
+            let mut hidden = Vec::new();
+            for row in &ws.rows {
+                if seen.insert(row.r) && row.hidden {
+                    hidden.push(row.r);
+                }
             }
-        }
-        hidden.sort_unstable();
+            hidden.sort_unstable();
+            hidden
+        };
         let answer = read(&hidden);
         cache.insert(sheet, hidden);
         Ok(answer)
