@@ -8,20 +8,10 @@ use gpui_kit::{Div, Hsla, ParentElement, Styled, div, px};
 pub(crate) fn overlay<H: ScrollbarHandle + Clone>(
     handle: &H,
     id: &'static str,
+    axis: ScrollbarAxis,
     thumb: Hsla,
 ) -> Div {
-    with_style(handle, id, ScrollbarAxis::Vertical, move |style| {
-        style.bg(thumb).radius(px(3.0)).inset(px(2.0))
-    })
-}
-
-// The same overlay on both axes, for content that is wider and taller than its frame.
-pub(crate) fn overlay_both<H: ScrollbarHandle + Clone>(
-    handle: &H,
-    id: &'static str,
-    thumb: Hsla,
-) -> Div {
-    with_style(handle, id, ScrollbarAxis::Both, move |style| {
+    with_style(handle, id, axis, move |style| {
         style.bg(thumb).radius(px(3.0)).inset(px(2.0))
     })
 }

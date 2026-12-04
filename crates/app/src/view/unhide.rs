@@ -3,6 +3,7 @@ use std::ops::Range;
 use gpui_kit::base::{Disableable, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -372,6 +373,7 @@ impl Workspace {
             .child(scroll_thumb::overlay(
                 &dialog.scroll,
                 "unhide-scrollbar",
+                ScrollbarAxis::Vertical,
                 theme.muted_foreground,
             ));
         let footer = h_flex()
