@@ -108,14 +108,12 @@ impl Worksheet {
     pub fn set_row_style(&mut self, row: i32, style_index: i32) -> Result<(), String> {
         // FIXME: This is a HACK
         let custom_format = style_index != 0;
-        for r in self.rows.iter_mut() {
-            if r.r == row {
-                r.s = style_index;
-                r.custom_format = custom_format;
-                return Ok(());
-            }
+        if let Some(r) = self.row_entry_mut(row) {
+            r.s = style_index;
+            r.custom_format = custom_format;
+            return Ok(());
         }
-        self.rows.push(Row {
+        self.insert_row_entry(Row {
             height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
             r: row,
             custom_format,
@@ -127,18 +125,9 @@ impl Worksheet {
     }
 
     pub fn delete_row_style(&mut self, row: i32) -> Result<(), String> {
-        let mut index = None;
-        for (i, r) in self.rows.iter().enumerate() {
-            if r.r == row {
-                index = Some(i);
-                break;
-            }
-        }
-        if let Some(i) = index {
-            if let Some(r) = self.rows.get_mut(i) {
-                r.s = 0;
-                r.custom_format = false;
-            }
+        if let Some(r) = self.row_entry_mut(row) {
+            r.s = 0;
+            r.custom_format = false;
         }
         Ok(())
     }
@@ -376,14 +365,11 @@ impl Worksheet {
             return Err(format!("Row number '{row}' is not valid."));
         }
 
-        let rows = &mut self.rows;
-        for r in rows.iter_mut() {
-            if r.r == row {
-                r.hidden = hidden;
-                return Ok(());
-            }
+        if let Some(r) = self.row_entry_mut(row) {
+            r.hidden = hidden;
+            return Ok(());
         }
-        rows.push(Row {
+        self.insert_row_entry(Row {
             height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
             r: row,
             custom_format: false,
@@ -410,15 +396,12 @@ impl Worksheet {
             return Err(format!("Can not set a negative height: {height}"));
         }
         let hidden = self.is_row_hidden(row)?;
-        let rows = &mut self.rows;
-        for r in rows.iter_mut() {
-            if r.r == row {
-                r.height = height / constants::ROW_HEIGHT_FACTOR;
-                r.custom_height = true;
-                return Ok(());
-            }
+        if let Some(r) = self.row_entry_mut(row) {
+            r.height = height / constants::ROW_HEIGHT_FACTOR;
+            r.custom_height = true;
+            return Ok(());
         }
-        rows.push(Row {
+        self.insert_row_entry(Row {
             height: height / constants::ROW_HEIGHT_FACTOR,
             r: row,
             custom_format: false,
@@ -429,8 +412,53 @@ impl Worksheet {
         Ok(())
     }
 
-    pub(crate) fn row_entry(&self, row: i32) -> Option<Row> {
-        self.rows.iter().find(|r| r.r == row).cloned()
+    // The positions in `rows` of the entries of `row`, which its order keeps together.
+    pub(crate) fn row_entries(&self, row: i32) -> std::ops::Range<usize> {
+        let start = self.rows.partition_point(|r| r.r < row);
+        let count = self.rows[start..].iter().take_while(|r| r.r == row).count();
+        start..start + count
+    }
+
+    /// The entry in force for `row`, the first that names it, if it has one.
+    pub fn row_entry(&self, row: i32) -> Option<&Row> {
+        self.rows[self.row_entries(row)].first()
+    }
+
+    fn row_entry_mut(&mut self, row: i32) -> Option<&mut Row> {
+        let entries = self.row_entries(row);
+        self.rows[entries].first_mut()
+    }
+
+    // Only for a row that has no entry.
+    fn insert_row_entry(&mut self, entry: Row) {
+        let at = self.rows.partition_point(|r| r.r < entry.r);
+        self.rows.insert(at, entry);
+    }
+
+    /// Adds `entries`, for rows that have none, in row order, in one pass over the sheet's
+    /// entries.
+    pub(crate) fn insert_row_entries(&mut self, mut entries: Vec<Row>) {
+        if entries.is_empty() {
+            return;
+        }
+        entries.sort_by_key(|r| r.r);
+        let rows = std::mem::take(&mut self.rows);
+        let mut merged = Vec::with_capacity(rows.len() + entries.len());
+        let mut pending = entries.into_iter().peekable();
+        for row in rows {
+            while let Some(entry) = pending.next_if(|entry| entry.r < row.r) {
+                merged.push(entry);
+            }
+            merged.push(row);
+        }
+        merged.extend(pending);
+        self.rows = merged;
+    }
+
+    /// Puts the row entries in row order, the entries of a row in the order they had, as
+    /// every edit keeps them. For entries that come from a file or from bytes.
+    pub(crate) fn sort_row_entries(&mut self) {
+        self.rows.sort_by_key(|r| r.r);
     }
 
     // Only the height is restored. Undo runs in reverse order, so the entry set_row_height
@@ -439,14 +467,17 @@ impl Worksheet {
     pub(crate) fn restore_row_height(&mut self, row: i32, old: Option<&Row>) -> Result<(), String> {
         let current = self.row_height(row)?;
         self.set_row_height(row, current)?;
+        let entries = self.row_entries(row);
         match old {
             Some(old) => {
-                for r in self.rows.iter_mut().filter(|r| r.r == row) {
+                for r in &mut self.rows[entries] {
                     r.height = old.height;
                     r.custom_height = old.custom_height;
                 }
             }
-            None => self.rows.retain(|r| r.r != row),
+            None => {
+                self.rows.drain(entries);
+            }
         }
         Ok(())
     }

@@ -355,14 +355,17 @@ impl<'a> UserModel<'a> {
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, row_data) in old_data.iter().enumerate() {
                         let r = *row + i as i32;
-                        if let Some(row_style) = row_data.row.clone() {
-                            worksheet.rows.push(row_style);
-                        }
                         worksheet.sheet_data.insert_row(
                             r,
                             row_data.data.iter().map(|(c, cell)| (*c, cell.clone())),
                         );
                     }
+                    worksheet.insert_row_entries(
+                        old_data
+                            .iter()
+                            .filter_map(|row_data| row_data.row.clone())
+                            .collect(),
+                    );
                 }
                 Diff::InsertColumns {
                     sheet,
@@ -577,6 +580,8 @@ impl<'a> UserModel<'a> {
                         worksheet.update_cell(row, column, cell.clone())?;
                     }
                     worksheet.rows = old_data.rows.clone();
+                    // A step read from bytes may list them in any order.
+                    worksheet.sort_row_entries();
                     worksheet.cols = old_data.cols.clone();
                     worksheet.show_grid_lines = old_data.show_grid_lines;
                     worksheet.default_sizes = old_data.default_sizes;

@@ -836,7 +836,12 @@ impl<'a> UserModel<'a> {
         let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
             .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
-            let old_row = self.model.workbook.worksheet(sheet)?.row_entry(row);
+            let old_row = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .row_entry(row)
+                .cloned();
             diff_list.push(Diff::SetRowHeight {
                 sheet,
                 row,
@@ -1942,7 +1947,12 @@ impl<'a> UserModel<'a> {
     ) -> Result<(), String> {
         let mut diff_list = Vec::new();
         for row in row_start..=row_end {
-            let old_value = self.model.workbook.worksheet(sheet)?.row_entry(row);
+            let old_value = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .row_entry(row)
+                .cloned();
             diff_list.push(Diff::SetRowHeight {
                 sheet,
                 row,

@@ -1820,7 +1820,7 @@ impl<'a> Model<'a> {
     }
 
     fn from_workbook_with_open(
-        workbook: Workbook,
+        mut workbook: Workbook,
         language_id: &str,
         budget_bytes: u64,
         open: crate::unknown_functions::UnknownFunctionOpen,
@@ -1838,6 +1838,9 @@ impl<'a> Model<'a> {
                 "Error parsing workbook: the AutoFilter of sheet '{}' lies outside it",
                 sheet.name
             ));
+        }
+        for worksheet in &mut workbook.worksheets {
+            worksheet.sort_row_entries();
         }
         let parsed_formulas = Vec::new();
         let worksheets = &workbook.worksheets;
