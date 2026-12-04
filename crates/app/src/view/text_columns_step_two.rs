@@ -2,21 +2,22 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_engine::Qualifier;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::remove_duplicates_warning::radio_circle;
 use super::text_columns::{Phase, Wizard};
+use super::text_columns_combo::Combo;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{check_row, field_row, muted};
+use super::text_columns_widgets::{check_row, group_box, legend, muted, text_field};
 use crate::actions::{
-    TextToColumnsComma, TextToColumnsConsecutive, TextToColumnsOther, TextToColumnsQualifierDouble,
-    TextToColumnsQualifierNone, TextToColumnsQualifierSingle, TextToColumnsSemicolon,
+    TextToColumnsComma, TextToColumnsConsecutive, TextToColumnsOther, TextToColumnsSemicolon,
     TextToColumnsSpace, TextToColumnsTab,
 };
 use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
+
+const RULER_CELL: f32 = 14.0;
+const RULER_HEIGHT: f32 = 52.0;
 
 impl Workspace {
     pub(super) fn render_text_step_two(
@@ -53,78 +54,87 @@ impl Workspace {
             .enumerate()
             .map(|(at, handle)| (*handle).clone().tab_stop(at == current))
             .collect();
+        let other_on = wizard.separators.other_on;
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(div().text_sm().child(t!("ttc.step2.set_delims")))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted(theme))
-                    .child(t!("ttc.delimiters")),
-            )
-            .child(
-                div()
+                group_box(theme)
                     .id("ttc-delimiters")
                     .key_context("TextColumnsDelimiters")
                     .role(Role::Group)
                     .aria_label(t!("ttc.delimiters"))
-                    .child(check_row(
-                        "ttc-tab",
-                        &stops[0],
-                        wizard.separators.tab,
-                        t!("ttc.delim.tab"),
-                        window,
-                        cx,
-                        || Box::new(TextToColumnsTab),
-                    ))
-                    .child(check_row(
-                        "ttc-semicolon",
-                        &stops[1],
-                        wizard.separators.semicolon,
-                        t!("ttc.delim.semicolon"),
-                        window,
-                        cx,
-                        || Box::new(TextToColumnsSemicolon),
-                    ))
-                    .child(check_row(
-                        "ttc-comma",
-                        &stops[2],
-                        wizard.separators.comma,
-                        t!("ttc.delim.comma"),
-                        window,
-                        cx,
-                        || Box::new(TextToColumnsComma),
-                    ))
-                    .child(check_row(
-                        "ttc-space",
-                        &stops[3],
-                        wizard.separators.space,
-                        t!("ttc.delim.space"),
-                        window,
-                        cx,
-                        || Box::new(TextToColumnsSpace),
-                    )),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(check_row(
-                        "ttc-other-check",
-                        &wizard.other_check_focus,
-                        wizard.separators.other_on,
-                        t!("ttc.delim.other_char"),
-                        window,
-                        cx,
-                        || Box::new(TextToColumnsOther),
-                    ))
-                    .child(field_row(
-                        t!("ttc.delim.other_char"),
-                        &wizard.other,
-                        wizard.phase != Phase::Editing,
-                        window,
-                        cx,
-                    )),
+                    .child(legend(t!("ttc.delimiters"), theme))
+                    .child(
+                        h_flex()
+                            .gap(rem_px(28.0))
+                            .child(
+                                v_flex()
+                                    .child(check_row(
+                                        "ttc-tab",
+                                        &stops[0],
+                                        wizard.separators.tab,
+                                        t!("ttc.delim.tab"),
+                                        window,
+                                        cx,
+                                        || Box::new(TextToColumnsTab),
+                                    ))
+                                    .child(check_row(
+                                        "ttc-semicolon",
+                                        &stops[1],
+                                        wizard.separators.semicolon,
+                                        t!("ttc.delim.semicolon"),
+                                        window,
+                                        cx,
+                                        || Box::new(TextToColumnsSemicolon),
+                                    ))
+                                    .child(check_row(
+                                        "ttc-comma",
+                                        &stops[2],
+                                        wizard.separators.comma,
+                                        t!("ttc.delim.comma"),
+                                        window,
+                                        cx,
+                                        || Box::new(TextToColumnsComma),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .child(check_row(
+                                        "ttc-space",
+                                        &stops[3],
+                                        wizard.separators.space,
+                                        t!("ttc.delim.space"),
+                                        window,
+                                        cx,
+                                        || Box::new(TextToColumnsSpace),
+                                    ))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(check_row(
+                                                "ttc-other-check",
+                                                &wizard.other_check_focus,
+                                                other_on,
+                                                t!("ttc.delim.other_char"),
+                                                window,
+                                                cx,
+                                                || Box::new(TextToColumnsOther),
+                                            ))
+                                            .child(
+                                                text_field(
+                                                    t!("ttc.delim.other_char"),
+                                                    &wizard.other,
+                                                    wizard.phase != Phase::Editing,
+                                                    window,
+                                                    cx,
+                                                )
+                                                .w(rem_px(64.0)),
+                                            ),
+                                    ),
+                            ),
+                    ),
             )
             .child(check_row(
                 "ttc-consecutive",
@@ -135,89 +145,14 @@ impl Workspace {
                 cx,
                 || Box::new(TextToColumnsConsecutive),
             ))
-            .child(self.render_text_qualifier(wizard, window, cx))
-            .child(self.render_text_preview(wizard, window, cx))
-            .into_any_element()
-    }
-
-    fn render_text_qualifier(
-        &self,
-        wizard: &Wizard,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let options = [
-            (Qualifier::DoubleQuote, t!("ttc.qualifier.double")),
-            (Qualifier::SingleQuote, t!("ttc.qualifier.single")),
-            (Qualifier::None, t!("ttc.qualifier.none")),
-        ];
-        let order = [
-            Qualifier::DoubleQuote,
-            Qualifier::SingleQuote,
-            Qualifier::None,
-        ];
-        let current = order
-            .iter()
-            .position(|option| *option == wizard.qualifier)
-            .unwrap_or(0);
-        let mut list = v_flex()
-            .id("ttc-qualifier")
-            .key_context("TextColumnsQualifier")
-            .track_focus(&wizard.qualifier_focus)
-            .role(Role::ListBox)
-            .aria_label(t!("ttc.qualifier"))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let at = match event.keystroke.key.as_str() {
-                    "up" | "left" => current.checked_sub(1),
-                    "down" | "right" => (current + 1 < order.len()).then_some(current + 1),
-                    _ => return,
-                };
-                if let Some(next) = at {
-                    this.text_set_qualifier(order[next], cx);
-                }
-                cx.stop_propagation();
-            }));
-        for (qualifier, label) in options {
-            let selected = wizard.qualifier == qualifier;
-            let action: fn() -> Box<dyn Action> = match qualifier {
-                Qualifier::DoubleQuote => || Box::new(TextToColumnsQualifierDouble),
-                Qualifier::SingleQuote => || Box::new(TextToColumnsQualifierSingle),
-                Qualifier::None => || Box::new(TextToColumnsQualifierNone),
-            };
-            list = list.child(
-                div()
-                    .id(match qualifier {
-                        Qualifier::DoubleQuote => "ttc-qual-double",
-                        Qualifier::SingleQuote => "ttc-qual-single",
-                        Qualifier::None => "ttc-qual-none",
-                    })
-                    .flex()
+            .child(
+                h_flex()
                     .items_center()
                     .gap_2()
-                    .px(rem_px(8.0))
-                    .rounded_sm()
-                    .text_sm()
-                    .role(Role::ListBoxOption)
-                    .aria_selected(selected)
-                    .when(
-                        selected && keyboard_focus(&wizard.qualifier_focus, window, cx),
-                        |row| row.shadow(focus_ring(theme)),
-                    )
-                    .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-                    .child(radio_circle(selected, theme))
-                    .child(label),
-            );
-        }
-        v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted(theme))
-                    .child(t!("ttc.qualifier")),
+                    .child(div().text_sm().child(t!("ttc.qualifier")))
+                    .child(self.text_combo(Combo::Qualifier, wizard, window, cx)),
             )
-            .child(list)
+            .child(self.render_text_preview(wizard, window, cx))
             .into_any_element()
     }
 
@@ -228,7 +163,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(div().text_sm().child(t!("ttc.step2.set_widths")))
             .child(self.render_text_ruler(wizard, window, cx))
             .child(self.render_text_preview(wizard, window, cx))
@@ -244,15 +179,17 @@ impl Workspace {
         let theme = cx.theme();
         let characters: Vec<char> = wizard.preview.longest_line.chars().collect();
         let cells = characters.len() + 1;
-        let focused = keyboard_focus(&wizard.ruler_focus, window, cx);
+        let caret_shown = wizard.ruler_focus.is_focused(window);
+        let ring = keyboard_focus(&wizard.ruler_focus, window, cx);
         let mut ruler = h_flex()
             .id("ttc-ruler-cells")
-            .w_full()
             .overflow_x_scroll()
             .track_scroll(&wizard.ruler_scroll)
+            .px(rem_px(2.0))
             .font_family("monospace")
             .text_xs()
-            .pb(rem_px(2.0));
+            .border_b_1()
+            .border_color(theme.border);
         for index in 0..cells {
             let is_break = wizard.breaks.contains(&(index as u32));
             let selected = wizard.selected_break == Some(index as u32);
@@ -263,23 +200,29 @@ impl Workspace {
             ruler = ruler.child(
                 div()
                     .id(("ttc-break", index))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .w(rem_px(14.0))
+                    .relative()
+                    .w(rem_px(RULER_CELL))
+                    .h(rem_px(RULER_HEIGHT))
                     .flex_none()
-                    .rounded_sm()
-                    .when(wizard.caret == index && focused, |cell| {
-                        cell.shadow(focus_ring(theme))
-                    })
-                    .when(selected, |cell| {
-                        cell.child(div().text_color(theme.primary).child("\u{25be}"))
-                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(rem_px(16.0))
+                            .left_0()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .line_height(rem_px(20.0))
+                            .child(character),
+                    )
                     .when(is_break, |cell| {
                         cell.child(
                             div()
+                                .absolute()
+                                .top(rem_px(12.0))
+                                .left(rem_px(-1.0))
+                                .h(rem_px(24.0))
                                 .w(rem_px(if selected { 3.0 } else { 2.0 }))
-                                .h(rem_px(14.0))
                                 .bg(if selected {
                                     theme.primary
                                 } else {
@@ -287,7 +230,31 @@ impl Workspace {
                                 }),
                         )
                     })
-                    .child(div().text_color(muted(theme)).child(character))
+                    .when(selected, |cell| {
+                        cell.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(rem_px(-4.0))
+                                .line_height(rem_px(12.0))
+                                .text_color(theme.primary)
+                                .child("\u{25be}"),
+                        )
+                    })
+                    .when(caret_shown && wizard.caret == index, |cell| {
+                        cell.child(
+                            div()
+                                .absolute()
+                                .top(rem_px(38.0))
+                                .left_0()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .line_height(rem_px(12.0))
+                                .text_size(rem_px(9.0))
+                                .child("\u{25b2}"),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -322,6 +289,8 @@ impl Workspace {
                     .track_focus(&wizard.ruler_focus)
                     .role(Role::Group)
                     .aria_label(t!("ttc.step2.ruler_help"))
+                    .rounded_sm()
+                    .when(ring, |frame| frame.shadow(focus_ring(theme)))
                     .child(ruler),
             )
             .into_any_element()
