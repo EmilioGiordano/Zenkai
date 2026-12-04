@@ -118,6 +118,8 @@ impl Workspace {
             preview_focus: cx.focus_handle().tab_stop(true),
             preview_scroll: ScrollHandle::new(),
             ruler_scroll: ScrollHandle::new(),
+            columns_scroll: ScrollHandle::new(),
+            open_list: None,
             tab_focus: cx.focus_handle().tab_stop(true),
             semicolon_focus: cx.focus_handle().tab_stop(true),
             comma_focus: cx.focus_handle().tab_stop(true),
