@@ -104,6 +104,7 @@ pub fn run(path: &Path, first: &Criterion, second: &Criterion) -> Result<()> {
     let stage = recorder.begin("filter_off");
     workbook.toggle_auto_filter(SHEET, table)?;
     stage.end("");
+    mem::check_cap("filter_off")?;
     view_after_edit(&recorder, &workbook);
 
     println!(
