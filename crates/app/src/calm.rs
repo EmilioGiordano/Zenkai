@@ -11,11 +11,9 @@ use crate::interface_scale::rem_px;
 const TEXT_CONTRAST: f32 = 4.5;
 const MUTED_ON_WASH_CONTRAST: f32 = 4.85;
 const LINE_CONTRAST: f32 = 3.0;
-const NEUTRAL_FOCUS_CONTRAST: f32 = 7.0;
-const NEUTRAL_FOCUS_MIX: f32 = 0.6;
-const NEUTRAL_RING_SATURATION: f32 = 0.12;
+const FOCUS_CONTRAST: f32 = 7.0;
+const FOCUS_MIX: f32 = 0.6;
 const HOVER_BORDER_STEP: f32 = 0.5;
-const FOCUS_DESATURATION: f32 = 0.40;
 const HALO_STEPS: u8 = 100;
 const FLUSH_HALO_REACH: f32 = 4.0;
 const FLUSH_LINE_REACH: f32 = 1.0;
@@ -74,10 +72,6 @@ fn halo_alpha(dark: bool) -> f32 {
     if dark { 0.22 } else { 0.16 }
 }
 
-fn ring_is_neutral(theme: &Theme) -> bool {
-    theme.ring.s < NEUTRAL_RING_SATURATION
-}
-
 // `color` pulled toward `toward`, surface by surface, until it reads at `minimum(surface)`.
 // Every surface pulls the same way, so a later one never undoes an earlier one.
 fn readable_on_all(
@@ -91,23 +85,13 @@ fn readable_on_all(
     })
 }
 
-// The focus line: the theme's ring softened toward the muted ink or, when that ring is grey
-// and would only repeat the resting border, a neutral line derived from the ink and well
-// above it. Then pulled toward the ink until it also reads against its own halo.
+// The focus line: a neutral one derived from the ink and well above the resting border,
+// whatever ring the theme has, so a dialog never draws a coloured border. Then pulled toward
+// the ink until it also reads against its own halo.
 fn focus_color(theme: &Theme, surfaces: &[Hsla], dark: bool) -> Hsla {
     let ink = theme.foreground;
-    let (start, minimum) = if ring_is_neutral(theme) {
-        (
-            mix(theme.popover, ink, NEUTRAL_FOCUS_MIX),
-            NEUTRAL_FOCUS_CONTRAST,
-        )
-    } else {
-        (
-            mix(theme.ring, theme.muted_foreground, FOCUS_DESATURATION),
-            LINE_CONTRAST,
-        )
-    };
-    let line = readable_on_all(start, surfaces, ink, |_| minimum);
+    let start = mix(theme.popover, ink, FOCUS_MIX);
+    let line = readable_on_all(start, surfaces, ink, |_| FOCUS_CONTRAST);
     let alpha = halo_alpha(dark);
     (0..=HALO_STEPS)
         .map(|step| mix(line, ink, f32::from(step) / f32::from(HALO_STEPS)))
@@ -477,11 +461,11 @@ fn layer(color: Hsla, reach: f32) -> BoxShadow {
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::component::{ActiveTheme, Theme, ThemeColor, ThemeMode};
+    use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
     use gpui_kit::{Hsla, InteractiveElement, Styled, TestAppContext, div, px, rgb};
     use zenkai_agent::preferences::ThemeChoice;
 
-    use super::{Calm, FieldMode, field_surface, ring_is_neutral};
+    use super::{Calm, FieldMode, field_surface};
     use crate::contrast::{composite, quantised, ratio};
 
     const EPSILON: f32 = 0.05;
@@ -590,14 +574,12 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
-    // The default ring is grey, which would be the resting border again: the focus line is a
-    // neutral one well above the border, read at 7:1 on every surface it sits on.
+    // The focus line is a neutral one well above the resting border, read at 7:1 on every
+    // surface it sits on.
     #[test]
     fn the_focus_of_the_default_themes_is_well_above_the_resting_and_the_hover_border() {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
-            let theme = zenkai(mode);
-            assert!(ring_is_neutral(&theme), "{mode:?}");
-            let calm = Calm::new(&theme, false);
+            let calm = Calm::new(&zenkai(mode), false);
             for surface in [calm.dialog_bg, calm.field_bg, calm.row_wash] {
                 let focus = ratio(calm.focus_border, surface);
                 assert!(focus >= 7.0 - EPSILON, "{mode:?} focus {focus:.2}");
@@ -606,6 +588,29 @@ mod tests {
                     focus >= hover + 1.0,
                     "{mode:?} focus {focus:.2} hover {hover:.2}"
                 );
+            }
+        }
+    }
+
+    fn chroma(color: Hsla) -> f32 {
+        let rgb = color.to_rgb();
+        rgb.r.max(rgb.g).max(rgb.b) - rgb.r.min(rgb.g).min(rgb.b)
+    }
+
+    // A dialog draws no coloured border: the ring of a palette theme (Ayu's gold) never reaches
+    // the focus line, which stays the neutral one and reads as well as on the default themes.
+    #[test]
+    fn a_saturated_ring_does_not_tint_the_focus_line_and_it_still_reads() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let mut theme = zenkai(mode);
+            let neutral = Calm::new(&theme, false).focus_border;
+            theme.colors.ring = rgb(0xFFB454).into();
+            let calm = Calm::new(&theme, false);
+            assert_eq!(calm.focus_border, neutral, "{mode:?}");
+            assert!(chroma(calm.focus_border) < 0.05, "{mode:?}");
+            for surface in [calm.dialog_bg, calm.field_bg] {
+                let focus = ratio(quantised(calm.focus_border), surface);
+                assert!(focus >= 7.0 - EPSILON, "{mode:?} focus {focus:.2}");
             }
         }
     }
@@ -796,7 +801,6 @@ mod tests {
             for choice in ThemeChoice::ALL {
                 crate::theme::show(choice, cx);
                 let calm = Calm::of(cx);
-                let neutral = ring_is_neutral(cx.theme());
                 let surfaces = [calm.dialog_bg, calm.field_bg, calm.row_wash];
                 for surface in surfaces {
                     let text = ratio(quantised(calm.muted_text), surface);
@@ -815,10 +819,21 @@ mod tests {
                         assert!(hover > line, "{choice:?} hover {hover:.2} line {line:.2}");
                     }
                     let ring = ratio(quantised(calm.focus_border), surface);
-                    let floor = if neutral { 7.0 } else { 3.0 };
+                    let floor = if calm.high_contrast {
+                        3.0
+                    } else {
+                        7.0_f32.min(ratio(quantised(calm.ink), surface))
+                    };
                     assert!(ring >= floor - EPSILON, "{choice:?} focus {ring:.2}");
-                    if neutral {
-                        assert!(ring > hover, "{choice:?} focus {ring:.2} hover {hover:.2}");
+                    if !calm.high_contrast {
+                        assert!(
+                            ring >= hover - EPSILON,
+                            "{choice:?} focus {ring:.2} hover {hover:.2}"
+                        );
+                        assert!(
+                            chroma(calm.focus_border) < 0.25,
+                            "{choice:?} focus is tinted"
+                        );
                     }
                     let halo = composite(calm.focus_halo, surface);
                     let edge = ratio(quantised(calm.focus_border), halo);

@@ -18,7 +18,7 @@ Today's dialogs read as busy because five elements compete at once: heavy `muted
 The calm style reduces visual noise while keeping control boundaries and keyboard navigation unmistakable:
 
 1. **Calm WCAG-compliant control borders at rest** (`control_border`, ~3.16–3.40:1 neutral gray) on interactive inputs, comboboxes, secondary buttons, and unchecked radios/checkboxes, paired with a subtle surface lift in Dark (`#141414`) or soft elevation shadow in Light (`0 1px 2px rgba(10, 10, 10, 0.06)`). Faint hairlines (`hairline`) are reserved strictly for non-interactive section dividers and table rules.
-2. **Softened 2 px focus geometry + low-alpha outer halo** instead of a harsh saturated wireframe box. Every focused control adds a non-color thickness or concentric-ring change in `focus_border` (>= `7.04:1` Dark, >= `7.06:1` Light with the default grey ring, >= `3:1` on a palette theme that keeps its tinted ring, `19.56:1` High Contrast) using outer-only GPUI shadows over solid control fills.
+2. **Softened 2 px focus geometry + low-alpha outer halo** instead of a harsh saturated wireframe box. Every focused control adds a non-color thickness or concentric-ring change in `focus_border` (>= `7.04:1` Dark, >= `7.06:1` Light with the default grey ring, >= `7:1` on a palette theme too, since its ring colour never reaches the line, `19.56:1` High Contrast) using outer-only GPUI shadows over solid control fills.
 3. **Neutral ink for primary buttons and checked controls** (`#f3f3f3` Dark, `#191919` Light; `#ffff00` in High Contrast), so color appears only on the single focused control or an error.
 4. **Borderless sections with generous spacing** and subtle `1 px` hairline dividers in Dark and Light (High Contrast keeps crisp `1 px` white group boxes). Explanatory hints next to disabled groups sit outside the dimmed container at full opacity.
 5. **Muted secondary text** for lead instructions, section titles, option descriptions, explanatory hints and Series examples, guarded at >= 4.5:1 on both `dialog_bg` and `row_wash`.
@@ -42,7 +42,7 @@ All colors are derived from existing `Theme` tokens (`crates/app/src/theme.rs`, 
 | `control_border` | Dark: `mix(popover, fg, 0.38)`; Light: `mix(popover, fg, 0.47)`; HC: `fg` — resting inputs, combos, secondary buttons, unchecked radios/checks | `#656565` | `#8c8c8c` | `#ffffff` |
 | `border_hover` | Dark: `mix(popover, fg, 0.52)`; Light: `mix(popover, fg, 0.60)`, each pulled toward `fg` until it reads >= 3:1 on `field_bg`, `dialog_bg` and `row_wash_comp` and sits 0.5 above `control_border` on each; HC: `fg` (border stays white; hover uses `#333333` fill) | `#878787` | `#6c6c6c` | `#ffffff` |
 | `row_wash_comp` | Dark: `mix(popover, fg, 0.06)`; Light: `mix(popover, fg, 0.04)`; HC: `#333333` (opaque fill for hover & focus-row pill/gap) | `#181818` | `#f5f5f5` | `#333333` |
-| `focus_border` | `calm_focus(theme)` (see below); HC: `theme.ring` | `#a3a3a3` (palette themes keep their tinted ring) | `#535353` (palette themes keep their tinted ring) | `#ffff00` |
+| `focus_border` | `calm_focus(theme)` (see below); HC: `theme.ring` | `#a3a3a3` (every palette theme gets its own neutral) | `#535353` (every palette theme gets its own neutral) | `#ffff00` |
 | `focus_halo` | Dark: `focus_border.opacity(0.22)`; Light: `focus_border.opacity(0.16)`; HC: none | `rgba(163,163,163,0.22)` (`#2c2c2c` on `dialog_bg`) | `rgba(83,83,83,0.16)` (`#e3e3e3` on `dialog_bg`) | none |
 | `primary_bg` | Dark: `mix(fg, pop, 0.03)`; Light: `mix(fg, pop, 0.06)`; HC: `button_primary` | `#f3f3f3` | `#191919` | `#ffff00` |
 | `primary_hover` | Dark: `mix(fg, pop, 0.12)`; Light: `mix(fg, pop, 0.16)`, pulled toward `fg` until `primary_fg` reads >= 4.5:1 on it; HC: `#333333` (yellow border kept, `#ffffff` text) | `#dddddd` | `#313131` | `#333333` |
@@ -58,14 +58,15 @@ All colors are derived from existing `Theme` tokens (`crates/app/src/theme.rs`, 
 ```text
 if high_contrast:
     return theme.ring                                       // #ffff00
-raw = mix(theme.ring, theme.muted_foreground, 0.40)         // desaturate 40% toward muted ink
-c1  = readable(raw, theme.popover,    theme.foreground, 3.0)
-c2  = readable(c1,  theme.background, theme.foreground, 3.0)
-c3  = readable(c2,  row_wash_comp,    theme.foreground, 3.0)
-return c3
+raw = mix(theme.popover, theme.foreground, 0.60)            // neutral, derived from the ink
+c1  = readable(raw, field_bg,         theme.foreground, 7.0)
+c2  = readable(c1,  theme.popover,    theme.foreground, 7.0)
+c3  = readable(c2,  theme.background, theme.foreground, 7.0)
+c4  = readable(c3,  row_wash_comp,    theme.foreground, 7.0)
+return c4
 ```
 
-When `theme.ring` is desaturated (saturation under 0.12, as in the Zenkai Dark and Light themes, whose ring is grey), the softened ring would only repeat the resting border, so `calm_focus` starts from `mix(popover, foreground, 0.60)` and is pulled toward `foreground` to >= 7:1 on `dialog_bg`, `field_bg`, `background` and `row_wash_comp` (about `#a3a3a3` Dark and `#545454` Light), well above `border_hover`. Palette themes keep their tinted ring at >= 3.0:1. In both cases the result is finally pulled toward `foreground` until it reads at >= 3.0:1 against its own `focus_halo` composited over each surface.
+`calm_focus` ignores `theme.ring` outside High Contrast, so a dialog never draws a coloured border, not even on a palette theme such as Ayu Dark whose ring is gold. It starts from `mix(popover, foreground, 0.60)` and is pulled toward `foreground` to >= 7:1 on `dialog_bg`, `field_bg`, `background` and `row_wash_comp` (about `#a3a3a3` Dark and `#545454` Light), well above `border_hover`; a theme whose own ink reads lower than 7:1 on a surface gets the ink itself. The result is finally pulled toward `foreground` until it reads at >= 3.0:1 against its own `focus_halo` composited over each surface.
 
 Checking against `row_wash_comp` guarantees >= 3.0:1 even on light custom palettes (`AyuLight`, `LuminLight`) when a checkbox or radio sits over its subtle keyboard-focus row pill.
 
