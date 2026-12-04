@@ -5,8 +5,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use zenkai_grid::Colors;
 use zenkai_i18n::t;
-use zenkai_types::{Rgb, Underline};
+use zenkai_types::{Rgb, Underline, ValueKind};
 
 use super::Workspace;
 use super::dialog_controls::{OPTION_GAP, check_box_mark, option_row};
@@ -726,6 +727,8 @@ impl Workspace {
 
     fn render_preview(&self, pane: &FontPane, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
+        let draft = &pane.draft;
+        let (color, paper) = preview_colors(&Colors::from_theme(cx), draft.color().flatten());
         let name = pane.name.read(cx).value().trim().to_string();
         let frame = div()
             .id("format-font-preview")
@@ -741,12 +744,10 @@ impl Workspace {
             .rounded_md()
             .border_1()
             .border_color(calm.hairline)
-            .bg(calm.field_bg);
+            .bg(paper);
         if name.is_empty() {
             return frame;
         }
-        let draft = &pane.draft;
-        let color = draft.color().flatten().map_or(calm.ink, paint);
         let points = (pane.preview_size.points() as f32).min(PREVIEW_MAX_SIZE);
         frame.child(
             div()
@@ -770,11 +771,56 @@ impl Workspace {
     }
 }
 
+// The sample as it will look in a cell: the colour the grid paints the text in, on the sheet.
+fn preview_colors(colors: &Colors, font_color: Option<Rgb>) -> (Hsla, Hsla) {
+    (
+        colors.cell_text(ValueKind::Text, font_color, None),
+        colors.sheet_background(),
+    )
+}
+
 fn underline_kind(kind: Underline) -> &'static str {
     match kind {
         Underline::Double => t!("format.font.kind.double"),
         Underline::SingleAccounting => t!("format.font.kind.single_accounting"),
         Underline::DoubleAccounting => t!("format.font.kind.double_accounting"),
         Underline::None | Underline::Single => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use zenkai_agent::preferences::ThemeChoice;
+    use zenkai_grid::Colors;
+    use zenkai_types::Rgb;
+
+    use super::preview_colors;
+    use crate::contrast::ratio;
+    use crate::tab_colors::Swatch;
+
+    #[gpui_kit::test]
+    fn the_sample_reads_on_every_dark_theme_for_automatic_and_black_text_1(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            let black_text_1 = Swatch::Theme { row: 0, col: 1 }.rgb();
+            assert_eq!(black_text_1, Rgb(0));
+            for choice in ThemeChoice::ALL
+                .into_iter()
+                .filter(|choice| choice.is_dark())
+            {
+                crate::theme::show(choice, cx);
+                for (name, font_color) in
+                    [("Automatic", None), ("Black, Text 1", Some(black_text_1))]
+                {
+                    let (text, paper) = preview_colors(&Colors::from_theme(cx), font_color);
+                    let reading = ratio(text, paper);
+                    assert!(reading >= 3.0, "{choice:?} {name} {reading:.2}");
+                }
+            }
+        });
     }
 }
