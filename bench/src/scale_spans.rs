@@ -197,6 +197,9 @@ mod tests {
     }
 
     fn record(work: impl FnOnce()) -> Vec<SpanCost> {
+        let _peak = crate::PEAK_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let recorder = Arc::new(Recorder::default());
         let subscriber = Registry::default().with(SpanCosts(Arc::clone(&recorder)));
         tracing::subscriber::with_default(subscriber, work);

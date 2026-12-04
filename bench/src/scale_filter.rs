@@ -233,6 +233,9 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn every_stage_runs_on_a_small_table() {
+        let _peak = crate::PEAK_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("table.xlsx");
         let mut book = rust_xlsxwriter::Workbook::new();

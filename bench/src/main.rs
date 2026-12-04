@@ -33,6 +33,10 @@ use fixtures::Fixture;
 #[global_allocator]
 pub(crate) static PEAK: PeakAlloc = PeakAlloc;
 
+// Tests that read the global peak run one at a time: a parallel allocation or reset moves it.
+#[cfg(test)]
+pub(crate) static PEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const ENGINES: [&str; 2] = ["ironcalc", "logisheets"];
 const BASELINE_ENGINE: &str = "ironcalc";
 const RUN_TIMEOUT: Duration = Duration::from_secs(600);
