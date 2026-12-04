@@ -79,7 +79,6 @@ impl Lines {
                 return;
             }
             start = run_start;
-            end = end.max(run_end);
         }
         remove_sizes_in(&mut self.sizes, first, last);
         let upper = last.saturating_add(1);
