@@ -31,6 +31,12 @@ struct Stops {
     next: FocusHandle,
     finish: FocusHandle,
     qualifier: FocusHandle,
+    delimiters: FocusHandle,
+    other_check: FocusHandle,
+    other: FocusHandle,
+    consecutive: FocusHandle,
+    preview: FocusHandle,
+    ruler: FocusHandle,
 }
 
 fn stops(app: &mut Harness<'_>) -> Stops {
@@ -46,6 +52,12 @@ fn stops(app: &mut Harness<'_>) -> Stops {
             next: wizard.next_focus.clone(),
             finish: wizard.finish_focus.clone(),
             qualifier: wizard.qualifier_focus.clone(),
+            delimiters: wizard.tab_focus.clone(),
+            other_check: wizard.other_check_focus.clone(),
+            other: wizard.other.focus_handle(cx),
+            consecutive: wizard.consecutive_focus.clone(),
+            preview: wizard.preview_focus.clone(),
+            ruler: wizard.ruler_focus.clone(),
         },
         Session::Idle => panic!("the wizard is not open"),
     })
@@ -365,4 +377,240 @@ fn every_step_of_the_wizard_is_drawn_inside_the_window_and_520_pixels_wide(
     app.dispatch(actions::TextToColumnsAdvanced);
     let advanced = app.drawn_bounds("text-columns-advanced").expect("drawn");
     assert!(advanced.is_contained_within(&window_area()));
+}
+
+fn assert_shift_tab_order(app: &mut Harness<'_>, order: &[(&str, &FocusHandle)]) {
+    let (first, handle) = order[0];
+    assert!(app.is_focused(handle), "the walk starts on {first}");
+    for (name, handle) in &order[1..] {
+        app.press("shift-tab");
+        assert!(app.is_focused(handle), "Shift+Tab goes to {name}");
+    }
+}
+
+#[gpui_kit::test]
+fn step_two_tabs_through_the_delimiters_other_qualifier_preview_and_the_buttons(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Two);
+    let stops = stops(&mut app);
+    assert_tab_order(
+        &mut app,
+        &[
+            ("the delimiters", &stops.delimiters),
+            ("the Other box", &stops.other_check),
+            ("the Other field", &stops.other),
+            ("Treat consecutive", &stops.consecutive),
+            ("the text qualifier", &stops.qualifier),
+            ("the preview", &stops.preview),
+            ("Cancel", &stops.cancel),
+            ("Back", &stops.back),
+            ("Next", &stops.next),
+            ("Finish", &stops.finish),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn step_two_with_fixed_widths_tabs_through_the_ruler_preview_and_the_buttons(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    app.dispatch(actions::TextToColumnsFixed);
+    to_step(&mut app, Step::Two);
+    let stops = stops(&mut app);
+    assert_tab_order(
+        &mut app,
+        &[
+            ("the ruler", &stops.ruler),
+            ("the preview", &stops.preview),
+            ("Cancel", &stops.cancel),
+            ("Back", &stops.back),
+            ("Next", &stops.next),
+            ("Finish", &stops.finish),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn shift_tab_wraps_from_the_data_format_to_finish_and_back_through_the_date_order(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Three);
+    app.dispatch(actions::TextToColumnsFormatDate);
+    let stops = stops(&mut app);
+    assert_shift_tab_order(
+        &mut app,
+        &[
+            ("the data format", &stops.format),
+            ("Finish", &stops.finish),
+            ("Back", &stops.back),
+            ("Cancel", &stops.cancel),
+            ("Advanced", &stops.advanced),
+            ("the destination", &stops.destination),
+            ("the result columns", &stops.columns),
+            ("the date order", &stops.date_order),
+            ("the data format", &stops.format),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn an_open_list_is_gone_after_next_back_and_advanced(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Two);
+    app.click_center("ttc-qualifier");
+    assert!(list_is_open(&mut app));
+    app.dispatch(actions::TextToColumnsNext);
+    assert!(!list_is_open(&mut app), "Next closes the list");
+    assert!(app.drawn_bounds("ttc-qualifier-list").is_none());
+    app.dispatch(actions::TextToColumnsBack);
+    app.click_center("ttc-qualifier");
+    assert!(list_is_open(&mut app));
+    app.dispatch(actions::TextToColumnsBack);
+    assert!(!list_is_open(&mut app), "Back closes the list");
+    app.dispatch(actions::TextToColumnsNext);
+    app.dispatch(actions::TextToColumnsNext);
+    app.dispatch(actions::TextToColumnsFormatDate);
+    app.click_center("ttc-date-order");
+    assert!(list_is_open(&mut app));
+    app.dispatch(actions::TextToColumnsAdvanced);
+    assert!(!list_is_open(&mut app), "Advanced closes the list");
+    assert!(app.drawn_bounds("ttc-date-order-list").is_none());
+}
+
+#[gpui_kit::test]
+fn an_open_list_is_gone_when_the_format_or_the_column_changes(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Three);
+    app.dispatch(actions::TextToColumnsFormatDate);
+    app.click_center("ttc-date-order");
+    assert!(list_is_open(&mut app));
+    app.dispatch(actions::TextToColumnsFormatText);
+    assert!(!list_is_open(&mut app), "a format change closes the list");
+    app.dispatch(actions::TextToColumnsFormatDate);
+    app.click_center("ttc-date-order");
+    app.dispatch(actions::TextToColumnsNextColumn);
+    assert!(!list_is_open(&mut app), "a column change closes the list");
+}
+
+fn wide_lines() -> Workbook {
+    let rows: Vec<String> = (0..30)
+        .map(|row| format!("r{row},bb,cc,dd,ee,ff,gg,hh,ii,jj"))
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    lines(&rows)
+}
+
+#[gpui_kit::test]
+fn the_preview_draws_the_rows_it_scrolls_to(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, many_columns());
+    open_wizard(&mut app, "A1:A30");
+    app.dispatch(actions::TextToColumnsFixed);
+    to_step(&mut app, Step::Two);
+    let stops = stops(&mut app);
+    app.press("tab");
+    assert!(app.is_focused(&stops.preview));
+    assert!(app.drawn_bounds("ttc-row-29").is_none());
+    for _ in 0..14 {
+        app.press("down");
+    }
+    assert!(
+        app.drawn_bounds("ttc-row-29").is_some(),
+        "the rows the arrows scrolled to are drawn"
+    );
+}
+
+#[gpui_kit::test]
+fn the_result_headers_stay_while_the_rows_scroll_and_follow_the_horizontal_scroll(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, wide_lines());
+    open_wizard(&mut app, "A1:A30");
+    to_step(&mut app, Step::Three);
+    app.press("tab");
+    let before = app
+        .drawn_bounds("ttc-column-0")
+        .expect("the headers are drawn");
+    for _ in 0..6 {
+        app.press("down");
+    }
+    let scrolled = app.drawn_bounds("ttc-column-0").expect("the headers stay");
+    assert_eq!(
+        scrolled.top(),
+        before.top(),
+        "the rows scrolled, not the headers"
+    );
+    assert!(
+        app.drawn_bounds("ttc-row-0").is_none(),
+        "the rows did scroll"
+    );
+    app.press("end");
+    let moved = app
+        .drawn_bounds("ttc-column-0")
+        .expect("the first header is drawn");
+    assert!(
+        moved.left() < before.left(),
+        "the headers follow the horizontal scroll: {moved:?} against {before:?}"
+    );
+}
+
+fn number_at(app: &mut Harness<'_>, a1: &str) -> Option<f64> {
+    app.with_workbook(|workbook, sheet| workbook.cell(sheet, CellPos::parse_a1(a1).unwrap()).number)
+}
+
+#[gpui_kit::test]
+fn the_single_quote_picked_in_the_combobox_splits_the_cells_and_one_undo_takes_them_back(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, lines(&["c,'a,b'", "f,'d,e'"]));
+    open_wizard(&mut app, "A1:A2");
+    to_step(&mut app, Step::Two);
+    app.click_center("ttc-qualifier");
+    app.press("down");
+    app.press("enter");
+    assert_eq!(qualifier(&mut app), Qualifier::SingleQuote);
+    to_step(&mut app, Step::Three);
+    app.dispatch(actions::TextToColumnsFinish);
+    assert_eq!(app.input("A1"), "c");
+    assert_eq!(app.input("B1"), "a,b");
+    assert_eq!(app.input("A2"), "f");
+    assert_eq!(app.input("B2"), "d,e");
+    app.undo();
+    assert_eq!(app.input("A1"), "c,'a,b'");
+    assert_eq!(app.input("B1"), "");
+    assert_eq!(app.input("A2"), "f,'d,e'");
+}
+
+#[gpui_kit::test]
+fn the_date_order_picked_in_the_combobox_decides_the_dates_and_one_undo_takes_them_back(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, lines(&["01/02/2026,x", "03/04/2026,y"]));
+    open_wizard(&mut app, "A1:A2");
+    to_step(&mut app, Step::Three);
+    app.dispatch(actions::TextToColumnsFormatDate);
+    app.click_center("ttc-date-order");
+    app.press("home");
+    app.press("down");
+    app.press("enter");
+    assert_eq!(
+        format_of_first_column(&mut app),
+        ColumnFormat::Date(ImportDateOrder::Dmy)
+    );
+    app.dispatch(actions::TextToColumnsFinish);
+    assert_eq!(number_at(&mut app, "A1"), Some(46054.0), "1 February 2026");
+    assert_eq!(number_at(&mut app, "A2"), Some(46115.0), "3 April 2026");
+    assert_eq!(app.input("B1"), "x");
+    app.undo();
+    assert_eq!(app.input("A1"), "01/02/2026,x");
+    assert_eq!(number_at(&mut app, "A1"), None);
+    assert_eq!(app.input("B1"), "");
 }
