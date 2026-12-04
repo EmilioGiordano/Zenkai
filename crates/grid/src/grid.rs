@@ -494,8 +494,8 @@ impl Grid {
 
     fn scroll_origin(&self) -> CellPos {
         CellPos::new(
-            self.top.max(RowIdx::clamped(i64::from(self.frozen_rows))),
-            self.left.max(ColIdx::clamped(i64::from(self.frozen_cols))),
+            self.top.max(self.first_scrolled_row()),
+            self.left.max(self.first_scrolled_col()),
         )
     }
 
@@ -516,7 +516,7 @@ impl Grid {
             self.visible_rows()
         };
         let origin = self.scroll_origin();
-        let floor = RowIdx::clamped(i64::from(self.frozen_rows));
+        let floor = self.first_scrolled_row();
         let mut rows = self.layout.rows_before(origin.row, margin, floor);
         rows.extend(&self.shown_rows);
         if let Some(last) = self.shown_rows.last() {
@@ -987,7 +987,7 @@ impl Grid {
                     .last()
                     .is_none_or(|last| row > *last)
                 {
-                    let floor = RowIdx::clamped(i64::from(self.frozen_rows));
+                    let floor = self.first_scrolled_row();
                     top = self.layout.row_ending_at(row, height, floor);
                 }
             }
@@ -1001,7 +1001,7 @@ impl Grid {
                     .last()
                     .is_none_or(|last| col > *last)
                 {
-                    let floor = ColIdx::clamped(i64::from(self.frozen_cols));
+                    let floor = self.first_scrolled_col();
                     left = self.layout.col_ending_at(col, width, floor);
                 }
             }
@@ -1039,21 +1039,41 @@ impl Grid {
         self.shown_rows = self.layout.shown_rows(origin.row, height);
     }
 
+    // Positions on a scrollbar count shown lines past the frozen panes, so a filter that
+    // leaves few rows gives a bar over those rows and not over the row numbers.
     fn scroll_of(&self, axis: Axis) -> Scroll {
         let origin = self.scroll_origin();
+        let layout = &self.layout;
         match axis {
-            Axis::Vertical => Scroll {
-                first: origin.row.get() - self.frozen_rows,
-                visible: self.visible_rows(),
-                used: (self.used_end.row.get() + 1).saturating_sub(self.frozen_rows),
-            },
-            Axis::Horizontal => Scroll {
-                first: u32::from(origin.col.get() - self.frozen_cols),
-                visible: u32::from(self.visible_cols()),
-                used: (u32::from(self.used_end.col.get()) + 1)
-                    .saturating_sub(u32::from(self.frozen_cols)),
-            },
+            Axis::Vertical => {
+                let frozen = layout.row_ordinal(self.first_scrolled_row());
+                Scroll {
+                    first: layout.row_ordinal(origin.row).saturating_sub(frozen),
+                    visible: self.visible_rows(),
+                    used: layout
+                        .shown_rows_through(self.used_end.row)
+                        .saturating_sub(frozen),
+                }
+            }
+            Axis::Horizontal => {
+                let frozen = layout.col_ordinal(self.first_scrolled_col());
+                Scroll {
+                    first: layout.col_ordinal(origin.col).saturating_sub(frozen),
+                    visible: u32::from(self.visible_cols()),
+                    used: layout
+                        .shown_cols_through(self.used_end.col)
+                        .saturating_sub(frozen),
+                }
+            }
         }
+    }
+
+    fn first_scrolled_row(&self) -> RowIdx {
+        RowIdx::clamped(i64::from(self.frozen_rows))
+    }
+
+    fn first_scrolled_col(&self) -> ColIdx {
+        ColIdx::clamped(i64::from(self.frozen_cols))
     }
 
     fn track_of(&self, axis: Axis) -> Track {
@@ -1080,12 +1100,16 @@ impl Grid {
     fn scroll_to(&mut self, axis: Axis, first: u32, cx: &mut Context<Self>) {
         match axis {
             Axis::Vertical => {
-                let top = RowIdx::clamped(i64::from(first) + i64::from(self.frozen_rows));
-                self.top = self.layout.row_from(top);
+                let frozen = self.layout.row_ordinal(self.first_scrolled_row());
+                if let Some(top) = self.layout.row_at_ordinal(frozen.saturating_add(first)) {
+                    self.top = top;
+                }
             }
             Axis::Horizontal => {
-                let left = ColIdx::clamped(i64::from(first) + i64::from(self.frozen_cols));
-                self.left = self.layout.col_from(left);
+                let frozen = self.layout.col_ordinal(self.first_scrolled_col());
+                if let Some(left) = self.layout.col_at_ordinal(frozen.saturating_add(first)) {
+                    self.left = left;
+                }
             }
         }
         self.viewport_changed(cx);
@@ -2376,6 +2400,7 @@ impl Render for Grid {
                 }
             }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .debug_selector(|| "grid".to_string())
             .when(
                 painter_cursor || self.fill_hover || self.fill_target.is_some(),
                 |grid| grid.cursor(fill_cursor),
@@ -2645,7 +2670,7 @@ pub fn typed_preview(existing: Option<&GridCell>, text: &SharedString) -> Option
 
 // `rows` carries a margin above and below the viewport, so a short scroll while the
 // workbook is busy still lands on cached values. Hidden lines split the ranges.
-fn cached_ranges(
+pub fn cached_ranges(
     rows: &[RowIdx],
     cols: &[ColIdx],
     frozen_rows: u32,
@@ -2692,15 +2717,13 @@ fn cached_ranges(
     ranges
 }
 
-// Runs closer than MAX_GAP hidden lines are read as one, so interleaved hidden lines do
-// not fan the cache out into one range per gap.
-const MAX_GAP: u32 = 32;
-
+// Only consecutive lines share a range. Reading a hidden row costs more than one more
+// range does, and a filter that leaves one row in twenty would read twenty times the rows.
 fn runs(indices: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for index in indices {
         match runs.last_mut() {
-            Some((_, last)) if index - *last <= MAX_GAP => *last = index,
+            Some((_, last)) if last.checked_add(1) == Some(index) => *last = index,
             _ => runs.push((index, index)),
         }
     }
@@ -2722,6 +2745,9 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
         (!whole_row).then_some(corner.col),
     )
 }
+
+#[cfg(test)]
+mod scroll_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3006,12 +3032,18 @@ mod tests {
     }
 
     #[test]
-    fn cache_merges_runs_split_by_a_few_hidden_lines() {
-        let alternating: Vec<RowIdx> = (0..40)
-            .map(|row| RowIdx::clamped(i64::from(row) * 2))
+    fn cache_reads_no_hidden_row_between_shown_ones() {
+        let filtered: Vec<RowIdx> = (0..40)
+            .map(|row| RowIdx::clamped(i64::from(row) * 20))
             .collect();
-        let ranges = cached_ranges(&alternating, &cols(0, 9), 0, 0);
-        assert_eq!(ranges, vec![Range::new(pos("A1"), pos("J79"))]);
+        let ranges = cached_ranges(&filtered, &cols(0, 5), 0, 0);
+        assert_eq!(ranges.len(), 40);
+        let rows_read: u32 = ranges
+            .iter()
+            .map(|r| r.end.row.get() - r.start.row.get() + 1)
+            .sum();
+        assert_eq!(rows_read, 40);
+        assert_eq!(ranges[1], Range::new(pos("A21"), pos("F21")));
     }
 
     #[test]

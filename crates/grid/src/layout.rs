@@ -14,8 +14,19 @@ const MAX_SHOWN_LINES: usize = 4096;
 struct Lines {
     sizes: BTreeMap<u32, f32>,
     hidden: BTreeMap<u32, u32>,
+    // The runs of `hidden` in order; stale until `recount` runs after a change to `hidden`.
+    counted: Vec<CountedRun>,
     default: f32,
     count: u32,
+}
+
+// A hidden run with the hidden lines before it, so counting the shown lines up to any index
+// is a binary search instead of a walk over every run.
+#[derive(Clone, Copy, Debug)]
+struct CountedRun {
+    start: u32,
+    end: u32,
+    hidden_before: u32,
 }
 
 impl Lines {
@@ -23,9 +34,49 @@ impl Lines {
         Lines {
             sizes: BTreeMap::new(),
             hidden: BTreeMap::new(),
+            counted: Vec::new(),
             default,
             count,
         }
+    }
+
+    fn recount(&mut self) {
+        self.counted.clear();
+        self.counted.reserve(self.hidden.len());
+        let mut hidden_before = 0;
+        for (&start, &end) in &self.hidden {
+            self.counted.push(CountedRun {
+                start,
+                end,
+                hidden_before,
+            });
+            hidden_before += end - start + 1;
+        }
+    }
+
+    // How many shown lines come before `index`, which may be `count`.
+    fn shown_count_before(&self, index: u32) -> u32 {
+        let earlier = self.counted.partition_point(|run| run.start < index);
+        let hidden = earlier
+            .checked_sub(1)
+            .and_then(|at| self.counted.get(at))
+            .map_or(0, |run| {
+                run.hidden_before + run.end.min(index - 1) - run.start + 1
+            });
+        index - hidden
+    }
+
+    // The shown line that has `ordinal` shown lines before it.
+    fn nth_shown(&self, ordinal: u32) -> Option<u32> {
+        let wholly_before = self
+            .counted
+            .partition_point(|run| run.start - run.hidden_before <= ordinal);
+        let hidden = wholly_before
+            .checked_sub(1)
+            .and_then(|at| self.counted.get(at))
+            .map_or(0, |run| run.hidden_before + run.end - run.start + 1);
+        let index = ordinal.checked_add(hidden)?;
+        (index < self.count).then_some(index)
     }
 
     fn run_containing(&self, index: u32) -> Option<(u32, u32)> {
@@ -47,6 +98,15 @@ impl Lines {
             self.sizes.insert(index, size);
         } else {
             self.hide_range(index, index);
+        }
+    }
+
+    // A drag calls this every frame; only a change of the hidden set pays for a recount.
+    fn resize(&mut self, index: u32, size: f32) {
+        let was_hidden = self.run_containing(index).is_some();
+        self.set(index, size);
+        if was_hidden != !is_shown(size) {
+            self.recount();
         }
     }
 
@@ -272,6 +332,8 @@ impl Layout {
         if let Some((first, last)) = hidden_run {
             layout.rows.hide_range(first, last);
         }
+        layout.columns.recount();
+        layout.rows.recount();
         layout
     }
 
@@ -363,11 +425,36 @@ impl Layout {
     }
 
     pub fn set_col_width(&mut self, col: ColIdx, width: f32) {
-        self.columns.set(u32::from(col.get()), width);
+        self.columns.resize(u32::from(col.get()), width);
     }
 
     pub fn set_row_height(&mut self, row: RowIdx, height: f32) {
-        self.rows.set(row.get(), height);
+        self.rows.resize(row.get(), height);
+    }
+
+    // Scroll positions count shown lines only, so hidden ones take no room on a scrollbar.
+    pub fn row_ordinal(&self, row: RowIdx) -> u32 {
+        self.rows.shown_count_before(row.get())
+    }
+
+    pub fn shown_rows_through(&self, row: RowIdx) -> u32 {
+        self.rows.shown_count_before(row.get() + 1)
+    }
+
+    pub fn row_at_ordinal(&self, ordinal: u32) -> Option<RowIdx> {
+        self.rows.nth_shown(ordinal).map(row_of)
+    }
+
+    pub fn col_ordinal(&self, col: ColIdx) -> u32 {
+        self.columns.shown_count_before(u32::from(col.get()))
+    }
+
+    pub fn shown_cols_through(&self, col: ColIdx) -> u32 {
+        self.columns.shown_count_before(u32::from(col.get()) + 1)
+    }
+
+    pub fn col_at_ordinal(&self, ordinal: u32) -> Option<ColIdx> {
+        self.columns.nth_shown(ordinal).map(col_of)
     }
 }
 
@@ -399,6 +486,24 @@ mod tests {
     use zenkai_types::ColumnSpan;
 
     use super::*;
+
+    #[test]
+    fn resizing_a_shown_line_leaves_the_hidden_counts_alone() {
+        let mut layout = Layout::default();
+        let hidden = RowIdx::new(3).unwrap();
+        let shown = RowIdx::new(10).unwrap();
+        layout.set_row_height(hidden, 0.0);
+        layout.rows.counted.clear();
+        layout.set_row_height(shown, 30.0);
+        layout.set_row_height(hidden, 0.0);
+        assert!(layout.rows.counted.is_empty());
+        layout.set_row_height(RowIdx::new(5).unwrap(), 0.0);
+        assert_eq!(layout.rows.counted.len(), 2);
+        assert_eq!(layout.row_ordinal(shown), 8);
+        layout.rows.counted.clear();
+        layout.set_row_height(hidden, 20.0);
+        assert_eq!(layout.rows.counted.len(), 1);
+    }
 
     #[test]
     fn hit_test_respects_custom_widths() {
@@ -910,6 +1015,110 @@ mod tests {
             }
         }
         rows
+    }
+
+    #[test]
+    fn ordinals_count_only_shown_lines_across_a_million_rows() {
+        let run_count = 47_655u32;
+        let rows = (0..run_count)
+            .flat_map(|run| (1..=20).map(move |offset| (row_of(run * 21 + offset), 0.0)))
+            .collect();
+        let layout = Layout::from_sizes(&SheetSizes {
+            rows,
+            ..SheetSizes::default()
+        });
+        let last_hidden = run_count * 21 - 1;
+        assert_eq!(layout.row_ordinal(row_of(0)), 0);
+        assert_eq!(layout.row_ordinal(row_of(21)), 1);
+        assert_eq!(layout.row_ordinal(row_of(30)), 2);
+        assert_eq!(layout.row_at_ordinal(2), Some(row_of(42)));
+        assert_eq!(
+            layout.shown_rows_through(RowIdx::LAST),
+            MAX_ROWS - run_count * 20
+        );
+        assert_eq!(
+            layout.row_at_ordinal(run_count),
+            Some(row_of(last_hidden + 1))
+        );
+        assert_eq!(layout.row_at_ordinal(MAX_ROWS - run_count * 20), None);
+    }
+
+    #[test]
+    fn rows_hidden_to_the_end_have_no_ordinal_past_the_last_shown_row() {
+        let layout = rows_hidden(5, MAX_ROWS - 1);
+        assert_eq!(layout.shown_rows_through(RowIdx::LAST), 5);
+        assert_eq!(layout.row_at_ordinal(4), Some(row_of(4)));
+        assert_eq!(layout.row_at_ordinal(5), None);
+        assert_eq!(layout.row_ordinal(RowIdx::LAST), 5);
+    }
+
+    const ORDINAL_SPAN: u32 = 64;
+
+    fn sized_line() -> impl Strategy<Value = (u32, f32)> {
+        (0..ORDINAL_SPAN - 4, line_size())
+    }
+
+    // Counts by asking every line its size, which reads `hidden` and never the counted runs.
+    fn assert_ordinals_match_a_naive_count(
+        size_of: impl Fn(u32) -> f32,
+        ordinal: impl Fn(u32) -> u32,
+        through: impl Fn(u32) -> u32,
+        at_ordinal: impl Fn(u32) -> Option<u32>,
+    ) -> Result<(), TestCaseError> {
+        let mut shown = Vec::new();
+        for index in 0..ORDINAL_SPAN {
+            prop_assert_eq!(ordinal(index), shown.len() as u32);
+            if size_of(index) > 0.0 {
+                shown.push(index);
+            }
+            prop_assert_eq!(through(index), shown.len() as u32);
+        }
+        for (nth, index) in (0u32..).zip(&shown) {
+            prop_assert_eq!(at_ordinal(nth), Some(*index));
+        }
+        let past = shown.len() as u32;
+        prop_assert_eq!(at_ordinal(past), Some(ORDINAL_SPAN));
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn ordinals_match_a_naive_count_over_random_hidden_lines(
+            edits in prop::collection::vec(sized_line(), 0..48),
+            row_chunks in prop::collection::vec(row_chunk(), 0..32),
+            columns in prop::collection::vec(column_span(), 0..24),
+        ) {
+            let mut stepped = Layout::default();
+            for &(index, size) in &edits {
+                stepped.set_row_height(row_of(index), size);
+                stepped.set_col_width(col_of(index), size);
+            }
+            let built = Layout::from_sizes(&SheetSizes {
+                rows: expand_rows(&row_chunks),
+                columns,
+                ..SheetSizes::default()
+            });
+            for layout in [&stepped, &built] {
+                assert_ordinals_match_a_naive_count(
+                    |index| layout.row_height(row_of(index)),
+                    |index| layout.row_ordinal(row_of(index)),
+                    |index| layout.shown_rows_through(row_of(index)),
+                    |ordinal| layout.row_at_ordinal(ordinal).map(|row| row.get()),
+                )?;
+                assert_ordinals_match_a_naive_count(
+                    |index| layout.col_width(col_of(index)),
+                    |index| layout.col_ordinal(col_of(index)),
+                    |index| layout.shown_cols_through(col_of(index)),
+                    |ordinal| {
+                        layout
+                            .col_at_ordinal(ordinal)
+                            .map(|col| u32::from(col.get()))
+                    },
+                )?;
+            }
+        }
     }
 
     proptest! {

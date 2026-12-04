@@ -4,6 +4,7 @@ use std::rc::Rc;
 use zenkai_types::{CellPos, Range};
 
 use crate::grid::GridCell;
+use crate::range_union::RangeUnion;
 
 pub(crate) const KEPT_SLACK_ROWS: u32 = 100;
 pub(crate) const KEPT_SLACK_COLS: u16 = 20;
@@ -11,16 +12,17 @@ pub(crate) const KEPT_SLACK_COLS: u16 = 20;
 // Cells inside `covered` are replaced by `fresh`, so deleted ones disappear. Cells outside it
 // stay while within the slack, so rows scrolled past come back with their last values
 // when the workbook is busy; farther ones go, keeping memory near the viewport.
-// Only the kept cells are moved or cloned, never the whole old map.
-pub(crate) fn merge(
+// Only the kept cells are moved or cloned, never the whole old map. Each cell asks two
+// indexes built once from `covered`, so the cost does not grow with the number of ranges a
+// filtered sheet splits the view into.
+pub fn merge(
     old: Rc<HashMap<CellPos, GridCell>>,
     fresh: HashMap<CellPos, GridCell>,
     covered: &[Range],
 ) -> HashMap<CellPos, GridCell> {
-    let keep = |pos: &CellPos| {
-        !covered.iter().any(|range| range.contains(*pos))
-            && covered.iter().any(|range| near(range, *pos))
-    };
+    let inside = RangeUnion::new(covered.to_vec());
+    let near = RangeUnion::new(covered.iter().map(with_slack).collect());
+    let keep = |pos: &CellPos| !inside.contains(*pos) && near.contains(*pos);
     let mut merged = match Rc::try_unwrap(old) {
         Ok(mut owned) => {
             owned.retain(|pos, _| keep(pos));
@@ -36,17 +38,24 @@ pub(crate) fn merge(
     merged
 }
 
-fn near(range: &Range, pos: CellPos) -> bool {
-    pos.row >= range.start.row.offset(-i64::from(KEPT_SLACK_ROWS))
-        && pos.row <= range.end.row.offset(i64::from(KEPT_SLACK_ROWS))
-        && pos.col >= range.start.col.offset(-i64::from(KEPT_SLACK_COLS))
-        && pos.col <= range.end.col.offset(i64::from(KEPT_SLACK_COLS))
+fn with_slack(range: &Range) -> Range {
+    Range::new(
+        CellPos::new(
+            range.start.row.offset(-i64::from(KEPT_SLACK_ROWS)),
+            range.start.col.offset(-i64::from(KEPT_SLACK_COLS)),
+        ),
+        CellPos::new(
+            range.end.row.offset(i64::from(KEPT_SLACK_ROWS)),
+            range.end.col.offset(i64::from(KEPT_SLACK_COLS)),
+        ),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenkai_types::{CellStyle, ValueKind};
+    use proptest::prelude::*;
+    use zenkai_types::{CellStyle, ColIdx, RowIdx, ValueKind};
 
     fn pos(text: &str) -> CellPos {
         CellPos::parse_a1(text).unwrap()
@@ -120,5 +129,73 @@ mod tests {
         let result = merge(Rc::clone(&shared), cache(&[("A501", "new")]), &covered());
         assert_eq!(result.len(), 2);
         assert_eq!(shared.len(), 2);
+    }
+
+    fn at(row: u32, col: u16) -> CellPos {
+        CellPos::new(
+            RowIdx::clamped(i64::from(row)),
+            ColIdx::clamped(i64::from(col)),
+        )
+    }
+
+    fn linear_merge(
+        old: &HashMap<CellPos, GridCell>,
+        fresh: HashMap<CellPos, GridCell>,
+        covered: &[Range],
+    ) -> HashMap<CellPos, GridCell> {
+        let near = |range: &Range, pos: CellPos| {
+            pos.row >= range.start.row.offset(-i64::from(KEPT_SLACK_ROWS))
+                && pos.row <= range.end.row.offset(i64::from(KEPT_SLACK_ROWS))
+                && pos.col >= range.start.col.offset(-i64::from(KEPT_SLACK_COLS))
+                && pos.col <= range.end.col.offset(i64::from(KEPT_SLACK_COLS))
+        };
+        let mut merged: HashMap<CellPos, GridCell> = old
+            .iter()
+            .filter(|(pos, _)| {
+                !covered.iter().any(|range| range.contains(**pos))
+                    && covered.iter().any(|range| near(range, **pos))
+            })
+            .map(|(pos, cell)| (*pos, cell.clone()))
+            .collect();
+        merged.extend(fresh);
+        merged
+    }
+
+    // A filtered sheet covers one range per run of shown rows; some are single rows.
+    fn covered_ranges() -> impl Strategy<Value = Vec<Range>> {
+        proptest::collection::vec(
+            (0u32..600, 0u32..30, 0u16..60, 0u16..12).prop_map(|(row, height, col, width)| {
+                Range::new(at(row, col), at(row + height, col + width))
+            }),
+            0..40,
+        )
+    }
+
+    fn positions() -> impl Strategy<Value = Vec<CellPos>> {
+        proptest::collection::vec(
+            (0u32..800, 0u16..100).prop_map(|(row, col)| at(row, col)),
+            0..300,
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 500, ..ProptestConfig::default() })]
+
+        #[test]
+        fn merging_keeps_what_the_scan_of_every_range_kept(
+            covered in covered_ranges(),
+            known in positions(),
+            fresh in positions(),
+            shared in any::<bool>(),
+        ) {
+            let old: HashMap<CellPos, GridCell> =
+                known.into_iter().map(|place| (place, cell("old"))).collect();
+            let fresh: HashMap<CellPos, GridCell> =
+                fresh.into_iter().map(|place| (place, cell("new"))).collect();
+            let expected = linear_merge(&old, fresh.clone(), &covered);
+            let old = Rc::new(old);
+            let _still_shared = shared.then(|| Rc::clone(&old));
+            prop_assert_eq!(merge(old, fresh, &covered), expected);
+        }
     }
 }

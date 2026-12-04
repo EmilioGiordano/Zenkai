@@ -68,6 +68,8 @@ mod fill_series_controls;
 mod fill_series_dialog;
 mod fill_series_fields;
 mod fill_series_run;
+#[cfg(test)]
+mod filter_paths;
 mod filters;
 #[cfg(test)]
 mod focus_ring_paths;

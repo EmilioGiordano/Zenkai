@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::hint::black_box;
 use std::path::Path;
 use std::rc::Rc;
@@ -5,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use zenkai_engine::{Engine, Workbook, open_xlsx};
-use zenkai_grid::Layout;
+use zenkai_grid::{GridCell, Layout, cached_ranges, merge_cached_cells};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues};
 
 use crate::scale_memory as mem;
@@ -19,8 +20,13 @@ const MAX_COPY_BLOCKS: usize = 2_000;
 const MAX_COPY_CELLS: u64 = 1_000_000;
 // The rows a full-height window on a 1080p screen shows.
 const WINDOW_HEIGHT: f32 = 1_080.0;
+const WINDOW_WIDTH: f32 = 1_920.0;
 const FRAMES: u32 = 200;
 const FRAME_ROW_STEP: i64 = 5_000;
+// One wheel notch moves three rows (`on_scroll` in crates/grid/src/grid.rs).
+const WHEEL_ROWS: u32 = 3;
+const WHEEL_STEPS: u32 = 200;
+const WHEEL_MIDDLE_ROW: i64 = 500_000;
 
 pub struct Criterion<'a> {
     column: ColIdx,
@@ -69,6 +75,7 @@ pub fn run(path: &Path, first: &Criterion, second: &Criterion) -> Result<()> {
     apply(&recorder, &mut workbook, "filter_first", first)?;
     let layout = view_after_edit(&recorder, &workbook);
     frames(&recorder, &layout);
+    wheel_steps(&recorder, &workbook, &layout)?;
     let stage = recorder.begin("skipped_rows");
     let skipped = workbook.skipped_rows(SHEET, table)?.len();
     stage.end(&format!("rows={skipped}"));
@@ -181,6 +188,98 @@ fn frames(recorder: &Recorder, layout: &Layout) {
     stage.end(&format!(
         "frames={FRAMES} per_frame_us={per_frame_us:.1} rows_shown={shown}"
     ));
+}
+
+// What one wheel notch costs on the UI thread: the grid moves its origin three shown rows
+// and finds the rows on screen, then the app reads the cached ranges (those rows with one
+// screen above and below) from the engine and the grid merges them into its cache. A step
+// must not rebuild the hidden row index or touch the filter.
+fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Result<()> {
+    let cols = layout.shown_cols(ColIdx::default(), WINDOW_WIDTH);
+    for (name, start) in [
+        ("wheel_top", RowIdx::default()),
+        ("wheel_middle", RowIdx::clamped(WHEEL_MIDDLE_ROW)),
+    ] {
+        let stage = recorder.begin(name);
+        let started = Instant::now();
+        let mut top = layout.row_from(start);
+        let (mut cells, mut ranges, mut slowest_ms, mut merge_ms) = (0, 0, 0.0f64, 0.0f64);
+        let mut cache = Rc::new(HashMap::new());
+        for _ in 0..WHEEL_STEPS {
+            let step = Instant::now();
+            top = layout
+                .rows_after(top, WHEEL_ROWS)
+                .last()
+                .copied()
+                .unwrap_or(top);
+            let shown = layout.shown_rows(top, WINDOW_HEIGHT);
+            let margin = u32::try_from(shown.len()).unwrap_or(u32::MAX).max(1);
+            let mut rows = layout.rows_before(top, margin, RowIdx::default());
+            rows.extend(&shown);
+            if let Some(last) = shown.last() {
+                rows.extend(layout.rows_after(*last, margin));
+            }
+            let cached = cached_ranges(&rows, &cols, 0, 0);
+            let (read, fresh) = read_like_the_app(workbook, &cached)?;
+            let merging = Instant::now();
+            cache = Rc::new(merge_cached_cells(cache, fresh, &cached));
+            merge_ms += merging.elapsed().as_secs_f64() * 1000.0;
+            cells += read;
+            ranges += cached.len();
+            slowest_ms = slowest_ms.max(step.elapsed().as_secs_f64() * 1000.0);
+        }
+        let per_step_ms = started.elapsed().as_secs_f64() * 1000.0 / f64::from(WHEEL_STEPS);
+        let steps = WHEEL_STEPS as usize;
+        let rebuilt: Vec<&str> = recorder
+            .closed_names()
+            .into_iter()
+            .filter(|span| *span == "hidden_rows_index" || span.starts_with("filter_"))
+            .collect();
+        stage.end(&format!(
+            "steps={WHEEL_STEPS} per_step_ms={per_step_ms:.2} merge_ms={:.3} slowest_ms={slowest_ms:.2} cells_per_step={} ranges_per_step={} cached_cells={}",
+            merge_ms / f64::from(WHEEL_STEPS),
+            cells / steps,
+            ranges / steps,
+            cache.len()
+        ));
+        if !rebuilt.is_empty() {
+            bail!("a wheel step ran {rebuilt:?}");
+        }
+    }
+    Ok(())
+}
+
+// The engine calls `read_cells` and `add_rule_blanks` in crates/app/src/document.rs make for
+// every cell of the cached ranges: cells past the used range only ask for a rule style.
+fn read_like_the_app(
+    workbook: &Workbook,
+    ranges: &[Range],
+) -> Result<(usize, HashMap<CellPos, GridCell>)> {
+    let end = workbook.used_end(SHEET);
+    let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
+    let mut read = 0;
+    let mut fresh = HashMap::new();
+    for pos in ranges.iter().flat_map(Range::positions) {
+        black_box(workbook.rule_style(SHEET, pos)?);
+        if pos.row > limit.row || pos.col > limit.col {
+            continue;
+        }
+        let view = black_box(workbook.cell(SHEET, pos));
+        if !view.text.is_empty() {
+            let number_as_text = workbook.number_text_flag(SHEET, pos);
+            fresh.insert(
+                pos,
+                GridCell {
+                    text: view.text.into(),
+                    kind: view.kind,
+                    style: view.style,
+                    number_as_text,
+                },
+            );
+        }
+        read += 1;
+    }
+    Ok((read, fresh))
 }
 
 // Select Visible Cells Only over the table, then Copy: one engine copy per run of shown rows.
