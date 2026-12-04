@@ -7,7 +7,7 @@ use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::GridEvent;
 use zenkai_types::{CellPos, Range};
 
-use super::Workspace;
+use super::{Severity, Workspace};
 use crate::actions::Undo;
 use crate::focus_ring::{self, InputMode};
 
@@ -141,6 +141,16 @@ impl<'a> Harness<'a> {
                 .newest_first()
                 .map(|notice| notice.text.to_string())
                 .collect()
+        })
+    }
+
+    pub(super) fn notice_severity(&mut self, text: &str) -> Option<Severity> {
+        self.update(|workspace, _| {
+            workspace
+                .notices
+                .newest_first()
+                .find(|notice| notice.text == text)
+                .map(|notice| notice.severity)
         })
     }
 

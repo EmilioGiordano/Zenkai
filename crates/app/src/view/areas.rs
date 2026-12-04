@@ -42,7 +42,7 @@ fn whole_line(area: &Range) -> bool {
 pub(super) fn within_budget(areas: &[Range], budget: Budget) -> Result<(), EngineError> {
     if areas.len() > 1 && total_cells(areas, budget) > MAX_CELLS_ACROSS_AREAS {
         return Err(match budget {
-            Budget::Styled => EngineError::Rejected(t!("notice.style_too_many_cells").to_string()),
+            Budget::Styled => EngineError::StyleTooManyCells,
             Budget::Filled | Budget::Unlimited => EngineError::FillTooManyCells,
         });
     }
@@ -150,7 +150,7 @@ mod tests {
         assert!(within_budget(&under, Budget::Styled).is_ok());
         assert!(matches!(
             within_budget(&over, Budget::Styled),
-            Err(EngineError::Rejected(_))
+            Err(EngineError::StyleTooManyCells)
         ));
         assert!(matches!(
             within_budget(&over, Budget::Filled),
@@ -172,7 +172,7 @@ mod tests {
         let refused = in_every_area(&mut book, &areas, Budget::Styled, |book, range| {
             bold(book, range)
         });
-        assert!(matches!(refused, Err(EngineError::Rejected(_))));
+        assert!(matches!(refused, Err(EngineError::StyleTooManyCells)));
         assert!(!is_bold(&book, "A1"));
         assert_eq!(book.undo_depth(), depth);
     }

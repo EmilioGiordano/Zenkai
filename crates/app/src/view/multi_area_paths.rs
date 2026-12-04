@@ -5,6 +5,7 @@ use zenkai_types::{
     CellPos, DEFAULT_COL_WIDTH, FontName, FontSize, HAlign, Rotation, SheetId, StyleChange,
 };
 
+use super::Severity;
 use super::harness::Harness;
 use crate::actions;
 
@@ -282,6 +283,10 @@ fn a_style_command_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mu
     app.select_areas(&HUGE_AREAS);
     app.dispatch(actions::ToggleBold);
     assert!(app.notice_texts().contains(&too_many_styled_cells_notice()));
+    assert_eq!(
+        app.notice_severity(&too_many_styled_cells_notice()),
+        Some(Severity::Warning)
+    );
     assert!(!is_bold(&mut app, "A1"), "the first area was not written");
     assert_eq!(undo_depth(&mut app), depth, "no undo step was left");
 }
@@ -337,6 +342,10 @@ fn format_cells_ok_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mu
     });
     app.dispatch(actions::ApplyNumberFormat);
     assert!(app.notice_texts().contains(&too_many_styled_cells_notice()));
+    assert_eq!(
+        app.notice_severity(&too_many_styled_cells_notice()),
+        Some(Severity::Warning)
+    );
     let aligned = app.with_workbook(|workbook, _| workbook.cell(SHEET, at("A1")).style.align);
     assert_ne!(aligned, HAlign::Center, "the first area was not written");
     assert_eq!(undo_depth(&mut app), depth);
