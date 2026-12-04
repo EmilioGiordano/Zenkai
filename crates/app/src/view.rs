@@ -5265,11 +5265,9 @@ impl Render for Workspace {
                     this.customize_space(window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &ResetSpaceAppearance, _, cx| {
-                    this.reset_space_appearance(cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ResetSpaceAppearance, window, cx| {
+                this.reset_space_appearance(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseSpacePanel, window, cx| {
                 this.close_space_panel(window, cx)
             }))

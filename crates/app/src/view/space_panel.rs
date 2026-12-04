@@ -128,7 +128,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn reset_space_appearance(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reset_space_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .space_panel
             .as_ref()
@@ -137,6 +137,11 @@ impl Workspace {
             .unwrap_or_else(|| self.documents.current_space());
         self.documents
             .set_space_appearance(target, SpaceOverride::Default);
+        // The Reset button turns into a disabled one that takes no focus; Escape needs the
+        // focus to stay inside the panel to close it.
+        if let Some(panel) = self.space_panel.as_ref() {
+            window.focus(&panel.focus, cx);
+        }
         self.notify(Severity::Info, t!("space.follows_default_notice"), cx);
     }
 
@@ -442,5 +447,34 @@ impl Workspace {
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use zenkai_engine::Workbook;
+
+    use crate::actions;
+    use crate::view::harness::Harness;
+
+    #[gpui_kit::test]
+    fn after_reset_the_focus_stays_in_the_panel_and_escape_still_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+        app.dispatch(actions::CustomizeSpace);
+        app.update_in(|workspace, _, cx| workspace.edit_custom(cx, |_| {}));
+        app.settle();
+        let (panel, reset) = app.update(|workspace, _| {
+            let panel = workspace.space_panel.as_ref().expect("the panel is open");
+            (panel.focus.clone(), panel.reset_focus.clone())
+        });
+        app.update_in(|_, window, cx| window.focus(&reset, cx));
+        assert!(app.is_focused(&reset));
+        app.dispatch(actions::ResetSpaceAppearance);
+        assert!(app.is_focused(&panel), "the focus moved to the panel");
+        app.press("escape");
+        assert!(app.update(|workspace, _| workspace.space_panel.is_none()));
     }
 }
