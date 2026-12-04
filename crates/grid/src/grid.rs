@@ -494,8 +494,8 @@ impl Grid {
 
     fn scroll_origin(&self) -> CellPos {
         CellPos::new(
-            self.top.max(RowIdx::clamped(i64::from(self.frozen_rows))),
-            self.left.max(ColIdx::clamped(i64::from(self.frozen_cols))),
+            self.top.max(self.first_scrolled_row()),
+            self.left.max(self.first_scrolled_col()),
         )
     }
 
@@ -516,7 +516,7 @@ impl Grid {
             self.visible_rows()
         };
         let origin = self.scroll_origin();
-        let floor = RowIdx::clamped(i64::from(self.frozen_rows));
+        let floor = self.first_scrolled_row();
         let mut rows = self.layout.rows_before(origin.row, margin, floor);
         rows.extend(&self.shown_rows);
         if let Some(last) = self.shown_rows.last() {
@@ -987,7 +987,7 @@ impl Grid {
                     .last()
                     .is_none_or(|last| row > *last)
                 {
-                    let floor = RowIdx::clamped(i64::from(self.frozen_rows));
+                    let floor = self.first_scrolled_row();
                     top = self.layout.row_ending_at(row, height, floor);
                 }
             }
@@ -1001,7 +1001,7 @@ impl Grid {
                     .last()
                     .is_none_or(|last| col > *last)
                 {
-                    let floor = ColIdx::clamped(i64::from(self.frozen_cols));
+                    let floor = self.first_scrolled_col();
                     left = self.layout.col_ending_at(col, width, floor);
                 }
             }
@@ -1039,21 +1039,41 @@ impl Grid {
         self.shown_rows = self.layout.shown_rows(origin.row, height);
     }
 
+    // Positions on a scrollbar count shown lines past the frozen panes, so a filter that
+    // leaves few rows gives a bar over those rows and not over the row numbers.
     fn scroll_of(&self, axis: Axis) -> Scroll {
         let origin = self.scroll_origin();
+        let layout = &self.layout;
         match axis {
-            Axis::Vertical => Scroll {
-                first: origin.row.get() - self.frozen_rows,
-                visible: self.visible_rows(),
-                used: (self.used_end.row.get() + 1).saturating_sub(self.frozen_rows),
-            },
-            Axis::Horizontal => Scroll {
-                first: u32::from(origin.col.get() - self.frozen_cols),
-                visible: u32::from(self.visible_cols()),
-                used: (u32::from(self.used_end.col.get()) + 1)
-                    .saturating_sub(u32::from(self.frozen_cols)),
-            },
+            Axis::Vertical => {
+                let frozen = layout.row_ordinal(self.first_scrolled_row());
+                Scroll {
+                    first: layout.row_ordinal(origin.row).saturating_sub(frozen),
+                    visible: self.visible_rows(),
+                    used: layout
+                        .shown_rows_through(self.used_end.row)
+                        .saturating_sub(frozen),
+                }
+            }
+            Axis::Horizontal => {
+                let frozen = layout.col_ordinal(self.first_scrolled_col());
+                Scroll {
+                    first: layout.col_ordinal(origin.col).saturating_sub(frozen),
+                    visible: u32::from(self.visible_cols()),
+                    used: layout
+                        .shown_cols_through(self.used_end.col)
+                        .saturating_sub(frozen),
+                }
+            }
         }
+    }
+
+    fn first_scrolled_row(&self) -> RowIdx {
+        RowIdx::clamped(i64::from(self.frozen_rows))
+    }
+
+    fn first_scrolled_col(&self) -> ColIdx {
+        ColIdx::clamped(i64::from(self.frozen_cols))
     }
 
     fn track_of(&self, axis: Axis) -> Track {
@@ -1080,12 +1100,16 @@ impl Grid {
     fn scroll_to(&mut self, axis: Axis, first: u32, cx: &mut Context<Self>) {
         match axis {
             Axis::Vertical => {
-                let top = RowIdx::clamped(i64::from(first) + i64::from(self.frozen_rows));
-                self.top = self.layout.row_from(top);
+                let frozen = self.layout.row_ordinal(self.first_scrolled_row());
+                if let Some(top) = self.layout.row_at_ordinal(frozen.saturating_add(first)) {
+                    self.top = top;
+                }
             }
             Axis::Horizontal => {
-                let left = ColIdx::clamped(i64::from(first) + i64::from(self.frozen_cols));
-                self.left = self.layout.col_from(left);
+                let frozen = self.layout.col_ordinal(self.first_scrolled_col());
+                if let Some(left) = self.layout.col_at_ordinal(frozen.saturating_add(first)) {
+                    self.left = left;
+                }
             }
         }
         self.viewport_changed(cx);

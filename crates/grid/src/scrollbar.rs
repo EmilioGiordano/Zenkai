@@ -10,9 +10,9 @@ pub enum Axis {
     Horizontal,
 }
 
-// Where the viewport sits among the rows or columns past the frozen panes. `used` counts
-// them. The range ends when the last used one reaches the top, as in Excel, and runs
-// further once the user scrolled beyond it.
+// Where the viewport sits among the shown rows or columns past the frozen panes; hidden
+// ones are not counted. `used` counts them. The range ends when the last used one reaches
+// the top, as in Excel, and runs further once the user scrolled beyond it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scroll {
     pub first: u32,
