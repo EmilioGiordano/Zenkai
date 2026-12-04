@@ -27,6 +27,7 @@ const DELIMITERS: [Delimiter; 4] = [
 ];
 const TITLE_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 30.0;
+const SETTINGS_WRAP_GAP: f32 = 8.0;
 const FOOTER_HEIGHT: f32 = 34.0;
 // Under the height of the row, so the ring of a choice has room inside the section.
 const CHOICE_HEIGHT: f32 = 28.0;
@@ -385,7 +386,7 @@ impl CsvPreview {
         .collect();
         let options = h_flex()
             .flex_wrap()
-            .gap_2()
+            .gap_3()
             .items_center()
             .child(group(
                 "csv-separator-group",
@@ -393,16 +394,18 @@ impl CsvPreview {
                 true,
                 separators,
             ))
-            .child(
-                group(
-                    "csv-decimal-group",
-                    t!("csv.decimal"),
-                    reading_open,
-                    decimals,
-                )
-                .ml(rem_px(8.0)),
-            )
-            .child(group("csv-dates-group", t!("csv.dates"), reading_open, dates).ml(rem_px(8.0)));
+            .child(group(
+                "csv-decimal-group",
+                t!("csv.decimal"),
+                reading_open,
+                decimals,
+            ))
+            .child(group(
+                "csv-dates-group",
+                t!("csv.dates"),
+                reading_open,
+                dates,
+            ));
         let summary = div()
             .flex_none()
             .whitespace_nowrap()
@@ -419,7 +422,7 @@ impl CsvPreview {
             .flex_none()
             .flex_wrap()
             .justify_between()
-            .gap_2()
+            .gap(rem_px(SETTINGS_WRAP_GAP))
             .items_center()
             .text_sm()
             .child(options)
@@ -532,7 +535,7 @@ mod tests {
 
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, Bounds, Context, Entity, FocusHandle, Focusable as _, IntoElement, Modifiers,
+        AppContext, Bounds, Context, Entity, Focusable as _, IntoElement, Modifiers,
         ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
         WindowBounds, WindowOptions, div, point, px, size,
     };
@@ -542,11 +545,11 @@ mod tests {
     use super::super::details::{NOTE_HEIGHT, PANEL_HEIGHT};
     use super::super::table::table_height;
     use super::{
-        CsvPreview, FOOTER_HEIGHT, RING_ROOM, ROW_HEIGHT, SEPARATOR_STOPS, Span, TITLE_HEIGHT, fit,
-        reveal_offset,
+        CsvPreview, FOOTER_HEIGHT, RING_ROOM, ROW_HEIGHT, SETTINGS_WRAP_GAP, Span, TITLE_HEIGHT,
+        fit, reveal_offset,
     };
     use crate::entry::FileSeen;
-    use crate::focus_ring::{InputMode, input_mode, keyboard_focus, pointer_listener};
+    use crate::focus_ring::{InputMode, input_mode, pointer_listener, switch_to, take_rings_drawn};
 
     #[test]
     fn the_section_leaves_room_for_the_thin_ring() {
@@ -614,82 +617,77 @@ mod tests {
             cx.run_until_parked();
         };
 
-        settle(cx);
-
-        let preview = host.read_with(cx, |host, _| host.preview.clone());
-        let handles: Vec<FocusHandle> = preview.read_with(cx, |preview, _| {
-            preview
-                .button_stops
-                .iter()
-                .chain(preview.note_stops.iter())
-                .chain([&preview.keep_all_stop, &preview.strip, &preview.radios])
-                .cloned()
-                .collect()
-        });
-        let first_separator = preview.read_with(cx, |preview, _| {
-            preview.button_stops[SEPARATOR_STOPS].clone()
-        });
-
-        let ringed = |cx: &mut TestAppContext| -> usize {
-            cx.update_window(window, |_, window, cx| {
-                handles
-                    .iter()
-                    .filter(|handle| keyboard_focus(handle, window, cx))
-                    .count()
-            })
-            .expect("the test window is open")
+        let rings_drawn = |cx: &mut TestAppContext| -> usize {
+            take_rings_drawn();
+            settle(cx);
+            take_rings_drawn()
         };
 
-        cx.update_window(window, |_, window, cx| {
-            window.focus(&first_separator, cx);
-        })
-        .expect("the test window is open");
+        let set_input_mode = |cx: &mut TestAppContext, mode: InputMode| {
+            cx.update_window(window, |_, window, cx| switch_to(mode, window, cx))
+                .expect("the test window is open");
+        };
+
         settle(cx);
 
         assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Pointer);
-        assert!(
-            cx.update_window(window, |_, window, _| first_separator.is_focused(window))
-                .expect("the test window is open")
-        );
         assert_eq!(
-            ringed(cx),
+            rings_drawn(cx),
             0,
-            "a focused stop shows no ring in pointer mode"
+            "a dialog opened with no key draws no ring"
         );
+
+        let preview = host.read_with(cx, |host, _| host.preview.clone());
+        let stops = preview.read_with(cx, |preview, _| preview.tab_stops());
+        assert!(stops > 0);
+        for stop in 0..stops {
+            cx.update_window(window, |_, window, cx| window.press("tab", cx))
+                .expect("the test window is open");
+            settle(cx);
+            assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
+            assert!(
+                rings_drawn(cx) >= 1,
+                "stop {stop} drew no ring in Keyboard mode"
+            );
+
+            set_input_mode(cx, InputMode::Pointer);
+            assert_eq!(
+                rings_drawn(cx),
+                0,
+                "stop {stop} drew a ring in Pointer mode"
+            );
+        }
 
         cx.update_window(window, |_, window, cx| window.press("tab", cx))
             .expect("the test window is open");
         settle(cx);
-
         assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
-        assert_eq!(ringed(cx), 1, "Tab puts the ring on the next stop");
+        assert!(
+            rings_drawn(cx) >= 1,
+            "Tab brings the ring back in Keyboard mode"
+        );
 
         VisualTestContext::from_window(window, cx)
             .simulate_click(point(px(640.0), px(75.0)), Modifiers::default());
         settle(cx);
-
         assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Pointer);
-        assert_eq!(ringed(cx), 0, "a click hides the ring");
-
-        cx.update_window(window, |_, window, cx| window.press("tab", cx))
-            .expect("the test window is open");
-        settle(cx);
-
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
-        assert_eq!(ringed(cx), 1, "the next key brings the ring back");
+        assert_eq!(rings_drawn(cx), 0, "a click hides the ring");
     }
 
     #[test]
     fn the_blocks_add_up_to_the_height_of_the_dialog() {
-        let blocks = TITLE_HEIGHT
-            + ROW_HEIGHT * 2.0
+        let rest = TITLE_HEIGHT
+            + ROW_HEIGHT
             + NOTE_HEIGHT
             + table_height(12)
             + PANEL_HEIGHT
             + FOOTER_HEIGHT;
         let gaps = 12.0 * 6.0;
         let padding_and_border = 16.0 * 2.0 + 2.0;
-        assert_eq!(blocks + gaps + padding_and_border, fit::DIALOG_HEIGHT);
+        let single_line = rest + ROW_HEIGHT + gaps + padding_and_border;
+        let wrapped = rest + ROW_HEIGHT * 2.0 + SETTINGS_WRAP_GAP + gaps + padding_and_border;
+        assert!(single_line < fit::DIALOG_HEIGHT);
+        assert_eq!(wrapped, fit::DIALOG_HEIGHT);
     }
 
     #[test]

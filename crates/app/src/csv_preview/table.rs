@@ -6,11 +6,10 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::columns::{Format, general_text, is_number};
-use super::controls::ring_color;
 use super::fit::ROW_HEIGHT;
 use super::words::{format_label, header_label};
 use super::{CsvPreview, columns_height};
-use crate::focus_ring::keyboard_focus;
+use crate::focus_ring::{keyboard_focus, line_color};
 use crate::interface_scale::rem_px;
 
 pub const HEADER_HEIGHT: f32 = 48.0;
@@ -23,6 +22,8 @@ pub fn table_height(rows: usize) -> f32 {
 
 // Drawn 3px inside the header so a 1px gap separates it from the 2px selection outline.
 fn strip_ring(theme: &Theme) -> Div {
+    #[cfg(test)]
+    crate::focus_ring::note_ring_drawn();
     div()
         .absolute()
         .top(px(3.0))
@@ -31,7 +32,7 @@ fn strip_ring(theme: &Theme) -> Div {
         .bottom(px(3.0))
         .rounded(px(1.0))
         .border_1()
-        .border_color(ring_color(theme))
+        .border_color(line_color(theme))
 }
 
 fn selection_outline(theme: &Theme) -> Div {

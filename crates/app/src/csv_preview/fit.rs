@@ -1,6 +1,6 @@
 use super::columns::SAMPLE_ROWS;
 
-pub const DIALOG_HEIGHT: f32 = 696.0;
+pub const DIALOG_HEIGHT: f32 = 734.0;
 pub const ROW_HEIGHT: f32 = 22.0;
 pub const MIN_ROWS: usize = 4;
 const TALL_WINDOW: f32 = 768.0;
@@ -54,21 +54,22 @@ mod tests {
 
     #[test]
     fn a_tall_window_shows_every_row_48_pixels_from_the_top() {
-        let tall = fit(800.0, 1.0);
+        let tall = fit(840.0, 1.0);
         assert_eq!(tall.top, 48.0);
-        assert_eq!(tall.height, 696.0);
+        assert_eq!(tall.height, 734.0);
         assert_eq!(tall.rows, 12);
         assert!(!tall.scrolls);
-        assert_eq!(fit(768.0, 1.0).rows, 12);
+        assert_eq!(fit(806.0, 1.0).rows, 12);
     }
 
     #[test]
     fn a_window_a_little_short_drops_sample_rows_first() {
         let fitted = fit(700.0, 1.0);
         assert_eq!(fitted.top, 24.0);
-        assert_eq!(fitted.height, 652.0);
-        assert_eq!(fitted.rows, 10);
+        assert_eq!(fitted.height, 646.0);
+        assert_eq!(fitted.rows, 8);
         assert!(!fitted.scrolls);
+        assert_eq!(fit(800.0, 1.0).rows, 11);
         assert_eq!(fit(767.0, 1.0).top, 24.0);
     }
 
@@ -79,13 +80,14 @@ mod tests {
         assert_eq!(fitted.height, 472.0);
         assert_eq!(fitted.rows, 4);
         assert!(fitted.scrolls);
+        assert!(fit(590.0, 1.0).scrolls);
     }
 
     #[test]
     fn a_larger_interface_scale_takes_more_room() {
         let fitted = fit(1000.0, 1.25);
         assert_eq!(fitted.rows, 12);
-        assert_eq!(fitted.height, 870.0);
+        assert_eq!(fitted.height, 917.5);
         let squeezed = fit(800.0, 1.5);
         assert!(squeezed.rows < 12 && squeezed.rows >= MIN_ROWS);
         assert!(squeezed.height <= 800.0 - 48.0 - 24.0);

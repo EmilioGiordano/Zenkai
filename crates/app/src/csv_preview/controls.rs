@@ -62,13 +62,9 @@ pub fn labelled(label: &str, key: &str, underlined: bool) -> Div {
         .child(parts.after.to_string())
 }
 
-pub fn ring_color(theme: &Theme) -> Hsla {
-    crate::focus_ring::focus_ring(theme)
-        .first()
-        .map_or(theme.ring, |layer| layer.color)
-}
-
 pub fn focus_ring(theme: &Theme) -> Div {
+    #[cfg(test)]
+    crate::focus_ring::note_ring_drawn();
     div()
         .absolute()
         .top(px(-RING_REACH))
@@ -77,7 +73,7 @@ pub fn focus_ring(theme: &Theme) -> Div {
         .bottom(px(-RING_REACH))
         .rounded(px(4.0))
         .border_1()
-        .border_color(ring_color(theme))
+        .border_color(crate::focus_ring::line_color(theme))
 }
 
 pub const DISABLED_OPACITY: f32 = 0.55;
@@ -123,7 +119,7 @@ mod tests {
     use gpui_kit::component::Theme;
     use gpui_kit::{Styled, rgb};
 
-    use super::{RING_REACH, focus_ring, mnemonic, ring_color};
+    use super::{RING_REACH, focus_ring, mnemonic};
 
     #[test]
     fn the_overlay_ring_reaches_two_pixels_and_uses_the_shared_ring_colour() {
@@ -131,11 +127,12 @@ mod tests {
         theme.popover = rgb(0xFFFFFF).into();
         theme.foreground = rgb(0x000000).into();
         theme.ring = theme.popover;
-        let shared = crate::focus_ring::focus_ring(&theme);
+        let expected = crate::focus_ring::line_color(&theme);
         assert_eq!(RING_REACH, 2.0);
-        assert_eq!(ring_color(&theme), shared[0].color);
+        crate::focus_ring::take_rings_drawn();
         let mut overlay = focus_ring(&theme);
-        assert_eq!(overlay.style().border_color, Some(shared[0].color));
+        assert_eq!(overlay.style().border_color, Some(expected));
+        assert_eq!(crate::focus_ring::take_rings_drawn(), 1);
     }
 
     #[test]
