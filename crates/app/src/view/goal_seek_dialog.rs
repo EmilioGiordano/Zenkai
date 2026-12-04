@@ -1,19 +1,19 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::Language;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
 use super::goal_seek::{Entry, Session, Status};
-use super::size_dialog::{ButtonLook, dialog_button};
 use crate::actions::{
     ApplyGoalSeek, CloseGoalSeek, FocusNextControl, FocusPreviousControl, KeepGoalSeek,
 };
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::contrast::readable;
-use crate::focus_ring::focus_field;
 use crate::goal_seek::{closest_text, headline, refusal_text};
 use crate::interface_scale::rem_px;
 use crate::line_size::Separator;
@@ -21,6 +21,7 @@ use crate::line_size::Separator;
 const DIALOG_WIDTH: f32 = 420.0;
 const DIALOG_TOP: f32 = 96.0;
 const FIELD_HEIGHT: f32 = 30.0;
+const SECTION_GAP: f32 = 16.0;
 const ENGLISH_LABEL_WIDTH: f32 = 132.0;
 // `Para cambiar la celda:` measures about 150 px at 14 px.
 const SPANISH_LABEL_WIDTH: f32 = 160.0;
@@ -45,7 +46,7 @@ fn field_row(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let calm = Calm::of(cx.theme(), cx);
     let focused = input.focus_handle(cx).is_focused(window);
     h_flex()
         .items_center()
@@ -58,30 +59,30 @@ fn field_row(
                 .child(label),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(rem_px(FIELD_HEIGHT))
-                .px(rem_px(8.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .bg(theme.popover)
-                .when(focused, |field| focus_field(field, theme, cx))
-                .child(
-                    Input::new(input)
-                        .px_0()
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .aria_label(label),
-                ),
+            field_surface(
+                div()
+                    .id(label)
+                    .flex_1()
+                    .min_w_0()
+                    .h(rem_px(FIELD_HEIGHT))
+                    .px(rem_px(8.0))
+                    .flex()
+                    .items_center(),
+                &calm,
+                FieldMode::of(focused, false),
+            )
+            .child(
+                Input::new(input)
+                    .px_0()
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .aria_label(label),
+            ),
         )
 }
 
-fn value_row(label: &'static str, value: String, theme: &Theme) -> impl IntoElement {
+fn value_row(label: &'static str, value: String, calm: &Calm) -> impl IntoElement {
     h_flex()
         .gap_2()
         .child(
@@ -89,26 +90,19 @@ fn value_row(label: &'static str, value: String, theme: &Theme) -> impl IntoElem
                 .w(rem_px(label_width()))
                 .flex_none()
                 .text_sm()
-                .text_color(theme.muted_foreground)
+                .text_color(calm.muted_text)
                 .child(label),
         )
         .child(div().flex_1().min_w_0().text_sm().child(value))
 }
 
-pub(super) fn dialog_panel(theme: &Theme) -> Div {
-    v_flex()
+pub(super) fn dialog_panel(calm: &Calm) -> Div {
+    calm.shell(v_flex())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .w(rem_px(DIALOG_WIDTH))
-        .p_4()
-        .gap_3()
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .border_1()
-        .border_color(theme.border)
-        .rounded_lg()
-        .shadow_lg()
+        .gap(rem_px(SECTION_GAP))
 }
 
 // The scrim keeps clicks and the wheel from reaching the sheet behind the dialog.
@@ -222,7 +216,7 @@ impl Workspace {
                 (window, theme, cx),
                 || Box::new(ApplyGoalSeek),
             ));
-        let panel = dialog_panel(theme)
+        let panel = dialog_panel(&Calm::of(theme, cx))
             .id("goal-seek-dialog")
             .key_context("GoalSeekDialog")
             .track_focus(&entry.focus)
@@ -295,7 +289,7 @@ impl Workspace {
                 (window, theme, cx),
                 || Box::new(KeepGoalSeek),
             ));
-        let panel = dialog_panel(theme)
+        let panel = dialog_panel(&Calm::of(theme, cx))
             .id("goal-seek-status")
             .key_context("GoalSeekStatus")
             .track_focus(&status.focus)
@@ -334,12 +328,12 @@ impl Workspace {
             .child(value_row(
                 t!("goal.target"),
                 status.seek.checked.target_text.clone(),
-                theme,
+                &Calm::of(theme, cx),
             ))
             .child(value_row(
                 t!("goal.current"),
                 status.end.reached_text.clone(),
-                theme,
+                &Calm::of(theme, cx),
             ))
             .children(detail.map(|text| {
                 div()
