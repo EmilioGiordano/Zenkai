@@ -1,5 +1,6 @@
 use std::hint::black_box;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
@@ -158,14 +159,15 @@ fn view_after_edit(recorder: &Recorder, workbook: &Workbook) -> Layout {
     layout
 }
 
-// What the grid does with the layout on every frame: render clones it, then the rows
-// that fill the window are found from the scroll origin.
+// What the grid does with the layout on every frame: render clones the Rc it keeps the
+// layout in, then the rows that fill the window are found from the scroll origin.
 fn frames(recorder: &Recorder, layout: &Layout) {
+    let kept = Rc::new(layout.clone());
     let stage = recorder.begin("frames");
     let start = Instant::now();
     let mut shown = 0;
     for frame in 0..FRAMES {
-        let cloned = black_box(layout.clone());
+        let cloned = black_box(Rc::clone(&kept));
         let top = cloned.row_from(RowIdx::clamped(i64::from(frame) * FRAME_ROW_STEP));
         shown += cloned.shown_rows(top, WINDOW_HEIGHT).len();
     }
