@@ -529,7 +529,7 @@ enum Replacing {
     Original(Vec<Unsupported>),
 }
 
-fn activates_button(event: &KeyDownEvent) -> bool {
+pub(crate) fn activates_button(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 

@@ -328,9 +328,18 @@ impl GenerateDialog {
         self.changed(cx);
     }
 
-    fn choose_kind(&mut self, column: usize, choice: KindChoice, cx: &mut Context<Self>) {
+    // The row that was pressed leaves with its menu, and a focus that leaves the tree would
+    // take Escape with it.
+    fn choose_kind(
+        &mut self,
+        column: usize,
+        choice: KindChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.draft.set_kind_choice(column, choice);
         self.panel = None;
+        window.focus(&self.focus, cx);
         self.changed(cx);
     }
 
@@ -358,9 +367,10 @@ impl GenerateDialog {
     fn discard_header(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.draft.discard(column);
         let original = self.draft.columns()[column].header.clone();
-        self.columns[column]
-            .header
-            .update(cx, |input, cx| input.set_value(original, window, cx));
+        let header = self.columns[column].header.clone();
+        header.update(cx, |input, cx| input.set_value(original, window, cx));
+        let handle = header.focus_handle(cx);
+        window.focus(&handle, cx);
         self.changed(cx);
     }
 
@@ -385,6 +395,7 @@ impl GenerateDialog {
     fn remove_column(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.draft.remove_added_column(column);
         self.rebuild_columns(window, cx);
+        window.focus(&self.focus, cx);
         self.changed(cx);
     }
 }
