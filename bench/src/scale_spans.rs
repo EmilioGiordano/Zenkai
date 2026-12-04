@@ -27,14 +27,16 @@ struct SpanCost {
 struct Opened {
     start: Instant,
     heap_at_start: usize,
-    peak_seen: usize,
+    peak_seen: Arc<AtomicUsize>,
 }
 
-// The allocator keeps a single peak. A span resets it when it opens, so every enclosing span
-// and the stage first take in the peak reached so far, and a closing span hands its own up.
+// The allocator keeps a single peak. A span resets it when it opens, so every span still
+// open, on any thread, and the stage first take in the peak reached so far, and a closing
+// span hands its own to the ones still open.
 #[derive(Default)]
 pub struct Recorder {
     closed: Mutex<Vec<SpanCost>>,
+    open: Mutex<Vec<Arc<AtomicUsize>>>,
     stage_peak: AtomicUsize,
 }
 
@@ -78,18 +80,21 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
-        let peak = PEAK.peak_usage();
-        for outer in span.scope().skip(1) {
-            if let Some(opened) = outer.extensions_mut().get_mut::<Opened>() {
-                opened.peak_seen = opened.peak_seen.max(peak);
+        let peak_seen = Arc::new(AtomicUsize::new(0));
+        {
+            let mut open = recorder.open.lock().unwrap_or_else(PoisonError::into_inner);
+            let peak = PEAK.peak_usage();
+            for seen in open.iter() {
+                seen.fetch_max(peak, Ordering::Relaxed);
             }
+            recorder.stage_peak.fetch_max(peak, Ordering::Relaxed);
+            PEAK.reset_peak_usage();
+            open.push(Arc::clone(&peak_seen));
         }
-        recorder.stage_peak.fetch_max(peak, Ordering::Relaxed);
-        PEAK.reset_peak_usage();
         span.extensions_mut().insert(Opened {
             start: Instant::now(),
             heap_at_start: PEAK.current_usage(),
-            peak_seen: 0,
+            peak_seen,
         });
     }
 
@@ -103,12 +108,18 @@ where
         let Some(recorder) = self.0.recorder() else {
             return;
         };
-        let peak = opened.peak_seen.max(PEAK.peak_usage());
-        if let Some(parent) = span.parent()
-            && let Some(outer) = parent.extensions_mut().get_mut::<Opened>()
-        {
-            outer.peak_seen = outer.peak_seen.max(peak);
-        }
+        let peak = {
+            let mut open = recorder.open.lock().unwrap_or_else(PoisonError::into_inner);
+            open.retain(|seen| !Arc::ptr_eq(seen, &opened.peak_seen));
+            let peak = opened
+                .peak_seen
+                .load(Ordering::Relaxed)
+                .max(PEAK.peak_usage());
+            for seen in open.iter() {
+                seen.fetch_max(peak, Ordering::Relaxed);
+            }
+            peak
+        };
         recorder.stage_peak.fetch_max(peak, Ordering::Relaxed);
         recorder
             .closed
@@ -306,6 +317,24 @@ mod tests {
         assert!(growth(&costs, "first") >= BLOCK);
         assert!(growth(&costs, "second") < BLOCK / 2);
         assert!(growth(&costs, "outer") >= BLOCK);
+    }
+
+    #[test]
+    fn a_span_on_another_thread_keeps_the_peak_of_a_span_still_open() {
+        let costs = record(|| {
+            let _outer = info_span!("outer").entered();
+            allocate_and_free();
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            std::thread::spawn(move || {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    let _worker = info_span!("worker").entered();
+                });
+            })
+            .join()
+            .unwrap();
+        });
+        assert!(growth(&costs, "outer") >= BLOCK);
+        assert!(growth(&costs, "worker") < BLOCK / 2);
     }
 
     #[test]
