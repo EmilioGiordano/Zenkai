@@ -32,9 +32,10 @@ const TITLE_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SETTINGS_WRAP_GAP: f32 = 8.0;
 const FOOTER_HEIGHT: f32 = 34.0;
-// The section clips what is drawn past its edge, and a focus ring reaches 2px past a stop: the
-// section is that much larger on every side, and its content stays where it was.
-const RING_ROOM: f32 = 3.0;
+// The section clips what is drawn past its edge, and the wash of an option row bleeds 8px past
+// its content and its focus ring 5px: the section is that much larger on every side, and its
+// content stays where it was.
+const RING_ROOM: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Span {
@@ -489,7 +490,7 @@ mod tests {
     #[test]
     fn the_section_leaves_room_for_the_thin_ring() {
         assert_eq!(RING_REACH, 2.0);
-        assert_eq!(RING_ROOM, 3.0);
+        assert_eq!(RING_ROOM, 8.0);
         const { assert!(RING_ROOM > RING_REACH) };
     }
 
