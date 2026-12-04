@@ -1,20 +1,23 @@
 use std::ops::Range;
 
-use gpui_kit::base::{Disableable, h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::h_flex;
 use gpui_kit::component::scroll::ScrollbarAxis;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
+use super::dialog_button::{ButtonLook, dialog_button, disabled_dialog_button};
+use super::dialog_controls::dialog_panel;
+use super::text_columns_widgets::footer;
 use super::{Severity, Workspace};
 use crate::actions::{
     CancelUnhide, ConfirmUnhide, FocusNextControl, FocusPreviousControl, UnhideExtendDown,
     UnhideExtendUp, UnhideFirstRow, UnhideFocusDown, UnhideFocusUp, UnhideLastRow, UnhideMoveDown,
     UnhideMoveUp, UnhideSelectAll, UnhideToggleRow,
 };
-use crate::focus_ring::{focus_ring, inset_focus_ring, keyboard_focus};
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 use crate::sheet_tabs;
@@ -24,73 +27,9 @@ const DIALOG_WIDTH: f32 = 400.0;
 const DIALOG_TOP: f32 = 96.0;
 const DIALOG_BOTTOM_MARGIN: f32 = 16.0;
 // Everything in the dialog that is not the list: title, label, footer, hint, padding, gaps.
-const CHROME_HEIGHT: f32 = 230.0;
+const CHROME_HEIGHT: f32 = 268.0;
 const ROW_PADDING: f32 = 8.0;
 const SCROLL_GUTTER: f32 = 12.0;
-const CHECK: &str = "✓";
-
-#[derive(Clone, Copy)]
-enum ButtonEmphasis {
-    Standard,
-    Primary,
-}
-
-#[derive(Clone, Copy)]
-enum ButtonState<'a> {
-    Enabled(&'a FocusHandle),
-    Disabled,
-}
-
-// A button the dialog focuses itself, so its ring is the shared one and not the widget's own.
-fn dialog_button(
-    id: &'static str,
-    label: &'static str,
-    state: ButtonState<'_>,
-    emphasis: ButtonEmphasis,
-    action: Box<dyn Action>,
-    (window, theme, cx): (&Window, &gpui_kit::component::Theme, &App),
-) -> impl IntoElement {
-    let focused = match state {
-        ButtonState::Enabled(handle) => keyboard_focus(handle, window, cx),
-        ButtonState::Disabled => false,
-    };
-    let on_key = action.boxed_clone();
-    let on_click = action;
-    let mut wrapper = div()
-        .id(id)
-        .key_context("UnhideButton")
-        .role(Role::Button)
-        .aria_label(label)
-        .rounded_md()
-        .when(focused, |el| el.shadow(focus_ring(theme)))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if super::activates_button(event) {
-                window.dispatch_action(on_key.boxed_clone(), cx);
-            }
-        });
-    let disabled = match state {
-        ButtonState::Enabled(handle) => {
-            wrapper = wrapper.track_focus(handle);
-            false
-        }
-        ButtonState::Disabled => {
-            wrapper = wrapper.a11y_synthetic_children(|builder| {
-                builder.parent_node().set_disabled();
-            });
-            true
-        }
-    };
-    let button = Button::new((id, 1usize))
-        .label(label)
-        .tab_stop(false)
-        .disabled(disabled)
-        .on_click(move |_, window, cx| window.dispatch_action(on_click.boxed_clone(), cx));
-    let button = match emphasis {
-        ButtonEmphasis::Standard => button,
-        ButtonEmphasis::Primary => button.primary(),
-    };
-    wrapper.child(button)
-}
 
 impl Workspace {
     pub(super) fn open_unhide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,7 +215,8 @@ impl Workspace {
         let Some(dialog) = self.unhide.as_ref() else {
             return Vec::new();
         };
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
+        let wash = calm.row_wash;
         let list_ring = keyboard_focus(&dialog.list_focus, window, cx);
         range
             .filter_map(|row| {
@@ -296,15 +236,21 @@ impl Workspace {
                         .pr(rem_px(right_pad))
                         .gap_2()
                         .items_center()
-                        .when(selected, |el| el.bg(theme.list_active))
-                        .when(focused, |el| el.shadow(inset_focus_ring(theme)))
+                        .when(selected, |el| el.bg(calm.secondary_active))
+                        .when(!selected, |el| el.hover(move |style| style.bg(wash)))
+                        .when(focused, |el| el.shadow(calm.inset_focus()))
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             this.click_unhide_row(row, event, window, cx)
                         }))
                         .child(
                             div()
                                 .w(rem_px(16.0))
-                                .child(if selected { CHECK } else { "" }),
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .children(selected.then(|| {
+                                    Icon::new(IconName::Check).size_3p5().text_color(calm.ink)
+                                })),
                         )
                         .child(
                             div()
@@ -314,6 +260,7 @@ impl Workspace {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_sm()
+                                .text_color(calm.ink)
                                 .child(sheet.name.clone()),
                         ),
                 )
@@ -327,7 +274,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         let dialog = self.unhide.as_ref()?;
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let unit = f32::from(rem_px(1.0).to_pixels(window.rem_size()));
         let room = f32::from(window.viewport_size().height) / unit
             - DIALOG_TOP
@@ -346,6 +293,7 @@ impl Workspace {
         } else {
             t!("unhide.count_other", n = chosen, m = total)
         };
+        let list_ring = keyboard_focus(&dialog.list_focus, window, cx);
         let list = div()
             .id("unhide-list-box")
             .key_context("UnhideList")
@@ -356,9 +304,15 @@ impl Workspace {
             .h(rem_px(ROW_HEIGHT * shown as f32 + 2.0))
             .flex_none()
             .border_1()
-            .border_color(theme.muted_foreground)
+            .border_color(if list_ring {
+                calm.keyboard_border()
+            } else {
+                calm.hairline
+            })
             .rounded_md()
             .overflow_hidden()
+            .bg(calm.field_bg)
+            .when(list_ring, |frame| frame.shadow(calm.flush_focus()))
             .child(
                 uniform_list(
                     "unhide-list",
@@ -374,69 +328,66 @@ impl Workspace {
                 &dialog.scroll,
                 "unhide-scrollbar",
                 ScrollbarAxis::Vertical,
-                theme.muted_foreground,
+                calm.muted_text,
             ));
-        let footer = h_flex()
-            .items_center()
-            .gap_2()
+        let ok = if chosen > 0 {
+            dialog_button(
+                "unhide-ok",
+                t!("button.ok"),
+                &dialog.ok_focus,
+                ButtonLook::Primary,
+                (window, cx),
+                || Box::new(ConfirmUnhide),
+            )
+            .key_context("UnhideButton")
+        } else {
+            disabled_dialog_button("unhide-ok", t!("button.ok"), cx)
+        };
+        let footer = footer(&calm)
             .child(
                 div()
                     .flex_1()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(count),
             )
-            .child(dialog_button(
-                "unhide-cancel",
-                t!("button.cancel"),
-                ButtonState::Enabled(&dialog.cancel_focus),
-                ButtonEmphasis::Standard,
-                Box::new(CancelUnhide),
-                (window, theme, cx),
-            ))
-            .child(dialog_button(
-                "unhide-ok",
-                t!("button.ok"),
-                if chosen > 0 {
-                    ButtonState::Enabled(&dialog.ok_focus)
-                } else {
-                    ButtonState::Disabled
-                },
-                ButtonEmphasis::Primary,
-                Box::new(ConfirmUnhide),
-                (window, theme, cx),
-            ));
-        let panel = v_flex()
+            .child(
+                dialog_button(
+                    "unhide-cancel",
+                    t!("button.cancel"),
+                    &dialog.cancel_focus,
+                    ButtonLook::Standard,
+                    (window, cx),
+                    || Box::new(CancelUnhide),
+                )
+                .key_context("UnhideButton"),
+            )
+            .child(ok);
+        let panel = dialog_panel(&calm, DIALOG_WIDTH)
             .id("unhide-dialog")
             .key_context("UnhideDialog")
             .track_focus(&dialog.dialog_focus)
             .role(Role::Dialog)
             .aria_label(t!("unhide.title"))
-            .occlude()
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_unhide_focus(true, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_unhide_focus(false, window, cx)
             }))
-            .w(rem_px(DIALOG_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(calm.ink)
                     .child(t!("unhide.title")),
             )
-            .child(div().text_sm().child(t!("unhide.label")))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(calm.muted_text)
+                    .child(t!("unhide.label")),
+            )
             .child(list)
             .child(footer)
             .child(
@@ -444,7 +395,7 @@ impl Workspace {
                     .h(rem_px(32.0))
                     .flex_none()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(t!("unhide.hint")),
             );
         Some(
