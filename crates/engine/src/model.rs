@@ -577,6 +577,15 @@ impl CachedModel {
         let dimension = ws.dimension();
         Some(position(dimension.max_row, dimension.max_column))
     }
+
+    #[cfg(test)]
+    pub(crate) fn pin_used_end(&self, sheet: SheetId, last: CellPos) {
+        let extent = Extent {
+            last: Some(last),
+            spills: false,
+        };
+        self.cache().insert(sheet, extent);
+    }
 }
 
 impl Deref for CachedModel {

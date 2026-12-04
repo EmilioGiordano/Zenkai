@@ -1,12 +1,12 @@
 // The cached used end of every sheet equals a fresh walk of the sheet after any edit,
 // undo or redo, including spills that grow or shrink on another sheet and steps that
-// move or remove sheets.
+// move or remove sheets. A copy, which is cut at that end, matches one that walks.
 #![allow(clippy::unwrap_used)]
 
 use proptest::prelude::*;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
-use crate::workbook::{Engine, Workbook};
+use crate::workbook::{Engine, Workbook, select};
 
 const ROWS: i64 = 8;
 const COLS: i64 = 6;
@@ -83,6 +83,26 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+fn block() -> impl Strategy<Value = Range> {
+    (0..ROWS + 3, 0..COLS + 2, 0..4i64, 0..4i64).prop_map(|(row, col, height, width)| {
+        Range::new(pos(row, col), pos(row + height, col + width))
+    })
+}
+
+fn walked_copy(book: &mut Workbook, sheet: SheetId, block: Range) -> serde_json::Value {
+    book.model.select_without_invalidation(|model| {
+        select(model, sheet, block).unwrap();
+        serde_json::to_value(model.copy_to_clipboard().unwrap()).unwrap()
+    })
+}
+
+fn assert_copies_match_walked(book: &mut Workbook, sheet: SheetId, block: Range) {
+    let walked = walked_copy(book, sheet, block);
+    let copied = book.copy(sheet, block).unwrap();
+    assert_eq!(copied.payload, walked, "{block:?} on sheet {}", sheet.0);
+    assert_eq!(Some(copied.text.as_str()), walked["csv"].as_str());
+}
+
 fn apply(book: &mut Workbook, op: &Op) {
     let span = |a, b, c, d| Range::new(pos(a, b), pos(c, d));
     // Refused edits are fine here: only the used end afterwards is under test.
@@ -137,6 +157,29 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn copying_any_block_matches_a_copy_that_walks_the_sheet(
+        ops in prop::collection::vec(op(), 1..24),
+        blocks in prop::collection::vec(block(), 1..4),
+    ) {
+        let mut book = Workbook::new_empty().unwrap();
+        book.add_sheet().unwrap();
+        book = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "two sheets").unwrap();
+        for op in &ops {
+            apply(&mut book, op);
+            for warm in [false, true] {
+                if warm {
+                    book.warm_used_areas();
+                }
+                for sheet in book.sheets() {
+                    for block in &blocks {
+                        assert_copies_match_walked(&mut book, sheet.id, *block);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -164,4 +207,72 @@ fn a_spill_shrunk_while_evaluating_reaches_the_cached_end() {
     }
     assert_eq!(book.used_end(SheetId(0)), pos(0, 1));
     assert_eq!(Some(book.used_end(SheetId(0))), book.walked_end(SheetId(0)));
+}
+
+// A1:D20 under a filter that shows three runs of rows, the header in the first, each run
+// copied on its own as Select Visible Cells and Ctrl+C do.
+#[test]
+fn copying_each_visible_block_matches_a_copy_that_walks_the_sheet() {
+    let sheet = SheetId(0);
+    let mut book = Workbook::new_empty().unwrap();
+    let header: Vec<String> = ["Item", "Qty", "Price", "Total"].map(String::from).to_vec();
+    book.set_inputs(sheet, pos(0, 0), &[header]).unwrap();
+    let rows: Vec<Vec<String>> = (2..=20)
+        .map(|row| {
+            vec![
+                format!("item {row}"),
+                (row % 7).to_string(),
+                format!("{}.5", row * 3),
+                format!("=B{row}*C{row}"),
+            ]
+        })
+        .collect();
+    book.set_inputs(sheet, pos(1, 0), &rows).unwrap();
+    book.apply_style(
+        sheet,
+        Range::new(pos(0, 0), pos(0, 3)),
+        StyleChange::Bold(true),
+    )
+    .unwrap();
+    book.set_number_format(sheet, Range::new(pos(1, 3), pos(19, 3)), "#,##0.00")
+        .unwrap();
+    for (first, last) in [(3, 5), (9, 14)] {
+        book.set_rows_hidden(sheet, Range::new(pos(first, 0), pos(last, 0)), true)
+            .unwrap();
+    }
+    let blocks = [
+        Range::new(pos(0, 0), pos(2, 3)),
+        Range::new(pos(6, 0), pos(8, 3)),
+        Range::new(pos(15, 0), pos(19, 3)),
+        Range::new(pos(15, 0), pos(40, 6)),
+    ];
+    for block in blocks {
+        assert_copies_match_walked(&mut book, sheet, block);
+    }
+    book.warm_used_areas();
+    for block in blocks {
+        assert_copies_match_walked(&mut book, sheet, block);
+    }
+    book.clear_all(sheet, Range::new(pos(19, 0), pos(19, 3)))
+        .unwrap();
+    for block in blocks {
+        assert_copies_match_walked(&mut book, sheet, block);
+    }
+}
+
+// The cached end is pinned short of the cells on purpose: a copy that still reached them
+// would have walked the sheet, which costs every cell of it on each copied block.
+#[test]
+fn a_copy_is_cut_at_the_cached_end_without_walking_the_sheet() {
+    let sheet = SheetId(0);
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = (1..=10)
+        .map(|row| vec![row.to_string(), format!("b{row}"), format!("c{row}")])
+        .collect();
+    book.set_inputs(sheet, pos(0, 0), &rows).unwrap();
+    book.model.pin_used_end(sheet, pos(2, 1));
+    let copied = book.copy(sheet, Range::new(pos(0, 0), pos(9, 2))).unwrap();
+    assert_eq!(copied.payload["range"], serde_json::json!([1, 1, 3, 2]));
+    let lines: Vec<&str> = copied.text.lines().collect();
+    assert_eq!(lines, ["1\tb1", "2\tb2", "3\tb3"]);
 }
