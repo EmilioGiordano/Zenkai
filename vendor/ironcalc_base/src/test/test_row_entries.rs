@@ -7,6 +7,8 @@ use crate::UserModel;
 
 // Rows 0 to 13 can hold entries; 0 is outside the sheet, as a damaged file can have it.
 const HIGHEST_ROW: i32 = 13;
+// Inserted rows push entries past the highest row they start at.
+const LAST_CHECKED_ROW: i32 = 60;
 // A column with no cells and no column entry, so a cell there takes its row's style.
 const EMPTY_COLUMN: i32 = 50;
 
@@ -87,7 +89,7 @@ fn assert_lookups_match_a_scan(model: &UserModel, scan_over: &[Row], context: &s
         "{context}: {rows:?}"
     );
     let worksheet = model.get_model().workbook.worksheet(0).unwrap();
-    for row in -1..=HIGHEST_ROW + 4 {
+    for row in -1..=LAST_CHECKED_ROW {
         let expected = scanned(scan_over, row);
         assert_eq!(worksheet.row_entry(row), expected, "{context}: row {row}");
         assert_eq!(
