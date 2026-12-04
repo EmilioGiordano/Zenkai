@@ -6,9 +6,12 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button, stop_of};
+use super::dialog_controls::list_option;
 use super::notice_card::{EDGE_GAP, STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use crate::actions::CloseMessages;
 use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const PANEL_WIDTH: f32 = 480.0;
@@ -82,10 +85,24 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_messages(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_messages(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let panel = self.messages.as_ref()?;
         let calm = Calm::of(cx);
-        let wash = calm.row_wash;
+        let ring = keyboard_focus(&panel.focus, window, cx);
+        let close_focus = stop_of("messages-close", window, cx);
+        let close = dialog_button(
+            "messages-close",
+            "✕",
+            &close_focus,
+            ButtonLook::Square,
+            (window, cx),
+            || Box::new(CloseMessages),
+        )
+        .aria_label(t!("gen.close"));
         let theme = cx.theme();
         let chosen = self.notices.index_of(panel.selected);
         let rows: Vec<_> = self
@@ -96,64 +113,59 @@ impl Workspace {
                 let (icon, color) = severity_icon(notice.severity, theme);
                 let selected = index == chosen;
                 let id = notice.id();
-                h_flex()
-                    .id(("message", index))
-                    .role(Role::ListBoxOption)
-                    .aria_label(format!(
-                        "{} {}: {}",
-                        notice.time,
-                        severity_title(notice.severity),
-                        notice.text
-                    ))
-                    .aria_selected(selected)
-                    .gap_2()
-                    .items_start()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if selected {
-                        calm.focus_border
-                    } else {
-                        transparent_black()
-                    })
-                    .when(selected, |row| row.bg(calm.secondary_active))
-                    .when(!selected, |row| row.hover(move |style| style.bg(wash)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_message(id, cx)))
-                    .child(
-                        div()
-                            .w(rem_px(TIME_WIDTH))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(calm.muted_text)
-                            .child(notice.time.clone()),
-                    )
-                    .child(Icon::new(icon).text_color(color).flex_none())
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(calm.ink)
-                                    .child(notice.text.clone()),
-                            )
-                            .children(notice.detail().map(|detail| {
-                                div()
-                                    .text_xs()
-                                    .text_color(calm.muted_text)
-                                    .child(detail.clone())
-                            })),
-                    )
-                    .child(
-                        Button::new(("message-copy", index))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Copy)
-                            .accessibility_label(t!("notice.copy"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.copy_message(id, cx))),
-                    )
+                list_option(
+                    h_flex()
+                        .id(("message", index))
+                        .role(Role::ListBoxOption)
+                        .aria_label(format!(
+                            "{} {}: {}",
+                            notice.time,
+                            severity_title(notice.severity),
+                            notice.text
+                        ))
+                        .aria_selected(selected)
+                        .gap_2()
+                        .items_start()
+                        .px_2()
+                        .py_1p5(),
+                    selected,
+                    &calm,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.select_message(id, cx)))
+                .child(
+                    div()
+                        .w(rem_px(TIME_WIDTH))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(calm.muted_text)
+                        .child(notice.time.clone()),
+                )
+                .child(Icon::new(icon).text_color(color).flex_none())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(calm.ink)
+                                .child(notice.text.clone()),
+                        )
+                        .children(notice.detail().map(|detail| {
+                            div()
+                                .text_xs()
+                                .text_color(calm.muted_text)
+                                .child(detail.clone())
+                        })),
+                )
+                .child(
+                    Button::new(("message-copy", index))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Copy)
+                        .accessibility_label(t!("notice.copy"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy_message(id, cx))),
+                )
             })
             .collect();
         let list = if rows.is_empty() {
@@ -205,7 +217,11 @@ impl Workspace {
                                 .max_h(rem_px(PANEL_MAX_HEIGHT))
                                 .gap_2()
                                 .p_3()
-                                .focus_visible(|panel| panel.border_color(calm.focus_border))
+                                .when(ring, |panel| {
+                                    panel
+                                        .border_color(calm.keyboard_border())
+                                        .shadow(calm.flush_focus())
+                                })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     h_flex()
@@ -221,19 +237,7 @@ impl Workspace {
                                                 .text_color(calm.ink)
                                                 .child(t!("messages.title")),
                                         )
-                                        .child(
-                                            Button::new("messages-close")
-                                                .ghost()
-                                                .small()
-                                                .icon(IconName::Close)
-                                                .accessibility_label(t!("gen.close"))
-                                                .on_click(|_, window, cx| {
-                                                    window.dispatch_action(
-                                                        Box::new(CloseMessages),
-                                                        cx,
-                                                    )
-                                                }),
-                                        ),
+                                        .child(close),
                                 )
                                 .child(list),
                         ),
