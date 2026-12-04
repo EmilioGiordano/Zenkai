@@ -122,6 +122,8 @@ fn formula() -> impl Strategy<Value = String> {
         2 => range().prop_map(|r| format!("=SUBTOTAL(9,{r})")),
         1 => range().prop_map(|r| format!("=SUBTOTAL(103,{r})")),
         1 => (range(), cell()).prop_map(|(r, a)| format!("=1+SUBTOTAL(109,{r})*{a}")),
+        // Over both sheets at once, hiding rows on either changes it.
+        1 => (range(), range()).prop_map(|(a, b)| format!("=SUBTOTAL(109,{a},{b})")),
         2 => Just("=SUM(total)*2".to_string()),
         1 => Just("=SUM(A1:T3)".to_string()),
         1 => Just("=SUM(Sheet2!B:B)".to_string()),
