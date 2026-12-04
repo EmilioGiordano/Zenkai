@@ -44,13 +44,13 @@ fn status_text(sheet: Option<&str>, active: CellPos, flag: &str) -> String {
 }
 
 impl Workspace {
-    pub(super) fn conversion_origin(&self, cx: &App) -> Option<(WorkbookId, SheetId, Range)> {
+    pub(super) fn conversion_origin(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(WorkbookId, SheetId, Range)> {
+        let range = self.single_area(cx)?;
         let document = self.documents.sheet_on_screen()?;
-        Some((
-            document.id,
-            document.sheet,
-            self.grid.read(cx).selection().range(),
-        ))
+        Some((document.id, document.sheet, range))
     }
 
     // The active cell's error state for the status bar and context menu: the engine

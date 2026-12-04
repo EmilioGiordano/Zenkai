@@ -90,6 +90,9 @@ impl Workspace {
         {
             return;
         }
+        if self.refuse_several_areas(cx) {
+            return;
+        }
         let Some(clip) = self.current_clip(cx) else {
             self.notify(Severity::Info, t!("notice.paste_special_empty"), cx);
             return;

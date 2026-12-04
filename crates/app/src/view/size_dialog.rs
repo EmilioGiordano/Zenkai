@@ -77,6 +77,9 @@ impl Workspace {
         {
             return;
         }
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -86,7 +89,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let lines = Lines::of(axis, self.selection(cx));
+        let lines = Lines::of(axis, selection);
         let separator = Separator::of(zenkai_i18n::active().language());
         let prefill = Prefill::of(lines, &sizes);
         let prefill_text = prefill.text(axis, separator);
@@ -186,9 +189,8 @@ impl Workspace {
             return;
         };
         self.edit(window, cx, move |workbook| {
-            workbook.as_one_undo_step(|workbook| match lines.axis {
-                LineAxis::Row => autofit::fit_rows(workbook, sheet, lines),
-                LineAxis::Column => autofit::fit_columns(workbook, sheet, lines),
+            workbook.as_one_undo_step(|workbook| {
+                autofit::fit_lines(workbook, sheet, lines.axis, &[lines])
             })
         });
     }
@@ -199,8 +201,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lines = Lines::of(axis, self.selection(cx));
-        self.auto_fit(lines, window, cx);
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        let lines = Lines::union_of(axis, &self.selected_areas(cx));
+        self.edit(window, cx, move |workbook| {
+            workbook.as_one_undo_step(|workbook| autofit::fit_lines(workbook, sheet, axis, &lines))
+        });
     }
 
     pub(super) fn render_size_dialog(

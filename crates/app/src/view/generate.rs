@@ -64,7 +64,9 @@ impl Workspace {
             .map(|info| info.name.clone())
             .unwrap_or_default()
             .into();
-        let selection = self.selection(cx);
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         self.read_sheet_then(
             window,
             cx,

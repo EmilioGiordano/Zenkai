@@ -4,9 +4,10 @@ use gpui_kit::{
     TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
+use zenkai_grid::GridEvent;
 use zenkai_types::{CellPos, Range};
 
-use super::Workspace;
+use super::{Severity, Workspace};
 use crate::actions::Undo;
 use crate::focus_ring::{self, InputMode};
 
@@ -126,6 +127,53 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn select_areas(&mut self, areas: &[&str]) {
+        let ranges: Vec<Range> = areas
+            .iter()
+            .map(|area| Range::parse_a1(area).unwrap_or_else(|| panic!("{area} is not a range")))
+            .collect();
+        let grid = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.grid.clone());
+        grid.update(self.cx, |grid, cx| grid.select_ranges(&ranges, cx));
+        self.settle();
+    }
+
+    // What Ctrl+Enter ends a typed entry with: the grid asks to fill every selected area.
+    pub(super) fn commit_to_selection(&mut self, text: &str) {
+        let grid = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.grid.clone());
+        grid.update(self.cx, |grid, cx| {
+            cx.emit(GridEvent::CommitToSelection {
+                pos: grid.selection().active,
+                text: text.to_string(),
+                ranges: grid.selected_areas(),
+            })
+        });
+        self.settle();
+    }
+
+    pub(super) fn notice_texts(&mut self) -> Vec<String> {
+        self.update(|workspace, _| {
+            workspace
+                .notices
+                .newest_first()
+                .map(|notice| notice.text.to_string())
+                .collect()
+        })
+    }
+
+    pub(super) fn notice_severity(&mut self, text: &str) -> Option<Severity> {
+        self.update(|workspace, _| {
+            workspace
+                .notices
+                .newest_first()
+                .find(|notice| notice.text == text)
+                .map(|notice| notice.severity)
+        })
+    }
+
     pub(super) fn drawn_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.settle();
         VisualTestContext::from_window(self.window, self.cx).debug_bounds(selector)
@@ -206,6 +254,20 @@ impl<'a> Harness<'a> {
             let workbook = document.workbook().expect("no recalculation is running");
             read(&workbook, document.sheet)
         })
+    }
+
+    pub(super) fn update_in_window<R>(
+        &mut self,
+        change: impl FnOnce(
+            &mut Workspace,
+            &mut gpui_kit::Window,
+            &mut gpui_kit::Context<Workspace>,
+        ) -> R,
+    ) -> R {
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        let result = self.workspace.update_in(&mut window, change);
+        self.settle();
+        result
     }
 
     pub(super) fn update<R>(

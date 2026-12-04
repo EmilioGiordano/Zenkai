@@ -6,6 +6,7 @@ use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{MAX_COLS, MAX_ROWS, Range, Rotation, SheetId, StyleChange, WorkbookId};
 
+use super::areas::{Budget, in_every_area};
 use super::{Severity, Workspace};
 use crate::document::EditMark;
 use crate::filter::apply::{Ended, JobOutcome};
@@ -72,7 +73,7 @@ fn was_cancelled(ended: Ended) -> bool {
 fn apply_rotation(
     wb: &mut Workbook,
     sheet: SheetId,
-    range: Range,
+    areas: &[Range],
     change: StyleChange,
     cancelled: impl Fn() -> bool,
 ) -> Result<Ended, EngineError> {
@@ -80,7 +81,9 @@ fn apply_rotation(
         return Ok(Ended::Skipped);
     }
     let depth = wb.undo_depth();
-    wb.apply_style(sheet, range, change)?;
+    in_every_area(wb, areas, Budget::Styled, |wb, range| {
+        wb.apply_style(sheet, range, change.clone())
+    })?;
     if !cancelled() {
         return Ok(Ended::Applied);
     }
@@ -93,8 +96,8 @@ fn apply_rotation(
     })
 }
 
-fn runs_in_background(range: Range) -> bool {
-    range.cell_count() > BACKGROUND_CELLS
+fn runs_in_background(areas: &[Range]) -> bool {
+    areas.iter().map(|range| range.cell_count()).sum::<u64>() > BACKGROUND_CELLS
 }
 
 fn rotation_label(range: Range) -> SharedString {
@@ -157,9 +160,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
-        if runs_in_background(range) {
-            self.rotate_in_background(sheet, range, change, window, cx);
+        let areas = self.selected_areas(cx);
+        if runs_in_background(&areas) {
+            self.rotate_in_background(sheet, areas, change, window, cx);
         } else {
             self.style(change, window, cx);
         }
@@ -168,7 +171,7 @@ impl Workspace {
     fn rotate_in_background(
         &mut self,
         sheet: SheetId,
-        range: Range,
+        areas: Vec<Range>,
         change: StyleChange,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -193,13 +196,16 @@ impl Workspace {
         let Some(mark) = self.documents.get(id).map(|document| document.edit_mark()) else {
             return;
         };
-        let label = rotation_label(range);
+        let label = match areas.as_slice() {
+            [only] => rotation_label(*only),
+            _ => t!("busy.rotating").into(),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let outcome = Arc::new(JobOutcome::default());
         let (job_cancel, job_outcome) = (cancel.clone(), outcome.clone());
         let queued = self.edit_document(id, window, cx, move |wb| {
             let cancelled = || job_cancel.load(Ordering::SeqCst);
-            match apply_rotation(wb, sheet, range, change, cancelled) {
+            match apply_rotation(wb, sheet, &areas, change, cancelled) {
                 Ok(ended) => {
                     job_outcome.set(ended);
                     Ok(())
@@ -323,11 +329,11 @@ mod tests {
     #[test]
     fn only_a_selection_over_200_000_cells_runs_in_the_background() {
         assert_eq!(BACKGROUND_CELLS, 200_000);
-        assert!(!runs_in_background(range("A1:A200000")));
-        assert!(runs_in_background(range("A1:A200001")));
-        assert!(!runs_in_background(range("A1:XFD12")));
-        assert!(runs_in_background(range("A1:XFD13")));
-        assert!(runs_in_background(range("B1:B1048576")));
+        assert!(!runs_in_background(&[range("A1:A200000")]));
+        assert!(runs_in_background(&[range("A1:A200001")]));
+        assert!(!runs_in_background(&[range("A1:XFD12")]));
+        assert!(runs_in_background(&[range("A1:XFD13")]));
+        assert!(runs_in_background(&[range("B1:B1048576")]));
     }
 
     const SHEET: SheetId = SheetId(0);
@@ -357,7 +363,7 @@ mod tests {
     #[test]
     fn a_large_selection_rotates_and_undoes_in_one_step() {
         let mut book = column_with_text();
-        let ended = apply_rotation(&mut book, SHEET, whole_column(), turn(), || false).unwrap();
+        let ended = apply_rotation(&mut book, SHEET, &[whole_column()], turn(), || false).unwrap();
         assert_eq!(ended, Ended::Applied);
         assert_eq!(rotation_of_b2(&book), Rotation::Degrees(45));
         book.undo().unwrap();
@@ -368,7 +374,7 @@ mod tests {
     #[test]
     fn a_rotation_cancelled_before_it_starts_writes_nothing_and_leaves_no_step() {
         let mut book = column_with_text();
-        let ended = apply_rotation(&mut book, SHEET, whole_column(), turn(), || true).unwrap();
+        let ended = apply_rotation(&mut book, SHEET, &[whole_column()], turn(), || true).unwrap();
         assert_eq!(ended, Ended::Skipped);
         assert_eq!(rotation_of_b2(&book), Rotation::Off);
         book.undo().unwrap();
@@ -390,7 +396,7 @@ mod tests {
         let ended = apply_rotation(
             &mut book,
             SHEET,
-            whole_column(),
+            &[whole_column()],
             turn(),
             cancelled_after_the_write,
         )
