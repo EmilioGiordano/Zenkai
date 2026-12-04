@@ -18,7 +18,7 @@ Today's dialogs read as busy because five elements compete at once: heavy `muted
 The calm style reduces visual noise while keeping control boundaries and keyboard navigation unmistakable:
 
 1. **Calm WCAG-compliant control borders at rest** (`control_border`, ~3.16–3.40:1 neutral gray) on interactive inputs, comboboxes, secondary buttons, and unchecked radios/checkboxes, paired with a subtle surface lift in Dark (`#141414`) or soft elevation shadow in Light (`0 1px 2px rgba(10, 10, 10, 0.06)`). Faint hairlines (`hairline`) are reserved strictly for non-interactive section dividers and table rules.
-2. **Softened 2 px focus geometry + low-alpha outer halo** instead of a harsh saturated wireframe box. Every focused control adds a non-color thickness or concentric-ring change in `focus_border` (>= `5.39:1` Dark, >= `5.66:1` Light, `19.56:1` High Contrast) using outer-only GPUI shadows over solid control fills.
+2. **Softened 2 px focus geometry + low-alpha outer halo** instead of a harsh saturated wireframe box. Every focused control adds a non-color thickness or concentric-ring change in `focus_border` (>= `7.04:1` Dark, >= `7.06:1` Light with the default grey ring, >= `3:1` on a palette theme that keeps its tinted ring, `19.56:1` High Contrast) using outer-only GPUI shadows over solid control fills.
 3. **Neutral ink for primary buttons and checked controls** (`#f3f3f3` Dark, `#191919` Light; `#ffff00` in High Contrast), so color appears only on the single focused control or an error.
 4. **Borderless sections with generous spacing** and subtle `1 px` hairline dividers in Dark and Light (High Contrast keeps crisp `1 px` white group boxes). Explanatory hints next to disabled groups sit outside the dimmed container at full opacity.
 5. **Muted secondary text** for lead instructions, section titles, option descriptions, explanatory hints and Series examples, guarded at >= 4.5:1 on both `dialog_bg` and `row_wash`.
@@ -41,9 +41,9 @@ All colors are derived from existing `Theme` tokens (`crates/app/src/theme.rs`, 
 | `hairline_strong` | Dark: `fg.opacity(0.18)`; Light: `fg.opacity(0.22)`; HC: `fg` — dialog shell & popup list frame only | `#fafafa2e` (`#353535`) | `#0a0a0a38` (`#c9c9c9`) | `#ffffff` |
 | `control_border` | Dark: `mix(popover, fg, 0.38)`; Light: `mix(popover, fg, 0.47)`; HC: `fg` — resting inputs, combos, secondary buttons, unchecked radios/checks | `#656565` | `#8c8c8c` | `#ffffff` |
 | `border_hover` | Dark: `mix(popover, fg, 0.52)`; Light: `mix(popover, fg, 0.60)`, each pulled toward `fg` until it reads >= 3:1 on `field_bg`, `dialog_bg` and `row_wash_comp` and sits 0.5 above `control_border` on each; HC: `fg` (border stays white; hover uses `#333333` fill) | `#878787` | `#6c6c6c` | `#ffffff` |
-| `row_wash_comp` | Dark: `mix(popover, fg, 0.06)`; Light: `mix(popover, fg, 0.04)`; HC: `#333333` (opaque fill for hover & focus-row pill/gap) | `#191919` | `#f5f5f5` | `#333333` |
-| `focus_border` | `calm_focus(theme)` (see below); HC: `theme.ring` | `#658fd5` | `#3f5db0` | `#ffff00` |
-| `focus_halo` | Dark: `focus_border.opacity(0.22)`; Light: `focus_border.opacity(0.16)`; HC: none | `rgba(101,143,213,0.22)` (`#1e2737`) | `rgba(63,93,176,0.16)` (`#e0e5f2`) | none |
+| `row_wash_comp` | Dark: `mix(popover, fg, 0.06)`; Light: `mix(popover, fg, 0.04)`; HC: `#333333` (opaque fill for hover & focus-row pill/gap) | `#181818` | `#f5f5f5` | `#333333` |
+| `focus_border` | `calm_focus(theme)` (see below); HC: `theme.ring` | `#a3a3a3` (palette themes keep their tinted ring) | `#535353` (palette themes keep their tinted ring) | `#ffff00` |
+| `focus_halo` | Dark: `focus_border.opacity(0.22)`; Light: `focus_border.opacity(0.16)`; HC: none | `rgba(163,163,163,0.22)` (`#2c2c2c` on `dialog_bg`) | `rgba(83,83,83,0.16)` (`#e3e3e3` on `dialog_bg`) | none |
 | `primary_bg` | Dark: `mix(fg, pop, 0.03)`; Light: `mix(fg, pop, 0.06)`; HC: `button_primary` | `#f3f3f3` | `#191919` | `#ffff00` |
 | `primary_hover` | Dark: `mix(fg, pop, 0.12)`; Light: `mix(fg, pop, 0.16)`, pulled toward `fg` until `primary_fg` reads >= 4.5:1 on it; HC: `#333333` (yellow border kept, `#ffffff` text) | `#dddddd` | `#313131` | `#333333` |
 | `primary_active` | Dark: `mix(fg, pop, 0.20)`; Light: `mix(fg, pop, 0.24)`; same guard against `primary_fg`; HC: `#ffffff` (with `#000000` text) | `#cacaca` | `#454545` | `#ffffff` |
@@ -79,11 +79,11 @@ All ratios use WCAG 2.1 relative luminance (`crates/app/src/contrast.rs`). Requi
 | `control_border` vs `dialog_bg` (resting secondary button & radio/check) | `3.40:1` (`#656565` / `#0a0a0a`) | `3.36:1` (`#8c8c8c` / `#ffffff`) | `21.00:1` (`#ffffff` / `#000000`) | >= 3.0:1 |
 | `control_border` vs `row_wash_comp` (unchecked radio/check on washed row) | `3.02:1` (`#656565` / `#191919`) | `3.08:1` (`#8c8c8c` / `#f5f5f5`) | `12.63:1` (`#ffffff` / `#333333`) | >= 3.0:1 |
 | `border_hover` vs `field_bg` (hovered text field & combobox) | `5.13:1` (`#878787` / `#141414`) | `5.25:1` (`#6c6c6c` / `#ffffff`) | `12.63:1` (`#ffffff` / `#333333`) | >= 3.0:1 |
-| `focus_border` vs `dialog_bg` (outer focus ring / 2nd border px) | `6.07:1` (`#658fd5` / `#0a0a0a`) | `6.17:1` (`#3f5db0` / `#ffffff`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
-| `focus_border` vs `field_bg` (focused text field & combobox) | `5.65:1` (`#658fd5` / `#141414`) | `6.17:1` (`#3f5db0` / `#ffffff`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
-| `focus_border` vs `row_wash_comp` (unchecked & checked radio/check ring) | `5.39:1` (`#658fd5` / `#191919`) | `5.66:1` (`#3f5db0` / `#f5f5f5`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
-| `focus_border` vs `focus_halo` on `dialog_bg` | `4.60:1` (`#658fd5` / `#1e2737`) | `4.89:1` (`#3f5db0` / `#e0e5f2`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
-| `focus_border` vs `focus_halo` on `row_wash_comp` | `3.90:1` (`#658fd5` / `#2a3342`) | `4.54:1` (`#3f5db0` / `#d8ddea`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
+| `focus_border` vs `dialog_bg` (outer focus ring / 2nd border px) | `7.85:1` (`#a3a3a3` / `#0a0a0a`) | `7.69:1` (`#535353` / `#ffffff`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
+| `focus_border` vs `field_bg` (focused text field & combobox) | `7.30:1` (`#a3a3a3` / `#141414`) | `7.69:1` (`#535353` / `#ffffff`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
+| `focus_border` vs `row_wash_comp` (unchecked & checked radio/check ring) | `7.04:1` (`#a3a3a3` / `#181818`) | `7.06:1` (`#535353` / `#f5f5f5`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
+| `focus_border` vs `focus_halo` on `dialog_bg` | `5.57:1` (`#a3a3a3` / `#2c2c2c`) | `6.02:1` (`#535353` / `#e3e3e3`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
+| `focus_border` vs `focus_halo` on `row_wash_comp` | `4.75:1` (`#a3a3a3` / `#373737`) | `5.56:1` (`#535353` / `#dbdbdb`) | `19.56:1` (`#ffff00` / `#000000`) | >= 3.0:1 |
 | `danger_text` vs `dialog_bg` (error text & invalid focus ring) | `7.16:1` (`#f87171` / `#0a0a0a`) | `6.47:1` (`#b91c1c` / `#ffffff`) | `7.57:1` (`#ff6b6b` / `#000000`) | >= 4.5:1 |
 | `danger_text` vs `field_bg` (invalid text field border) | `6.66:1` (`#f87171` / `#141414`) | `6.47:1` (`#b91c1c` / `#ffffff`) | `7.57:1` (`#ff6b6b` / `#000000`) | >= 3.0:1 |
 | `primary_fg` on `primary_bg` (primary button & checked mark) | `17.84:1` (`#0a0a0a` / `#f3f3f3`) | `17.58:1` (`#ffffff` / `#191919`) | `19.56:1` (`#000000` / `#ffff00`) | >= 4.5:1 |
@@ -132,7 +132,7 @@ GPUI paints `Vec<BoxShadow>` in list order (index `0` bottommost, last index top
     - Let `gap_bg = row_wash_comp` (`#191919` Dark / `#f5f5f5` Light) when the glyph sits inside a focused option row, or `dialog_bg` (`#0a0a0a` / `#ffffff`) for primary buttons and standalone controls.
     - Shadow vec:
       1. `BoxShadow::new(px(0.0), px(0.0), focus_halo).spread_radius(px(5.0))` (outer `2 px` soft halo, `3..5 px`)
-      2. `BoxShadow::new(px(0.0), px(0.0), focus_border).spread_radius(px(3.0))` (`2 px` crisp ring, `1..3 px`, `5.39:1` Dark / `5.66:1` Light on `row_wash_comp`; `6.07:1` / `6.17:1` on `dialog_bg`)
+      2. `BoxShadow::new(px(0.0), px(0.0), focus_border).spread_radius(px(3.0))` (`2 px` crisp ring, `1..3 px`, `7.04:1` Dark / `7.06:1` Light on `row_wash_comp`; `7.85:1` / `7.69:1` on `dialog_bg`)
       3. `BoxShadow::new(px(0.0), px(0.0), gap_bg).spread_radius(px(1.0))` (`1 px` opaque gap, `0..1 px`)
   - **High Contrast** (primary button and full option row `.opt.kf-row`):
     - Element must have opaque fill (`#ffff00` primary button, `#000000` focused option row).
@@ -159,7 +159,7 @@ Applies to `text_columns_widgets::text_field`, `fill_series_fields::fill_series_
   - High Contrast: background fills `#333333` (`ink` `#ffffff` = `12.63:1`), border stays `1 px solid #ffffff` (no yellow border).
 - **Focus (mouse or keyboard)**:
   - Text fields always show focus while active (alongside the caret), matching Windows and Excel.
-  - Dark & Light: `1 px solid focus_border` (`#658fd5` / `#3f5db0`) + outer `[spread 4.0 focus_halo, spread 1.0 focus_border]` (`2 px` crisp flush focus line + `3 px` outer halo, replacing `field_shadow` while focused).
+  - Dark & Light: `1 px solid focus_border` (`#a3a3a3` / `#535353`) + outer `[spread 4.0 focus_halo, spread 1.0 focus_border]` (`2 px` crisp flush focus line + `3 px` outer halo, replacing `field_shadow` while focused).
   - High Contrast: `1 px solid #ffff00` + outer `[spread 3.0 #ffff00, spread 1.0 #000000]` (`1 px` black gap + `2 px` yellow outer ring, `19.56:1`, zero inset) + `2 px` `#ffff00` caret.
 - **Invalid**:
   - **Rest (unfocused)**: `1 px solid danger_text` (`#f87171` Dark, `#b91c1c` Light, `#ff6b6b` HC), no halo, no caret.
@@ -169,6 +169,7 @@ Applies to `text_columns_widgets::text_field`, `fill_series_fields::fill_series_
 - **Disabled**:
   - Dark & Light: `opacity: 0.45`, no hover/focus change.
   - High Contrast: `1 px solid #a0a0a0`, text `#a0a0a0`, `opacity: 1.0`.
+  - A disabled group or option (the Series date unit group, the Paste Special options and checks after a cut) follows the same rule through one helper, `Calm::unavailable` with `Calm::unavailable_tone`: Dark & Light `opacity: 0.45`; High Contrast `opacity: 1.0` with its box border, legend, radio and check glyphs (border, fill, mark) and labels all `#a0a0a0` (`8.03:1` on `#000000`), because 45% of white on black is `4.43:1`. A disabled control also tells assistive technology it is disabled.
 
 ### 2. Combobox
 
@@ -217,9 +218,9 @@ Applies to `text_columns_widgets::{check_row, radio_row, plain_radio}`, `fill_se
     1. Row receives borderless opaque `row_wash_comp` pill (`#191919` Dark, `#f5f5f5` Light, radius `6 px`).
     2. Control glyph — **both unchecked and checked** — keeps its own border/fill (`control_border` + `field_bg` when unchecked, `primary_bg` when checked) and adds the unified concentric outer focus ring:
        - `1 px` opaque gap (`row_wash_comp` `#191919` / `#f5f5f5`, or `dialog_bg` if standalone)
-       - `2 px` crisp `focus_border` ring (`#658fd5` = `5.39:1` on `row_wash_comp`, `6.07:1` on `dialog_bg`; Light `#3f5db0` = `5.66:1` on `row_wash_comp`, `6.17:1` on `dialog_bg`)
+       - `2 px` crisp `focus_border` ring (`#a3a3a3` = `7.04:1` on `row_wash_comp`, `7.85:1` on `dialog_bg`; Light `#535353` = `7.06:1` on `row_wash_comp`, `7.69:1` on `dialog_bg`)
        - `2 px` soft outer `focus_halo` (spreads `5 px / 3 px / 1 px`).
-       - Because an unchecked control gains a brand-new `2 px` outer ring separated by a `1 px` gap (expanding from `16 px` to `22 px`), focus is unmistakable, >= 5.39:1 against its surface, and not color-only.
+       - Because an unchecked control gains a brand-new `2 px` outer ring separated by a `1 px` gap (expanding from `16 px` to `22 px`), focus is unmistakable, >= 7.04:1 against its surface, and not color-only.
   - **High Contrast**: NO translucent wash; the focused option row uses opaque `background: #000000` (`#333333` if hovered) + outer `1 px` `#000000` gap + `2 px` `#ffff00` outer ring (`19.56:1`).
 
 ### 4. Primary and Secondary buttons
@@ -254,6 +255,8 @@ Applies to `text_columns_widgets::group_box`, `fill_series_dialog::group_box`, `
   - **Hints explaining a disabled group** (e.g. `"Disponible con el tipo Cronológica."` beneath `Unidad de tiempo` in Series): render the hint **outside** the dimmed (`opacity: 0.45` / HC `.off`) radio group as a sibling directly below it, at **full opacity (`1.0`)** in `muted_text` (`#a3a3a3` Dark = `7.85:1`, `#6b6b6b` Light = `5.33:1`, `#ffffff` HC = `21.00:1`). Never dim explanatory text along with disabled controls.
 - **Data preview / table frame** (`Vista previa`, `Columnas del resultado`):
   - Keeps a quiet recessed frame so tabular rows read as a spreadsheet slice: `1 px solid hairline` (Dark `#222222`, Light `#e6e6e6`, HC `#ffffff`), radius `6 px`, opaque background `field_bg`, cell borders `1 px solid hairline`, cell padding `5 px 12 px`, header background `table_head_bg`.
+  - Selected column of `Columnas del resultado`: header and cells fill with `secondary_active` (the same fill as the highlighted row of a list) and the header has a `2 px` `ink` bar at its bottom edge, so the selection does not rest on a colour; no `theme.primary` tint. Keyboard focus on that list is an inset `2 px` `focus_border` line inside the header cell (HC: the yellow ring). Skipped columns keep `muted_text` pulled to >= 4.5:1 on the fill.
+  - The ruler of Step 2 paints an explicit opaque `dialog_bg` under its focus ring.
   - Keyboard focus on the scrollable preview region: Dark & Light `1 px solid focus_border` + outer `[spread 4.0 focus_halo, spread 1.0 focus_border]`; HC `1 px` `#000000` gap + `2 px` `#ffff00` outer ring.
 
 ### 6. Dialog shell, title and secondary text
