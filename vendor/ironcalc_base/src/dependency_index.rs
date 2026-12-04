@@ -26,12 +26,22 @@ enum Reference {
     },
 }
 
+impl Reference {
+    fn sheet(&self) -> u32 {
+        match self {
+            Reference::Cell((sheet, _, _)) | Reference::Range { sheet, .. } => *sheet,
+        }
+    }
+}
+
 struct References {
     found: Vec<Reference>,
     volatile: bool,
     // Reads cells it cannot name beforehand, which not every volatile formula does: NOW
     // and RAND read nothing.
     reads_at_run_time: bool,
+    // Leaves hidden rows out, so hiding or showing a row changes its result.
+    reads_hidden_rows: bool,
 }
 
 impl References {
@@ -40,9 +50,22 @@ impl References {
             found: Vec::new(),
             volatile: false,
             reads_at_run_time: false,
+            reads_hidden_rows: false,
         };
         references.visit(node, cell);
         references
+    }
+
+    fn hidden_rows_read(&self) -> Option<SheetsRead> {
+        if !self.reads_hidden_rows {
+            return None;
+        }
+        match self.found.first().map(Reference::sheet) {
+            Some(sheet) if self.found.iter().all(|found| found.sheet() == sheet) => {
+                Some(SheetsRead::One(sheet))
+            }
+            _ => Some(SheetsRead::Any),
+        }
     }
 
     fn visit_all(&mut self, nodes: &[Node], cell: CellKey) {
@@ -120,6 +143,7 @@ impl References {
                 }
                 self.volatile |= is_volatile(kind);
                 self.reads_at_run_time |= reads_at_run_time(kind);
+                self.reads_hidden_rows |= matches!(kind, Function::Subtotal);
             }
             Node::LambdaDefKind { body, .. } => self.visit(body, cell),
             Node::LambdaCallKind { lambda, args } => {
@@ -220,6 +244,12 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
             *last_column = first_column.saturating_add(width);
         }
     }
+}
+
+// The sheets where hiding or showing a row can change what the formula gives, which no
+// reference of it tells; None when it calls no SUBTOTAL.
+pub(crate) fn hidden_rows_read(node: &Node) -> Option<SheetsRead> {
+    References::of(node, (0, 1, 1)).hidden_rows_read()
 }
 
 // (sheet, first row, first column, last row, last column)
@@ -481,6 +511,23 @@ struct ColumnDependents {
     ranges: RowIntervals<CellKey>,
 }
 
+// The sheets whose hidden rows a formula calling SUBTOTAL may leave out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SheetsRead {
+    One(u32),
+    // Several, or none it names.
+    Any,
+}
+
+impl SheetsRead {
+    pub(crate) fn any_of(self, sheets: &[u32]) -> bool {
+        match self {
+            SheetsRead::One(sheet) => sheets.contains(&sheet),
+            SheetsRead::Any => !sheets.is_empty(),
+        }
+    }
+}
+
 // Entries of a formula that changed since the index was built stay until the next full
 // evaluation rebuilds it: a stale entry only makes a recalculation do needless work.
 pub(crate) struct DependencyIndex {
@@ -488,6 +535,7 @@ pub(crate) struct DependencyIndex {
     wide_ranges: HashMap<u32, RowIntervals<(i32, i32, CellKey)>>,
     volatile: HashSet<CellKey>,
     reads_at_run_time: HashSet<CellKey>,
+    hidden_row_readers: HashMap<CellKey, SheetsRead>,
     unsorted_columns: HashSet<(u32, i32)>,
     unsorted_sheets: HashSet<u32>,
 }
@@ -499,6 +547,7 @@ impl DependencyIndex {
             wide_ranges: HashMap::new(),
             volatile: HashSet::new(),
             reads_at_run_time: HashSet::new(),
+            hidden_row_readers: HashMap::new(),
             unsorted_columns: HashSet::new(),
             unsorted_sheets: HashSet::new(),
         }
@@ -524,6 +573,9 @@ impl DependencyIndex {
         }
         if references.reads_at_run_time {
             self.reads_at_run_time.insert(formula);
+        }
+        if let Some(sheets) = references.hidden_rows_read() {
+            self.hidden_row_readers.insert(formula, sheets);
         }
         for reference in references.found {
             match reference {
@@ -560,9 +612,10 @@ impl DependencyIndex {
         }
     }
 
-    pub(crate) fn forget_volatile(&mut self, formula: CellKey) {
+    pub(crate) fn forget_flags(&mut self, formula: CellKey) {
         self.volatile.remove(&formula);
         self.reads_at_run_time.remove(&formula);
+        self.hidden_row_readers.remove(&formula);
     }
 
     // Only once built: shrinking after each edit would reallocate a large column twice.
@@ -646,11 +699,24 @@ impl DependencyIndex {
     }
 
     // None when following the dependents would cost more than evaluating everything.
-    pub(crate) fn affected_by(&self, edited: &[CellKey]) -> Option<HashSet<CellKey>> {
-        self.reach(
-            edited.iter().chain(&self.volatile).copied().collect(),
-            usize::MAX,
-        )
+    // Hiding or showing rows changes what the formulas calling SUBTOTAL over them give, so
+    // they start the walk as volatile formulas do. Those reaching a sheet through names or
+    // INDIRECT are volatile already.
+    pub(crate) fn affected_by(
+        &self,
+        edited: &[CellKey],
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) -> Option<HashSet<CellKey>> {
+        let mut start: Vec<CellKey> = edited.iter().chain(&self.volatile).copied().collect();
+        if !sheets_with_rows_shown_or_hidden.is_empty() {
+            start.extend(
+                self.hidden_row_readers
+                    .iter()
+                    .filter(|(_, sheets)| sheets.any_of(sheets_with_rows_shown_or_hidden))
+                    .map(|(formula, _)| *formula),
+            );
+        }
+        self.reach(start, usize::MAX)
     }
 
     // The cells and everything that reads them, directly or not; volatile formulas only
@@ -758,7 +824,7 @@ mod tests {
         index.add((0, i32::MAX, i32::MAX), &reference);
         index.add((0, i32::MAX, i32::MAX), &sumif);
         index.sort();
-        assert!(index.affected_by(&[(0, i32::MAX, i32::MAX)]).is_some());
+        assert!(index.affected_by(&[(0, i32::MAX, i32::MAX)], &[]).is_some());
     }
 
     #[test]

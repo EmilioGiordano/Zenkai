@@ -120,10 +120,15 @@ impl Model<'_> {
             .any(|cell| tainted.contains(cell))
     }
 
-    // Only valid when nothing but the content of the `edited` cells changed since the last
-    // evaluation; `UserModel` tracks that. Falls back to `evaluate_indexed` when there is
-    // no index, or an array, a spill or a circular reference is involved.
-    pub(crate) fn evaluate_incremental(&mut self, edited: &[CellKey]) {
+    // Only valid when nothing but the content of the `edited` cells, and which rows of
+    // `sheets_with_rows_shown_or_hidden` are hidden, changed since the last evaluation;
+    // `UserModel` tracks that. Falls back to `evaluate_indexed` when there is no index, or an
+    // array, a spill or a circular reference is involved.
+    pub(crate) fn evaluate_incremental(
+        &mut self,
+        edited: &[CellKey],
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) {
         self.evaluation_milliseconds = crate::model::get_milliseconds_since_epoch();
         let Some(mut dependencies) = self.dependencies.take() else {
             self.evaluate_indexed();
@@ -134,7 +139,7 @@ impl Model<'_> {
             return;
         }
         for &cell in edited {
-            dependencies.index.forget_volatile(cell);
+            dependencies.index.forget_flags(cell);
             if let Some(node) = self.formula_node(cell) {
                 dependencies.index.add(cell, node);
                 if matches!(dependencies.tainted, Taint::Cells(_)) {
@@ -144,7 +149,11 @@ impl Model<'_> {
         }
         dependencies.index.sort();
 
-        let Some(affected) = dependencies.index.affected_by(edited) else {
+        // After the formulas edited were indexed again, so those calling SUBTOTAL now are in.
+        let Some(affected) = dependencies
+            .index
+            .affected_by(edited, sheets_with_rows_shown_or_hidden)
+        else {
             self.evaluate_indexed();
             return;
         };
@@ -187,7 +196,7 @@ impl Model<'_> {
             self.evaluate_indexed();
             return;
         }
-        self.reevaluate_conditional_formatting(&changed);
+        self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
     }
@@ -301,7 +310,7 @@ impl Model<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Model, Taint};
+    use super::{CellValue, Model, Recalculation, Taint};
     use crate::UserModel;
 
     #[test]
@@ -342,5 +351,41 @@ mod tests {
             usize::MAX
         ));
         assert!(matches!(rebuilt.tainted, Taint::Cells(_)));
+    }
+
+    // Showing or hiding rows only starts the walk at the formulas calling SUBTOTAL: indexing
+    // them again, as an edit does, would also work out again what a cycle reaches.
+    #[test]
+    fn showing_or_hiding_rows_indexes_no_formula_again() {
+        let mut user_model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+        user_model.set_user_input(0, 1, 3, "=C2+1").unwrap();
+        user_model.set_user_input(0, 2, 3, "=C1+1").unwrap();
+        for row in 1..=8 {
+            user_model
+                .set_user_input(0, row, 1, &row.to_string())
+                .unwrap();
+            user_model
+                .set_user_input(0, row, 2, &format!("=SUBTOTAL(109,A1:A{row})"))
+                .unwrap();
+        }
+        // No evaluation puts it there, so it stays only while the set is not worked out again.
+        let marker = (0, 1_000, 1_000);
+        match &mut user_model.model.dependencies.as_mut().unwrap().tainted {
+            Taint::Cells(cells) => cells.insert(marker),
+            _ => panic!("the last edit worked out what the cycle reaches"),
+        };
+
+        user_model.set_rows_hidden(0, 2, 2, true).unwrap();
+
+        let model = user_model.get_model();
+        assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+        assert_eq!(
+            model.get_cell_value_by_index(0, 8, 2),
+            Ok(CellValue::Number(34.0))
+        );
+        match &model.dependencies.as_ref().unwrap().tainted {
+            Taint::Cells(cells) => assert!(cells.contains(&marker)),
+            _ => panic!("what the cycle reaches was forgotten"),
+        }
     }
 }

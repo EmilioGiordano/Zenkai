@@ -712,9 +712,12 @@ impl<'a> UserModel<'a> {
             PendingRecalculation::nothing(),
         ) {
             PendingRecalculation::Workbook => self.model.evaluate_indexed(),
-            PendingRecalculation::Cells(cells) => self.model.evaluate_incremental(&cells),
-            PendingRecalculation::CellsAndRules(cells) => {
-                self.model.evaluate_incremental(&cells);
+            PendingRecalculation::Cells(edits) => self
+                .model
+                .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden),
+            PendingRecalculation::CellsAndRules(edits) => {
+                self.model
+                    .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden);
                 // A full evaluation, which the incremental one may fall back to, already
                 // applied every rule.
                 if self.model.last_recalculation() == Recalculation::Incremental {
@@ -3049,7 +3052,7 @@ impl<'a> UserModel<'a> {
     // **** Private methods ****** //
 
     pub(crate) fn push_diff_list(&mut self, diff_list: DiffList) {
-        self.pending_recalculation.add(&diff_list, &self.model);
+        self.pending_recalculation.add(&diff_list);
         if let Some(group) = &mut self.edit_group {
             group.diffs.extend(diff_list);
             return;

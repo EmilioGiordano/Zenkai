@@ -126,6 +126,7 @@ mod test_frozen_rows_and_columns;
 mod test_full_evaluation_cells;
 mod test_geomean;
 mod test_get_cell_content;
+mod test_hidden_rows_recalculation;
 mod test_implicit_intersection;
 mod test_incremental;
 mod test_incremental_cycles;

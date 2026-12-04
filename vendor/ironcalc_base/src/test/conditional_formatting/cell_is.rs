@@ -469,7 +469,7 @@ fn a_cell_kept_only_for_its_style_is_a_blank_after_an_incremental_update() {
         .unwrap()
         .set_cell_style(2, 1, 0)
         .unwrap();
-    model.evaluate_incremental(&[]);
+    model.evaluate_incremental(&[], &[]);
     assert_eq!(
         model.last_recalculation(),
         crate::Recalculation::Incremental

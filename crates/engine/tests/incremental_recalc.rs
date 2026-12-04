@@ -22,7 +22,7 @@ const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
 // Inserted rows push contents down, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
-const RULE_KINDS: u8 = 14;
+const RULE_KINDS: u8 = 18;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -39,6 +39,10 @@ enum Op {
     // Deleting the filter's column drops its criteria and shows the rows they hid.
     DeleteColumn(u32, i32),
     HideRow(u32, i32, bool),
+    // A run of rows hidden or shown as one diff, as the Hide and Unhide commands do.
+    HideRows(u32, i32, i32, bool),
+    // Any set of rows hidden or shown as one diff, as a filter does.
+    HideScattered(u32, Vec<(i32, bool)>),
     // A filter whose header is the given row over the rest of the grid, hiding the data
     // rows flagged; SUBTOTAL leaves filtered rows out even with 1 to 11.
     Filter(u32, i32, Vec<bool>),
@@ -117,6 +121,9 @@ fn formula() -> impl Strategy<Value = String> {
         2 => range().prop_map(|r| format!("=SUBTOTAL(109,{r})")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(9,{r})")),
         1 => range().prop_map(|r| format!("=SUBTOTAL(103,{r})")),
+        1 => (range(), cell()).prop_map(|(r, a)| format!("=1+SUBTOTAL(109,{r})*{a}")),
+        // Over both sheets at once, hiding rows on either changes it.
+        1 => (range(), range()).prop_map(|(a, b)| format!("=SUBTOTAL(109,{a},{b})")),
         2 => Just("=SUM(total)*2".to_string()),
         1 => Just("=SUM(A1:T3)".to_string()),
         1 => Just("=SUM(Sheet2!B:B)".to_string()),
@@ -247,7 +254,12 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::InsertRow(s, r)),
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::DeleteRow(s, r)),
         1 => (0..SHEETS, column.clone()).prop_map(|(s, c)| Op::DeleteColumn(s, c)),
-        1 => (0..SHEETS, row, any::<bool>()).prop_map(|(s, r, hidden)| Op::HideRow(s, r, hidden)),
+        1 => (0..SHEETS, row.clone(), any::<bool>())
+            .prop_map(|(s, r, hidden)| Op::HideRow(s, r, hidden)),
+        1 => (0..SHEETS, row, 0..3i32, any::<bool>())
+            .prop_map(|(s, r, more, hidden)| Op::HideRows(s, r, r + more, hidden)),
+        1 => (0..SHEETS, prop::collection::vec((1..=ROWS, any::<bool>()), 1..5))
+            .prop_map(|(s, rows)| Op::HideScattered(s, rows)),
         1 => (0..SHEETS, 1..ROWS, prop::collection::vec(any::<bool>(), ROWS as usize))
             .prop_map(|(s, header, hides)| Op::Filter(s, header, hides)),
         1 => (0..SHEETS).prop_map(Op::Unfilter),
@@ -398,6 +410,41 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
             },
         ),
         13 => ("A1:D6", cell_is(ValueOperator::Equal, "=Sheet1!$E$1", None)),
+        // Hiding a row changes what these give without changing any cell.
+        14 => (
+            "B1:C6",
+            CfRuleInput::Formula {
+                formula: "=SUBTOTAL(109,$A$1:$A$6)>4".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        15 => (
+            "A1:D6",
+            cell_is(
+                ValueOperator::GreaterThan,
+                "=SUBTOTAL(109,$A$1:$D$6)/8",
+                None,
+            ),
+        ),
+        // Rows hidden on the sheet these read, on either sheet, change them; other rows do
+        // not.
+        16 => (
+            "A1:D6",
+            CfRuleInput::Formula {
+                formula: "=SUBTOTAL(109,Sheet2!$A$1:$A$6)>4".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        17 => (
+            "A1:D6",
+            cell_is(
+                ValueOperator::Between,
+                "=SUBTOTAL(109,Sheet2!$A$1:$B$6)/8",
+                Some("=SUBTOTAL(109,$A$1:$D$6)/2"),
+            ),
+        ),
         _ => (
             "A1:D6",
             CfRuleInput::Blanks {
@@ -561,6 +608,10 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
         Op::DeleteRow(sheet, row) => model.delete_rows(*sheet, *row, 1),
         Op::DeleteColumn(sheet, column) => model.delete_columns(*sheet, *column, 1),
         Op::HideRow(sheet, row, hidden) => model.set_rows_hidden(*sheet, *row, *row, *hidden),
+        Op::HideRows(sheet, first, last, hidden) => {
+            model.set_rows_hidden_in_bulk(*sheet, *first, *last, *hidden)
+        }
+        Op::HideScattered(sheet, rows) => model.set_scattered_rows_hidden(*sheet, rows),
         Op::Filter(sheet, header, hides) => filter(model, *sheet, *header, hides),
         Op::Unfilter(sheet) => unfilter(model, *sheet),
         Op::DefineName(range) => define_name(model, range),

@@ -277,9 +277,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_full_evaluation_cells.rs`.
 - `Model::support` recorded only when the workbook has spills (`src/model.rs`,
   `record_support`).
-- Hiding or showing rows recalculates what reads them, for SUBTOTAL
-  (`src/user_model/common.rs`, `src/user_model/undo_redo.rs`). Needs the incremental
-  recalculation: it records the row's cells as edited.
+- Hiding or showing rows records the sheet instead of every cell of the rows, and the next
+  evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
+  index lists with the sheets they name, as it does at volatile ones, so no formula is
+  indexed again; a conditional formatting rule calling SUBTOTAL keeps what it reads and is
+  evaluated again in full only when rows of the sheets it names were shown or hidden
+  (`src/user_model/recalculation.rs`, `src/dependency_index.rs`, `src/incremental.rs`,
+  `src/cf_runs.rs`). Needs the incremental recalculation and its conditional formatting
+  patch. Tests: `src/test/test_hidden_rows_recalculation.rs`, `src/incremental.rs`,
+  `src/cf_runs.rs`.
 - A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
   sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
   and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`
@@ -296,7 +302,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
   is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
   whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
-  above: both diffs record the rows whose cells SUBTOTAL must read again
+  above: both diffs recalculate the formulas calling SUBTOTAL
   (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
 - SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
   rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
