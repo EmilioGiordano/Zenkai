@@ -1,61 +1,174 @@
 use gpui_kit::component::Theme;
-use gpui_kit::{BoxShadow, px};
+use gpui_kit::{
+    App, BoxShadow, DispatchPhase, FocusHandle, Global, Hsla, IntoElement, Keystroke,
+    MouseDownEvent, Styled, Window, canvas, px,
+};
+use zenkai_grid::HighContrast;
 
-const GAP: f32 = 2.0;
-const RING: f32 = 2.0;
-const OUTLINE: f32 = 1.0;
+use crate::contrast::readable;
 
-fn layer(color: gpui_kit::Hsla, reach: f32) -> BoxShadow {
+const GAP: f32 = 1.0;
+const LINE: f32 = 1.0;
+const LINE_CONTRAST: f32 = 3.0;
+const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
+
+// Whether the last thing the user did was press a key or a mouse button. A mouse move
+// changes nothing: the ring answers to keyboard use, not to where the pointer rests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InputMode {
+    Keyboard,
+    #[default]
+    Pointer,
+}
+
+impl Global for InputMode {}
+
+// Keystrokes are intercepted before key bindings run: Tab, Enter and every shortcut are
+// actions, and a key handler on a view never sees a key an action has consumed.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(InputMode::Pointer);
+    cx.intercept_keystrokes(|event, window, cx| {
+        if !is_modifier_only(&event.keystroke) {
+            switch_to(InputMode::Keyboard, window, cx);
+        }
+    })
+    .detach();
+}
+
+// Registered on the window rather than on the root `div`: a root listener is skipped
+// while an occluding dialog is under the pointer, and a click there must hide the ring.
+pub(crate) fn pointer_listener() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, _, window, _| {
+            window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    switch_to(InputMode::Pointer, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+fn is_modifier_only(keystroke: &Keystroke) -> bool {
+    MODIFIER_KEYS.contains(&keystroke.key.as_str())
+}
+
+fn switch_to(mode: InputMode, window: &mut Window, cx: &mut App) {
+    if *cx.global::<InputMode>() != mode {
+        cx.set_global(mode);
+        window.refresh();
+    }
+}
+
+pub(crate) fn input_mode(cx: &App) -> InputMode {
+    *cx.global::<InputMode>()
+}
+
+pub(crate) fn keyboard_focus(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
+    handle.is_focused(window) && input_mode(cx) == InputMode::Keyboard
+}
+
+// A line this thin has to be seen on every palette, so the theme's ring colour is pulled
+// toward the foreground until it reads against the dialog background.
+fn line_color(theme: &Theme) -> Hsla {
+    readable(theme.ring, theme.popover, theme.foreground, LINE_CONTRAST)
+}
+
+fn layer(color: Hsla, reach: f32) -> BoxShadow {
     BoxShadow::new(px(0.0), px(0.0), color).spread_radius(px(reach))
 }
 
-// Shadows paint in list order, so the outermost layer comes first and each smaller one
-// covers the inside of the last: what is left is a 1px `foreground` line around a 2px
-// `ring` line around a 2px gap in the background color.
+// Shadows paint in list order, so the outer line comes first and the gap covers the inside
+// of it: what is left is a 1px line around a 1px gap in the dialog background.
 pub(crate) fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
     vec![
-        layer(theme.foreground, GAP + RING + OUTLINE),
-        layer(theme.ring, GAP + RING),
-        layer(theme.background, GAP),
+        layer(line_color(theme), GAP + LINE),
+        layer(theme.popover, GAP),
     ]
 }
 
-// The same ring for an element with no room around it, such as a list row: drawn inside
-// its edge, with the `foreground` line on the edge and the gap left to the row's padding.
+// The same line for an element with no room around it, such as a list row: drawn inside
+// its edge.
 pub(crate) fn inset_focus_ring(theme: &Theme) -> Vec<BoxShadow> {
-    vec![
-        layer(theme.ring, RING + OUTLINE).inset(),
-        layer(theme.foreground, OUTLINE).inset(),
-    ]
+    vec![layer(line_color(theme), LINE).inset()]
+}
+
+// A text field keeps the border it always has and turns it to the ring colour while it has
+// focus, from the mouse or the keyboard. In high contrast one pixel of hue is not enough, so
+// an inset line makes it two.
+pub(crate) fn focus_field<E: Styled>(field: E, theme: &Theme, cx: &App) -> E {
+    let color = line_color(theme);
+    let field = field.border_color(color);
+    if cx.try_global::<HighContrast>().is_some_and(|high| high.0) {
+        field.shadow(vec![layer(color, LINE).inset()])
+    } else {
+        field
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Theme;
-    use gpui_kit::px;
+    use gpui_kit::{Styled, TestAppContext, div, px, rgb};
+    use zenkai_grid::HighContrast;
 
-    use super::{focus_ring, inset_focus_ring};
+    use super::{focus_field, focus_ring, inset_focus_ring, line_color};
 
     #[test]
-    fn the_ring_is_a_gap_then_ring_then_outline_painted_outermost_first() {
+    fn the_ring_is_a_one_pixel_line_around_a_one_pixel_gap_painted_outermost_first() {
         let theme = Theme::default();
         let layers = focus_ring(&theme);
         let spreads: Vec<_> = layers.iter().map(|layer| layer.spread_radius).collect();
-        assert_eq!(spreads, [px(5.0), px(4.0), px(2.0)]);
-        assert_eq!(layers[0].color, theme.foreground);
-        assert_eq!(layers[1].color, theme.ring);
-        assert_eq!(layers[2].color, theme.background);
+        assert_eq!(spreads, [px(2.0), px(1.0)]);
+        assert_eq!(layers[0].color, line_color(&theme));
+        assert_eq!(layers[1].color, theme.popover);
         assert!(layers.iter().all(|layer| !layer.inset));
     }
 
     #[test]
-    fn the_inset_ring_keeps_the_outline_on_top_of_the_ring() {
+    fn the_inset_ring_is_one_line_inside_the_edge() {
         let theme = Theme::default();
         let layers = inset_focus_ring(&theme);
-        let spreads: Vec<_> = layers.iter().map(|layer| layer.spread_radius).collect();
-        assert_eq!(spreads, [px(3.0), px(1.0)]);
-        assert_eq!(layers[0].color, theme.ring);
-        assert_eq!(layers[1].color, theme.foreground);
-        assert!(layers.iter().all(|layer| layer.inset));
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].spread_radius, px(1.0));
+        assert_eq!(layers[0].color, line_color(&theme));
+        assert!(layers[0].inset);
+    }
+
+    #[test]
+    fn a_ring_colour_that_vanishes_into_the_dialog_falls_back_toward_the_foreground() {
+        let mut theme = Theme::default();
+        theme.popover = rgb(0xFFFFFF).into();
+        theme.foreground = rgb(0x000000).into();
+        theme.ring = theme.popover;
+        let color = line_color(&theme);
+        assert_ne!(color, theme.popover);
+        assert!(crate::contrast::ratio(color, theme.popover) >= 3.0 - 0.05);
+    }
+
+    #[gpui_kit::test]
+    fn a_focused_text_field_takes_the_ring_colour_and_in_high_contrast_a_second_pixel(
+        cx: &mut TestAppContext,
+    ) {
+        let theme = Theme::default();
+        let (plain, high) = cx.update(|cx| {
+            let mut plain = focus_field(div(), &theme, cx);
+            cx.set_global(HighContrast(true));
+            let mut high = focus_field(div(), &theme, cx);
+            (
+                (plain.style().border_color, plain.style().box_shadow.clone()),
+                (high.style().border_color, high.style().box_shadow.clone()),
+            )
+        });
+        assert_eq!(plain.0, Some(line_color(&theme)));
+        assert!(plain.1.is_none());
+        assert_eq!(high.0, Some(line_color(&theme)));
+        let inset = high.1.expect("high contrast adds an inset line");
+        assert_eq!(inset.len(), 1);
+        assert!(inset[0].inset);
+        assert_eq!(inset[0].spread_radius, px(1.0));
     }
 }

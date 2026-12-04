@@ -101,7 +101,7 @@ impl Workspace {
                         t!("button.cancel"),
                         &wizard.advanced_cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(CloseTextToColumns),
                     ))
                     .child(dialog_button(
@@ -109,7 +109,7 @@ impl Workspace {
                         t!("button.ok"),
                         &wizard.advanced_ok_focus,
                         ButtonLook::Primary,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(TextToColumnsAdvancedOk),
                     )),
             );
@@ -160,7 +160,7 @@ impl Workspace {
                         t!("button.cancel"),
                         &wizard.confirm_cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(CloseTextToColumns),
                     ))
                     .child(dialog_button(
@@ -168,7 +168,7 @@ impl Workspace {
                         t!("button.ok"),
                         &wizard.confirm_ok_focus,
                         ButtonLook::Primary,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(ConfirmTextToColumns),
                     )),
             );

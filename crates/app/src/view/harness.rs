@@ -1,13 +1,14 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext, Bounds, Entity, Pixels, TestAppContext, VisualTestContext,
-    WindowBounds, WindowOptions, px, size,
+    Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, Pixels,
+    TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, Range};
 
 use super::Workspace;
 use crate::actions::Undo;
+use crate::focus_ring::{self, InputMode};
 
 pub(super) fn window_area() -> Bounds<Pixels> {
     Bounds {
@@ -35,6 +36,7 @@ impl<'a> Harness<'a> {
             crate::keymap::init(cx);
             crate::theme::init(cx);
             crate::interface_scale::init_default(cx);
+            crate::focus_ring::init(cx);
         });
         let (window, workspace) = cx
             .update(|cx| {
@@ -107,6 +109,42 @@ impl<'a> Harness<'a> {
     pub(super) fn drawn_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.settle();
         VisualTestContext::from_window(self.window, self.cx).debug_bounds(selector)
+    }
+
+    pub(super) fn click_center(&mut self, selector: &'static str) {
+        let center = self
+            .drawn_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+            .center();
+        VisualTestContext::from_window(self.window, self.cx)
+            .simulate_click(center, Modifiers::default());
+        self.settle();
+    }
+
+    pub(super) fn move_mouse_to_center(&mut self, selector: &'static str) {
+        let center = self
+            .drawn_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+            .center();
+        VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
+            center,
+            None,
+            Modifiers::default(),
+        );
+        self.settle();
+    }
+
+    pub(super) fn input_mode(&mut self) -> InputMode {
+        self.cx.update(|cx| focus_ring::input_mode(cx))
+    }
+
+    pub(super) fn keyboard_focus(&mut self, handle: &FocusHandle) -> bool {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                focus_ring::keyboard_focus(handle, window, cx)
+            })
+            .expect("the test window is open")
     }
 
     pub(super) fn undo(&mut self) {

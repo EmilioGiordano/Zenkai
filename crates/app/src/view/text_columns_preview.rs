@@ -8,7 +8,7 @@ use super::Workspace;
 use super::text_columns::Wizard;
 use super::text_columns_model::Kind;
 use super::text_columns_widgets::muted;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 const SCROLL_STEP: f32 = 48.0;
@@ -79,7 +79,7 @@ impl Workspace {
         }
         let has_kept = wizard.preview.rows.iter().any(|row| !row.is_text);
         let scroll = wizard.preview_scroll.clone();
-        let focused = wizard.preview_focus.is_focused(window);
+        let focused = keyboard_focus(&wizard.preview_focus, window, cx);
         let label = if wizard.preview.failed {
             t!("ttc.preview.unavailable")
         } else if wizard.kind == Kind::FixedWidth && wizard.breaks.is_empty() {

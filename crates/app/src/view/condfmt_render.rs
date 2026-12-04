@@ -14,7 +14,7 @@ use crate::actions::{
     ApplyCondFmt, CloseCondFmt, ConfirmClearCondRules, FocusNextControl, FocusPreviousControl,
 };
 use crate::condfmt::{RuleKind, other_rule_text, rule_dialog_title};
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::focus_field;
 use crate::interface_scale::rem_px;
 
 const DIALOG_WIDTH: f32 = 420.0;
@@ -64,7 +64,7 @@ fn field_row(
                 .border_1()
                 .border_color(theme.muted_foreground)
                 .bg(theme.popover)
-                .when(focused, |field| field.shadow(focus_ring(theme)))
+                .when(focused, |field| focus_field(field, theme, cx))
                 .child(
                     Input::new(input)
                         .px_0()
@@ -229,7 +229,7 @@ impl Workspace {
                         t!("button.cancel"),
                         &dialog.cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(CloseCondFmt),
                     ))
                     .child(dialog_button(
@@ -237,7 +237,7 @@ impl Workspace {
                         t!("button.ok"),
                         &dialog.ok_focus,
                         ButtonLook::Primary,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(ApplyCondFmt),
                     )),
             );
@@ -297,7 +297,7 @@ impl Workspace {
                         t!("button.cancel"),
                         &alert.cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(CloseCondFmt),
                     ))
                     .child(dialog_button(
@@ -305,7 +305,7 @@ impl Workspace {
                         t!("button.ok"),
                         &alert.ok_focus,
                         ButtonLook::Primary,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(ConfirmClearCondRules),
                     )),
             );

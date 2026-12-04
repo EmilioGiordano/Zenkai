@@ -13,7 +13,7 @@ use crate::actions::{ApplyLineSize, CloseLineSizeDialog, FocusNextControl, Focus
 use crate::autofit;
 use crate::contrast::readable;
 use crate::dialog_focus;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_field, focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::line_size::{Lines, Outcome, Prefill, Refusal, Separator, Slot, outcome};
 use crate::line_size_apply;
@@ -251,7 +251,7 @@ impl Workspace {
             .border_1()
             .border_color(theme.muted_foreground)
             .bg(theme.popover)
-            .when(field_focused, |field| field.shadow(focus_ring(theme)))
+            .when(field_focused, |field| focus_field(field, theme, cx))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&dialog.input)
@@ -302,7 +302,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseLineSizeDialog),
             ))
             .child(dialog_button(
@@ -310,7 +310,7 @@ impl Workspace {
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ApplyLineSize),
             ));
         let panel = v_flex()
@@ -392,7 +392,7 @@ pub(super) fn dialog_button(
     label: &'static str,
     focus: &FocusHandle,
     look: ButtonLook,
-    (window, theme): (&Window, &Theme),
+    (window, theme, cx): (&Window, &Theme, &App),
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
     let button = Button::new(button_id)
@@ -409,7 +409,7 @@ pub(super) fn dialog_button(
         .id(id)
         .track_focus(focus)
         .rounded_md()
-        .when(focus.is_focused(window), |wrapper| {
+        .when(keyboard_focus(focus, window, cx), |wrapper| {
             wrapper.shadow(focus_ring(theme))
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {

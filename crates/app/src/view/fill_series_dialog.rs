@@ -149,7 +149,7 @@ impl Workspace {
                 )
                 .child(self.fill_series_columns(dialog, window, cx))
                 .child(self.fill_series_slot(dialog, theme))
-                .child(self.fill_series_footer(dialog, window, theme)),
+                .child(self.fill_series_footer(dialog, window, theme, cx)),
         )
         .into_any_element()
     }
@@ -254,6 +254,7 @@ impl Workspace {
         dialog: &Dialog,
         window: &Window,
         theme: &Theme,
+        cx: &App,
     ) -> impl IntoElement {
         h_flex()
             .items_center()
@@ -267,7 +268,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseFillSeries),
             ))
             .child(dialog_button(
@@ -275,7 +276,7 @@ impl Workspace {
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ApplyFillSeries),
             ))
     }
@@ -352,7 +353,7 @@ impl Workspace {
                         t!("button.cancel"),
                         &warning.cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(CloseFillSeries),
                     ))
                     .child(dialog_button(
@@ -363,7 +364,7 @@ impl Workspace {
                         t!("button.replace"),
                         &warning.replace_focus,
                         ButtonLook::Primary,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(ConfirmFillSeries),
                     )),
             );

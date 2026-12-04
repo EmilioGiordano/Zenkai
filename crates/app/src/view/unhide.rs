@@ -13,7 +13,7 @@ use crate::actions::{
     UnhideExtendUp, UnhideFirstRow, UnhideFocusDown, UnhideFocusUp, UnhideLastRow, UnhideMoveDown,
     UnhideMoveUp, UnhideSelectAll, UnhideToggleRow,
 };
-use crate::focus_ring::{focus_ring, inset_focus_ring};
+use crate::focus_ring::{focus_ring, inset_focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 use crate::sheet_tabs;
@@ -47,11 +47,10 @@ fn dialog_button(
     state: ButtonState<'_>,
     emphasis: ButtonEmphasis,
     action: Box<dyn Action>,
-    window: &Window,
-    theme: &gpui_kit::component::Theme,
+    (window, theme, cx): (&Window, &gpui_kit::component::Theme, &App),
 ) -> impl IntoElement {
     let focused = match state {
-        ButtonState::Enabled(handle) => handle.is_focused(window),
+        ButtonState::Enabled(handle) => keyboard_focus(handle, window, cx),
         ButtonState::Disabled => false,
     };
     let on_key = action.boxed_clone();
@@ -277,12 +276,12 @@ impl Workspace {
             return Vec::new();
         };
         let theme = cx.theme();
-        let list_focused = dialog.list_focus.is_focused(window);
+        let list_ring = keyboard_focus(&dialog.list_focus, window, cx);
         range
             .filter_map(|row| {
                 let sheet = dialog.sheets.get(row)?;
                 let selected = dialog.selection.is_selected(row);
-                let focused = list_focused && dialog.selection.focus() == row;
+                let focused = list_ring && dialog.selection.focus() == row;
                 Some(
                     h_flex()
                         .id(("unhide-row", row))
@@ -391,8 +390,7 @@ impl Workspace {
                 ButtonState::Enabled(&dialog.cancel_focus),
                 ButtonEmphasis::Standard,
                 Box::new(CancelUnhide),
-                window,
-                theme,
+                (window, theme, cx),
             ))
             .child(dialog_button(
                 "unhide-ok",
@@ -404,8 +402,7 @@ impl Workspace {
                 },
                 ButtonEmphasis::Primary,
                 Box::new(ConfirmUnhide),
-                window,
-                theme,
+                (window, theme, cx),
             ));
         let panel = v_flex()
             .id("unhide-dialog")

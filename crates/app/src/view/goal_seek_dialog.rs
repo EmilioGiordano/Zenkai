@@ -13,7 +13,7 @@ use crate::actions::{
     ApplyGoalSeek, CloseGoalSeek, FocusNextControl, FocusPreviousControl, KeepGoalSeek,
 };
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::focus_field;
 use crate::goal_seek::{closest_text, headline, refusal_text};
 use crate::interface_scale::rem_px;
 use crate::line_size::Separator;
@@ -69,7 +69,7 @@ fn field_row(
                 .border_1()
                 .border_color(theme.muted_foreground)
                 .bg(theme.popover)
-                .when(focused, |field| field.shadow(focus_ring(theme)))
+                .when(focused, |field| focus_field(field, theme, cx))
                 .child(
                     Input::new(input)
                         .px_0()
@@ -211,7 +211,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &entry.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseGoalSeek),
             ))
             .child(dialog_button(
@@ -219,7 +219,7 @@ impl Workspace {
                 t!("button.ok"),
                 &entry.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ApplyGoalSeek),
             ));
         let panel = dialog_panel(theme)
@@ -284,7 +284,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &status.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseGoalSeek),
             ))
             .child(dialog_button(
@@ -292,7 +292,7 @@ impl Workspace {
                 t!("button.ok"),
                 &status.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(KeepGoalSeek),
             ));
         let panel = dialog_panel(theme)

@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use super::remove_duplicates_warning::{radio_circle, toggled};
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_field, focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 pub(super) const TEXT_CONTRAST: f32 = 4.5;
@@ -49,7 +49,7 @@ pub(super) fn field_row(
                 .border_1()
                 .border_color(theme.muted_foreground)
                 .bg(theme.popover)
-                .when(focused, |field| field.shadow(focus_ring(theme)))
+                .when(focused, |field| focus_field(field, theme, cx))
                 .child(
                     Input::new(input)
                         .px_0()
@@ -72,7 +72,7 @@ pub(super) fn check_row(
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let focused = focus.is_focused(window);
+    let focused = keyboard_focus(focus, window, cx);
     div()
         .id(id)
         .track_focus(focus)
@@ -105,10 +105,10 @@ pub(super) fn radio_row(
     focus: &FocusHandle,
     selected: bool,
     (label, description): (&'static str, &'static str),
-    (window, theme): (&Window, &Theme),
+    (window, theme, cx): (&Window, &Theme, &App),
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
-    let focused = focus.is_focused(window);
+    let focused = keyboard_focus(focus, window, cx);
     div()
         .id(id)
         .track_focus(focus)

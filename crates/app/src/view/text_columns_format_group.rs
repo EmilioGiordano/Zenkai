@@ -13,7 +13,7 @@ use crate::actions::{
     TextToColumnsFormatDate, TextToColumnsFormatGeneral, TextToColumnsFormatSkip,
     TextToColumnsFormatText,
 };
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 impl Workspace {
@@ -45,7 +45,7 @@ impl Workspace {
             .aria_label(t!("ttc.format"))
             .gap_1()
             .rounded_sm()
-            .when(wizard.format_focus.is_focused(window), |group| {
+            .when(keyboard_focus(&wizard.format_focus, window, cx), |group| {
                 group.shadow(focus_ring(theme))
             })
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -137,9 +137,10 @@ impl Workspace {
                     .key_context("TextColumnsDateOrder")
                     .track_focus(&wizard.date_order_focus)
                     .rounded_sm()
-                    .when(wizard.date_order_focus.is_focused(window), |wrapper| {
-                        wrapper.shadow(focus_ring(theme))
-                    })
+                    .when(
+                        keyboard_focus(&wizard.date_order_focus, window, cx),
+                        |wrapper| wrapper.shadow(focus_ring(theme)),
+                    )
                     .child(order_list),
             );
         } else {

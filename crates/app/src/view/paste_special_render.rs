@@ -14,7 +14,7 @@ use crate::actions::{
     ApplyPasteSpecial, ClosePasteSpecial, FocusNextControl, FocusPreviousControl,
 };
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::internal_clip::special::Content;
 use crate::paste_special::State;
@@ -71,7 +71,7 @@ impl Workspace {
         let label = operation_label(operation);
         let offered = dialog.state.offers_operations();
         let selected = dialog.state.choice().operation == operation;
-        let ring = selected && offered && dialog.operation_focus.is_focused(window);
+        let ring = selected && offered && keyboard_focus(&dialog.operation_focus, window, cx);
         h_flex()
             .id(("paste-special-operation-option", operation as usize))
             .role(Role::RadioButton)
@@ -105,7 +105,7 @@ impl Workspace {
         let label = label_of(content);
         let selected = dialog.state.choice().content == content;
         let offered = dialog.state.offers(content);
-        let ring = selected && dialog.group_focus.is_focused(window);
+        let ring = selected && keyboard_focus(&dialog.group_focus, window, cx);
         h_flex()
             .id(("paste-special-option", content as usize))
             .role(Role::RadioButton)
@@ -199,7 +199,7 @@ impl Workspace {
             .flex()
             .items_center()
             .rounded_sm()
-            .when(dialog.skip_focus.is_focused(window), |row| {
+            .when(keyboard_focus(&dialog.skip_focus, window, cx), |row| {
                 row.shadow(focus_ring(theme))
             })
             .child(
@@ -221,7 +221,7 @@ impl Workspace {
             .flex()
             .items_center()
             .rounded_sm()
-            .when(dialog.transpose_focus.is_focused(window), |row| {
+            .when(keyboard_focus(&dialog.transpose_focus, window, cx), |row| {
                 row.shadow(focus_ring(theme))
             })
             .child(
@@ -253,7 +253,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ClosePasteSpecial),
             ))
             .child(dialog_button(
@@ -261,7 +261,7 @@ impl Workspace {
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ApplyPasteSpecial),
             ));
         let panel = v_flex()

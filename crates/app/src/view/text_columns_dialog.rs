@@ -14,7 +14,7 @@ use crate::actions::{
     TextToColumnsFinish, TextToColumnsNext,
 };
 use crate::dialog_focus;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 impl Workspace {
@@ -135,7 +135,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &wizard.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseTextToColumns),
             ))
             .child(
@@ -145,7 +145,7 @@ impl Workspace {
                         wrapper.track_focus(&wizard.back_focus)
                     })
                     .rounded_md()
-                    .when(wizard.back_focus.is_focused(window), |wrapper| {
+                    .when(keyboard_focus(&wizard.back_focus, window, cx), |wrapper| {
                         wrapper.shadow(focus_ring(theme))
                     })
                     .when(!back_enabled, |wrapper| wrapper.opacity(0.45))
@@ -174,7 +174,7 @@ impl Workspace {
                         wrapper.track_focus(&wizard.next_focus)
                     })
                     .rounded_md()
-                    .when(wizard.next_focus.is_focused(window), |wrapper| {
+                    .when(keyboard_focus(&wizard.next_focus, window, cx), |wrapper| {
                         wrapper.shadow(focus_ring(theme))
                     })
                     .when(next_dimmed, |wrapper| wrapper.opacity(0.45))
@@ -206,7 +206,7 @@ impl Workspace {
                 } else {
                     ButtonLook::Standard
                 },
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(TextToColumnsFinish),
             ))
             .into_any_element()
