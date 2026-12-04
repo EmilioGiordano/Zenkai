@@ -6,7 +6,7 @@ use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{MAX_COLS, MAX_ROWS, Range, Rotation, SheetId, StyleChange, WorkbookId};
 
-use super::areas::in_every_area;
+use super::areas::{Budget, in_every_area};
 use super::{Severity, Workspace};
 use crate::document::EditMark;
 use crate::filter::apply::{Ended, JobOutcome};
@@ -81,7 +81,7 @@ fn apply_rotation(
         return Ok(Ended::Skipped);
     }
     let depth = wb.undo_depth();
-    in_every_area(wb, areas, |wb, range| {
+    in_every_area(wb, areas, Budget::Styled, |wb, range| {
         wb.apply_style(sheet, range, change.clone())
     })?;
     if !cancelled() {

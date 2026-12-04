@@ -10,7 +10,7 @@ use zenkai_types::{
     Rotation, SheetId, StyleChange, Uniform, VAlign,
 };
 
-use super::areas::in_every_area;
+use super::areas::{Budget, in_areas_step};
 use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
@@ -47,8 +47,8 @@ enum Focused {
     Elsewhere,
 }
 
-// One OK is one undo step: the number format when it was edited, then each font and
-// alignment setting that was.
+// One OK is one undo step over every area: the number format when it was edited, then each
+// font and alignment setting that was, then the column and row sizes they call for.
 pub(super) fn apply_format(
     wb: &mut Workbook,
     sheet: SheetId,
@@ -57,17 +57,22 @@ pub(super) fn apply_format(
     font: &[StyleChange],
     alignment: &[StyleChange],
 ) -> Result<(), EngineError> {
-    wb.as_one_undo_step(|wb| {
-        in_every_area(wb, areas, |wb, range| {
+    in_areas_step(wb, areas, Budget::Styled, |wb| {
+        for range in areas {
             if let Some(code) = number {
-                wb.set_number_format(sheet, range, code)?;
-                widen_for_numbers(wb, sheet, range)?;
+                wb.set_number_format(sheet, *range, code)?;
             }
             for change in font.iter().chain(alignment) {
-                wb.apply_style(sheet, range, change.clone())?;
+                wb.apply_style(sheet, *range, change.clone())?;
             }
-            Ok(())
-        })
+        }
+        if number.is_some() {
+            widen_for_numbers(wb, sheet, areas)?;
+        }
+        if alignment.contains(&StyleChange::Wrap(true)) {
+            grow_wrapped_rows(wb, sheet, areas)?;
+        }
+        Ok(())
     })
 }
 
@@ -879,15 +884,8 @@ impl Workspace {
             return;
         };
         if number.is_some() || !font.is_empty() || !alignment.is_empty() {
-            let wraps = alignment.contains(&StyleChange::Wrap(true));
             self.edit(window, cx, move |wb| {
-                apply_format(wb, sheet, &areas, number.as_deref(), &font, &alignment)?;
-                if wraps {
-                    areas
-                        .iter()
-                        .try_for_each(|range| grow_wrapped_rows(wb, sheet, *range))?;
-                }
-                Ok(())
+                apply_format(wb, sheet, &areas, number.as_deref(), &font, &alignment)
             });
         }
         self.close_format_dialog(window, cx);
