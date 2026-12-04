@@ -15,7 +15,7 @@ use crate::actions::{
     TextToColumnsQualifierNone, TextToColumnsQualifierSingle, TextToColumnsSemicolon,
     TextToColumnsSpace, TextToColumnsTab,
 };
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 impl Workspace {
@@ -201,7 +201,7 @@ impl Workspace {
                     .role(Role::ListBoxOption)
                     .aria_selected(selected)
                     .when(
-                        selected && wizard.qualifier_focus.is_focused(window),
+                        selected && keyboard_focus(&wizard.qualifier_focus, window, cx),
                         |row| row.shadow(focus_ring(theme)),
                     )
                     .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
@@ -244,7 +244,7 @@ impl Workspace {
         let theme = cx.theme();
         let characters: Vec<char> = wizard.preview.longest_line.chars().collect();
         let cells = characters.len() + 1;
-        let focused = wizard.ruler_focus.is_focused(window);
+        let focused = keyboard_focus(&wizard.ruler_focus, window, cx);
         let mut ruler = h_flex()
             .id("ttc-ruler-cells")
             .w_full()

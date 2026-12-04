@@ -127,7 +127,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &alert.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ClosePasteSpecialWarning),
             ))
             .child(dialog_button(
@@ -135,7 +135,7 @@ impl Workspace {
                 t!("button.continue"),
                 &alert.continue_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ConfirmPasteSpecialWarning),
             ));
         let panel = v_flex()

@@ -9,7 +9,7 @@ use super::Workspace;
 use super::fill_series::Dialog;
 use super::remove_duplicates_warning::{radio_circle, toggled};
 use crate::fill_series::{Axis, Kind, Unit};
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_field, focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 30.0;
@@ -81,7 +81,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let ring = dialog.axis_focus.is_focused(window);
+        let ring = keyboard_focus(&dialog.axis_focus, window, cx);
         v_flex()
             .id("fill-series-axis-options")
             .key_context("FillSeriesAxis")
@@ -113,7 +113,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let ring = dialog.kind_focus.is_focused(window);
+        let ring = keyboard_focus(&dialog.kind_focus, window, cx);
         v_flex()
             .id("fill-series-kind-options")
             .key_context("FillSeriesKind")
@@ -146,7 +146,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let theme = cx.theme();
         let enabled = dialog.kind == Kind::Date;
-        let ring = enabled && dialog.unit_focus.is_focused(window);
+        let ring = enabled && keyboard_focus(&dialog.unit_focus, window, cx);
         v_flex()
             .id("fill-series-unit-options")
             .key_context("FillSeriesUnit")
@@ -234,7 +234,7 @@ impl Workspace {
                         theme.muted_foreground
                     })
                     .bg(theme.popover)
-                    .when(focused || invalid, |field| field.shadow(focus_ring(theme)))
+                    .when(focused && !invalid, |field| focus_field(field, theme, cx))
                     .child(
                         Input::new(input)
                             .px_0()

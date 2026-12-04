@@ -6,7 +6,7 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::format_dialog_view::secondary_text;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::format_alignment::{degrees_at, needle_rgb, parse_degrees, polar};
 use crate::format_dialog::FormatDialog;
 use crate::interface_scale::rem_px;
@@ -54,7 +54,7 @@ impl Workspace {
             Some(angle) => format!("{}: {angle}°", t!("format.align.dial")),
             None => t!("format.align.dial").to_string(),
         };
-        let focused = !stacked && pane.dial_focus.is_focused(window);
+        let focused = !stacked && keyboard_focus(&pane.dial_focus, window, cx);
         let drawn_at = pane.dial_bounds.clone();
         let mut face = div()
             .id("format-dial")

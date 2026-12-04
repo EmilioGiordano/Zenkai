@@ -48,7 +48,7 @@ impl Workspace {
                         &delimited_focus,
                         delimited,
                         (t!("ttc.step1.delimited"), t!("ttc.step1.delimited.desc")),
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(TextToColumnsDelimited),
                     ))
                     .child(radio_row(
@@ -56,7 +56,7 @@ impl Workspace {
                         &fixed_focus,
                         !delimited,
                         (t!("ttc.step1.fixed"), t!("ttc.step1.fixed.desc")),
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(TextToColumnsFixed),
                     )),
             )

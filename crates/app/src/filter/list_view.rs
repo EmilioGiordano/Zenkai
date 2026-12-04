@@ -24,7 +24,7 @@ use super::placement::{
 };
 use super::texts::{has_line_break, one_line};
 use crate::actions::*;
-use crate::focus_ring::{focus_ring, inset_focus_ring};
+use crate::focus_ring::{focus_field, focus_ring, inset_focus_ring, keyboard_in_use};
 use crate::interface_scale;
 
 const SPINNER_AFTER: Duration = Duration::from_millis(150);
@@ -428,10 +428,8 @@ impl FilterListView {
 
     fn render_rows(&self, range: IndexRange<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let scale = interface_scale::shown(cx).factor();
-        let (hover, ring_rows) = {
-            let theme = cx.theme();
-            (theme.accent, inset_focus_ring(theme))
-        };
+        let typing = keyboard_in_use(cx);
+        let hover = cx.theme().accent;
         range
             .map(|index| {
                 let label = self.row_label(index);
@@ -441,7 +439,8 @@ impl FilterListView {
                     CheckState::Unchecked => t!("filter.aria_unchecked", value = label),
                     CheckState::Mixed => t!("filter.aria_mixed", value = label),
                 };
-                let focused = self.stop == Stop::List && self.cursor == index;
+                let ring_row = (self.stop == Stop::List && self.cursor == index && typing)
+                    .then(|| inset_focus_ring(cx.theme()));
                 h_flex()
                     .id(("filter-row", index))
                     .role(Role::ListBoxOption)
@@ -452,7 +451,7 @@ impl FilterListView {
                     .items_center()
                     .cursor_pointer()
                     .hover(move |row| row.bg(hover))
-                    .when(focused, |row| row.shadow(ring_rows.clone()))
+                    .when_some(ring_row, |row, ring| row.shadow(ring))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         let before = this.hover_row;
                         if *hovered {
@@ -485,12 +484,11 @@ impl FilterListView {
         controls: &Controls,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (hover, ring) = {
-            let theme = cx.theme();
-            (theme.accent, focus_ring(theme))
-        };
+        let hover = cx.theme().accent;
         let enabled = controls.menu[index];
-        let focused = enabled && self.stop == Stop::Menu && self.menu_item == index;
+        let ring =
+            (enabled && self.stop == Stop::Menu && self.menu_item == index && keyboard_in_use(cx))
+                .then(|| focus_ring(cx.theme()));
         h_flex()
             .id(("filter-menu", index))
             .role(Role::Button)
@@ -512,7 +510,7 @@ impl FilterListView {
                         }
                     }))
             })
-            .when(focused, |row| row.shadow(ring))
+            .when_some(ring, |row, ring| row.shadow(ring))
             .child(Icon::new(icon).size_4())
             .child(label)
             .into_any_element()
@@ -527,20 +525,33 @@ impl FilterListView {
     }
 
     fn render_search(&self, controls: &Controls, cx: &App) -> AnyElement {
-        let ring = focus_ring(cx.theme());
-        let focused = self.stop == Stop::Search;
+        let theme = cx.theme();
         div()
             .mx(px(8.0))
             .my(px(6.0))
+            .h(px(MENU_ROW))
+            .px(px(8.0))
+            .flex()
+            .items_center()
             .rounded_md()
+            .border_1()
+            .border_color(theme.muted_foreground)
+            .bg(theme.popover)
             .when(!controls.search, |this| this.opacity(0.5))
-            .when(focused, |this| this.shadow(ring))
+            .when(self.stop == Stop::Search, |this| {
+                focus_field(this, theme, cx)
+            })
             .child(
-                Input::new(&self.search)
-                    .small()
-                    .cleanable(false)
-                    .focus_bordered(false)
-                    .disabled(!controls.search),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search)
+                        .small()
+                        .px_0()
+                        .appearance(false)
+                        .cleanable(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .disabled(!controls.search),
+                ),
             )
             .into_any_element()
     }
@@ -661,14 +672,11 @@ impl FilterListView {
     }
 
     fn render_retry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (ring, secondary, secondary_foreground, border) = {
+        let ring =
+            (self.stop == Stop::Retry && keyboard_in_use(cx)).then(|| focus_ring(cx.theme()));
+        let (secondary, secondary_foreground, border) = {
             let theme = cx.theme();
-            (
-                focus_ring(theme),
-                theme.secondary,
-                theme.secondary_foreground,
-                theme.border,
-            )
+            (theme.secondary, theme.secondary_foreground, theme.border)
         };
         div()
             .id("filter-retry")
@@ -683,7 +691,7 @@ impl FilterListView {
             .bg(secondary)
             .text_color(secondary_foreground)
             .cursor_pointer()
-            .when(self.stop == Stop::Retry, |this| this.shadow(ring))
+            .when_some(ring, |this, ring| this.shadow(ring))
             .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
             .child(t!("filter.retry"))
             .into_any_element()
@@ -697,24 +705,15 @@ impl FilterListView {
     ) -> AnyElement {
         let label = button.label();
         let enabled = button.enabled(controls);
-        let focused = self.stop == button.stop();
+        let ring = (self.stop == button.stop() && enabled && keyboard_in_use(cx))
+            .then(|| focus_ring(cx.theme()));
         let primary = button == FooterButton::Ok;
-        let (ring, face, text, border) = {
+        let (face, text, border) = {
             let theme = cx.theme();
             if primary {
-                (
-                    focus_ring(theme),
-                    theme.primary,
-                    theme.primary_foreground,
-                    theme.primary,
-                )
+                (theme.primary, theme.primary_foreground, theme.primary)
             } else {
-                (
-                    focus_ring(theme),
-                    theme.secondary,
-                    theme.secondary_foreground,
-                    theme.border,
-                )
+                (theme.secondary, theme.secondary_foreground, theme.border)
             }
         };
         div()
@@ -734,7 +733,7 @@ impl FilterListView {
             .when(primary, |this| this.font_weight(FontWeight::SEMIBOLD))
             .when(!enabled, |this| this.opacity(0.5))
             .when(enabled, |this| this.cursor_pointer())
-            .when(focused && enabled, |this| this.shadow(ring))
+            .when_some(ring, |this, ring| this.shadow(ring))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !enabled {
                     return;

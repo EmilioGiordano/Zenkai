@@ -62,6 +62,8 @@ mod fill_series_dialog;
 mod fill_series_fields;
 mod fill_series_run;
 mod filters;
+#[cfg(test)]
+mod focus_ring_paths;
 mod format_alignment_tab;
 mod format_cells;
 mod format_dial;
@@ -149,6 +151,7 @@ use crate::files;
 use crate::filter::texts::records_found;
 use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
 use crate::find::{self, FindBar, FindResults};
+use crate::focus_ring;
 use crate::font_draft::STANDARD_SIZES;
 use crate::font_names::SystemFonts;
 use crate::format_dialog::{FormatDialog, FormatTab};
@@ -5279,6 +5282,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DenyAgentChange, window, cx| {
                 this.decide_agent_change(Decision::Deny, window, cx)
             }))
+            .child(focus_ring::pointer_listener())
             .child(self.render_title_bar(cx))
             .children(self.render_agent_approval(cx))
             .child(

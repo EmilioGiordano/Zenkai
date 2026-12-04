@@ -168,6 +168,7 @@ fn run() {
             keymap::init(cx);
             theme::init(cx);
             interface_scale::init(cx);
+            focus_ring::init(cx);
             agent_settings::init(cx);
             updates::init(cx);
             settings_window::register_agent_actions(cx);

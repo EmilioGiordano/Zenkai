@@ -11,7 +11,7 @@ use super::text_columns::{Phase, Wizard, order_label};
 use super::text_columns_widgets::{TEXT_CONTRAST, field_row, muted};
 use crate::actions::TextToColumnsAdvanced;
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 impl Workspace {
@@ -96,7 +96,7 @@ impl Workspace {
                 }
                 values = values.child(h_flex().gap_1().child(cell));
             }
-            let focused = selected && wizard.columns_focus.is_focused(window);
+            let focused = selected && keyboard_focus(&wizard.columns_focus, window, cx);
             list = list.child(
                 div()
                     .id(("ttc-column", piece))
@@ -198,7 +198,7 @@ impl Workspace {
                 t!("ttc.advanced"),
                 &wizard.advanced_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(TextToColumnsAdvanced),
             ))
             .into_any_element()

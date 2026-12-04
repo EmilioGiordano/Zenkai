@@ -17,7 +17,7 @@ use crate::actions::{
 };
 use crate::contrast::{composite, readable};
 use crate::dedupe::{DIALOG_TOP, LIST_ROW_HEIGHT, list_height, list_rows};
-use crate::focus_ring::{focus_ring, inset_focus_ring};
+use crate::focus_ring::{focus_ring, inset_focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 
@@ -77,6 +77,7 @@ impl Workspace {
         };
         let theme = cx.theme();
         let list_focused = dialog.list_focus.is_focused(window);
+        let list_ring = keyboard_focus(&dialog.list_focus, window, cx);
         // One colour that reads on the resting row and on the hovered one, which is the
         // hover colour drawn over the popover.
         let hovered = composite(theme.list_hover, theme.popover);
@@ -105,8 +106,9 @@ impl Workspace {
                 .flex_none()
                 .px(rem_px(ROW_PADDING))
                 .items_center()
-                .when(focused, |row| {
-                    row.bg(theme.list_hover).shadow(inset_focus_ring(theme))
+                .when(focused, |row| row.bg(theme.list_hover))
+                .when(focused && list_ring, |row| {
+                    row.shadow(inset_focus_ring(theme))
                 })
                 .hover(|style| style.bg(theme.list_hover))
                 .on_click(cx.listener(move |this, _: &bool, window, cx| {
@@ -192,7 +194,7 @@ impl Workspace {
             .flex()
             .items_center()
             .rounded_sm()
-            .when(dialog.headers_focus.is_focused(window), |row| {
+            .when(keyboard_focus(&dialog.headers_focus, window, cx), |row| {
                 row.shadow(focus_ring(theme))
             })
             .child(
@@ -257,7 +259,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseRemoveDuplicates),
             ))
             .child(dialog_button(
@@ -265,7 +267,7 @@ impl Workspace {
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ApplyRemoveDuplicates),
             ));
         let panel = v_flex()
@@ -327,7 +329,7 @@ impl Workspace {
                         t!("dedupe.select_all"),
                         &dialog.all_focus,
                         ButtonLook::Compact,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(SelectAllDuplicateColumns),
                     ))
                     .child(dialog_button(
@@ -335,7 +337,7 @@ impl Workspace {
                         t!("dedupe.unselect_all"),
                         &dialog.none_focus,
                         ButtonLook::Compact,
-                        (window, theme),
+                        (window, theme, cx),
                         || Box::new(UnselectAllDuplicateColumns),
                     )),
             )

@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The focus ring in dialogs and the toolbar is a thin line, a 1 px gap and a 1 px line in the
+  theme's ring colour, and it shows only after a key press, not after a click. A text field
+  turns its border to the ring colour while it has focus, 2 px in High Contrast
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
 - Choosing the checked Orientation option again (Angle Counterclockwise, Angle Clockwise,
   Vertical Text, Rotate Text Up, Rotate Text Down), from the More menu or the command palette,
   turns the text back to 0 degrees in one undo step, as Excel does
