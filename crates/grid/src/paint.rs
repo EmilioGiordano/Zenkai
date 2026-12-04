@@ -183,6 +183,23 @@ impl Colors {
             },
         }
     }
+
+    // Files store automatic text as black; on a dark sheet it follows the theme, unless the cell
+    // has its own fill, which was designed for the file's colours.
+    pub fn cell_text(&self, kind: ValueKind, font_color: Option<Rgb>, fill: Option<Rgb>) -> Hsla {
+        let automatic_black = matches!(font_color, None | Some(Rgb(0)));
+        let lifted = lifted_red_text(self.red_text, font_color, fill);
+        match (kind, font_color) {
+            (ValueKind::Error, _) => self.error,
+            _ if automatic_black && fill.is_none() => self.foreground,
+            (_, Some(rgb_color)) => lifted.unwrap_or_else(|| rgb_to_hsla(rgb_color)),
+            (_, None) => rgb(0x000000).into(),
+        }
+    }
+
+    pub fn sheet_background(&self) -> Hsla {
+        self.background
+    }
 }
 
 pub struct Frame {
@@ -675,17 +692,9 @@ struct TextMetrics {
 }
 
 fn text_metrics(frame: &Frame, cell: &GridCell) -> TextMetrics {
-    let c = frame.colors;
-    // Files store automatic text as black; on a dark sheet it follows the theme,
-    // unless the cell has its own fill, which was designed for the file's colours.
-    let automatic_black = matches!(cell.style.font_color, None | Some(Rgb(0)));
-    let lifted = lifted_red_text(c.red_text, cell.style.font_color, cell.style.fill);
-    let color = match (cell.kind, cell.style.font_color) {
-        (ValueKind::Error, _) => c.error,
-        _ if automatic_black && cell.style.fill.is_none() => c.foreground,
-        (_, Some(rgb_color)) => lifted.unwrap_or_else(|| rgb_to_hsla(rgb_color)),
-        (_, None) => rgb(0x000000).into(),
-    };
+    let color = frame
+        .colors
+        .cell_text(cell.kind, cell.style.font_color, cell.style.fill);
     let points = cell.style.font_size.unwrap_or(DEFAULT_POINTS);
     let font_size = px(BASE_FONT_SIZE * points / DEFAULT_POINTS * frame.zoom);
     TextMetrics {

@@ -30,5 +30,5 @@ pub use grid::{
 };
 pub use layout::Layout;
 pub use paint::{
-    HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
+    Colors, HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
 };
