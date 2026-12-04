@@ -1,11 +1,11 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::text_columns::Wizard;
+use super::text_columns::{Step, Wizard};
 use super::text_columns_model::Kind;
 use super::text_columns_widgets::muted;
 use crate::focus_ring::{focus_ring, keyboard_focus};
@@ -47,66 +47,30 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let mut rows = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .font_family("monospace")
-            .text_xs()
-            .text_color(theme.foreground);
-        for row in wizard.preview.rows.iter() {
-            if !row.is_text {
-                rows = rows.child(
-                    h_flex().gap_1().child(div().child(row.text.clone())).child(
-                        div()
-                            .text_color(muted(theme))
-                            .child(t!("ttc.preview.not_text_kept")),
-                    ),
-                );
-                continue;
-            }
-            let mut line = h_flex().items_center();
-            for (index, piece) in row.pieces.iter().enumerate() {
-                if index > 0 {
-                    line = line.child(div().w(rem_px(1.0)).flex_none().h_full().bg(muted(theme)));
-                }
-                line = line.child(div().child(piece.clone()));
-            }
-            if row.pieces.is_empty() {
-                line = line.child(div().child(row.text.clone()));
-            }
-            rows = rows.child(line);
-        }
-        let has_kept = wizard.preview.rows.iter().any(|row| !row.is_text);
         let scroll = wizard.preview_scroll.clone();
+        let key_scroll = scroll.clone();
         let focused = keyboard_focus(&wizard.preview_focus, window, cx);
-        let label = if wizard.preview.failed {
+        let caption = if wizard.preview.failed {
             t!("ttc.preview.unavailable")
-        } else if wizard.kind == Kind::FixedWidth && wizard.breaks.is_empty() {
-            t!("ttc.preview.fixed_no_breaks")
         } else {
             t!("ttc.preview")
         };
-        v_flex()
-            .gap_1()
-            .mt(rem_px(8.0))
-            .p(rem_px(8.0))
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .child(div().text_xs().text_color(muted(theme)).child(label))
-            .child(
-                div()
-                    .id("ttc-preview-region")
+        let content = if wizard.step == Step::One {
+            raw_lines(wizard, theme)
+        } else {
+            self.text_table(wizard, false, window, cx)
+        };
+        let frame = self.text_table_frame(
+            &scroll,
+            ("ttc-preview-region", "ttc-preview-thumb"),
+            (None, content),
+            |region| {
+                region
                     .role(Role::Region)
                     .aria_label(t!("ttc.preview"))
                     .track_focus(&wizard.preview_focus)
-                    .track_scroll(&wizard.preview_scroll)
-                    .max_h(rem_px(140.0))
-                    .overflow_scroll()
-                    .rounded_sm()
                     .when(focused, |region| region.shadow(focus_ring(theme)))
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
                         let (columns, lines) = match event.keystroke.key.as_str() {
                             "left" => (-1.0, 0.0),
                             "right" => (1.0, 0.0),
@@ -114,11 +78,32 @@ impl Workspace {
                             "down" => (0.0, 1.0),
                             _ => return,
                         };
-                        scroll_by(&scroll, columns, lines);
+                        scroll_by(&key_scroll, columns, lines);
+                        window.refresh();
                         cx.stop_propagation();
                     })
-                    .child(rows),
-            )
+            },
+            cx,
+        );
+        let has_kept = wizard.preview.rows.iter().any(|row| !row.is_text);
+        let no_breaks =
+            wizard.kind == Kind::FixedWidth && wizard.breaks.is_empty() && !wizard.preview.failed;
+        v_flex()
+            .gap_1()
+            .p(rem_px(8.0))
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .child(div().text_xs().text_color(muted(theme)).child(caption))
+            .child(frame)
+            .when(no_breaks, |preview| {
+                preview.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted(theme))
+                        .child(t!("ttc.preview.fixed_hint")),
+                )
+            })
             .when(has_kept, |preview| {
                 preview.child(
                     div()
@@ -129,4 +114,27 @@ impl Workspace {
             })
             .into_any_element()
     }
+}
+
+fn raw_lines(wizard: &Wizard, theme: &Theme) -> Div {
+    let mut lines = v_flex()
+        .gap_1()
+        .p(rem_px(2.0))
+        .font_family("monospace")
+        .text_xs()
+        .text_color(theme.foreground);
+    for row in wizard.preview.rows.iter() {
+        lines = lines.child(if row.is_text {
+            div().whitespace_nowrap().child(row.text.clone())
+        } else {
+            div().child(
+                h_flex().gap_1().child(div().child(row.text.clone())).child(
+                    div()
+                        .text_color(muted(theme))
+                        .child(t!("ttc.preview.not_text_kept")),
+                ),
+            )
+        });
+    }
+    lines
 }

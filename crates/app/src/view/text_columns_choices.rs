@@ -3,10 +3,25 @@ use zenkai_engine::{ColumnFormat, ImportDateOrder, NumberMarks, TrailingMinus};
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::text_columns::{Phase, Session, date_orders, field_text};
+use super::text_columns::{Phase, Session, field_text};
+use super::text_columns_preview::scroll_by;
+use super::text_columns_table::reveal_selected_column;
+
+#[derive(Clone, Copy)]
+pub(super) enum ColumnMove {
+    Previous,
+    Next,
+    First,
+    Last,
+}
 
 impl Workspace {
-    pub(super) fn text_select_column(&mut self, column: usize, cx: &mut Context<Self>) {
+    pub(super) fn text_select_column(
+        &mut self,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
@@ -14,20 +29,41 @@ impl Workspace {
             return;
         }
         wizard.selected_column = column.min(wizard.shown_columns().saturating_sub(1));
+        wizard.open_list = None;
         wizard.all_skipped = false;
+        window.focus(&wizard.columns_focus.clone(), cx);
         cx.notify();
     }
 
-    pub(super) fn text_step_column(&mut self, delta: i32, cx: &mut Context<Self>) {
+    pub(super) fn text_move_column(
+        &mut self,
+        movement: ColumnMove,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
         if wizard.phase != Phase::Editing {
             return;
         }
-        let shown = wizard.shown_columns().max(1);
-        let next = (wizard.selected_column as i32 + delta).clamp(0, shown as i32 - 1);
-        wizard.selected_column = next as usize;
+        let last = wizard.shown_columns().max(1) - 1;
+        wizard.selected_column = match movement {
+            ColumnMove::Previous => wizard.selected_column.saturating_sub(1),
+            ColumnMove::Next => (wizard.selected_column + 1).min(last),
+            ColumnMove::First => 0,
+            ColumnMove::Last => last,
+        };
+        wizard.open_list = None;
+        reveal_selected_column(wizard, window.rem_size());
+        cx.notify();
+    }
+
+    pub(super) fn text_scroll_rows(&mut self, rows: f32, cx: &mut Context<Self>) {
+        let Session::Open(wizard) = &self.text_columns else {
+            return;
+        };
+        scroll_by(&wizard.columns_scroll, 0.0, rows);
         cx.notify();
     }
 
@@ -38,23 +74,11 @@ impl Workspace {
         if wizard.phase != Phase::Editing {
             return;
         }
+        wizard.open_list = None;
         wizard.set_selected_format(format);
         wizard.refresh_examples();
         wizard.all_skipped = false;
         cx.notify();
-    }
-
-    pub(super) fn text_step_order(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let Session::Open(wizard) = &self.text_columns else {
-            return;
-        };
-        let orders = date_orders();
-        let current = orders
-            .iter()
-            .position(|order| *order == wizard.order(wizard.selected_column))
-            .unwrap_or(0);
-        let next = (current as i32 + delta).clamp(0, orders.len() as i32 - 1) as usize;
-        self.text_set_order(orders[next], cx);
     }
 
     pub(super) fn text_set_order(&mut self, order: ImportDateOrder, cx: &mut Context<Self>) {
@@ -81,6 +105,7 @@ impl Workspace {
             return;
         }
         wizard.advanced_open = open;
+        wizard.open_list = None;
         wizard.advanced_error = None;
         if open {
             let focus = wizard.decimal_text.focus_handle(cx);

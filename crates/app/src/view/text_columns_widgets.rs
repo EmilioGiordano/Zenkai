@@ -14,6 +14,9 @@ pub(super) const TEXT_CONTRAST: f32 = 4.5;
 // The step previews and the step 3 column list never render more than this many pieces:
 // a hostile row could split into thousands.
 pub(super) const MAX_SHOWN_COLUMNS: usize = 64;
+const OPTION_HEIGHT: f32 = 26.0;
+pub(super) const FIELD_HEIGHT: f32 = 28.0;
+pub(super) const ROW_HEIGHT: f32 = 24.0;
 
 pub(super) fn muted(theme: &Theme) -> Hsla {
     readable(
@@ -24,42 +27,113 @@ pub(super) fn muted(theme: &Theme) -> Hsla {
     )
 }
 
+pub(super) fn group_box(theme: &Theme) -> Div {
+    v_flex()
+        .px(rem_px(10.0))
+        .py(rem_px(8.0))
+        .border_1()
+        .border_color(theme.border)
+        .rounded_md()
+}
+
+pub(super) fn legend(text: &'static str, theme: &Theme) -> Div {
+    div()
+        .mb(rem_px(4.0))
+        .text_xs()
+        .text_color(muted(theme))
+        .child(text)
+}
+
+// The label is what takes the focus ring, as in Excel; the control beside it stays plain.
+fn label_chip(label: &'static str, ring: bool, bold: bool, theme: &Theme) -> Div {
+    div()
+        .self_start()
+        .px(rem_px(3.0))
+        .mx(rem_px(-3.0))
+        .rounded_sm()
+        .text_sm()
+        .line_height(rem_px(20.0))
+        .when(bold, |chip| chip.font_weight(FontWeight::SEMIBOLD))
+        .when(ring, |chip| chip.shadow(focus_ring(theme)))
+        .child(label)
+}
+
+pub(super) fn text_field(
+    label: &'static str,
+    input: &Entity<InputState>,
+    state: FieldState,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let focused = input.focus_handle(cx).is_focused(window);
+    div()
+        .min_w_0()
+        .h(rem_px(FIELD_HEIGHT))
+        .px(rem_px(8.0))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.muted_foreground)
+        .bg(theme.popover)
+        .when(focused && state != FieldState::Invalid, |field| {
+            focus_field(field, theme, cx)
+        })
+        .when(state == FieldState::Invalid, |field| {
+            field.border_color(theme.danger)
+        })
+        .when(focused && state == FieldState::Invalid, |field| {
+            field.border_2().px(rem_px(7.0))
+        })
+        .child(
+            Input::new(input)
+                .px_0()
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .disabled(state == FieldState::Disabled)
+                .aria_label(label.trim_end_matches(':')),
+        )
+}
+
+pub(super) enum FieldWidth {
+    Fill,
+    Narrow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldState {
+    Editable,
+    Disabled,
+    Invalid,
+}
+
 pub(super) fn field_row(
     label: &'static str,
     input: &Entity<InputState>,
-    disabled: bool,
+    (width, state): (FieldWidth, FieldState),
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
-    let focused = input.focus_handle(cx).is_focused(window);
+    let field = text_field(label, input, state, window, cx);
     h_flex()
         .items_center()
         .gap_2()
-        .child(div().flex_none().text_sm().child(label))
-        .child(
-            div()
+        .min_h(rem_px(OPTION_HEIGHT + 4.0))
+        .child(match width {
+            FieldWidth::Fill => div().flex_none().text_sm().child(label).into_any_element(),
+            FieldWidth::Narrow => div()
                 .flex_1()
                 .min_w_0()
-                .h(rem_px(30.0))
-                .px(rem_px(8.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .bg(theme.popover)
-                .when(focused, |field| focus_field(field, theme, cx))
-                .child(
-                    Input::new(input)
-                        .px_0()
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .disabled(disabled)
-                        .aria_label(label),
-                ),
-        )
+                .text_sm()
+                .child(label)
+                .into_any_element(),
+        })
+        .child(match width {
+            FieldWidth::Fill => field.flex_1().into_any_element(),
+            FieldWidth::Narrow => field.w(rem_px(56.0)).flex_none().into_any_element(),
+        })
 }
 
 pub(super) fn check_row(
@@ -79,10 +153,7 @@ pub(super) fn check_row(
         .flex()
         .items_center()
         .gap_2()
-        .rounded_sm()
-        .text_sm()
-        .text_color(theme.foreground)
-        .when(focused, |row| row.shadow(focus_ring(theme)))
+        .min_h(rem_px(OPTION_HEIGHT))
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.key.as_str() == "space" {
@@ -97,7 +168,7 @@ pub(super) fn check_row(
                 .focus_ring(false)
                 .accessibility_label(label),
         )
-        .child(label)
+        .child(label_chip(label, focused, false, theme))
 }
 
 pub(super) fn radio_row(
@@ -114,14 +185,12 @@ pub(super) fn radio_row(
         .track_focus(focus)
         .role(Role::RadioButton)
         .aria_toggled(toggled(selected))
+        .aria_description(description)
         .flex()
         .items_start()
         .gap_2()
         .py(rem_px(3.0))
-        .rounded_sm()
-        .text_sm()
         .text_color(theme.foreground)
-        .when(focused, |row| row.shadow(focus_ring(theme)))
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.key.as_str() == "space" {
@@ -129,10 +198,50 @@ pub(super) fn radio_row(
                 cx.stop_propagation();
             }
         })
-        .child(radio_circle(selected, theme))
+        .child(div().mt(rem_px(2.0)).child(radio_circle(selected, theme)))
         .child(
             v_flex()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                .child(div().text_color(muted(theme)).text_xs().child(description)),
+                .flex_1()
+                .min_w_0()
+                .child(label_chip(label, focused, true, theme))
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(rem_px(17.0))
+                        .text_color(muted(theme))
+                        .child(description),
+                ),
         )
+}
+
+pub(super) fn plain_radio(
+    id: &'static str,
+    selected: bool,
+    ring: bool,
+    label: &'static str,
+    theme: &Theme,
+    action: fn() -> Box<dyn Action>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| id.to_string())
+        .role(Role::RadioButton)
+        .aria_toggled(toggled(selected))
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_h(rem_px(OPTION_HEIGHT))
+        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        .child(radio_circle(selected, theme))
+        .child(label_chip(label, ring, false, theme))
+}
+
+pub(super) fn footer(theme: &Theme) -> Div {
+    h_flex()
+        .items_center()
+        .gap_2()
+        .mt(rem_px(4.0))
+        .pt(rem_px(12.0))
+        .border_t_1()
+        .border_color(theme.border)
 }

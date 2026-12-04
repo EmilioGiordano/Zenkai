@@ -312,17 +312,27 @@ pub fn defaults() -> Vec<Binding> {
             Some("TextColumnsRuler"),
         ),
         bind("left", TextToColumnsPrevColumn, Some("TextColumnsColumns")),
-        bind("up", TextToColumnsPrevColumn, Some("TextColumnsColumns")),
         bind("right", TextToColumnsNextColumn, Some("TextColumnsColumns")),
-        bind("down", TextToColumnsNextColumn, Some("TextColumnsColumns")),
-        bind("left", TextToColumnsOrderPrev, Some("TextColumnsDateOrder")),
-        bind("up", TextToColumnsOrderPrev, Some("TextColumnsDateOrder")),
+        bind("home", TextToColumnsFirstColumn, Some("TextColumnsColumns")),
+        bind("end", TextToColumnsLastColumn, Some("TextColumnsColumns")),
+        bind("up", TextToColumnsRowsUp, Some("TextColumnsColumns")),
+        bind("down", TextToColumnsRowsDown, Some("TextColumnsColumns")),
+        bind("down", TextToColumnsOpenList, Some("TextColumnsCombo")),
+        bind("alt-down", TextToColumnsOpenList, Some("TextColumnsCombo")),
+        bind("up", TextToColumnsListUp, Some("TextColumnsComboOpen")),
+        bind("down", TextToColumnsListDown, Some("TextColumnsComboOpen")),
+        bind("home", TextToColumnsListFirst, Some("TextColumnsComboOpen")),
+        bind("end", TextToColumnsListLast, Some("TextColumnsComboOpen")),
         bind(
-            "right",
-            TextToColumnsOrderNext,
-            Some("TextColumnsDateOrder"),
+            "enter",
+            TextToColumnsPickListItem,
+            Some("TextColumnsComboOpen"),
         ),
-        bind("down", TextToColumnsOrderNext, Some("TextColumnsDateOrder")),
+        bind(
+            "escape",
+            TextToColumnsCloseList,
+            Some("TextColumnsComboOpen"),
+        ),
         bind(
             "left",
             TextToColumnsFocusPrevious,
@@ -1529,7 +1539,7 @@ mod tests {
                 .map(|binding| binding.chord.as_str().to_string())
                 .collect()
         };
-        let cases: [(&str, &'static str, &[&str]); 14] = [
+        let cases: [(&str, &'static str, &[&str]); 23] = [
             (
                 "TextColumnsWizard",
                 <TextToColumnsDefault as Action>::name_for_type(),
@@ -1568,12 +1578,67 @@ mod tests {
             (
                 "TextColumnsColumns",
                 <TextToColumnsPrevColumn as Action>::name_for_type(),
-                &["left", "up"],
+                &["left"],
             ),
             (
                 "TextColumnsColumns",
                 <TextToColumnsNextColumn as Action>::name_for_type(),
-                &["right", "down"],
+                &["right"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsFirstColumn as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsLastColumn as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsRowsUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsRowsDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "TextColumnsCombo",
+                <TextToColumnsOpenList as Action>::name_for_type(),
+                &["down", "alt-down"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListFirst as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListLast as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsPickListItem as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsCloseList as Action>::name_for_type(),
+                &["escape"],
             ),
             (
                 "TextColumnsDelimiters",
@@ -1583,16 +1648,6 @@ mod tests {
             (
                 "TextColumnsDelimiters",
                 <TextToColumnsFocusNext as Action>::name_for_type(),
-                &["right", "down"],
-            ),
-            (
-                "TextColumnsDateOrder",
-                <TextToColumnsOrderPrev as Action>::name_for_type(),
-                &["left", "up"],
-            ),
-            (
-                "TextColumnsDateOrder",
-                <TextToColumnsOrderNext as Action>::name_for_type(),
                 &["right", "down"],
             ),
             (

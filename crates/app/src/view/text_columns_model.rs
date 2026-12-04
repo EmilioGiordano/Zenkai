@@ -188,7 +188,7 @@ pub(super) enum Control {
     Choice,
     Delimiters,
     Ruler,
-    Columns,
+    Format,
 }
 
 pub(super) fn first_control(step: Step, kind: Kind) -> Control {
@@ -196,7 +196,7 @@ pub(super) fn first_control(step: Step, kind: Kind) -> Control {
         (Step::One, _) => Control::Choice,
         (Step::Two, Kind::Delimited) => Control::Delimiters,
         (Step::Two, Kind::FixedWidth) => Control::Ruler,
-        (Step::Three, _) => Control::Columns,
+        (Step::Three, _) => Control::Format,
     }
 }
 
@@ -382,9 +382,6 @@ mod tests {
             Control::Delimiters
         );
         assert_eq!(first_control(Step::Two, Kind::FixedWidth), Control::Ruler);
-        assert_eq!(
-            first_control(Step::Three, Kind::Delimited),
-            Control::Columns
-        );
+        assert_eq!(first_control(Step::Three, Kind::Delimited), Control::Format);
     }
 }

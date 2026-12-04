@@ -1,5 +1,6 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -349,6 +350,7 @@ impl Workspace {
             .child(scroll_thumb::overlay(
                 &card.scroll,
                 "tab-color-scrollbar",
+                ScrollbarAxis::Vertical,
                 thumb,
             ))
     }

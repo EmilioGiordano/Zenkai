@@ -46,6 +46,7 @@ impl Workspace {
         if wizard.phase != Phase::Editing || wizard.advanced_open {
             return;
         }
+        wizard.open_list = None;
         match wizard.step {
             Step::One => {
                 if wizard.kind == Kind::Delimited && !wizard.delimiters_touched {
@@ -83,6 +84,7 @@ impl Workspace {
         if wizard.phase != Phase::Editing || wizard.advanced_open {
             return;
         }
+        wizard.open_list = None;
         match wizard.step {
             Step::One => {}
             Step::Two => {

@@ -1,5 +1,5 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::SplitPlan;
@@ -10,7 +10,9 @@ use super::goal_seek_dialog::{dialog_panel, scrim};
 use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::Wizard;
 use super::text_columns_report::confirm_lines;
-use super::text_columns_widgets::{TEXT_CONTRAST, check_row, field_row, muted};
+use super::text_columns_widgets::{
+    FieldState, FieldWidth, TEXT_CONTRAST, check_row, field_row, footer, group_box, legend,
+};
 use crate::actions::{
     CloseTextToColumns, ConfirmTextToColumns, FocusNextControl, FocusPreviousControl,
     TextToColumnsAdvancedOk,
@@ -47,37 +49,41 @@ impl Workspace {
                     .child(t!("ttc.adv.title")),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted(theme))
-                    .child(t!("ttc.adv.separators")),
+                group_box(theme)
+                    .id("ttc-adv-separators")
+                    .role(Role::Group)
+                    .aria_label(t!("ttc.adv.separators"))
+                    .child(legend(t!("ttc.adv.separators"), theme))
+                    .child(field_row(
+                        t!("ttc.adv.decimal"),
+                        &wizard.decimal_text,
+                        (FieldWidth::Narrow, FieldState::Editable),
+                        window,
+                        cx,
+                    ))
+                    .child(field_row(
+                        t!("ttc.adv.thousands"),
+                        &wizard.thousands_text,
+                        (FieldWidth::Narrow, FieldState::Editable),
+                        window,
+                        cx,
+                    ))
+                    .child(check_row(
+                        "ttc-trailing",
+                        &wizard.trailing_focus,
+                        wizard.trailing_minus,
+                        t!("ttc.adv.trailing"),
+                        window,
+                        cx,
+                        || Box::new(crate::actions::TextToColumnsTrailing),
+                    )),
             )
-            .child(field_row(
-                t!("ttc.adv.decimal"),
-                &wizard.decimal_text,
-                false,
-                window,
-                cx,
-            ))
-            .child(field_row(
-                t!("ttc.adv.thousands"),
-                &wizard.thousands_text,
-                false,
-                window,
-                cx,
-            ))
-            .child(check_row(
-                "ttc-trailing",
-                &wizard.trailing_focus,
-                wizard.trailing_minus,
-                t!("ttc.adv.trailing"),
-                window,
-                cx,
-                || Box::new(crate::actions::TextToColumnsTrailing),
-            ))
-            .when(wizard.advanced_error.is_some(), |advanced| {
+            .when_some(wizard.advanced_error.clone(), |advanced, error| {
                 advanced.child(
-                    div()
+                    h_flex()
+                        .id("ttc-advanced-error")
+                        .role(Role::Alert)
+                        .gap(rem_px(7.0))
                         .text_sm()
                         .text_color(readable(
                             theme.danger,
@@ -85,17 +91,13 @@ impl Workspace {
                             theme.foreground,
                             TEXT_CONTRAST,
                         ))
-                        .id("ttc-advanced-error")
-                        .role(Role::Alert)
-                        .child(wizard.advanced_error.clone().unwrap_or_default()),
+                        .child(Icon::new(IconName::CircleX).size_3p5().flex_none().mt_0p5())
+                        .child(div().flex_1().min_w_0().child(error)),
                 )
             })
             .child(
-                h_flex()
-                    .items_center()
+                footer(theme)
                     .justify_end()
-                    .gap_2()
-                    .mt(rem_px(12.0))
                     .child(dialog_button(
                         ("ttc-adv-cancel", "ttc-adv-cancel-button"),
                         t!("button.cancel"),
@@ -150,11 +152,8 @@ impl Workspace {
             )
             .child(lines)
             .child(
-                h_flex()
-                    .items_center()
+                footer(theme)
                     .justify_end()
-                    .gap_2()
-                    .mt(rem_px(12.0))
                     .child(dialog_button(
                         ("ttc-confirm-cancel", "ttc-confirm-cancel-button"),
                         t!("button.cancel"),

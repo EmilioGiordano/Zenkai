@@ -6,7 +6,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::text_columns::Wizard;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{muted, radio_row};
+use super::text_columns_widgets::{group_box, legend, radio_row};
 use crate::actions::{TextToColumnsDelimited, TextToColumnsFixed};
 
 impl Workspace {
@@ -21,16 +21,10 @@ impl Workspace {
         let delimited_focus = wizard.choice_focus.clone().tab_stop(delimited);
         let fixed_focus = wizard.fixed_focus.clone().tab_stop(!delimited);
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(div().text_sm().child(t!("ttc.step1.question")))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted(theme))
-                    .child(t!("ttc.step1.original_type")),
-            )
-            .child(
-                div()
+                group_box(theme)
                     .id("ttc-original-type")
                     .role(Role::RadioGroup)
                     .aria_label(t!("ttc.step1.original_type"))
@@ -43,6 +37,7 @@ impl Workspace {
                         window.dispatch_action(action, cx);
                         cx.stop_propagation();
                     })
+                    .child(legend(t!("ttc.step1.original_type"), theme))
                     .child(radio_row(
                         "ttc-delimited",
                         &delimited_focus,

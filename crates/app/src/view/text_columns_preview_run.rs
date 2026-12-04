@@ -69,6 +69,9 @@ impl Workspace {
             }
         };
         let shown = wizard.shown_columns();
+        if wizard.selected_column >= shown.max(1) {
+            wizard.open_list = None;
+        }
         wizard.selected_column = wizard.selected_column.min(shown.saturating_sub(1));
         wizard.refresh_examples();
         cx.notify();

@@ -1,9 +1,11 @@
 use gpui_kit::*;
 
 use super::Workspace;
+use super::text_columns_choices::ColumnMove;
+use super::text_columns_combo::ListMove;
 use super::text_columns_model::Kind;
 use crate::actions::*;
-use zenkai_engine::{ColumnFormat, Qualifier};
+use zenkai_engine::ColumnFormat;
 
 impl Workspace {
     pub(super) fn with_text_columns_actions<E: InteractiveElement>(
@@ -67,19 +69,6 @@ impl Workspace {
                 this.text_toggle_consecutive(cx)
             }),
         )
-        .on_action(
-            cx.listener(|this, _: &TextToColumnsQualifierDouble, _, cx| {
-                this.text_set_qualifier(Qualifier::DoubleQuote, cx)
-            }),
-        )
-        .on_action(
-            cx.listener(|this, _: &TextToColumnsQualifierSingle, _, cx| {
-                this.text_set_qualifier(Qualifier::SingleQuote, cx)
-            }),
-        )
-        .on_action(cx.listener(|this, _: &TextToColumnsQualifierNone, _, cx| {
-            this.text_set_qualifier(Qualifier::None, cx)
-        }))
         .on_action(cx.listener(|this, _: &TextToColumnsFormatGeneral, _, cx| {
             this.text_set_format(ColumnFormat::General, cx)
         }))
@@ -93,12 +82,6 @@ impl Workspace {
             this.text_set_format(ColumnFormat::Skip, cx)
         }))
         .on_action(
-            cx.listener(|this, _: &TextToColumnsOrderPrev, _, cx| this.text_step_order(-1, cx)),
-        )
-        .on_action(
-            cx.listener(|this, _: &TextToColumnsOrderNext, _, cx| this.text_step_order(1, cx)),
-        )
-        .on_action(
             cx.listener(|this, _: &TextToColumnsRulerLeft, _, cx| this.text_ruler_move(-1, cx)),
         )
         .on_action(
@@ -109,10 +92,53 @@ impl Workspace {
             cx.listener(|this, _: &TextToColumnsRulerRemove, _, cx| this.text_ruler_remove(cx)),
         )
         .on_action(
-            cx.listener(|this, _: &TextToColumnsPrevColumn, _, cx| this.text_step_column(-1, cx)),
+            cx.listener(|this, _: &TextToColumnsPrevColumn, window, cx| {
+                this.text_move_column(ColumnMove::Previous, window, cx)
+            }),
         )
         .on_action(
-            cx.listener(|this, _: &TextToColumnsNextColumn, _, cx| this.text_step_column(1, cx)),
+            cx.listener(|this, _: &TextToColumnsNextColumn, window, cx| {
+                this.text_move_column(ColumnMove::Next, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsFirstColumn, window, cx| {
+                this.text_move_column(ColumnMove::First, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsLastColumn, window, cx| {
+                this.text_move_column(ColumnMove::Last, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsRowsUp, _, cx| this.text_scroll_rows(-1.0, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsRowsDown, _, cx| this.text_scroll_rows(1.0, cx)),
+        )
+        .on_action(cx.listener(|this, _: &TextToColumnsOpenList, window, cx| {
+            this.open_text_list(window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &TextToColumnsCloseList, _, cx| this.close_text_list(cx)))
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsListUp, _, cx| {
+                this.move_text_list(ListMove::Up, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &TextToColumnsListDown, _, cx| {
+            this.move_text_list(ListMove::Down, cx)
+        }))
+        .on_action(cx.listener(|this, _: &TextToColumnsListFirst, _, cx| {
+            this.move_text_list(ListMove::First, cx)
+        }))
+        .on_action(cx.listener(|this, _: &TextToColumnsListLast, _, cx| {
+            this.move_text_list(ListMove::Last, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &TextToColumnsPickListItem, window, cx| {
+                this.pick_text_list_highlighted(window, cx)
+            }),
         )
         .on_action(
             cx.listener(|this, _: &TextToColumnsTrailing, _, cx| this.text_toggle_trailing(cx)),

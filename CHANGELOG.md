@@ -9,6 +9,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The Text to Columns wizard is laid out as designed: a one-line header with the step on the
+  right and a 520 px width, one primary button per step (Next, then Finish) with Back and Next
+  dimmed and out of the Tab order when they do nothing, descriptions that wrap inside a group
+  box, delimiters in two columns with Other: shown once, the text qualifier and the date order
+  as comboboxes (Alt+Down or Down opens, Esc closes only the list), previews as tables with
+  real columns, the result columns as one Tab stop (Left, Right, Home and End pick a column, Up
+  and Down scroll) with a "Column n of m" line under them, and Advanced at the left of the
+  footer. Step 3 now tabs through the data format first, then the result columns
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
 - The focus ring in dialogs and the toolbar is a thin line, a 1 px gap and a 1 px line in the
   theme's ring colour, and it shows only after a key press, not after a click. A text field
   turns its border to the ring colour while it has focus, 2 px in High Contrast
