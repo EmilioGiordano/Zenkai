@@ -9,6 +9,7 @@ use super::columns::{Format, general_text, is_number};
 use super::fit::ROW_HEIGHT;
 use super::words::{format_label, header_label};
 use super::{CsvPreview, columns_height};
+use crate::focus_ring::{keyboard_focus, line_color};
 use crate::interface_scale::rem_px;
 
 pub const HEADER_HEIGHT: f32 = 48.0;
@@ -19,29 +20,19 @@ pub fn table_height(rows: usize) -> f32 {
     HEADER_HEIGHT + rows as f32 * ROW_HEIGHT + SCROLLBAR_ROW + TABLE_BORDER
 }
 
-// Focus inside the header, 3px in: a 2px ring, then a 1px line of the foreground, which leaves
-// 2px clear before the text. The outline of the selection is its outer neighbour.
+// Drawn 3px inside the header so a 1px gap separates it from the 2px selection outline.
 fn strip_ring(theme: &Theme) -> Div {
+    #[cfg(test)]
+    crate::focus_ring::note_ring_drawn();
     div()
         .absolute()
         .top(px(3.0))
         .left(px(3.0))
         .right(px(3.0))
         .bottom(px(3.0))
-        .rounded(px(3.0))
-        .border_2()
-        .border_color(theme.ring)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .rounded(px(1.0))
-                .border_1()
-                .border_color(theme.foreground),
-        )
+        .rounded(px(1.0))
+        .border_1()
+        .border_color(line_color(theme))
 }
 
 fn selection_outline(theme: &Theme) -> Div {
@@ -129,7 +120,7 @@ impl CsvPreview {
         let column = &self.columns[index];
         let format = self.format_of(index);
         let selected = index == self.selected;
-        let focused = selected && self.strip.is_focused(window);
+        let focused = selected && keyboard_focus(&self.strip, window, cx);
         let holds_zeros = column
             .risk
             .as_ref()

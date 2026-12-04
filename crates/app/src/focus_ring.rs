@@ -78,7 +78,7 @@ pub(crate) fn keyboard_focus(handle: &FocusHandle, window: &Window, cx: &App) ->
 // A line this thin has to be seen on every palette, so the theme's ring colour is pulled
 // toward the foreground until it reads against the dialog background and, because some
 // controls (Format Cells fields, the toolbar) sit on the sheet background, against that too.
-fn line_color(theme: &Theme) -> Hsla {
+pub(crate) fn line_color(theme: &Theme) -> Hsla {
     let on_popover = readable(theme.ring, theme.popover, theme.foreground, LINE_CONTRAST);
     readable(
         on_popover,
@@ -101,7 +101,7 @@ pub(crate) fn take_rings_drawn() -> usize {
 }
 
 #[cfg(test)]
-fn note_ring_drawn() {
+pub(crate) fn note_ring_drawn() {
     RINGS_DRAWN.with(|drawn| drawn.set(drawn.get() + 1));
 }
 

@@ -62,34 +62,23 @@ pub fn labelled(label: &str, key: &str, underlined: bool) -> Div {
         .child(parts.after.to_string())
 }
 
-// The focus of a stop that is not a button: 2px of space, a 2px ring, then a 1px line of the
-// foreground outside it, so the ring is seen on every palette even where it is weak.
 pub fn focus_ring(theme: &Theme) -> Div {
+    #[cfg(test)]
+    crate::focus_ring::note_ring_drawn();
     div()
         .absolute()
         .top(px(-RING_REACH))
         .left(px(-RING_REACH))
         .right(px(-RING_REACH))
         .bottom(px(-RING_REACH))
-        .rounded(px(6.0))
+        .rounded(px(4.0))
         .border_1()
-        .border_color(theme.foreground)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .rounded(px(5.0))
-                .border_2()
-                .border_color(theme.ring),
-        )
+        .border_color(crate::focus_ring::line_color(theme))
 }
 
 pub const DISABLED_OPACITY: f32 = 0.55;
 // How far past its stop the focus ring is drawn.
-pub const RING_REACH: f32 = 5.0;
+pub const RING_REACH: f32 = 2.0;
 const BOX: f32 = 16.0;
 
 pub fn checkbox_box(checked: bool, theme: &Theme) -> Div {
@@ -127,7 +116,24 @@ pub fn radio_box(selected: bool, theme: &Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::mnemonic;
+    use gpui_kit::component::Theme;
+    use gpui_kit::{Styled, rgb};
+
+    use super::{RING_REACH, focus_ring, mnemonic};
+
+    #[test]
+    fn the_overlay_ring_reaches_two_pixels_and_uses_the_shared_ring_colour() {
+        let mut theme = Theme::default();
+        theme.popover = rgb(0xFFFFFF).into();
+        theme.foreground = rgb(0x000000).into();
+        theme.ring = theme.popover;
+        let expected = crate::focus_ring::line_color(&theme);
+        assert_eq!(RING_REACH, 2.0);
+        crate::focus_ring::take_rings_drawn();
+        let mut overlay = focus_ring(&theme);
+        assert_eq!(overlay.style().border_color, Some(expected));
+        assert_eq!(crate::focus_ring::take_rings_drawn(), 1);
+    }
 
     #[test]
     fn the_letter_of_an_alt_key_is_found_in_the_label_whatever_its_case() {

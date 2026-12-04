@@ -8,6 +8,7 @@ use super::CsvPreview;
 use super::columns::Format;
 use super::controls::{DISABLED_OPACITY, focus_ring, labelled, radio_box};
 use super::words::{self, Note};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 pub(super) const NOTE_HEIGHT: f32 = 54.0;
@@ -38,7 +39,7 @@ impl CsvPreview {
             .items_center()
             .gap(px(14.0))
             .children(stops.into_iter().enumerate().map(|(stop, (text, jump))| {
-                let focused = self.note_stops[stop].is_focused(window);
+                let focused = keyboard_focus(&self.note_stops[stop], window, cx);
                 h_flex()
                     .when(stop > 0, |wrapper| {
                         wrapper.pl(px(14.0)).border_l_1().border_color(theme.border)
@@ -104,7 +105,7 @@ impl CsvPreview {
     fn render_radios(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let open = self.formats_are_open();
-        let focused = open && self.radios.is_focused(window);
+        let focused = open && keyboard_focus(&self.radios, window, cx);
         let current = self.format_of(self.selected);
         let row = |format: Format, label: &'static str, key: &'static str| {
             let selected = current == format;
