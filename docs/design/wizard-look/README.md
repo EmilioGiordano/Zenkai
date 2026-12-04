@@ -25,10 +25,18 @@ HTML is self-contained; boards share one source, so the themes cannot drift.
   at each of ~27 call sites).
 - **Keyboard mode.** The app keeps its own flag, not `Window::last_input_was_keyboard()` (which
   a mouse move resets). It is a GPUI `Global`, `InputMode { Keyboard, Pointer }`, in `focus_ring.rs`,
-  starting as Pointer. The Workspace root registers `capture_key_down` (any key sets Keyboard) and
-  `capture_any_mouse_down` (a button press sets Pointer; moves and wheel do nothing). Capture phase,
-  so a widget calling `stop_propagation` cannot hide them; each sets the value only when it changes
-  and then `cx.notify()`. The ring reads it through `keyboard_focus(handle, window, cx: &App)` =
+  starting as Pointer. Keys are caught with `cx.intercept_keystrokes` in `focus_ring::init`: any
+  key sets Keyboard, except modifier-only keys (shift, control, alt, platform, function), so
+  releasing Ctrl after a Ctrl+click does not turn the ring on. It is not a `capture_key_down` on
+  the Workspace root: key-down listeners run after bound actions, and Tab, Enter and the arrows
+  are actions, so the ring would never show. Mouse presses are caught by a window-level
+  capture-phase `MouseDownEvent` listener, registered by a hitbox-less canvas that
+  `focus_ring::pointer_listener()` puts on the Workspace root (a button press sets Pointer; moves
+  and wheel do nothing). It is not a `capture_any_mouse_down` on the root `div`: that one is gated
+  by the root's hitbox, which an occluding dialog panel blocks, so a click inside a dialog would
+  not hide the ring. Both set the value only when it changes and then call `window.refresh()`
+  (every view reads it, so a `cx.notify()` on one view is not enough).
+  The ring reads it through `keyboard_focus(handle, window, cx: &App)` =
   `handle.is_focused(window) && *cx.global::<InputMode>() == Keyboard`, which replaces
   `is_focused(window)` at every call site. A dialog opened by shortcut starts in Keyboard (its key
   press set it); one opened by a click shows no ring until the first key. Windows other than the
@@ -40,6 +48,7 @@ HTML is self-contained; boards share one source, so the themes cannot drift.
   message, never a ring.
 - **Contrast.** A line that thin must be seen on every palette: the ring colour goes through
   `contrast::readable(ring, popover, foreground, 3.0)`, falling back to the foreground colour.
+  The gap is `popover` everywhere, not `background`, including Format Cells.
 - **One primary button per step** (Excel highlights the default): Next on steps 1 and 2, Finish
   on 3, Enter does the same. Every other button is plain, in every step and theme. Next on step 3
   and Back on step 1 are plain and dimmed. Advanced and the other dialogs follow the same rule:
