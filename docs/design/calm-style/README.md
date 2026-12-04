@@ -40,15 +40,15 @@ All colors are derived from existing `Theme` tokens (`crates/app/src/theme.rs`, 
 | `hairline` | `foreground.opacity(0.10)` (HC: `foreground`) — section dividers, footer top rule, preview/table grid | `#fafafa1a` (`#222222`) | `#0a0a0a1a` (`#e6e6e6`) | `#ffffff` |
 | `hairline_strong` | Dark: `fg.opacity(0.18)`; Light: `fg.opacity(0.22)`; HC: `fg` — dialog shell & popup list frame only | `#fafafa2e` (`#353535`) | `#0a0a0a38` (`#c9c9c9`) | `#ffffff` |
 | `control_border` | Dark: `mix(popover, fg, 0.38)`; Light: `mix(popover, fg, 0.47)`; HC: `fg` — resting inputs, combos, secondary buttons, unchecked radios/checks | `#656565` | `#8c8c8c` | `#ffffff` |
-| `border_hover` | Dark: `mix(popover, fg, 0.52)`; Light: `mix(popover, fg, 0.60)`; HC: `fg` (border stays white; hover uses `#333333` fill) | `#878787` | `#6c6c6c` | `#ffffff` |
+| `border_hover` | Dark: `mix(popover, fg, 0.52)`; Light: `mix(popover, fg, 0.60)`, each pulled toward `fg` until it reads >= 3:1 on `field_bg`, `dialog_bg` and `row_wash_comp` and sits 0.5 above `control_border` on each; HC: `fg` (border stays white; hover uses `#333333` fill) | `#878787` | `#6c6c6c` | `#ffffff` |
 | `row_wash_comp` | Dark: `mix(popover, fg, 0.06)`; Light: `mix(popover, fg, 0.04)`; HC: `#333333` (opaque fill for hover & focus-row pill/gap) | `#191919` | `#f5f5f5` | `#333333` |
 | `focus_border` | `calm_focus(theme)` (see below); HC: `theme.ring` | `#658fd5` | `#3f5db0` | `#ffff00` |
 | `focus_halo` | Dark: `focus_border.opacity(0.22)`; Light: `focus_border.opacity(0.16)`; HC: none | `rgba(101,143,213,0.22)` (`#1e2737`) | `rgba(63,93,176,0.16)` (`#e0e5f2`) | none |
 | `primary_bg` | Dark: `mix(fg, pop, 0.03)`; Light: `mix(fg, pop, 0.06)`; HC: `button_primary` | `#f3f3f3` | `#191919` | `#ffff00` |
-| `primary_hover` | Dark: `mix(fg, pop, 0.12)`; Light: `mix(fg, pop, 0.16)`; HC: `#333333` (with `#ffffff` border & text) | `#dddddd` | `#313131` | `#333333` |
-| `primary_active` | Dark: `mix(fg, pop, 0.20)`; Light: `mix(fg, pop, 0.24)`; HC: `#ffffff` (with `#000000` text) | `#cacaca` | `#454545` | `#ffffff` |
+| `primary_hover` | Dark: `mix(fg, pop, 0.12)`; Light: `mix(fg, pop, 0.16)`, pulled toward `fg` until `primary_fg` reads >= 4.5:1 on it; HC: `#333333` (yellow border kept, `#ffffff` text) | `#dddddd` | `#313131` | `#333333` |
+| `primary_active` | Dark: `mix(fg, pop, 0.20)`; Light: `mix(fg, pop, 0.24)`; same guard against `primary_fg`; HC: `#ffffff` (with `#000000` text) | `#cacaca` | `#454545` | `#ffffff` |
 | `primary_fg` | Dark/Light: `theme.popover`; HC: `button_primary_foreground` (`#ffffff` on `primary_hover`) | `#0a0a0a` | `#ffffff` | `#000000` |
-| `danger_text` | `readable(theme.danger, popover, foreground, 4.5)` | `#f87171` | `#b91c1c` | `#ff6b6b` |
+| `danger_text` | `readable(theme.danger, popover, foreground, 4.5)`, then again on `field_bg` and `row_wash_comp` | `#f87171` | `#b91c1c` | `#ff6b6b` |
 | `danger_halo` | Dark: `danger_text.opacity(0.20)`; Light: `danger_text.opacity(0.14)`; HC: none | `rgba(248,113,113,0.20)` (`#3a1f1f`) | `rgba(185,28,28,0.14)` (`#f5dfdf`) | none |
 | `disabled_fg` | Dark/Light: `opacity: 0.45` on disabled controls only; HC: `#a0a0a0` at `1.0` | 45% opacity | 45% opacity | `#a0a0a0` |
 | `field_shadow` | Dark/HC: none; Light: `0 1px 2px rgba(10, 10, 10, 0.06)` (outer only) | none | `0 1px 2px #0a0a0a0f` | none |
@@ -64,6 +64,8 @@ c2  = readable(c1,  theme.background, theme.foreground, 3.0)
 c3  = readable(c2,  row_wash_comp,    theme.foreground, 3.0)
 return c3
 ```
+
+When `theme.ring` is desaturated (saturation under 0.12, as in the Zenkai Dark and Light themes, whose ring is grey), the softened ring would only repeat the resting border, so `calm_focus` starts from `mix(popover, foreground, 0.60)` and is pulled toward `foreground` to >= 7:1 on `dialog_bg`, `field_bg`, `background` and `row_wash_comp` (about `#a3a3a3` Dark and `#545454` Light), well above `border_hover`. Palette themes keep their tinted ring at >= 3.0:1. In both cases the result is finally pulled toward `foreground` until it reads at >= 3.0:1 against its own `focus_halo` composited over each surface.
 
 Checking against `row_wash_comp` guarantees >= 3.0:1 even on light custom palettes (`AyuLight`, `LuminLight`) when a checkbox or radio sits over its subtle keyboard-focus row pill.
 
@@ -188,7 +190,7 @@ Applies to `text_columns_combo::text_combo` (`Calificador de texto`, `Orden de f
 - **Open popup list**:
   - Background opaque `dialog_bg`, border `1 px solid hairline_strong` (HC `#ffffff`), radius `8 px`, padding `4 px`, dialog shadow.
   - Option row height `26 px`, horizontal padding `8 px`, radius `5 px`.
-  - Highlighted option: Dark & Light `row_wash_comp` fill (`#191919` / `#f5f5f5`); High Contrast `#333333` fill on pointer hover (no yellow border) and `#333333` fill + `1 px` `#000000` gap + `2 px` `#ffff00` outer ring on keyboard highlight.
+  - Pointer hover: Dark & Light `row_wash_comp` fill (`#191919` / `#f5f5f5`); High Contrast `#333333` fill (no yellow border). Keyboard highlight, which stays put while the pointer hovers another row: Dark & Light `secondary_active` fill plus a `2 px` bar of `ink` at the left edge, so it does not depend on colour; High Contrast `#333333` fill plus a `2 px` `#ffff00` ring inside the row.
   - Selected option: `font-weight: 600` + `14 px` checkmark icon in `ink` (HC `#ffff00`).
 - **Disabled**: Dark & Light `opacity: 0.45`; HC `#a0a0a0` text and border at `opacity: 1.0`.
 
@@ -227,8 +229,8 @@ Applies to `size_dialog::dialog_button` (shared across 13 dialogs) and `text_col
 - **Geometry**: height `30 px` (compact `26 px`), `min-width: 80 px`, horizontal padding `14 px`, border radius `6 px`, font `13 px` (`font-weight: 600` primary, `500` secondary).
 - **Primary button**:
   - Rest: opaque background `primary_bg` (Dark `#f3f3f3`, Light `#191919`, HC `#ffff00`), border `1 px solid primary_bg`, text `primary_fg` (Dark `#0a0a0a`, Light `#ffffff`, HC `#000000`).
-  - Hover: Dark `#dddddd` (`14.58:1`), Light `#313131` (`13.01:1`), High Contrast `#333333` fill with `1 px solid #ffffff` border and `#ffffff` text (`12.63:1`, no inset shadow, no yellow border).
-  - Active: Dark `#cacaca`, Light `#454545`, High Contrast `#ffffff` fill with `1 px solid #ffffff` border and `#000000` text (`21.00:1`).
+  - Hover: Dark `#dddddd` (`14.58:1`), Light `#313131` (`13.01:1`), High Contrast `#333333` fill with the yellow border kept and `#ffffff` text (`12.63:1`, no inset shadow).
+  - Active: Dark `#cacaca`, Light `#454545`, High Contrast `#ffffff` fill with `1 px solid #ffffff` border and `#000000` text (`21.00:1`); the text colour is set again on press, since the hover state made it white.
   - Mouse click: no focus ring.
   - Keyboard focus: `1 px` opaque `dialog_bg` gap + `2 px` `focus_border` ring + `2 px` `focus_halo` (spreads `5 / 3 / 1 px`; HC: `1 px` `#000000` gap + `2 px` `#ffff00` outer ring).
 - **Secondary button**:
