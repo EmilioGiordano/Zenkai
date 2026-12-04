@@ -6,8 +6,8 @@ use zenkai_engine::SplitPlan;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
 use super::goal_seek_dialog::{dialog_panel, scrim};
-use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::Wizard;
 use super::text_columns_report::confirm_lines;
 use super::text_columns_widgets::{
@@ -17,6 +17,7 @@ use crate::actions::{
     CloseTextToColumns, ConfirmTextToColumns, FocusNextControl, FocusPreviousControl,
     TextToColumnsAdvancedOk,
 };
+use crate::calm::Calm;
 use crate::contrast::readable;
 use crate::interface_scale::rem_px;
 
@@ -28,7 +29,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let panel = dialog_panel(theme)
+        let calm = Calm::of(theme, cx);
+        let panel = dialog_panel(&calm)
             .id("text-columns-advanced")
             .debug_selector(|| "text-columns-advanced".to_string())
             .key_context("TextColumnsAdvanced")
@@ -49,11 +51,11 @@ impl Workspace {
                     .child(t!("ttc.adv.title")),
             )
             .child(
-                group_box(theme)
+                group_box(&calm)
                     .id("ttc-adv-separators")
                     .role(Role::Group)
                     .aria_label(t!("ttc.adv.separators"))
-                    .child(legend(t!("ttc.adv.separators"), theme))
+                    .child(legend(t!("ttc.adv.separators"), &calm))
                     .child(field_row(
                         t!("ttc.adv.decimal"),
                         &wizard.decimal_text,
@@ -96,7 +98,7 @@ impl Workspace {
                 )
             })
             .child(
-                footer(theme)
+                footer(&calm)
                     .justify_end()
                     .child(dialog_button(
                         ("ttc-adv-cancel", "ttc-adv-cancel-button"),
@@ -126,11 +128,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let mut lines = v_flex().gap_1().text_sm();
         for line in confirm_lines(plan) {
             lines = lines.child(div().child(line));
         }
-        let panel = dialog_panel(theme)
+        let panel = dialog_panel(&calm)
             .id("text-columns-confirm")
             .debug_selector(|| "text-columns-confirm".to_string())
             .key_context("TextColumnsConfirm")
@@ -152,7 +155,7 @@ impl Workspace {
             )
             .child(lines)
             .child(
-                footer(theme)
+                footer(&calm)
                     .justify_end()
                     .child(dialog_button(
                         ("ttc-confirm-cancel", "ttc-confirm-cancel-button"),

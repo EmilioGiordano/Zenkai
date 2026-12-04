@@ -7,8 +7,8 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::text_columns::{Step, Wizard};
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::muted;
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use crate::calm::Calm;
+use crate::focus_ring::{flush_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 const SCROLL_STEP: f32 = 48.0;
@@ -47,6 +47,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let scroll = wizard.preview_scroll.clone();
         let key_scroll = scroll.clone();
         let focused = keyboard_focus(&wizard.preview_focus, window, cx);
@@ -56,7 +57,7 @@ impl Workspace {
             t!("ttc.preview")
         };
         let content = if wizard.step == Step::One {
-            raw_lines(wizard, theme)
+            raw_lines(wizard, (theme, &calm))
         } else {
             self.text_table(wizard, false, window, cx)
         };
@@ -69,7 +70,7 @@ impl Workspace {
                     .role(Role::Region)
                     .aria_label(t!("ttc.preview"))
                     .track_focus(&wizard.preview_focus)
-                    .when(focused, |region| region.shadow(focus_ring(theme)))
+                    .when(focused, |region| region.shadow(flush_ring(&calm)))
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
                         let (columns, lines) = match event.keystroke.key.as_str() {
                             "left" => (-1.0, 0.0),
@@ -93,14 +94,14 @@ impl Workspace {
             .p(rem_px(8.0))
             .rounded_md()
             .border_1()
-            .border_color(theme.border)
-            .child(div().text_xs().text_color(muted(theme)).child(caption))
+            .border_color(calm.hairline)
+            .child(div().text_xs().text_color(calm.muted_text).child(caption))
             .child(frame)
             .when(no_breaks, |preview| {
                 preview.child(
                     div()
                         .text_xs()
-                        .text_color(muted(theme))
+                        .text_color(calm.muted_text)
                         .child(t!("ttc.preview.fixed_hint")),
                 )
             })
@@ -108,7 +109,7 @@ impl Workspace {
                 preview.child(
                     div()
                         .text_xs()
-                        .text_color(muted(theme))
+                        .text_color(calm.muted_text)
                         .child(t!("ttc.preview.source_note")),
                 )
             })
@@ -116,7 +117,7 @@ impl Workspace {
     }
 }
 
-fn raw_lines(wizard: &Wizard, theme: &Theme) -> Div {
+fn raw_lines(wizard: &Wizard, (theme, calm): (&Theme, &Calm)) -> Div {
     let mut lines = v_flex()
         .gap_1()
         .p(rem_px(2.0))
@@ -130,7 +131,7 @@ fn raw_lines(wizard: &Wizard, theme: &Theme) -> Div {
             div().child(
                 h_flex().gap_1().child(div().child(row.text.clone())).child(
                     div()
-                        .text_color(muted(theme))
+                        .text_color(calm.muted_text)
                         .child(t!("ttc.preview.not_text_kept")),
                 ),
             )

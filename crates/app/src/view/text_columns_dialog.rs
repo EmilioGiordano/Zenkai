@@ -6,14 +6,15 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
 use super::goal_seek_dialog::{dialog_panel, scrim_with_click};
-use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::{Phase, Session, Step, Wizard};
-use super::text_columns_widgets::{footer, muted};
+use super::text_columns_widgets::footer;
 use crate::actions::{
     CloseTextToColumns, FocusNextControl, FocusPreviousControl, TextToColumnsAdvanced,
     TextToColumnsBack, TextToColumnsFinish, TextToColumnsNext,
 };
+use crate::calm::Calm;
 use crate::dialog_focus;
 use crate::interface_scale::rem_px;
 
@@ -49,6 +50,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let inert = wizard.phase == Phase::Scanning
             || wizard.phase == Phase::Confirming
             || wizard.advanced_open;
@@ -58,7 +60,7 @@ impl Workspace {
             Step::Three => self.render_text_step_three(wizard, window, cx),
         };
         let footer = self.render_text_footer(wizard, window, cx);
-        let panel = dialog_panel(theme)
+        let panel = dialog_panel(&calm)
             .w(rem_px(WIZARD_WIDTH))
             .id("text-columns-dialog")
             .debug_selector(|| "text-columns-dialog".to_string())
@@ -89,7 +91,7 @@ impl Workspace {
                             .flex_none()
                             .text_sm()
                             .whitespace_nowrap()
-                            .text_color(muted(theme))
+                            .text_color(calm.muted_text)
                             .child(wizard.step_text()),
                     ),
             )
@@ -145,8 +147,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let last = wizard.step == Step::Three;
-        footer(theme)
+        footer(&calm)
             .when(last, |footer| {
                 footer.child(dialog_button(
                     ("ttc-advanced", "ttc-advanced-button"),

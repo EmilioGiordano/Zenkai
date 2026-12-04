@@ -8,12 +8,15 @@ use super::Workspace;
 use super::text_columns::{Phase, Wizard};
 use super::text_columns_combo::Combo;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{FieldState, check_row, group_box, legend, muted, text_field};
+use super::text_columns_widgets::{
+    FieldState, SECTION_GAP, check_row, group_box, lead, legend, section_divider, text_field,
+};
 use crate::actions::{
     TextToColumnsComma, TextToColumnsConsecutive, TextToColumnsOther, TextToColumnsSemicolon,
     TextToColumnsSpace, TextToColumnsTab,
 };
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use crate::calm::Calm;
+use crate::focus_ring::{gap_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 const RULER_CELL: f32 = 14.0;
@@ -39,6 +42,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let group = [
             &wizard.tab_focus,
             &wizard.semicolon_focus,
@@ -56,15 +60,15 @@ impl Workspace {
             .collect();
         let other_on = wizard.separators.other_on;
         v_flex()
-            .gap_3()
-            .child(div().text_sm().child(t!("ttc.step2.set_delims")))
+            .gap(rem_px(SECTION_GAP))
+            .child(lead(t!("ttc.step2.set_delims"), &calm))
             .child(
-                group_box(theme)
+                group_box(&calm)
                     .id("ttc-delimiters")
                     .key_context("TextColumnsDelimiters")
                     .role(Role::Group)
                     .aria_label(t!("ttc.delimiters"))
-                    .child(legend(t!("ttc.delimiters"), theme))
+                    .child(legend(t!("ttc.delimiters"), &calm))
                     .child(
                         h_flex()
                             .gap(rem_px(28.0))
@@ -140,6 +144,7 @@ impl Workspace {
                             ),
                     ),
             )
+            .children(section_divider(&calm))
             .child(check_row(
                 "ttc-consecutive",
                 &wizard.consecutive_focus,
@@ -167,8 +172,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         v_flex()
-            .gap_3()
-            .child(div().text_sm().child(t!("ttc.step2.set_widths")))
+            .gap(rem_px(SECTION_GAP))
+            .child(lead(t!("ttc.step2.set_widths"), &Calm::of(cx.theme(), cx)))
             .child(self.render_text_ruler(wizard, window, cx))
             .child(self.render_text_preview(wizard, window, cx))
             .into_any_element()
@@ -181,6 +186,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let characters: Vec<char> = wizard.preview.longest_line.chars().collect();
         let cells = characters.len() + 1;
         let caret_shown = wizard.ruler_focus.is_focused(window);
@@ -230,7 +236,7 @@ impl Workspace {
                                 .bg(if selected {
                                     theme.primary
                                 } else {
-                                    muted(theme)
+                                    calm.muted_text
                                 }),
                         )
                     })
@@ -283,7 +289,7 @@ impl Workspace {
             .child(
                 div()
                     .text_xs()
-                    .text_color(muted(theme))
+                    .text_color(calm.muted_text)
                     .child(t!("ttc.step2.ruler_help")),
             )
             .child(
@@ -294,7 +300,7 @@ impl Workspace {
                     .role(Role::Group)
                     .aria_label(t!("ttc.step2.ruler_help"))
                     .rounded_sm()
-                    .when(ring, |frame| frame.shadow(focus_ring(theme)))
+                    .when(ring, |frame| frame.shadow(gap_ring(&calm, calm.dialog_bg)))
                     .child(ruler),
             )
             .into_any_element()

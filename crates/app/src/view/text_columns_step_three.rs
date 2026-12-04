@@ -8,8 +8,9 @@ use super::Workspace;
 use super::text_columns::{Phase, Wizard, absolute};
 use super::text_columns_table::format_name;
 use super::text_columns_widgets::{
-    FieldState, FieldWidth, TEXT_CONTRAST, field_row, legend, muted,
+    FieldState, FieldWidth, SECTION_GAP, TEXT_CONTRAST, field_row, lead, legend, section_divider,
 };
+use crate::calm::Calm;
 use crate::contrast::readable;
 use crate::interface_scale::rem_px;
 
@@ -21,17 +22,19 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         v_flex()
-            .gap_3()
-            .child(div().text_sm().child(t!("ttc.step3.select")))
+            .gap(rem_px(SECTION_GAP))
+            .child(lead(t!("ttc.step3.select"), &calm))
             .child(self.render_text_format_group(wizard, window, cx))
+            .children(section_divider(&calm))
             .child(self.render_text_columns_list(wizard, window, cx))
             .child(self.render_text_destination(wizard, window, cx))
             .when(wizard.extra_columns(), |step| {
                 step.child(
                     div()
                         .text_xs()
-                        .text_color(muted(theme))
+                        .text_color(calm.muted_text)
                         .child(t!("ttc.format.extra_columns")),
                 )
             })
@@ -45,6 +48,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let table = self.text_table(wizard, true, window, cx);
         let headers = self.text_table_headers(wizard, window, cx);
         let frame = self.text_table_frame(
@@ -65,15 +69,15 @@ impl Workspace {
             .p(rem_px(8.0))
             .rounded_md()
             .border_1()
-            .border_color(theme.border)
-            .child(legend(t!("ttc.step3.columns_name"), theme))
+            .border_color(calm.hairline)
+            .child(legend(t!("ttc.step3.columns_name"), &calm))
             .child(frame)
             .child(
                 div()
                     .id("ttc-column-of")
                     .role(Role::Status)
                     .text_xs()
-                    .text_color(muted(theme))
+                    .text_color(calm.muted_text)
                     .child(column_line(wizard)),
             )
             .when(wizard.all_skipped, |columns| {
@@ -101,6 +105,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let note = match (&wizard.destination_error, &wizard.destination_valid) {
             (Some(error), _) => h_flex()
                 .id("ttc-destination-error")
@@ -118,12 +123,12 @@ impl Workspace {
             (None, Some(dest)) if *dest != absolute(wizard.source.start) => h_flex()
                 .id("ttc-destination-note")
                 .text_xs()
-                .text_color(muted(theme))
+                .text_color(calm.muted_text)
                 .child(t!("ttc.dest.valid", dest = dest)),
             _ => h_flex()
                 .id("ttc-destination-note")
                 .text_xs()
-                .text_color(muted(theme))
+                .text_color(calm.muted_text)
                 .child(t!("ttc.dest.default")),
         };
         v_flex()

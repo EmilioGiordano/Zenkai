@@ -8,7 +8,8 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::text_columns::{Phase, Session, Wizard, date_orders, order_label};
 use super::text_columns_widgets::{FIELD_HEIGHT, ROW_HEIGHT};
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use crate::calm::{Calm, FieldMode, field_surface};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const QUALIFIER_WIDTH: f32 = 120.0;
@@ -269,59 +270,62 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let enabled = combo.enabled(wizard);
         let open = wizard.open_list.filter(|open| open.combo == combo);
         let selected = combo.selected(wizard);
         let current = combo.item(selected);
         let focus = combo.focus(wizard);
-        let field = h_flex()
-            .id(combo.id())
-            .debug_selector(|| combo.id().to_string())
-            .role(Role::ComboBox)
-            .aria_label(combo.name())
-            .aria_value(current.name())
-            .aria_expanded(open.is_some() && enabled)
-            .when(!enabled && combo == Combo::DateOrder, |field| {
-                field.aria_description(t!("ttc.format.date_order.off"))
-            })
-            .w(rem_px(combo.width()))
-            .h(rem_px(FIELD_HEIGHT))
-            .px(rem_px(8.0))
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .bg(theme.popover)
-            .text_sm()
-            .when(!enabled, |field| field.opacity(0.45))
-            .when(enabled, |field| {
-                field
-                    .key_context(if open.is_some() {
-                        "TextColumnsComboOpen"
-                    } else {
-                        "TextColumnsCombo"
-                    })
-                    .track_focus(focus)
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            this.toggle_text_list(combo, window, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-            })
-            .when(enabled && keyboard_focus(focus, window, cx), |field| {
-                field.shadow(focus_ring(theme))
-            })
-            .child(current.drawn())
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size_3p5()
-                    .text_color(theme.muted_foreground),
-            );
+        let keyboard = enabled && keyboard_focus(focus, window, cx);
+        let field = field_surface(
+            h_flex().id(combo.id()),
+            &calm,
+            if keyboard {
+                FieldMode::KeyboardFocused
+            } else {
+                FieldMode::Rest
+            },
+        )
+        .debug_selector(|| combo.id().to_string())
+        .role(Role::ComboBox)
+        .aria_label(combo.name())
+        .aria_value(current.name())
+        .aria_expanded(open.is_some() && enabled)
+        .when(!enabled && combo == Combo::DateOrder, |field| {
+            field.aria_description(t!("ttc.format.date_order.off"))
+        })
+        .w(rem_px(combo.width()))
+        .h(rem_px(FIELD_HEIGHT))
+        .px(rem_px(8.0))
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .text_sm()
+        .text_color(calm.ink)
+        .when(enabled, |field| {
+            field
+                .key_context(if open.is_some() {
+                    "TextColumnsComboOpen"
+                } else {
+                    "TextColumnsCombo"
+                })
+                .track_focus(focus)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        this.toggle_text_list(combo, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+        })
+        .child(current.drawn())
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size_3p5()
+                .text_color(calm.muted_text),
+        );
+        let field = if enabled { field } else { calm.disabled(field) };
         let layers = open
             .filter(|_| enabled)
             .map(|open| self.text_combo_list(combo, open, selected, window, cx));
@@ -341,6 +345,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> [AnyElement; 2] {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         let offset = if combo.opens_beside() {
             let gap = rem_px(combo.width() + SIDE_GAP).to_pixels(window.rem_size());
             point(gap, px(0.0))
@@ -374,10 +379,10 @@ impl Workspace {
             .occlude()
             .min_w(rem_px(combo.width()))
             .p_1()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .bg(calm.dialog_bg)
+            .text_color(calm.ink)
             .border_1()
-            .border_color(theme.border)
+            .border_color(calm.hairline_strong)
             .rounded_md()
             .shadow_md()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -396,8 +401,8 @@ impl Workspace {
                     .justify_between()
                     .rounded_sm()
                     .border_1()
-                    .border_color(if highlighted {
-                        theme.foreground
+                    .border_color(if highlighted && calm.high_contrast {
+                        calm.focus_border
                     } else {
                         transparent_black()
                     })
@@ -406,9 +411,7 @@ impl Workspace {
                     .when(index == selected, |row| {
                         row.font_weight(FontWeight::SEMIBOLD)
                     })
-                    .when(highlighted, |row| {
-                        row.bg(theme.accent).text_color(theme.accent_foreground)
-                    })
+                    .when(highlighted, |row| row.bg(calm.row_wash))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
