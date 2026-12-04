@@ -100,6 +100,15 @@ impl Lines {
         }
     }
 
+    // A drag calls this every frame; only a change of the hidden set pays for a recount.
+    fn resize(&mut self, index: u32, size: f32) {
+        let was_hidden = self.run_containing(index).is_some();
+        self.set(index, size);
+        if was_hidden != !is_shown(size) {
+            self.recount();
+        }
+    }
+
     fn hide_range(&mut self, first: u32, last: u32) {
         if first > last {
             return;
@@ -416,13 +425,11 @@ impl Layout {
     }
 
     pub fn set_col_width(&mut self, col: ColIdx, width: f32) {
-        self.columns.set(u32::from(col.get()), width);
-        self.columns.recount();
+        self.columns.resize(u32::from(col.get()), width);
     }
 
     pub fn set_row_height(&mut self, row: RowIdx, height: f32) {
-        self.rows.set(row.get(), height);
-        self.rows.recount();
+        self.rows.resize(row.get(), height);
     }
 
     // Scroll positions count shown lines only, so hidden ones take no room on a scrollbar.
@@ -479,6 +486,24 @@ mod tests {
     use zenkai_types::ColumnSpan;
 
     use super::*;
+
+    #[test]
+    fn resizing_a_shown_line_leaves_the_hidden_counts_alone() {
+        let mut layout = Layout::default();
+        let hidden = RowIdx::new(3).unwrap();
+        let shown = RowIdx::new(10).unwrap();
+        layout.set_row_height(hidden, 0.0);
+        layout.rows.counted.clear();
+        layout.set_row_height(shown, 30.0);
+        layout.set_row_height(hidden, 0.0);
+        assert!(layout.rows.counted.is_empty());
+        layout.set_row_height(RowIdx::new(5).unwrap(), 0.0);
+        assert_eq!(layout.rows.counted.len(), 2);
+        assert_eq!(layout.row_ordinal(shown), 8);
+        layout.rows.counted.clear();
+        layout.set_row_height(hidden, 20.0);
+        assert_eq!(layout.rows.counted.len(), 1);
+    }
 
     #[test]
     fn hit_test_respects_custom_widths() {
