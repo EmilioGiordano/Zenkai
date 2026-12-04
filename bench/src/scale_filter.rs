@@ -256,5 +256,6 @@ mod tests {
         let city = Criterion::parse("B", "City01").unwrap();
         let product = Criterion::parse("C", "P-00003").unwrap();
         run(&path, &city, &product).unwrap();
+        run(&path, &city, &product).unwrap();
     }
 }
