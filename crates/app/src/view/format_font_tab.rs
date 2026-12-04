@@ -818,7 +818,7 @@ mod tests {
                 {
                     let (text, paper) = preview_colors(&Colors::from_theme(cx), font_color);
                     let reading = ratio(text, paper);
-                    assert!(reading >= 3.0, "{choice:?} {name} {reading:.2}");
+                    assert!(reading >= 4.5, "{choice:?} {name} {reading:.2}");
                 }
             }
         });
