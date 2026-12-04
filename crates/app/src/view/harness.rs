@@ -4,6 +4,7 @@ use gpui_kit::{
     TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
+use zenkai_grid::GridEvent;
 use zenkai_types::{CellPos, Range};
 
 use super::Workspace;
@@ -115,6 +116,21 @@ impl<'a> Harness<'a> {
             .workspace
             .read_with(self.cx, |workspace, _| workspace.grid.clone());
         grid.update(self.cx, |grid, cx| grid.select_ranges(&ranges, cx));
+        self.settle();
+    }
+
+    // What Ctrl+Enter ends a typed entry with: the grid asks to fill every selected area.
+    pub(super) fn commit_to_selection(&mut self, text: &str) {
+        let grid = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.grid.clone());
+        grid.update(self.cx, |grid, cx| {
+            cx.emit(GridEvent::CommitToSelection {
+                pos: grid.selection().active,
+                text: text.to_string(),
+                ranges: grid.selected_areas(),
+            })
+        });
         self.settle();
     }
 

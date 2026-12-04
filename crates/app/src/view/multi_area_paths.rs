@@ -1,7 +1,7 @@
-use gpui_kit::{Action, TestAppContext};
+use gpui_kit::{Action, ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, DEFAULT_COL_WIDTH, SheetId};
+use zenkai_types::{CellPos, DEFAULT_COL_WIDTH, HAlign, Rotation, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
@@ -130,8 +130,19 @@ fn auto_fit_column_width_reaches_every_area_in_one_undo_step(cx: &mut TestAppCon
 }
 
 fn assert_refused<A: Action>(cx: &mut TestAppContext, action: A) {
+    assert_refused_with_clipboard(cx, action, None);
+}
+
+fn assert_refused_with_clipboard<A: Action>(
+    cx: &mut TestAppContext,
+    action: A,
+    clipboard: Option<&str>,
+) {
     let name = action.name();
     let mut app = Harness::open(cx, two_columns());
+    if let Some(text) = clipboard {
+        app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
+    }
     app.select_areas(&["A1:A2", "C1:C2"]);
     app.dispatch(action);
     assert!(
@@ -185,4 +196,247 @@ fn a_filter_is_refused_on_several_areas(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn text_to_columns_is_refused_on_several_areas(cx: &mut TestAppContext) {
     assert_refused(cx, actions::TextToColumns);
+}
+
+#[gpui_kit::test]
+fn paste_is_refused_on_several_areas(cx: &mut TestAppContext) {
+    assert_refused_with_clipboard(cx, actions::Paste, Some("9"));
+}
+
+#[gpui_kit::test]
+fn paste_values_is_refused_on_several_areas(cx: &mut TestAppContext) {
+    assert_refused_with_clipboard(cx, actions::PasteValues, Some("9"));
+}
+
+#[gpui_kit::test]
+fn paste_special_is_refused_on_several_areas(cx: &mut TestAppContext) {
+    assert_refused(cx, actions::PasteSpecial);
+}
+
+#[gpui_kit::test]
+fn fill_series_is_refused_on_several_areas(cx: &mut TestAppContext) {
+    assert_refused(cx, actions::FillSeries);
+}
+
+fn undo_depth(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|workbook, _| workbook.undo_depth())
+}
+
+fn too_many_cells_notice() -> String {
+    t!("notice.fill_too_many_cells").to_string()
+}
+
+// Two areas of 1,500,000 cells, away from the cells the tests look at.
+const HUGE_AREAS: [&str; 2] = ["A1:A2", "C1:E500000"];
+
+#[gpui_kit::test]
+fn a_style_command_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&HUGE_AREAS);
+    app.dispatch(actions::ToggleBold);
+    assert!(app.notice_texts().contains(&too_many_cells_notice()));
+    assert!(!is_bold(&mut app, "A1"), "the first area was not written");
+    assert_eq!(undo_depth(&mut app), depth, "no undo step was left");
+}
+
+#[gpui_kit::test]
+fn each_area_under_the_budget_but_not_their_sum_is_refused_for_every_style_command(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A600000", "C1:C600000"]);
+    app.dispatch(actions::IncreaseDecimal);
+    app.dispatch(actions::RotateCW);
+    app.dispatch(actions::ClearFormats);
+    app.dispatch(actions::ClearAll);
+    assert_eq!(undo_depth(&mut app), depth);
+    assert_eq!(inputs(&mut app), ["1", "2", "3", "4", "5"]);
+    let rotation = app.with_workbook(|workbook, _| workbook.cell(SHEET, at("A1")).style.rotation);
+    assert_eq!(rotation, Rotation::Off);
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A600000", "C1:C600000"]);
+    app.commit_to_selection("9");
+    assert!(app.notice_texts().contains(&too_many_cells_notice()));
+    assert_eq!(inputs(&mut app), ["1", "2", "3", "4", "5"]);
+    assert_eq!(undo_depth(&mut app), depth);
+}
+
+fn open_format_cells_alignment(app: &mut Harness<'_>) {
+    app.dispatch(actions::FormatCellsAlignment);
+    assert!(app.update(|workspace, _| workspace.format_dialog.is_some()));
+}
+
+#[gpui_kit::test]
+fn format_cells_ok_over_areas_that_add_up_past_the_budget_writes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&HUGE_AREAS);
+    open_format_cells_alignment(&mut app);
+    app.update(|workspace, _| {
+        if let Some(dialog) = workspace.format_dialog.as_mut() {
+            dialog.align.draft.pick_horizontal(HAlign::Center);
+        }
+    });
+    app.dispatch(actions::ApplyNumberFormat);
+    assert!(app.notice_texts().contains(&too_many_cells_notice()));
+    let aligned = app.with_workbook(|workbook, _| workbook.cell(SHEET, at("A1")).style.align);
+    assert_ne!(aligned, HAlign::Center, "the first area was not written");
+    assert_eq!(undo_depth(&mut app), depth);
+}
+
+fn row_height(app: &mut Harness<'_>, a1: &str) -> Option<f32> {
+    app.with_workbook(|workbook, sheet| {
+        let row = at(a1).row;
+        workbook
+            .sizes(sheet)
+            .rows
+            .iter()
+            .find(|(candidate, _)| *candidate == row)
+            .map(|(_, height)| *height)
+    })
+}
+
+#[gpui_kit::test]
+fn format_cells_ok_with_wrap_over_two_areas_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut book = two_columns();
+    let long = "word ".repeat(40);
+    book.set_input(SHEET, at("A1"), &long).unwrap();
+    book.set_input(SHEET, at("C3"), &long).unwrap();
+    let mut app = Harness::open(cx, book);
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A2", "C3:C4"]);
+    open_format_cells_alignment(&mut app);
+    app.update(|workspace, _| {
+        if let Some(dialog) = workspace.format_dialog.as_mut() {
+            dialog.align.draft.toggle_wrap();
+        }
+    });
+    app.dispatch(actions::ApplyNumberFormat);
+    let wraps = |app: &mut Harness<'_>, a1: &str| {
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, at(a1)).style.wrap)
+    };
+    assert!(wraps(&mut app, "A2") && wraps(&mut app, "C4"));
+    assert!(
+        row_height(&mut app, "A1").is_some(),
+        "the first area's row grew"
+    );
+    assert!(
+        row_height(&mut app, "C3").is_some(),
+        "the second area's row grew"
+    );
+    assert_eq!(
+        undo_depth(&mut app),
+        depth + 1,
+        "the sizes are in the same step"
+    );
+    app.undo();
+    assert!(!wraps(&mut app, "A2") && !wraps(&mut app, "C4"));
+    assert_eq!(row_height(&mut app, "A1"), None);
+    assert_eq!(row_height(&mut app, "C3"), None);
+    assert_eq!(undo_depth(&mut app), depth);
+}
+
+#[gpui_kit::test]
+fn ctrl_enter_fills_every_area_in_one_undo_step(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.commit_to_selection("9");
+    assert_eq!(inputs(&mut app), ["9", "9", "9", "9", "5"]);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(inputs(&mut app), ["1", "2", "3", "4", "5"]);
+}
+
+fn hidden_rows(app: &mut Harness<'_>) -> Vec<u32> {
+    app.with_workbook(|workbook, sheet| {
+        let mut rows: Vec<u32> = workbook
+            .sizes(sheet)
+            .rows
+            .iter()
+            .filter(|(_, height)| *height <= 0.0)
+            .map(|(row, _)| row.get())
+            .collect();
+        rows.sort_unstable();
+        rows
+    })
+}
+
+#[gpui_kit::test]
+fn hide_and_unhide_rows_reach_every_area_and_each_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A1", "C3:C3"]);
+    app.dispatch(actions::HideRows);
+    assert_eq!(hidden_rows(&mut app), [0, 2]);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.dispatch(actions::UnhideRows);
+    assert_eq!(hidden_rows(&mut app), Vec::<u32>::new());
+    assert_eq!(undo_depth(&mut app), depth + 2);
+    app.undo();
+    assert_eq!(hidden_rows(&mut app), [0, 2]);
+    app.undo();
+    assert_eq!(hidden_rows(&mut app), Vec::<u32>::new());
+}
+
+#[gpui_kit::test]
+fn areas_that_together_cover_every_row_cannot_be_hidden(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A524288", "B524289:B1048576"]);
+    app.dispatch(actions::HideRows);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.cannot_hide_everything").to_string())
+    );
+    assert_eq!(hidden_rows(&mut app), Vec::<u32>::new());
+    assert_eq!(undo_depth(&mut app), depth);
+}
+
+#[gpui_kit::test]
+fn stepping_decimals_reaches_every_area_in_one_undo_step(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.dispatch(actions::IncreaseDecimal);
+    let formats = |app: &mut Harness<'_>| -> Vec<String> {
+        app.with_workbook(|workbook, sheet| {
+            ["A1", "A2", "C1", "C2", "E1"]
+                .iter()
+                .map(|cell| workbook.cell(sheet, at(cell)).style.num_fmt)
+                .collect()
+        })
+    };
+    let stepped = formats(&mut app);
+    assert_ne!(stepped[0], "general");
+    assert!(stepped[..4].iter().all(|code| *code == stepped[0]));
+    assert_eq!(stepped[4], "general", "E1 is outside both areas");
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert!(formats(&mut app).iter().all(|code| code == "general"));
+}
+
+#[gpui_kit::test]
+fn rotating_reaches_every_area_in_one_undo_step(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.dispatch(actions::RotateCW);
+    let rotation = |app: &mut Harness<'_>, a1: &str| {
+        app.with_workbook(|wb, sheet| wb.cell(sheet, at(a1)).style.rotation)
+    };
+    for cell in ["A1", "A2", "C1", "C2"] {
+        assert_ne!(rotation(&mut app, cell), Rotation::Off, "{cell}");
+    }
+    assert_eq!(rotation(&mut app, "E1"), Rotation::Off);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(rotation(&mut app, "C2"), Rotation::Off);
 }
