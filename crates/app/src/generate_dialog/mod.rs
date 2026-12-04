@@ -164,6 +164,11 @@ impl GenerateDialog {
         self.target
     }
 
+    #[cfg(test)]
+    pub(crate) fn range_text(&self) -> String {
+        self.draft.range_text()
+    }
+
     pub fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(first) = self.columns.first() {
             let handle = first.header.focus_handle(cx);

@@ -1,7 +1,7 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, Pixels,
-    TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size,
+    TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, Range};
@@ -79,6 +79,26 @@ impl<'a> Harness<'a> {
             })
             .expect("the test window is open");
         self.settle();
+    }
+
+    pub(super) fn dispatch_unsettled(&mut self, action: impl Action) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx)
+            })
+            .expect("the test window is open");
+    }
+
+    pub(super) fn update_in<R>(
+        &mut self,
+        change: impl FnOnce(&mut Workspace, &mut Window, &mut gpui_kit::Context<Workspace>) -> R,
+    ) -> R {
+        let workspace = self.workspace.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| change(workspace, window, cx))
+            })
+            .expect("the test window is open")
     }
 
     pub(super) fn press(&mut self, keys: &str) {
