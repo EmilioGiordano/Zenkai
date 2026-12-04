@@ -7,12 +7,14 @@ use zenkai_engine::Operation;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::{option_row, radio_circle};
 use super::paste_special_dialog::PasteSpecialDialog;
-use super::remove_duplicates_warning::{radio_circle, toggled};
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::remove_duplicates_warning::toggled;
 use crate::actions::{
     ApplyPasteSpecial, ClosePasteSpecial, FocusNextControl, FocusPreviousControl,
 };
+use crate::calm::Calm;
 use crate::contrast::readable;
 use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
@@ -23,7 +25,6 @@ const DIALOG_WIDTH: f32 = 440.0;
 const DIALOG_TOP: f32 = 96.0;
 const ROW_HEIGHT: f32 = 28.0;
 const ROW_GAP: f32 = 12.0;
-const ROW_PADDING: f32 = 8.0;
 const TEXT_LINE_HEIGHT: f32 = 20.0;
 const TEXT_CONTRAST: f32 = 4.5;
 const UNAVAILABLE_OPACITY: f32 = 0.45;
@@ -67,31 +68,32 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
+        let calm = Calm::of(cx.theme(), cx);
         let label = operation_label(operation);
         let offered = dialog.state.offers_operations();
         let selected = dialog.state.choice().operation == operation;
         let ring = selected && offered && keyboard_focus(&dialog.operation_focus, window, cx);
-        h_flex()
-            .id(("paste-special-operation-option", operation as usize))
-            .role(Role::RadioButton)
-            .aria_label(label)
-            .aria_toggled(toggled(selected))
-            .self_start()
-            .h(rem_px(ROW_HEIGHT))
-            .gap(rem_px(ROW_GAP))
-            .px(rem_px(ROW_PADDING))
-            .rounded_sm()
-            .text_sm()
-            .text_color(theme.foreground)
-            .when(ring, |row| row.shadow(focus_ring(theme)))
-            .when(offered, |row| {
-                row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick_paste_special_operation(operation, window, cx)
-                }))
-            })
-            .child(radio_circle(selected, theme))
-            .child(label)
+        option_row(
+            h_flex()
+                .id(("paste-special-operation-option", operation as usize))
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_toggled(toggled(selected))
+                .self_start()
+                .h(rem_px(ROW_HEIGHT))
+                .gap(rem_px(ROW_GAP))
+                .text_sm()
+                .text_color(calm.ink),
+            ring,
+            &calm,
+        )
+        .when(offered, |row| {
+            row.on_click(cx.listener(move |this, _, window, cx| {
+                this.pick_paste_special_operation(operation, window, cx)
+            }))
+        })
+        .child(radio_circle(selected, ring, &calm))
+        .child(label)
     }
 
     fn paste_special_option(
@@ -101,35 +103,38 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
+        let calm = Calm::of(cx.theme(), cx);
         let label = label_of(content);
         let selected = dialog.state.choice().content == content;
         let offered = dialog.state.offers(content);
         let ring = selected && keyboard_focus(&dialog.group_focus, window, cx);
-        h_flex()
-            .id(("paste-special-option", content as usize))
-            .role(Role::RadioButton)
-            .aria_label(label)
-            .aria_toggled(toggled(selected))
-            .self_start()
-            .h(rem_px(ROW_HEIGHT))
-            .gap(rem_px(ROW_GAP))
-            .px(rem_px(ROW_PADDING))
-            .rounded_sm()
-            .text_sm()
-            .text_color(theme.foreground)
-            .when(ring, |row| row.shadow(focus_ring(theme)))
-            .when(!offered, |row| {
-                row.opacity(UNAVAILABLE_OPACITY)
-                    .aria_description(t!("paste_special.cut_only_all"))
-            })
-            .when(offered, |row| {
-                row.on_click(cx.listener(move |this, _, window, cx| {
+        option_row(
+            h_flex()
+                .id(("paste-special-option", content as usize))
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_toggled(toggled(selected))
+                .self_start()
+                .h(rem_px(ROW_HEIGHT))
+                .gap(rem_px(ROW_GAP))
+                .text_sm()
+                .text_color(calm.ink),
+            ring,
+            &calm,
+        )
+        .when(!offered, |row| {
+            row.opacity(UNAVAILABLE_OPACITY)
+                .aria_description(t!("paste_special.cut_only_all"))
+        })
+        .when(offered, |row| {
+            row.on_click(
+                cx.listener(move |this, _, window, cx| {
                     this.pick_paste_special(content, window, cx)
-                }))
-            })
-            .child(radio_circle(selected, theme))
-            .child(label)
+                }),
+            )
+        })
+        .child(radio_circle(selected, ring, &calm))
+        .child(label)
     }
 
     pub(super) fn render_paste_special(

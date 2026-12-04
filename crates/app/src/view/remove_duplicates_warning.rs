@@ -1,17 +1,18 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Theme};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::{option_row, radio_circle};
 use super::remove_duplicates::{Choice, Warning};
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::text_columns_widgets::SECTION_GAP;
 use crate::actions::{
     CloseRemoveDuplicates, ConfirmDuplicateWarning, FocusNextControl, FocusPreviousControl,
 };
-use crate::contrast::readable;
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const WARNING_WIDTH: f32 = 420.0;
@@ -20,38 +21,10 @@ const WARNING_TOP: f32 = 96.0;
 const BODY_HEIGHT: f32 = 60.0;
 const TEXT_LINE_HEIGHT: f32 = 20.0;
 const RADIO_ROW_HEIGHT: f32 = 28.0;
-const RADIO_GAP: f32 = 12.0;
-const RADIO_PADDING: f32 = 8.0;
-const RADIO_SIZE: f32 = 16.0;
-const RADIO_DOT_SIZE: f32 = 8.0;
-const TEXT_CONTRAST: f32 = 4.5;
+const RADIO_GAP: f32 = 10.0;
 
 pub(super) fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
-}
-
-pub(super) fn radio_circle(selected: bool, theme: &Theme) -> Div {
-    div()
-        .size(rem_px(RADIO_SIZE))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .border_color(if selected {
-            theme.primary
-        } else {
-            theme.muted_foreground
-        })
-        .when(selected, |circle| {
-            circle.child(
-                div()
-                    .size(rem_px(RADIO_DOT_SIZE))
-                    .rounded_full()
-                    .bg(theme.primary),
-            )
-        })
 }
 
 impl Workspace {
@@ -63,27 +36,28 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
+        let calm = Calm::of(cx.theme(), cx);
         let selected = warning.choice == choice;
         let ring = selected && keyboard_focus(&warning.choices_focus, window, cx);
-        h_flex()
-            .id(label)
-            .role(Role::RadioButton)
-            .aria_label(label)
-            .aria_toggled(toggled(selected))
-            .self_start()
-            .h(rem_px(RADIO_ROW_HEIGHT))
-            .gap(rem_px(RADIO_GAP))
-            .px(rem_px(RADIO_PADDING))
-            .rounded_sm()
-            .text_sm()
-            .text_color(theme.foreground)
-            .when(ring, |row| row.shadow(focus_ring(theme)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.pick_duplicate_choice(choice, window, cx)
-            }))
-            .child(radio_circle(selected, theme))
-            .child(label)
+        option_row(
+            h_flex()
+                .id(label)
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_toggled(toggled(selected))
+                .self_start()
+                .h(rem_px(RADIO_ROW_HEIGHT))
+                .gap(rem_px(RADIO_GAP))
+                .text_sm()
+                .text_color(calm.ink),
+            ring,
+            &calm,
+        )
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.pick_duplicate_choice(choice, window, cx)),
+        )
+        .child(radio_circle(selected, ring, &calm))
+        .child(label)
     }
 
     pub(super) fn render_duplicates_warning(
@@ -93,12 +67,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let question = readable(
-            theme.muted_foreground,
-            theme.popover,
-            theme.foreground,
-            TEXT_CONTRAST,
-        );
+        let calm = Calm::of(theme, cx);
+        let question = calm.muted_text;
         let choices = v_flex()
             .id("duplicates-choices")
             .key_context("RemoveDuplicatesChoices")
@@ -147,7 +117,8 @@ impl Workspace {
                 (window, theme, cx),
                 || Box::new(ConfirmDuplicateWarning),
             ));
-        let panel = v_flex()
+        let panel = calm
+            .shell(v_flex())
             .id("duplicates-warning")
             .key_context("RemoveDuplicatesWarning")
             .track_focus(&warning.focus)
@@ -163,19 +134,12 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .w(rem_px(WARNING_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
+            .gap(rem_px(SECTION_GAP))
             .child(
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
+                    .text_color(calm.ink)
                     .child(t!("dedupe.warning.title")),
             )
             .child(
