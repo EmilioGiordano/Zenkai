@@ -61,3 +61,22 @@ fn series_announces_the_date_unit_group_while_the_type_is_not_a_date(cx: &mut Te
     app.dispatch(actions::FillSeries);
     assert!(announced(&mut app) > 0);
 }
+
+#[gpui_kit::test]
+fn the_wizard_announces_the_date_order_only_while_the_column_is_not_a_date(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    app.select("A1:A3");
+    app.dispatch(actions::TextToColumns);
+    app.dispatch(actions::TextToColumnsNext);
+    app.dispatch(actions::TextToColumnsNext);
+    let general = announced(&mut app);
+    app.dispatch(actions::TextToColumnsFormatDate);
+    let date = announced(&mut app);
+    assert_eq!(
+        general,
+        date + 1,
+        "the date order is announced only for a general column"
+    );
+}

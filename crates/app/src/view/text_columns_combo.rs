@@ -6,7 +6,7 @@ use zenkai_engine::{ColumnFormat, Qualifier};
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::dialog_controls::list_option;
+use super::dialog_controls::{announce_disabled, list_option};
 use super::text_columns::{Phase, Session, Wizard, date_orders, order_label};
 use super::text_columns_widgets::{FIELD_HEIGHT, ROW_HEIGHT};
 use crate::calm::{Calm, FieldMode, field_surface};
@@ -293,6 +293,7 @@ impl Workspace {
         .aria_label(combo.name())
         .aria_value(current.name())
         .aria_expanded(open.is_some() && enabled)
+        .when(!enabled, announce_disabled)
         .when(!enabled && combo == Combo::DateOrder, |field| {
             field.aria_description(t!("ttc.format.date_order.off"))
         })
