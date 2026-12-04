@@ -1,13 +1,12 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::SECTION_GAP;
 use super::dialog_controls::{option_row, radio_circle};
 use super::remove_duplicates::{Choice, Warning};
-use super::text_columns_widgets::SECTION_GAP;
 use crate::actions::{
     CloseRemoveDuplicates, ConfirmDuplicateWarning, FocusNextControl, FocusPreviousControl,
 };
@@ -36,7 +35,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let calm = Calm::of(cx.theme(), cx);
+        let calm = Calm::of(cx);
         let selected = warning.choice == choice;
         let ring = selected && keyboard_focus(&warning.choices_focus, window, cx);
         option_row(
@@ -66,8 +65,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let question = calm.muted_text;
         let choices = v_flex()
             .id("duplicates-choices")
@@ -96,25 +94,19 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                (
-                    "duplicates-warning-cancel",
-                    "duplicates-warning-cancel-button",
-                ),
+                "duplicates-warning-cancel",
                 t!("button.cancel"),
                 &warning.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseRemoveDuplicates),
             ))
             .child(dialog_button(
-                (
-                    "duplicates-warning-confirm",
-                    "duplicates-warning-confirm-button",
-                ),
+                "duplicates-warning-confirm",
                 t!("dedupe.warning.confirm"),
                 &warning.confirm_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ConfirmDuplicateWarning),
             ));
         let panel = calm

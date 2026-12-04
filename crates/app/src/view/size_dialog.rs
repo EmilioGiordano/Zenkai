@@ -8,6 +8,7 @@ use zenkai_i18n::t;
 use zenkai_types::{LineAxis, SheetId};
 
 use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::SECTION_GAP;
 use super::{Severity, Workspace};
 use crate::actions::{ApplyLineSize, CloseLineSizeDialog, FocusNextControl, FocusPreviousControl};
 use crate::autofit;
@@ -21,7 +22,6 @@ use crate::line_size_text;
 
 const DIALOG_WIDTH: f32 = 380.0;
 const FIELD_HEIGHT: f32 = 30.0;
-const SECTION_GAP: f32 = 16.0;
 const SLOT_HEIGHT: f32 = 36.0;
 const SLOT_LINE_HEIGHT: f32 = 17.0;
 // The field, Cancel and OK.
@@ -210,7 +210,7 @@ impl Workspace {
     ) -> Option<impl IntoElement> {
         let dialog = self.size_dialog.as_ref()?;
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let axis = dialog.lines.axis;
         let text = dialog.input.read(cx).value().to_string();
         let slot = Slot::of(
@@ -296,19 +296,19 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("line-size-cancel", "line-size-cancel-button"),
+                "line-size-cancel",
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseLineSizeDialog),
             ))
             .child(dialog_button(
-                ("line-size-ok", "line-size-ok-button"),
+                "line-size-ok",
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ApplyLineSize),
             ));
         let panel = calm
