@@ -1820,7 +1820,7 @@ impl<'a> Model<'a> {
     }
 
     fn from_workbook_with_open(
-        workbook: Workbook,
+        mut workbook: Workbook,
         language_id: &str,
         budget_bytes: u64,
         open: crate::unknown_functions::UnknownFunctionOpen,
@@ -1838,6 +1838,9 @@ impl<'a> Model<'a> {
                 "Error parsing workbook: the AutoFilter of sheet '{}' lies outside it",
                 sheet.name
             ));
+        }
+        for worksheet in &mut workbook.worksheets {
+            worksheet.sort_row_entries();
         }
         let parsed_formulas = Vec::new();
         let worksheets = &workbook.worksheets;
@@ -3859,31 +3862,7 @@ impl<'a> Model<'a> {
     /// Returns the style index for cell (`sheet`, `row`, `column`)
     pub fn get_cell_style_index(&self, sheet: u32, row: i32, column: i32) -> Result<i32, String> {
         // First check the cell, then row, the column
-        let cell = self.workbook.worksheet(sheet)?.cell(row, column);
-
-        match cell {
-            Some(cell) => Ok(cell.get_style()),
-            None => {
-                let rows = &self.workbook.worksheet(sheet)?.rows;
-                for r in rows {
-                    if r.r == row {
-                        if r.custom_format {
-                            return Ok(r.s);
-                        }
-                        break;
-                    }
-                }
-                let cols = &self.workbook.worksheet(sheet)?.cols;
-                for c in cols.iter() {
-                    let min = c.min;
-                    let max = c.max;
-                    if column >= min && column <= max {
-                        return Ok(c.style.unwrap_or(0));
-                    }
-                }
-                Ok(0)
-            }
-        }
+        Ok(self.workbook.worksheet(sheet)?.get_style(row, column))
     }
 
     /// Returns the style for cell (`sheet`, `row`, `column`)
@@ -4307,14 +4286,10 @@ impl<'a> Model<'a> {
     /// Returns the style object of a row, if any
     pub fn get_row_style(&self, sheet: u32, row: i32) -> Result<Option<Style>, String> {
         if let Some(worksheet) = self.workbook.worksheets.get(sheet as usize) {
-            let rows = &worksheet.rows;
-            for r in rows {
-                if row == r.r {
-                    let style = self.workbook.styles.get_style(r.s)?;
-                    return Ok(Some(style));
-                }
+            match worksheet.row_entry(row) {
+                Some(r) => Ok(Some(self.workbook.styles.get_style(r.s)?)),
+                None => Ok(None),
             }
-            Ok(None)
         } else {
             Err("Invalid sheet".to_string())
         }

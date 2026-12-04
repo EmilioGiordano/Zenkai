@@ -1414,6 +1414,8 @@ impl<'a> Model<'a> {
                 new_rows.push(r.clone());
             }
         }
+        // Rows are renumbered one to one, so a stable sort keeps the entries of a row in order.
+        new_rows.sort_by_key(|r| r.r);
         worksheet.rows = new_rows;
         let disp = DisplaceData::RowMove { sheet, row, delta };
         self.displace_cells(&disp)?;

@@ -195,6 +195,8 @@ pub struct WorksheetView {
 pub struct Worksheet {
     pub dimension: String,
     pub cols: Vec<Col>,
+    /// Sorted by row. The entries of a row keep the order the file gave them, and the
+    /// first is the one in force; [Worksheet::row_entry] finds it by binary search.
     pub rows: Vec<Row>,
     pub name: String,
     pub sheet_data: CellStore,

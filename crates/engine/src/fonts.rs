@@ -108,9 +108,8 @@ pub(crate) fn style_indexes(
     steps: u64,
 ) -> Option<HashSet<i32>> {
     let mut budget = Budget(steps);
-    let rows = row_i32(range.start.row)..=row_i32(range.end.row);
     let mut row_formats: HashMap<i32, Option<i32>> = HashMap::new();
-    for row in worksheet.rows.iter().filter(|row| rows.contains(&row.r)) {
+    for row in worksheet.row_entries_in(row_i32(range.start.row), row_i32(range.end.row)) {
         budget.spend(1)?;
         // IronCalc reads the first record of a row and ignores the rest.
         row_formats

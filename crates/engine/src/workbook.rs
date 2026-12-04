@@ -961,11 +961,10 @@ impl Workbook {
         if self.model.sheet_has_line_styles(sheet) {
             let (first_row, last_row) = (row_i32(range.start.row), row_i32(range.end.row));
             let (first_col, last_col) = (col_i32(range.start.col), col_i32(range.end.col));
-            let styled_row = worksheet.rows.iter().any(|row| {
-                row.custom_format
-                    && (first_row..=last_row).contains(&row.r)
-                    && style_is_beyond_text_format(styles, row.s)
-            });
+            let styled_row = worksheet
+                .row_entries_in(first_row, last_row)
+                .iter()
+                .any(|row| row.custom_format && style_is_beyond_text_format(styles, row.s));
             let styled_column = worksheet.cols.iter().any(|col| {
                 col.min <= last_col
                     && col.max >= first_col
@@ -3285,26 +3284,18 @@ impl Engine for Workbook {
                 .unwrap_or(zenkai_types::DEFAULT_ROW_HEIGHT),
             own: false,
         };
-        // The first entry that names a row is the one that counts.
-        let wanted: std::collections::HashSet<i32> = rows.iter().map(|row| row_i32(*row)).collect();
-        let mut found: std::collections::HashMap<i32, LineSize> = Default::default();
-        for entry in ws.rows.iter().filter(|entry| wanted.contains(&entry.r)) {
-            found.entry(entry.r).or_insert(if entry.hidden {
-                LineSize {
+        rows.iter()
+            .map(|row| match ws.row_entry(row_i32(*row)) {
+                Some(entry) if entry.hidden => LineSize {
                     pixels: 0.0,
                     own: true,
-                }
-            } else if entry.custom_height {
-                LineSize {
+                },
+                Some(entry) if entry.custom_height => LineSize {
                     pixels: row_pixels(entry.height),
                     own: true,
-                }
-            } else {
-                by_default
-            });
-        }
-        rows.iter()
-            .map(|row| found.get(&row_i32(*row)).copied().unwrap_or(by_default))
+                },
+                _ => by_default,
+            })
             .collect()
     }
 

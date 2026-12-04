@@ -524,21 +524,9 @@ impl UserModel<'_> {
 
     fn hidden_among(&self, sheet: u32, rows: &[i32]) -> Result<u32, String> {
         let worksheet = self.model.workbook.worksheet(sheet)?;
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
-            return Ok(0);
-        };
-        let mut hidden = HashMap::new();
-        // IronCalc reads the first entry that names a row.
-        for entry in worksheet
-            .rows
-            .iter()
-            .filter(|entry| (*first..=*last).contains(&entry.r))
-        {
-            hidden.entry(entry.r).or_insert(entry.hidden);
-        }
         Ok(rows
             .iter()
-            .filter(|row| hidden.get(*row) == Some(&true))
+            .filter(|&&row| worksheet.row_entry(row).is_some_and(|entry| entry.hidden))
             .count() as u32)
     }
 
