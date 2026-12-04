@@ -12,6 +12,7 @@ pub struct Row {
     pub text: String,
     pub blank: bool,
     pub checked: bool,
+    shown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,7 @@ impl ListState {
             text: item.text,
             blank,
             checked: searching || item.shown,
+            shown: item.shown,
         };
         self.rows = list
             .items
@@ -151,6 +153,8 @@ impl ListState {
 
     // With a search only the checked results stay. A truncated list cannot name the values
     // it does not show, so any change hides them and no change leaves the column alone.
+    // A full list checked as it opened names the criteria the column has, so OK leaves it
+    // alone too, as in Excel, instead of filtering the sheet again.
     pub fn outcome(&self) -> Outcome {
         if !self.ok_enabled() {
             return Outcome::Unchanged;
@@ -158,6 +162,9 @@ impl ListState {
         let everything = self.select_all_state() == CheckState::Checked;
         if !self.searching() {
             if self.truncated && !self.touched {
+                return Outcome::Unchanged;
+            }
+            if !self.truncated && self.rows.iter().all(|row| row.checked == row.shown) {
                 return Outcome::Unchanged;
             }
             if everything && !self.truncated {
@@ -246,8 +253,21 @@ mod tests {
 
     #[test]
     fn everything_checked_without_a_search_removes_the_criteria() {
-        let state = loaded(list(&[true, true, true], Some(true)));
+        let mut state = loaded(list(&[true, false, true], Some(true)));
+        state.toggle(1);
         assert_eq!(state.outcome(), Outcome::Clear);
+    }
+
+    #[test]
+    fn ok_with_the_checks_the_list_opened_with_changes_nothing() {
+        for shown in [[true, true, true], [false, true, false]] {
+            let mut state = loaded(list(&shown, Some(false)));
+            assert_eq!(state.outcome(), Outcome::Unchanged);
+            state.toggle(0);
+            assert_ne!(state.outcome(), Outcome::Unchanged);
+            state.toggle(0);
+            assert_eq!(state.outcome(), Outcome::Unchanged);
+        }
     }
 
     #[test]
