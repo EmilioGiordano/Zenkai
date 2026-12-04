@@ -14,7 +14,7 @@ use crate::contrast::readable;
 use crate::fill_series::{FocusTarget, Kind};
 use crate::interface_scale::rem_px;
 
-const DIALOG_WIDTH: f32 = 468.0;
+const DIALOG_WIDTH: f32 = 480.0;
 const DIALOG_TOP: f32 = 96.0;
 const SLOT_HEIGHT: f32 = 36.0;
 const SLOT_LINE_HEIGHT: f32 = 17.0;
@@ -186,6 +186,7 @@ impl Workspace {
         };
         h_flex()
             .gap_3()
+            .items_start()
             .child(
                 v_flex()
                     .flex_1()

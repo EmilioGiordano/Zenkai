@@ -14,10 +14,14 @@ use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 30.0;
 const LABEL_WIDTH: f32 = 96.0;
+const OPTION_HEIGHT: f32 = 26.0;
+const LABEL_LINE_HEIGHT: f32 = 20.0;
+const EXAMPLE_LINE_HEIGHT: f32 = 17.0;
 
 struct FillOption {
     id: (&'static str, usize),
     label: &'static str,
+    example: Option<&'static str>,
     selected: bool,
     ring: bool,
 }
@@ -38,6 +42,15 @@ fn kind_label(kind: Kind) -> &'static str {
     }
 }
 
+fn kind_example(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Linear => t!("series.ex_linear"),
+        Kind::Growth => t!("series.ex_growth"),
+        Kind::Date => t!("series.ex_date"),
+        Kind::AutoFill => t!("series.ex_autofill"),
+    }
+}
+
 fn unit_label(unit: Unit) -> &'static str {
     match unit {
         Unit::Day => t!("series.day"),
@@ -55,13 +68,11 @@ impl Workspace {
         cx: &Context<Self>,
         pick: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        h_flex()
+        let row = h_flex()
             .id(option.id)
             .role(Role::RadioButton)
             .aria_label(option.label)
             .aria_toggled(toggled(option.selected))
-            .h(rem_px(26.0))
-            .items_center()
             .gap_2()
             .px_1p5()
             .rounded_sm()
@@ -69,9 +80,39 @@ impl Workspace {
             .when(option.ring && option.selected, |row| {
                 row.shadow(focus_ring(theme))
             })
-            .on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)))
-            .child(radio_circle(option.selected, theme))
-            .child(option.label)
+            .on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)));
+        match option.example {
+            Some(example) => {
+                let text = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .line_height(rem_px(LABEL_LINE_HEIGHT))
+                            .child(option.label),
+                    )
+                    .child(
+                        div()
+                            .id(("fill-series-example", option.id.1))
+                            .debug_selector(move || example.to_string())
+                            .mt(rem_px(1.0))
+                            .text_xs()
+                            .line_height(rem_px(EXAMPLE_LINE_HEIGHT))
+                            .text_color(theme.foreground)
+                            .child(example),
+                    );
+                row.aria_description(example)
+                    .items_start()
+                    .py(rem_px(3.0))
+                    .child(radio_circle(option.selected, theme).mt(rem_px(2.0)))
+                    .child(text)
+            }
+            None => row
+                .h(rem_px(OPTION_HEIGHT))
+                .items_center()
+                .child(radio_circle(option.selected, theme))
+                .child(option.label),
+        }
     }
 
     pub(super) fn fill_series_axis_options(
@@ -96,6 +137,7 @@ impl Workspace {
                         let option = FillOption {
                             id: ("fill-series-axis", index),
                             label: axis_label(axis),
+                            example: None,
                             selected: dialog.axis == axis,
                             ring,
                         };
@@ -128,6 +170,7 @@ impl Workspace {
                         let option = FillOption {
                             id: ("fill-series-kind", index),
                             label: kind_label(kind),
+                            example: Some(kind_example(kind)),
                             selected: dialog.kind == kind,
                             ring,
                         };
@@ -161,6 +204,7 @@ impl Workspace {
                         let option = FillOption {
                             id: ("fill-series-unit", index),
                             label: unit_label(unit),
+                            example: None,
                             selected: dialog.unit == unit,
                             ring,
                         };
@@ -245,5 +289,57 @@ impl Workspace {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, px};
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, SheetId};
+
+    use super::kind_example;
+    use crate::actions;
+    use crate::fill_series::Kind;
+    use crate::view::harness::{Harness, window_area};
+
+    const SHEET: SheetId = SheetId(0);
+
+    #[test]
+    fn every_series_type_shows_the_example_of_its_own_type() {
+        assert_eq!(kind_example(Kind::Linear), "Adds: 1, 2, 3…");
+        assert_eq!(kind_example(Kind::Growth), "Multiplies: 1, 2, 4, 8…");
+        assert_eq!(kind_example(Kind::Date), "Dates: days, months…");
+        assert_eq!(kind_example(Kind::AutoFill), "Pattern: Q1, Q2, Q3…");
+    }
+
+    #[gpui_kit::test]
+    fn fill_series_dialog_draws_each_type_example_inside_the_dialog(cx: &mut TestAppContext) {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_inputs(
+            SHEET,
+            CellPos::default(),
+            &[vec!["1".to_string()], vec![String::new()]],
+        )
+        .unwrap();
+        let mut app = Harness::open(cx, book);
+        app.select("A1:A2");
+        app.dispatch(actions::FillSeries);
+        let panel = app
+            .drawn_bounds("fill-series-dialog")
+            .expect("fill-series-dialog is drawn");
+        assert!(panel.size.width > px(0.0) && panel.size.height > px(0.0));
+        assert!(panel.is_contained_within(&window_area()));
+        for kind in [Kind::Linear, Kind::Growth, Kind::Date, Kind::AutoFill] {
+            let example = kind_example(kind);
+            let bounds = app
+                .drawn_bounds(example)
+                .unwrap_or_else(|| panic!("{example} is not drawn"));
+            assert!(bounds.size.width > px(0.0) && bounds.size.height > px(0.0));
+            assert!(
+                bounds.is_contained_within(&panel),
+                "{example} at {bounds:?} extends past the dialog {panel:?}"
+            );
+        }
     }
 }
