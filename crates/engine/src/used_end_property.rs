@@ -3,6 +3,8 @@
 // move or remove sheets. A copy, which is cut at that end, matches one that walks.
 #![allow(clippy::unwrap_used)]
 
+use std::io::{Cursor, Read, Write};
+
 use proptest::prelude::*;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
@@ -89,6 +91,55 @@ fn block() -> impl Strategy<Value = Range> {
     })
 }
 
+// Two sheets, the first holding a dynamic array of BDH, a function IronCalc lacks, cached
+// over C3:D6 as Excel saves it with the add-in: no evaluation spills it again.
+fn two_sheets() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
+    let rows: String = (3..=6)
+        .map(|row| {
+            let first = if row == 3 {
+                r#"<c r="C3" cm="1"><f t="array" ref="C3:D6">BDH(A1)</f><v>3</v></c>"#.to_string()
+            } else {
+                format!(r#"<c r="C{row}"><v>{row}</v></c>"#)
+            };
+            format!(
+                r#"<row r="{row}">{first}<c r="D{row}"><v>{}</v></c></row>"#,
+                row * 10
+            )
+        })
+        .collect();
+    let mut archive = zip::ZipArchive::new(Cursor::new(book.to_xlsx().unwrap())).unwrap();
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut out);
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().to_string();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                let xml = String::from_utf8(bytes).unwrap();
+                let empty = "<sheetData></sheetData>";
+                assert!(xml.contains(empty), "{xml}");
+                bytes = xml
+                    .replacen(empty, &format!("<sheetData>{rows}</sheetData>"), 1)
+                    .into_bytes();
+            }
+            writer
+                .start_file(name, zip::write::FileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    // Undo must not take the second sheet away again.
+    let book = Workbook::from_xlsx_bytes(&out.into_inner(), "two sheets").unwrap();
+    assert_eq!(book.input(SheetId(0), pos(2, 2)), "=BDH(A1)");
+    assert_eq!(book.cell(SheetId(0), pos(5, 3)).text, "60");
+    book
+}
+
 fn walked_copy(book: &mut Workbook, sheet: SheetId, block: Range) -> serde_json::Value {
     book.model.select_without_invalidation(|model| {
         select(model, sheet, block).unwrap();
@@ -141,10 +192,7 @@ proptest! {
 
     #[test]
     fn cached_end_matches_a_fresh_walk(ops in prop::collection::vec(op(), 1..24)) {
-        let mut book = Workbook::new_empty().unwrap();
-        book.add_sheet().unwrap();
-        // Undo must not take the second sheet away again.
-        book = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "two sheets").unwrap();
+        let mut book = two_sheets();
         for op in &ops {
             apply(&mut book, op);
             book.warm_used_areas();
@@ -163,9 +211,7 @@ proptest! {
         ops in prop::collection::vec(op(), 1..24),
         blocks in prop::collection::vec(block(), 1..4),
     ) {
-        let mut book = Workbook::new_empty().unwrap();
-        book.add_sheet().unwrap();
-        book = Workbook::from_xlsx_bytes(&book.to_xlsx().unwrap(), "two sheets").unwrap();
+        let mut book = two_sheets();
         for op in &ops {
             apply(&mut book, op);
             for warm in [false, true] {
@@ -207,6 +253,28 @@ fn a_spill_shrunk_while_evaluating_reaches_the_cached_end() {
     }
     assert_eq!(book.used_end(SheetId(0)), pos(0, 1));
     assert_eq!(Some(book.used_end(SheetId(0))), book.walked_end(SheetId(0)));
+}
+
+// Replacing or clearing the anchor of a cached array removes its spill, and no full
+// evaluation follows: nothing computes the array again.
+#[test]
+fn replacing_or_clearing_a_cached_array_anchor_moves_the_cached_end() {
+    let sheet = SheetId(0);
+    let whole = Range::new(pos(0, 0), pos(ROWS - 1, COLS - 1));
+    let edits: [fn(&mut Workbook); 2] = [
+        |book| book.set_input(SheetId(0), pos(2, 2), "5").unwrap(),
+        |book| book.clear(SheetId(0), Range::single(pos(2, 2))).unwrap(),
+    ];
+    for edit in edits {
+        let mut book = two_sheets();
+        book.warm_used_areas();
+        assert_eq!(book.used_end(sheet), pos(5, 3));
+        edit(&mut book);
+        assert_eq!(book.cell(sheet, pos(5, 3)).text, "");
+        assert_eq!(Some(book.used_end(sheet)), book.walked_end(sheet));
+        assert_eq!(book.used_end(sheet).col, ColIdx::clamped(2));
+        assert_copies_match_walked(&mut book, sheet, whole);
+    }
 }
 
 // A1:D20 under a filter that shows three runs of rows, the header in the first, each run
