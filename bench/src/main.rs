@@ -15,8 +15,10 @@ mod reader;
 mod save_losses;
 mod scale;
 mod scale_cases;
+mod scale_filter;
 mod scale_hibernate;
 mod scale_memory;
+mod scale_spans;
 mod scale_stage;
 
 use std::path::{Path, PathBuf};
