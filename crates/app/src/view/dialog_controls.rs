@@ -128,9 +128,37 @@ pub(super) fn option_row<E: Styled + StatefulInteractiveElement>(
     row_shape(washed_row(row, ring, calm))
 }
 
-// A row the pointer cannot use: it keeps the shape and gives no wash.
-pub(super) fn unavailable_option_row<E: Styled>(row: E) -> E {
-    row_shape(row)
+// A row the pointer cannot use: it keeps the shape, gives no wash and reads as disabled.
+pub(super) fn unavailable_option_row<E: Styled + StatefulInteractiveElement>(row: E) -> E {
+    row_shape(announce_disabled(row))
+}
+
+// The node of a control that does nothing says so to a screen reader: its role and name
+// alone read as an enabled control. The flag is written through a hook that only runs while
+// assistive technology is connected.
+pub(super) fn announce_disabled<E: StatefulInteractiveElement>(element: E) -> E {
+    #[cfg(test)]
+    note_disabled_announced();
+    element.a11y_synthetic_children(|builder| {
+        builder.parent_node().set_disabled();
+    })
+}
+
+// Counts the controls a frame announced as disabled, so a test reads what render did: the
+// accessibility tree is not built under test.
+#[cfg(test)]
+thread_local! {
+    static DISABLED_ANNOUNCED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_disabled_announced() {
+    DISABLED_ANNOUNCED.with(|announced| announced.set(announced.get() + 1));
+}
+
+#[cfg(test)]
+pub(super) fn take_disabled_announced() -> usize {
+    DISABLED_ANNOUNCED.with(|announced| announced.replace(0))
 }
 
 // A row of an open list. The row the keyboard is on has a stronger fill and a bar at its left

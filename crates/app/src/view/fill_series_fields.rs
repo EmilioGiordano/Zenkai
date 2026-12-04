@@ -6,7 +6,8 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_controls::{
-    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, option_row, radio_circle, unavailable_option_row,
+    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, announce_disabled, option_row, radio_circle,
+    unavailable_option_row,
 };
 use super::fill_series::Dialog;
 use super::remove_duplicates_warning::toggled;
@@ -196,6 +197,7 @@ impl Workspace {
             .id("fill-series-unit-options")
             .key_context("FillSeriesUnit")
             .when(enabled, |options| options.track_focus(&dialog.unit_focus))
+            .when(!enabled, announce_disabled)
             .role(Role::RadioGroup)
             .aria_label(t!("series.date_unit"))
             .children(

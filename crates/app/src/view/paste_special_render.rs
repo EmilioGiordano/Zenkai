@@ -7,7 +7,8 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
 use super::dialog_controls::{
-    OPTION_GAP, check_box, dialog_panel, option_row, radio_circle, unavailable_option_row,
+    OPTION_GAP, announce_disabled, check_box, dialog_panel, option_row, radio_circle,
+    unavailable_option_row,
 };
 use super::paste_special_dialog::PasteSpecialDialog;
 use super::remove_duplicates_warning::toggled;
@@ -185,11 +186,13 @@ impl Workspace {
             .role(Role::RadioGroup)
             .aria_label(t!("paste_special.operation"))
             .when(!operations_offered, |group| {
-                group.opacity(UNAVAILABLE_OPACITY).aria_description(if cut {
-                    t!("paste_special.cut_only_all")
-                } else {
-                    t!("paste_special.operation_unavailable_formats")
-                })
+                announce_disabled(group)
+                    .opacity(UNAVAILABLE_OPACITY)
+                    .aria_description(if cut {
+                        t!("paste_special.cut_only_all")
+                    } else {
+                        t!("paste_special.operation_unavailable_formats")
+                    })
             })
             .children(State::operations().into_iter().map(|operation| {
                 self.paste_special_operation_option(dialog, operation, window, cx)

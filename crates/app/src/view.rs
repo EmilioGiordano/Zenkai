@@ -48,6 +48,8 @@ mod condfmt_render;
 mod csv_files;
 mod dialog_button;
 mod dialog_controls;
+#[cfg(test)]
+mod disabled_paths;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;

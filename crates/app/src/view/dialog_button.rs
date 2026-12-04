@@ -2,6 +2,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::activates_button;
+use super::dialog_controls::announce_disabled;
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
@@ -45,17 +46,17 @@ pub(super) fn dialog_button(
 
 // A button that does nothing, such as Back on the first step: a dimmed secondary button that
 // takes no focus, no key and no click. It keeps its role and name so a screen reader still
-// finds it; GPUI has no aria-disabled to say more.
+// finds it, and says it is disabled.
 pub(super) fn disabled_dialog_button(
     id: &'static str,
     label: &'static str,
     cx: &App,
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
-    calm.disabled_button(resting_secondary(
+    announce_disabled(calm.disabled_button(resting_secondary(
         button_shape(id, label, ButtonLook::Standard),
         &calm,
-    ))
+    )))
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
