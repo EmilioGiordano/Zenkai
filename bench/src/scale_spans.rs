@@ -32,7 +32,8 @@ struct Opened {
 
 // The allocator keeps a single peak. A span resets it when it opens, so every span still
 // open, on any thread, and the stage first take in the peak reached so far, and a closing
-// span hands its own to the ones still open.
+// span hands the ones still open only the peak since the last reset: what it saw before
+// that, a span opened later never lived through.
 #[derive(Default)]
 pub struct Recorder {
     closed: Mutex<Vec<SpanCost>>,
@@ -111,14 +112,11 @@ where
         let peak = {
             let mut open = recorder.open.lock().unwrap_or_else(PoisonError::into_inner);
             open.retain(|seen| !Arc::ptr_eq(seen, &opened.peak_seen));
-            let peak = opened
-                .peak_seen
-                .load(Ordering::Relaxed)
-                .max(PEAK.peak_usage());
+            let since_reset = PEAK.peak_usage();
             for seen in open.iter() {
-                seen.fetch_max(peak, Ordering::Relaxed);
+                seen.fetch_max(since_reset, Ordering::Relaxed);
             }
-            peak
+            opened.peak_seen.load(Ordering::Relaxed).max(since_reset)
         };
         recorder.stage_peak.fetch_max(peak, Ordering::Relaxed);
         recorder
@@ -352,6 +350,32 @@ mod tests {
         assert!(growth(&costs, "middle") >= BLOCK);
         assert!(growth(&costs, "outer") >= BLOCK);
         assert!(growth(&costs, "sibling") < BLOCK / 2);
+    }
+
+    #[test]
+    fn a_peak_before_a_span_opened_is_not_attributed_to_it() {
+        let costs = record(|| {
+            let earlier = info_span!("earlier");
+            earlier.in_scope(allocate_and_free);
+            let later = info_span!("later");
+            drop(earlier);
+            drop(later);
+        });
+        assert!(growth(&costs, "earlier") >= BLOCK);
+        assert!(growth(&costs, "later") < BLOCK / 2);
+    }
+
+    #[test]
+    fn a_peak_reached_while_two_spans_overlap_belongs_to_both() {
+        let costs = record(|| {
+            let earlier = info_span!("earlier");
+            let later = info_span!("later");
+            later.in_scope(allocate_and_free);
+            drop(earlier);
+            drop(later);
+        });
+        assert!(growth(&costs, "earlier") >= BLOCK);
+        assert!(growth(&costs, "later") >= BLOCK);
     }
 
     fn lock_peak() -> std::sync::MutexGuard<'static, ()> {
