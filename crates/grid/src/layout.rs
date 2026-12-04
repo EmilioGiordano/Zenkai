@@ -1088,6 +1088,7 @@ mod tests {
         fn ordinals_match_a_naive_count_over_random_hidden_lines(
             edits in prop::collection::vec(sized_line(), 0..48),
             row_chunks in prop::collection::vec(row_chunk(), 0..32),
+            columns in prop::collection::vec(column_span(), 0..24),
         ) {
             let mut stepped = Layout::default();
             for &(index, size) in &edits {
@@ -1096,6 +1097,7 @@ mod tests {
             }
             let built = Layout::from_sizes(&SheetSizes {
                 rows: expand_rows(&row_chunks),
+                columns,
                 ..SheetSizes::default()
             });
             for layout in [&stepped, &built] {
@@ -1105,17 +1107,17 @@ mod tests {
                     |index| layout.shown_rows_through(row_of(index)),
                     |ordinal| layout.row_at_ordinal(ordinal).map(|row| row.get()),
                 )?;
+                assert_ordinals_match_a_naive_count(
+                    |index| layout.col_width(col_of(index)),
+                    |index| layout.col_ordinal(col_of(index)),
+                    |index| layout.shown_cols_through(col_of(index)),
+                    |ordinal| {
+                        layout
+                            .col_at_ordinal(ordinal)
+                            .map(|col| u32::from(col.get()))
+                    },
+                )?;
             }
-            assert_ordinals_match_a_naive_count(
-                |index| stepped.col_width(col_of(index)),
-                |index| stepped.col_ordinal(col_of(index)),
-                |index| stepped.shown_cols_through(col_of(index)),
-                |ordinal| {
-                    stepped
-                        .col_at_ordinal(ordinal)
-                        .map(|col| u32::from(col.get()))
-                },
-            )?;
         }
     }
 
