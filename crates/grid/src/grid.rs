@@ -2692,15 +2692,13 @@ pub fn cached_ranges(
     ranges
 }
 
-// Runs closer than MAX_GAP hidden lines are read as one, so interleaved hidden lines do
-// not fan the cache out into one range per gap.
-const MAX_GAP: u32 = 32;
-
+// Only consecutive lines share a range. Reading a hidden row costs more than one more
+// range does, and a filter that leaves one row in twenty would read twenty times the rows.
 fn runs(indices: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for index in indices {
         match runs.last_mut() {
-            Some((_, last)) if index - *last <= MAX_GAP => *last = index,
+            Some((_, last)) if last.checked_add(1) == Some(index) => *last = index,
             _ => runs.push((index, index)),
         }
     }
@@ -3006,12 +3004,18 @@ mod tests {
     }
 
     #[test]
-    fn cache_merges_runs_split_by_a_few_hidden_lines() {
-        let alternating: Vec<RowIdx> = (0..40)
-            .map(|row| RowIdx::clamped(i64::from(row) * 2))
+    fn cache_reads_no_hidden_row_between_shown_ones() {
+        let filtered: Vec<RowIdx> = (0..40)
+            .map(|row| RowIdx::clamped(i64::from(row) * 20))
             .collect();
-        let ranges = cached_ranges(&alternating, &cols(0, 9), 0, 0);
-        assert_eq!(ranges, vec![Range::new(pos("A1"), pos("J79"))]);
+        let ranges = cached_ranges(&filtered, &cols(0, 5), 0, 0);
+        assert_eq!(ranges.len(), 40);
+        let rows_read: u32 = ranges
+            .iter()
+            .map(|r| r.end.row.get() - r.start.row.get() + 1)
+            .sum();
+        assert_eq!(rows_read, 40);
+        assert_eq!(ranges[1], Range::new(pos("A21"), pos("F21")));
     }
 
     #[test]
