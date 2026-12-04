@@ -529,20 +529,29 @@ impl FilterListView {
         div()
             .mx(px(8.0))
             .my(px(6.0))
+            .h(px(MENU_ROW))
+            .px(px(8.0))
+            .flex()
+            .items_center()
             .rounded_md()
             .border_1()
             .border_color(theme.muted_foreground)
+            .bg(theme.popover)
             .when(!controls.search, |this| this.opacity(0.5))
             .when(self.stop == Stop::Search, |this| {
                 focus_field(this, theme, cx)
             })
             .child(
-                Input::new(&self.search)
-                    .small()
-                    .cleanable(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .disabled(!controls.search),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search)
+                        .small()
+                        .px_0()
+                        .appearance(false)
+                        .cleanable(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .disabled(!controls.search),
+                ),
             )
             .into_any_element()
     }
