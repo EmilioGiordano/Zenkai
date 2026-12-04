@@ -3,8 +3,8 @@ use gpui_kit::{
     App, BoxShadow, DispatchPhase, FocusHandle, Global, Hsla, IntoElement, Keystroke,
     MouseDownEvent, Styled, Window, canvas, px,
 };
-use zenkai_grid::HighContrast;
 
+use crate::calm::Calm;
 use crate::contrast::readable;
 
 const GAP: f32 = 1.0;
@@ -128,27 +128,37 @@ pub(crate) fn inset_focus_ring(theme: &Theme) -> Vec<BoxShadow> {
     vec![layer(line_color(theme), LINE).inset()]
 }
 
-// A text field keeps the border it always has and turns it to the ring colour while it has
-// focus, from the mouse or the keyboard. In high contrast one pixel of hue is not enough, so
-// an inset line makes it two. The inset spread is measured from the outer edge and the border
-// is painted over it, so it takes twice the line to leave one pixel showing inside the border.
+// A text field keeps its border and turns it to the focus colour while it has focus, from
+// the mouse or the keyboard; a halo around it makes the second pixel and the soft edge.
 pub(crate) fn focus_field<E: Styled>(field: E, theme: &Theme, cx: &App) -> E {
-    let color = line_color(theme);
-    let field = field.border_color(color);
-    if cx.try_global::<HighContrast>().is_some_and(|high| high.0) {
-        field.shadow(vec![layer(color, 2.0 * LINE).inset()])
-    } else {
-        field
-    }
+    let calm = Calm::of(theme, cx);
+    field
+        .border_color(calm.focus_border)
+        .shadow(calm.flush_focus())
+}
+
+// A control with a border of its own: combo, secondary button, scrollable frame.
+pub(crate) fn flush_ring(calm: &Calm) -> Vec<BoxShadow> {
+    #[cfg(test)]
+    note_ring_drawn();
+    calm.flush_focus()
+}
+
+// A control with no border to grow, such as a radio, a checkbox or a primary button: `gap` is
+// the surface behind it.
+pub(crate) fn gap_ring(calm: &Calm, gap: Hsla) -> Vec<BoxShadow> {
+    #[cfg(test)]
+    note_ring_drawn();
+    calm.gap_focus(gap)
 }
 
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Theme;
     use gpui_kit::{Hsla, Styled, TestAppContext, div, px, rgb};
-    use zenkai_grid::HighContrast;
 
-    use super::{focus_field, focus_ring, inset_focus_ring, line_color};
+    use super::{flush_ring, focus_field, focus_ring, gap_ring, inset_focus_ring, line_color};
+    use crate::calm::Calm;
 
     #[test]
     fn the_ring_is_a_one_pixel_line_around_a_one_pixel_gap_painted_outermost_first() {
@@ -196,25 +206,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_focused_text_field_takes_the_ring_colour_and_in_high_contrast_a_second_pixel(
+    fn a_focused_text_field_takes_the_focus_colour_and_a_halo_with_no_inset_line(
         cx: &mut TestAppContext,
     ) {
         let theme = Theme::default();
-        let (plain, high) = cx.update(|cx| {
-            let mut plain = focus_field(div(), &theme, cx);
-            cx.set_global(HighContrast(true));
-            let mut high = focus_field(div(), &theme, cx);
-            (
-                (plain.style().border_color, plain.style().box_shadow.clone()),
-                (high.style().border_color, high.style().box_shadow.clone()),
-            )
+        let (border, shadows) = cx.update(|cx| {
+            let mut field = focus_field(div(), &theme, cx);
+            (field.style().border_color, field.style().box_shadow.clone())
         });
-        assert_eq!(plain.0, Some(line_color(&theme)));
-        assert!(plain.1.is_none());
-        assert_eq!(high.0, Some(line_color(&theme)));
-        let inset = high.1.expect("high contrast adds an inset line");
-        assert_eq!(inset.len(), 1);
-        assert!(inset[0].inset);
-        assert_eq!(inset[0].spread_radius, px(2.0));
+        let calm = Calm::new(&theme, false);
+        assert_eq!(border, Some(calm.focus_border));
+        let shadows = shadows.expect("a focused field has a halo");
+        let spreads: Vec<_> = shadows.iter().map(|layer| layer.spread_radius).collect();
+        assert_eq!(spreads, [px(4.0), px(1.0)]);
+        assert!(shadows.iter().all(|layer| !layer.inset));
+    }
+
+    #[gpui_kit::test]
+    fn the_rings_of_the_calm_controls_count_as_drawn_so_the_keyboard_only_tests_see_them(
+        cx: &mut TestAppContext,
+    ) {
+        let calm = Calm::new(&Theme::default(), false);
+        cx.update(|_| {
+            super::take_rings_drawn();
+            let rings = [flush_ring(&calm), gap_ring(&calm, calm.row_wash)];
+            assert_eq!(rings.len(), 2);
+            assert_eq!(super::take_rings_drawn(), 2);
+        });
     }
 }
