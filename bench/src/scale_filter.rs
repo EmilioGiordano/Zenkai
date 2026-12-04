@@ -224,7 +224,7 @@ fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Res
             .filter(|span| *span == "hidden_rows_index" || span.starts_with("filter_"))
             .collect();
         stage.end(&format!(
-            "steps={WHEEL_STEPS} per_step_ms={per_step_ms:.2} slowest_ms={slowest_ms:.2}              cells_per_step={} ranges_per_step={}",
+            "steps={WHEEL_STEPS} per_step_ms={per_step_ms:.2} slowest_ms={slowest_ms:.2} cells_per_step={} ranges_per_step={}",
             cells / steps,
             ranges / steps
         ));
