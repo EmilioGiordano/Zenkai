@@ -296,7 +296,6 @@ impl Workspace {
 mod tests {
     use gpui_kit::{TestAppContext, px};
     use zenkai_engine::{Engine, Workbook};
-    use zenkai_i18n::t;
     use zenkai_types::{CellPos, SheetId};
 
     use super::kind_example;
@@ -307,11 +306,11 @@ mod tests {
     const SHEET: SheetId = SheetId(0);
 
     #[test]
-    fn every_series_type_has_its_example_string() {
-        assert_eq!(kind_example(Kind::Linear), t!("series.ex_linear"));
-        assert_eq!(kind_example(Kind::Growth), t!("series.ex_growth"));
-        assert_eq!(kind_example(Kind::Date), t!("series.ex_date"));
-        assert_eq!(kind_example(Kind::AutoFill), t!("series.ex_autofill"));
+    fn every_series_type_shows_the_example_of_its_own_type() {
+        assert_eq!(kind_example(Kind::Linear), "Adds: 1, 2, 3…");
+        assert_eq!(kind_example(Kind::Growth), "Multiplies: 1, 2, 4, 8…");
+        assert_eq!(kind_example(Kind::Date), "Dates: days, months…");
+        assert_eq!(kind_example(Kind::AutoFill), "Pattern: Q1, Q2, Q3…");
     }
 
     #[gpui_kit::test]
