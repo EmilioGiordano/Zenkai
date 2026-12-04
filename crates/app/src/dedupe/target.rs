@@ -68,7 +68,7 @@ pub(crate) fn target(
     filled: impl Fn(CellPos) -> bool,
     filled_within: impl Fn(Range) -> bool,
 ) -> Target {
-    let checked = |range: Range| -> Result<Range, Refusal> {
+    let check = |range: Range| -> Result<Range, Refusal> {
         if !filled_within(range) {
             return Err(Refusal::Empty);
         }
@@ -79,7 +79,7 @@ pub(crate) fn target(
     };
     let region = || used_region(active, used_end, &filled).ok_or(Refusal::TooLarge);
     if selection.start == selection.end {
-        let checked = region().and_then(checked);
+        let checked = region().and_then(check);
         return match checked {
             Ok(range) => Target::Ready(range),
             Err(refusal) => Target::Refused(refusal),
@@ -88,7 +88,7 @@ pub(crate) fn target(
     let Some(clipped) = selection.clip_to(used_end) else {
         return Target::Refused(Refusal::Empty);
     };
-    let selected = match checked(clipped) {
+    let selected = match check(clipped) {
         Ok(range) => range,
         Err(refusal) => return Target::Refused(refusal),
     };
@@ -97,7 +97,7 @@ pub(crate) fn target(
     }
     Target::Adjacent {
         selected,
-        expanded: region().and_then(|region| checked(union(selected, region))),
+        expanded: region().and_then(|region| check(union(selected, region))),
     }
 }
 
