@@ -12,6 +12,8 @@ const HIGHEST_ROW: i32 = 13;
 const LAST_CHECKED_ROW: i32 = 60;
 // A column with no cells and no column entry, so a cell there takes its row's style.
 const EMPTY_COLUMN: i32 = 50;
+// Ranges of rows are checked from every row to this many rows past it.
+const RANGE_SPAN: i32 = 3;
 
 struct Random(u64);
 
@@ -98,6 +100,25 @@ fn assert_lookups_match_a_scan(model: &UserModel, scan_over: &[Row], context: &s
             expected,
             "{context}: row {row}"
         );
+        let mut in_range: Vec<&Row> = scan_over
+            .iter()
+            .filter(|entry| (row..=row + RANGE_SPAN).contains(&entry.r))
+            .collect();
+        in_range.sort_by_key(|entry| entry.r);
+        assert_eq!(
+            worksheet
+                .row_entries_in(row, row + RANGE_SPAN)
+                .iter()
+                .collect::<Vec<_>>(),
+            in_range,
+            "{context}: rows {row} to {}",
+            row + RANGE_SPAN
+        );
+        assert!(
+            worksheet.row_entries_in(row + RANGE_SPAN, row).is_empty(),
+            "{context}: rows {} to {row}",
+            row + RANGE_SPAN
+        );
         if row < 1 {
             continue;
         }
@@ -152,6 +173,29 @@ fn entries_read_in_any_order_are_found_as_the_first_that_names_each_row() {
         given.sort_by_key(key);
         assert_eq!(kept, given, "run {run}: an entry was lost or made up");
     }
+}
+
+// The deleted sheet a step keeps is not sorted when the step is read back from bytes.
+#[test]
+fn undoing_a_sheet_deletion_read_from_bytes_puts_its_entries_in_order() {
+    let mut random = Random(0x2545_F491_4F6C_DD1D);
+    let (_, styles) = styled_model();
+    let mut unsorted_runs = 0;
+    for run in 0..60 {
+        let read = random_entries(&mut random, &styles);
+        if read.windows(2).any(|pair| pair[0].r > pair[1].r) {
+            unsorted_runs += 1;
+        }
+        let (mut model, _) = styled_model();
+        model.model.workbook.worksheet_mut(0).unwrap().rows = read.clone();
+        model.new_sheet().unwrap();
+        model.delete_sheet(0).unwrap();
+        let bytes = model.to_bytes_with_history().unwrap();
+        let mut restored = UserModel::from_bytes_with_history(&bytes, "en").unwrap();
+        restored.undo().unwrap();
+        assert_lookups_match_a_scan(&restored, &read, &format!("run {run}"));
+    }
+    assert!(unsorted_runs > 0);
 }
 
 // A file can repeat a row's entry any number of times; the lookups find the first without
