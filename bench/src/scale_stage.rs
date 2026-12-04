@@ -47,6 +47,7 @@ pub fn run(args: &[&str]) -> Result<()> {
             "usage: scale-stage open <file> | steady <file> | fill --rows <n> | \
              edit-save <file> --out <file> | move-save <file> --out <file> | \
              save <file> --out <file> | \
+             filter <file> <col> <value> <col> <value> | \
              hibernate --rows <n> --out <dump file>"
         ),
     }
