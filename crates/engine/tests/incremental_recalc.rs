@@ -22,7 +22,7 @@ const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
 // Inserted rows push contents down, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
-const RULE_KINDS: u8 = 16;
+const RULE_KINDS: u8 = 18;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -425,6 +425,24 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
                 ValueOperator::GreaterThan,
                 "=SUBTOTAL(109,$A$1:$D$6)/8",
                 None,
+            ),
+        ),
+        // Rows hidden on the sheet these read, on either sheet, change them; other rows do
+        // not.
+        16 => (
+            "A1:D6",
+            CfRuleInput::Formula {
+                formula: "=SUBTOTAL(109,Sheet2!$A$1:$A$6)>4".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        17 => (
+            "A1:D6",
+            cell_is(
+                ValueOperator::Between,
+                "=SUBTOTAL(109,Sheet2!$A$1:$B$6)/8",
+                Some("=SUBTOTAL(109,$A$1:$D$6)/2"),
             ),
         ),
         _ => (
