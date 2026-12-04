@@ -47,8 +47,8 @@ mod condfmt_job;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
-mod dialog_button;
-mod dialog_controls;
+pub(crate) mod dialog_button;
+pub(crate) mod dialog_controls;
 #[cfg(test)]
 mod disabled_paths;
 mod display;
@@ -5422,7 +5422,7 @@ impl Render for Workspace {
             .children(self.render_text_columns(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_fill_series(window, cx))
-            .children(self.render_close_dialog(cx))
+            .children(self.render_close_dialog(window, cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
     }

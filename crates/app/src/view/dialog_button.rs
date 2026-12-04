@@ -14,7 +14,7 @@ const PADDING: f32 = 14.0;
 const TEXT_SIZE: f32 = 13.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ButtonLook {
+pub(crate) enum ButtonLook {
     Standard,
     Primary,
     Compact,
@@ -23,9 +23,9 @@ pub(super) enum ButtonLook {
 // The button the dialogs share: one quiet primary and neutral outlined buttons for the rest.
 // One element owns the role, the label, the focus, the keys and the click, so a screen reader
 // lands on a button that has a name.
-pub(super) fn dialog_button(
+pub(crate) fn dialog_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     focus: &FocusHandle,
     look: ButtonLook,
     (window, cx): (&Window, &App),
@@ -47,9 +47,9 @@ pub(super) fn dialog_button(
 // A button that does nothing, such as Back on the first step: a dimmed secondary button that
 // takes no focus, no key and no click. It keeps its role and name so a screen reader still
 // finds it, and says it is disabled.
-pub(super) fn disabled_dialog_button(
+pub(crate) fn disabled_dialog_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
@@ -60,11 +60,16 @@ pub(super) fn disabled_dialog_button(
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-fn button_shape(id: &'static str, label: &'static str, look: ButtonLook) -> Stateful<Div> {
+fn button_shape(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    look: ButtonLook,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(label.clone())
         .flex()
         .items_center()
         .justify_center()
@@ -82,9 +87,9 @@ fn button_shape(id: &'static str, label: &'static str, look: ButtonLook) -> Stat
         .child(label)
 }
 
-fn button_face(
+pub(crate) fn button_face(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     look: ButtonLook,
     ring: bool,
     calm: &Calm,
