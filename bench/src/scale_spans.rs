@@ -1,8 +1,9 @@
+use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Result, anyhow, bail};
 use tracing::span::{Attributes, Id};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -37,13 +38,43 @@ pub struct Recorder {
     stage_peak: AtomicUsize,
 }
 
-struct SpanCosts(Arc<Recorder>);
+// The layer stays installed for the life of the process, so it records only while a
+// Recording is alive: outside one, spans must not reset the allocator peak.
+#[derive(Default)]
+struct Active(RwLock<Option<Arc<Recorder>>>);
+
+impl Active {
+    fn recorder(&self) -> Option<Arc<Recorder>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn start(&self, recorder: Arc<Recorder>) -> Result<()> {
+        let mut slot = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            bail!("a span recording is already running");
+        }
+        *slot = Some(recorder);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+struct SpanCosts(Arc<Active>);
 
 impl<S> Layer<S> for SpanCosts
 where
     S: tracing::Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
     fn on_new_span(&self, _: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        let Some(recorder) = self.0.recorder() else {
+            return;
+        };
         let Some(span) = context.span(id) else {
             return;
         };
@@ -53,7 +84,7 @@ where
                 opened.peak_seen = opened.peak_seen.max(peak);
             }
         }
-        self.0.stage_peak.fetch_max(peak, Ordering::Relaxed);
+        recorder.stage_peak.fetch_max(peak, Ordering::Relaxed);
         PEAK.reset_peak_usage();
         span.extensions_mut().insert(Opened {
             start: Instant::now(),
@@ -69,14 +100,17 @@ where
         let Some(opened) = span.extensions_mut().remove::<Opened>() else {
             return;
         };
+        let Some(recorder) = self.0.recorder() else {
+            return;
+        };
         let peak = opened.peak_seen.max(PEAK.peak_usage());
         if let Some(parent) = span.parent()
             && let Some(outer) = parent.extensions_mut().get_mut::<Opened>()
         {
             outer.peak_seen = outer.peak_seen.max(peak);
         }
-        self.0.stage_peak.fetch_max(peak, Ordering::Relaxed);
-        self.0
+        recorder.stage_peak.fetch_max(peak, Ordering::Relaxed);
+        recorder
             .closed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -88,13 +122,47 @@ where
     }
 }
 
-pub fn install() -> Result<Arc<Recorder>> {
+static GLOBAL: OnceLock<Result<Arc<Active>, String>> = OnceLock::new();
+
+pub struct Recording {
+    active: Arc<Active>,
+    recorder: Arc<Recorder>,
+}
+
+impl Deref for Recording {
+    type Target = Recorder;
+
+    fn deref(&self) -> &Recorder {
+        &self.recorder
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.active.stop();
+    }
+}
+
+// The subscriber is global, not per thread, so the spans of the open stage's worker threads
+// are recorded too.
+pub fn install() -> Result<Recording> {
+    let active = GLOBAL
+        .get_or_init(|| {
+            let active = Arc::new(Active::default());
+            Registry::default()
+                .with(SpanCosts(Arc::clone(&active)).with_filter(LevelFilter::INFO))
+                .try_init()
+                .map(|()| active)
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(|error| anyhow!("installing the span cost layer: {error}"))?;
     let recorder = Arc::new(Recorder::default());
-    Registry::default()
-        .with(SpanCosts(Arc::clone(&recorder)).with_filter(LevelFilter::INFO))
-        .try_init()
-        .context("installing the span cost layer")?;
-    Ok(recorder)
+    active.start(Arc::clone(&recorder))?;
+    Ok(Recording {
+        active: Arc::clone(active),
+        recorder,
+    })
 }
 
 pub struct Stage<'a> {
@@ -197,11 +265,11 @@ mod tests {
     }
 
     fn record(work: impl FnOnce()) -> Vec<SpanCost> {
-        let _peak = crate::PEAK_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _peak = lock_peak();
         let recorder = Arc::new(Recorder::default());
-        let subscriber = Registry::default().with(SpanCosts(Arc::clone(&recorder)));
+        let active = Arc::new(Active::default());
+        active.start(Arc::clone(&recorder)).unwrap();
+        let subscriber = Registry::default().with(SpanCosts(active));
         tracing::subscriber::with_default(subscriber, work);
         recorder.take_closed()
     }
@@ -255,5 +323,40 @@ mod tests {
         assert!(growth(&costs, "middle") >= BLOCK);
         assert!(growth(&costs, "outer") >= BLOCK);
         assert!(growth(&costs, "sibling") < BLOCK / 2);
+    }
+
+    fn lock_peak() -> std::sync::MutexGuard<'static, ()> {
+        crate::PEAK_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[test]
+    fn a_second_recording_after_the_first_ended_records_its_spans() {
+        let _peak = lock_peak();
+        drop(install().unwrap());
+        let recording = install().unwrap();
+        {
+            let _work = info_span!("work").entered();
+            allocate_and_free();
+        }
+        let costs = recording.take_closed();
+        assert!(growth(&costs, "work") >= BLOCK);
+    }
+
+    #[test]
+    fn a_recording_cannot_start_while_another_runs() {
+        let _peak = lock_peak();
+        let _first = install().unwrap();
+        assert!(install().is_err());
+    }
+
+    #[test]
+    fn spans_outside_a_recording_leave_the_peak_alone() {
+        let _peak = lock_peak();
+        drop(install().unwrap());
+        allocate_and_free();
+        let _outside = info_span!("outside").entered();
+        assert!(PEAK.peak_usage() >= BLOCK);
     }
 }
