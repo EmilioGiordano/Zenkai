@@ -577,20 +577,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   its own. Tests: `src/test/test_row_height.rs`.
 - `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
   them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
-  search, and `Worksheet::row_entries_in` gives the entries of a range of rows as a slice.
+  search, without walking the others however many times a file repeats the row, and
+  `Worksheet::row_entries_in` gives the entries of a range of rows as a slice.
   The style of a cell without its own (`get_cell_style_index`, `Worksheet::get_style`),
   row heights, hidden rows, `get_row_style`, SUBTOTAL's hidden check and the row setters
   read through it; they walked every entry, so a filter that gave a million hidden rows an
   entry made each read of an empty cell a scan of all of them. `Model::from_workbook`
   sorts the entries of every sheet (stable, so the first stays in force and a save writes
   the same rows), as does undoing a sheet's deletion; new entries are inserted in order and
-  moving a row sorts the entries it renumbers. Undoing a row deletion now puts the entries
+  moving a row sorts the entries it renumbers; a step decoded from bytes whose entry names
+  another row puts it with that row's entries. Undoing a row deletion now puts the entries
   back where they were instead of at the end (`src/worksheet.rs`, `src/model.rs`,
   `src/actions.rs`, `src/auto_filter.rs`, `src/line_entries.rs`,
   `src/functions/subtotal.rs`, `src/user_model/{common,undo_redo,remove_duplicates}.rs`).
   Needs the bulk row and column entry edits and the AutoFilter patch, whose helpers it
-  changes. Tests: `src/test/test_row_entries.rs` (lookups against a scan over entries read
-  in any order and after random edits, with undo and redo),
+  changes. Tests: `src/test/test_row_entries.rs` (lookups and ranges against a scan over
+  entries read in any order, after random edits with undo and redo, after undoing a sheet
+  deletion read from bytes, and over a row repeated 20,000 times),
   `src/test/user_model/test_line_entries.rs`.
 
 - The number format lexer reads a locale-only section such as `[$-409]` as no token, so a format like `[$-409]d-mmm-yy` is a date format instead of an error (`src/formatter/lexer.rs`). Stands on its own. Tests: `src/formatter/test/test_special_dollar.rs`.
