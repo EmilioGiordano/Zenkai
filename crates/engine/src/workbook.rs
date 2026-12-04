@@ -2798,7 +2798,7 @@ impl Engine for Workbook {
         self.forget_shown_ignores(sheet, range, &skipped);
         let cleared = self
             .model
-            .edit_keeping_cells(|model| {
+            .clear_within(sheet, range, |model| {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
             .map_err(rejected);
