@@ -131,6 +131,10 @@ impl Workspace {
             return;
         };
         wizard.open_list = None;
+        if wizard.phase == Phase::Scanning {
+            window.focus(&wizard.focus.clone(), cx);
+            return;
+        }
         dialog_focus::cycle(&wizard.focus, wizard.stops(), forward, window, cx);
     }
 

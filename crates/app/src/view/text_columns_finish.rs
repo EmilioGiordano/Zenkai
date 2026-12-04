@@ -120,6 +120,7 @@ impl Workspace {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
+        wizard.phase = Phase::Editing;
         wizard.step = Step::Three;
         wizard.all_skipped = true;
         wizard.destination_error = None;
