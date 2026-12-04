@@ -3,7 +3,8 @@ use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::interface_scale::rem_px;
+use crate::calm::Calm;
+use crate::view::dialog_controls::{check_box, radio_circle};
 
 // The label split around the letter its Alt key is, so the letter can be underlined while Alt
 // is held. A key the label does not hold leaves it whole.
@@ -76,42 +77,15 @@ pub fn focus_ring(theme: &Theme) -> Div {
         .border_color(crate::focus_ring::line_color(theme))
 }
 
-pub const DISABLED_OPACITY: f32 = 0.55;
 // How far past its stop the focus ring is drawn.
 pub const RING_REACH: f32 = 2.0;
-const BOX: f32 = 16.0;
 
-pub fn checkbox_box(checked: bool, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(rem_px(BOX))
-        .rounded(px(4.0))
-        .border_2()
-        .border_color(theme.foreground)
-        .when(checked, |this| {
-            this.bg(theme.primary)
-                .text_color(theme.primary_foreground)
-                .text_size(px(12.0))
-                .child("\u{2713}")
-        })
+pub fn checkbox_box(checked: bool, calm: &Calm) -> Div {
+    check_box(checked, false, calm)
 }
 
-pub fn radio_box(selected: bool, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(rem_px(BOX))
-        .rounded_full()
-        .border_2()
-        .border_color(theme.foreground)
-        .when(selected, |this| {
-            this.child(div().size(rem_px(8.0)).rounded_full().bg(theme.foreground))
-        })
+pub fn radio_box(selected: bool, calm: &Calm) -> Div {
+    radio_circle(selected, false, calm)
 }
 
 #[cfg(test)]

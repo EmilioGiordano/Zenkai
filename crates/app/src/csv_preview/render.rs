@@ -9,15 +9,17 @@ use zenkai_formats::{DateOrder, DecimalMark, Delimiter};
 use zenkai_i18n::t;
 
 use super::columns::Format;
-use super::controls::{DISABLED_OPACITY, RING_REACH, checkbox_box, focus_ring, labelled};
+use super::controls::{RING_REACH, checkbox_box, focus_ring, labelled};
 use super::words;
 use super::{
     CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS,
     delimiter_label, fit,
 };
 use crate::actions::*;
+use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
+use crate::view::dialog_controls::announce_disabled;
 
 const DELIMITERS: [Delimiter; 4] = [
     Delimiter::Comma,
@@ -92,9 +94,9 @@ impl Render for CsvPreview {
         let keep_all = self.render_keep_all(window, cx).into_any_element();
         let note = self.render_note(window, cx).into_any_element();
         let panel = self.render_panel(window, cx).into_any_element();
-        let title = self.render_title();
+        let title = self.render_title(cx);
         let footer = self.render_footer(window, cx);
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let section = v_flex()
             .id("csv-section")
             .track_scroll(&self.section_scroll)
@@ -111,7 +113,8 @@ impl Render for CsvPreview {
             .child(self.block(2, note))
             .child(self.block(3, table))
             .child(self.block(4, panel));
-        let dialog = v_flex()
+        let dialog = calm
+            .shell(v_flex())
             .key_context("CsvPreview")
             .track_focus(&self.focus)
             .occlude()
@@ -161,11 +164,6 @@ impl Render for CsvPreview {
             .h(px(fitted.height))
             .p_4()
             .gap_3()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
             .child(title)
             .child(section)
             .child(footer);
@@ -230,7 +228,8 @@ impl CsvPreview {
             .child(content)
     }
 
-    fn render_title(&self) -> impl IntoElement {
+    fn render_title(&self, cx: &App) -> impl IntoElement {
+        let calm = Calm::of(cx);
         let name = self
             .path
             .file_name()
@@ -241,6 +240,7 @@ impl CsvPreview {
             .truncate()
             .text_lg()
             .font_weight(FontWeight::SEMIBOLD)
+            .text_color(calm.ink)
             .child(t!("csv.title", name = name))
     }
 
@@ -296,7 +296,7 @@ impl CsvPreview {
     }
 
     fn render_settings(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let reading_open = !self.keep_all;
         let choice = |stop: usize,
                       label: &'static str,
@@ -325,6 +325,20 @@ impl CsvPreview {
         };
         let group =
             |id: &'static str, name: &'static str, enabled: bool, buttons: Vec<Stateful<Div>>| {
+                let tone = if enabled {
+                    calm
+                } else {
+                    calm.unavailable_tone()
+                };
+                let label = div()
+                    .whitespace_nowrap()
+                    .text_color(tone.muted_text)
+                    .child(name);
+                let label = if enabled {
+                    label
+                } else {
+                    calm.unavailable(label)
+                };
                 h_flex()
                     .id(id)
                     .role(Role::Group)
@@ -333,13 +347,7 @@ impl CsvPreview {
                     .flex_none()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(theme.muted_foreground)
-                            .when(!enabled, |dimmed| dimmed.opacity(DISABLED_OPACITY))
-                            .child(name),
-                    )
+                    .child(label)
                     .children(buttons)
             };
         let separators: Vec<Stateful<Div>> = DELIMITERS
@@ -409,7 +417,7 @@ impl CsvPreview {
         let summary = div()
             .flex_none()
             .whitespace_nowrap()
-            .text_color(theme.muted_foreground)
+            .text_color(calm.muted_text)
             .child(t!(
                 "csv.summary",
                 encoding = self.parsed.encoding.label(),
@@ -430,8 +438,14 @@ impl CsvPreview {
     }
 
     fn render_keep_all(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let calm = Calm::of(cx);
         let theme = cx.theme();
         let enabled = self.has_columns();
+        let tone = if enabled {
+            calm
+        } else {
+            calm.unavailable_tone()
+        };
         let focused = enabled && keyboard_focus(&self.keep_all_stop, window, cx);
         let label = t!("csv.keep_all");
         let toggled = if self.keep_all {
@@ -439,46 +453,50 @@ impl CsvPreview {
         } else {
             Toggled::False
         };
+        let check = h_flex()
+            .id("csv-keep-all")
+            .key_context("CsvControl")
+            .role(Role::CheckBox)
+            .aria_label(label)
+            .aria_toggled(toggled)
+            .relative()
+            .flex_none()
+            .gap_2()
+            .items_center()
+            .text_color(tone.ink)
+            .when(enabled, |stop| {
+                stop.track_focus(&self.keep_all_stop)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_keep_all(cx)))
+            })
+            .child(checkbox_box(self.keep_all, &tone))
+            .child(labelled(label, t!("csv.mnemonic.keep_all"), self.alt_held))
+            .when(focused, |stop| stop.child(focus_ring(theme)));
+        let check = if enabled {
+            check
+        } else {
+            announce_disabled(calm.unavailable(check))
+        };
         h_flex()
             .h(rem_px(ROW_HEIGHT))
             .w_full()
             .flex_none()
             .gap_2()
             .items_center()
-            .child(
-                h_flex()
-                    .id("csv-keep-all")
-                    .key_context("CsvControl")
-                    .role(Role::CheckBox)
-                    .aria_label(label)
-                    .aria_toggled(toggled)
-                    .relative()
-                    .flex_none()
-                    .gap_2()
-                    .items_center()
-                    .when(enabled, |stop| {
-                        stop.track_focus(&self.keep_all_stop)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_keep_all(cx)))
-                    })
-                    .when(!enabled, |stop| stop.opacity(DISABLED_OPACITY))
-                    .child(checkbox_box(self.keep_all, theme))
-                    .child(labelled(label, t!("csv.mnemonic.keep_all"), self.alt_held))
-                    .when(focused, |stop| stop.child(focus_ring(theme))),
-            )
+            .child(check)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .line_height(rem_px(18.0))
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(words::keep_all_hint(self.keep_all)),
             )
     }
 
     fn render_footer(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let cancel = Button::new("csv-cancel")
             .label(t!("button.cancel"))
             .h(rem_px(FOOTER_HEIGHT));
@@ -498,7 +516,7 @@ impl CsvPreview {
                     .truncate()
                     .text_size(rem_px(12.0))
                     .line_height(rem_px(18.0))
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(words::footer_hint(self.keep_all, self.has_columns())),
             )
             .child(div().key_context("CsvControl").child(self.stop_button(
