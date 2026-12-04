@@ -71,7 +71,11 @@ impl Workspace {
         cx: &Context<Self>,
         pick: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let calm = Calm::of(cx);
+        let calm = if option.enabled {
+            Calm::of(cx)
+        } else {
+            Calm::of(cx).unavailable_tone()
+        };
         let ring = option.ring && option.selected;
         let row = h_flex()
             .id(option.id)

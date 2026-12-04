@@ -25,6 +25,7 @@ const GAP_REACH: f32 = 1.0;
 const HIGH_CONTRAST_RING_REACH: f32 = 3.0;
 const FIELD_DISABLED_OPACITY: f32 = 0.45;
 const BUTTON_DISABLED_OPACITY: f32 = 0.40;
+const HIGH_CONTRAST_DISABLED: u32 = 0xA0_A0_A0;
 const SHELL_PADDING: f32 = 20.0;
 const SHELL_RADIUS: f32 = 10.0;
 const NEAR_BLACK: f32 = 10.0 / 255.0;
@@ -243,11 +244,42 @@ impl Calm {
         self.dimmed(button, BUTTON_DISABLED_OPACITY)
     }
 
+    // A group or an option that cannot be used. Dimmed to 45%, or in high contrast left at full
+    // strength with its text grey; whatever it draws itself comes from `unavailable_tone`, so
+    // the lines and glyphs go grey with the text. Dimming would drop white on black under 4.5:1.
+    pub(crate) fn unavailable<E: Styled>(&self, element: E) -> E {
+        if self.high_contrast {
+            element.text_color(hex(HIGH_CONTRAST_DISABLED))
+        } else {
+            element.opacity(FIELD_DISABLED_OPACITY)
+        }
+    }
+
+    // The palette to draw the inside of something unavailable with: unchanged, because the
+    // dimming does it all, except in high contrast where every line, glyph and label is grey.
+    pub(crate) fn unavailable_tone(&self) -> Calm {
+        if !self.high_contrast {
+            return *self;
+        }
+        let grey = hex(HIGH_CONTRAST_DISABLED);
+        Calm {
+            ink: grey,
+            muted_text: grey,
+            hairline: grey,
+            hairline_strong: grey,
+            control_border: grey,
+            border_hover: grey,
+            primary_bg: grey,
+            focus_border: grey,
+            ..*self
+        }
+    }
+
     fn dimmed<E: Styled>(&self, control: E, opacity: f32) -> E {
         if self.high_contrast {
             control
-                .border_color(hex(0xA0_A0_A0))
-                .text_color(hex(0xA0_A0_A0))
+                .border_color(hex(HIGH_CONTRAST_DISABLED))
+                .text_color(hex(HIGH_CONTRAST_DISABLED))
         } else {
             control.opacity(opacity)
         }
@@ -670,6 +702,44 @@ mod tests {
         let mut field = field_surface(div().id("field"), &calm, FieldMode::Disabled);
         assert_eq!(field.style().border_color.map(hex_of), Some(0xA0A0A0));
         assert_eq!(field.style().opacity, None);
+    }
+
+    #[test]
+    fn an_unavailable_group_is_dimmed_and_keeps_its_palette_outside_high_contrast() {
+        let calm = Calm::new(&zenkai(ThemeMode::Dark), false);
+        let mut group = calm.unavailable(div());
+        assert_eq!(group.style().opacity, Some(0.45));
+        let tone = calm.unavailable_tone();
+        assert_eq!(tone.ink, calm.ink);
+        assert_eq!(tone.control_border, calm.control_border);
+        assert_eq!(tone.primary_bg, calm.primary_bg);
+    }
+
+    #[test]
+    fn in_high_contrast_an_unavailable_group_stays_at_full_strength_and_every_line_and_text_is_grey()
+     {
+        let calm = Calm::new(&high_contrast(), true);
+        let mut group = calm.unavailable(div());
+        assert_eq!(group.style().opacity, None);
+        assert_eq!(group.style().text.color.map(hex_of), Some(0xA0A0A0));
+        let tone = calm.unavailable_tone();
+        let wrong = tokens_that_differ(&[
+            ("ink", tone.ink, 0xA0A0A0),
+            ("muted_text", tone.muted_text, 0xA0A0A0),
+            ("hairline", tone.hairline, 0xA0A0A0),
+            ("hairline_strong", tone.hairline_strong, 0xA0A0A0),
+            ("control_border", tone.control_border, 0xA0A0A0),
+            ("border_hover", tone.border_hover, 0xA0A0A0),
+            ("primary_bg", tone.primary_bg, 0xA0A0A0),
+            ("focus_border", tone.focus_border, 0xA0A0A0),
+            ("dialog_bg", tone.dialog_bg, 0x000000),
+            ("field_bg", tone.field_bg, 0x000000),
+        ]);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        for text in [tone.ink, tone.muted_text, tone.control_border] {
+            let reading = ratio(quantised(text), tone.dialog_bg);
+            assert!(reading >= 4.5, "{reading:.2}");
+        }
     }
 
     #[test]

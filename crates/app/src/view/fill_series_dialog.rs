@@ -23,7 +23,6 @@ const SLOT_HEIGHT: f32 = 36.0;
 const SLOT_LINE_HEIGHT: f32 = 17.0;
 const TEXT_CONTRAST: f32 = 4.5;
 const ICON_CONTRAST: f32 = 3.0;
-const DIMMED_OPACITY: f32 = 0.45;
 const HINT_LINE_HEIGHT: f32 = 16.0;
 const WARNING_WIDTH: f32 = 420.0;
 
@@ -120,21 +119,28 @@ impl Workspace {
         let calm = Calm::of(cx);
         let unit_enabled = dialog.kind == Kind::Date;
         let fields_enabled = dialog.kind != Kind::AutoFill;
-        let section = |title: &'static str, options: Stateful<Div>| {
-            group_box(&calm)
+        let section = |calm: &Calm, title: &'static str, options: Stateful<Div>| {
+            group_box(calm)
                 .gap_1()
-                .child(legend(title, &calm))
+                .child(legend(title, calm))
                 .child(options)
         };
         let axis_group = section(
+            &calm,
             t!("series.series_in"),
             self.fill_series_axis_options(dialog, window, cx),
         );
         let kind_group = section(
+            &calm,
             t!("series.type"),
             self.fill_series_kind_options(dialog, window, cx),
         );
         let unit_group = section(
+            &if unit_enabled {
+                calm
+            } else {
+                calm.unavailable_tone()
+            },
             t!("series.date_unit"),
             self.fill_series_unit_options(dialog, window, cx),
         );
@@ -144,10 +150,7 @@ impl Workspace {
             .child(if unit_enabled {
                 unit_group.into_any_element()
             } else {
-                div()
-                    .opacity(DIMMED_OPACITY)
-                    .child(unit_group)
-                    .into_any_element()
+                calm.unavailable(div()).child(unit_group).into_any_element()
             })
             .children((!unit_enabled).then(|| {
                 div()

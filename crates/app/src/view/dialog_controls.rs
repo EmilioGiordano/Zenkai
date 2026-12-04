@@ -218,6 +218,20 @@ mod tests {
     }
 
     #[test]
+    fn in_high_contrast_an_unavailable_glyph_is_grey_checked_or_not() {
+        let tone = Calm::new(&Theme::default(), true).unavailable_tone();
+        let grey: gpui_kit::Hsla = gpui_kit::rgb(0xA0A0A0).into();
+        for checked in [false, true] {
+            let mut radio = radio_circle(checked, false, &tone);
+            assert_eq!(radio.style().border_color, Some(grey));
+            let mut boxed = check_box(checked, false, &tone);
+            assert_eq!(boxed.style().border_color, Some(grey));
+        }
+        let mut checked = check_box(true, false, &tone);
+        assert_eq!(checked.style().background, Some(grey.into()));
+    }
+
+    #[test]
     fn a_checked_radio_has_a_thicker_neutral_ring_than_an_unchecked_one() {
         let calm = Calm::new(&Theme::default(), false);
         let mut checked = radio_circle(true, false, &calm);

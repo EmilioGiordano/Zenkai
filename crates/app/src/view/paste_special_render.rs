@@ -27,7 +27,6 @@ const DIALOG_TOP: f32 = 96.0;
 const ROW_HEIGHT: f32 = 28.0;
 const ROW_GAP: f32 = 12.0;
 const TEXT_LINE_HEIGHT: f32 = 20.0;
-const UNAVAILABLE_OPACITY: f32 = 0.45;
 
 fn label_of(content: Content) -> &'static str {
     match content {
@@ -63,9 +62,13 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let calm = Calm::of(cx);
-        let label = operation_label(operation);
         let offered = dialog.state.offers_operations();
+        let calm = if offered {
+            Calm::of(cx)
+        } else {
+            Calm::of(cx).unavailable_tone()
+        };
+        let label = operation_label(operation);
         let selected = dialog.state.choice().operation == operation;
         let ring = selected && offered && keyboard_focus(&dialog.operation_focus, window, cx);
         let row = h_flex()
@@ -95,10 +98,14 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let calm = Calm::of(cx);
+        let offered = dialog.state.offers(content);
+        let calm = if offered {
+            Calm::of(cx)
+        } else {
+            Calm::of(cx).unavailable_tone()
+        };
         let label = label_of(content);
         let selected = dialog.state.choice().content == content;
-        let offered = dialog.state.offers(content);
         let ring = selected && keyboard_focus(&dialog.group_focus, window, cx);
         let row = h_flex()
             .id(("paste-special-option", content as usize))
@@ -116,8 +123,7 @@ impl Workspace {
                     this.pick_paste_special(content, window, cx)
                 }))
             } else {
-                unavailable_option_row(row)
-                    .opacity(UNAVAILABLE_OPACITY)
+                calm.unavailable(unavailable_option_row(row))
                     .aria_description(t!("paste_special.cut_only_all"))
             };
         row.child(radio_circle(selected, ring, &calm)).child(label)
@@ -132,7 +138,11 @@ impl Workspace {
         (window, cx): (&Window, &Context<Self>),
         click: fn(&mut Self, &mut Window, &mut Context<Self>),
     ) -> Stateful<Div> {
-        let calm = Calm::of(cx);
+        let calm = if cut {
+            Calm::of(cx).unavailable_tone()
+        } else {
+            Calm::of(cx)
+        };
         let ring = keyboard_focus(focus, window, cx);
         let row = div()
             .id(check.id)
@@ -149,7 +159,7 @@ impl Workspace {
             .text_sm()
             .text_color(calm.ink);
         let row = if cut {
-            unavailable_option_row(row).opacity(UNAVAILABLE_OPACITY)
+            calm.unavailable(unavailable_option_row(row))
         } else {
             option_row(row, ring, &calm)
                 .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
@@ -186,8 +196,7 @@ impl Workspace {
             .role(Role::RadioGroup)
             .aria_label(t!("paste_special.operation"))
             .when(!operations_offered, |group| {
-                announce_disabled(group)
-                    .opacity(UNAVAILABLE_OPACITY)
+                calm.unavailable(announce_disabled(group))
                     .aria_description(if cut {
                         t!("paste_special.cut_only_all")
                     } else {
@@ -197,18 +206,23 @@ impl Workspace {
             .children(State::operations().into_iter().map(|operation| {
                 self.paste_special_operation_option(dialog, operation, window, cx)
             }));
-        let section = |title: &'static str, options: Stateful<Div>| {
-            group_box(&calm)
+        let section = |calm: &Calm, title: &'static str, options: Stateful<Div>| {
+            group_box(calm)
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(legend(title, &calm))
+                .child(legend(title, calm))
                 .child(options)
+        };
+        let operations_calm = if operations_offered {
+            calm
+        } else {
+            calm.unavailable_tone()
         };
         let groups = columns(
             &calm,
-            section(t!("paste_special.paste"), options),
-            section(t!("paste_special.operation"), operations),
+            section(&calm, t!("paste_special.paste"), options),
+            section(&operations_calm, t!("paste_special.operation"), operations),
         );
         let checks = h_flex()
             .gap_4()
