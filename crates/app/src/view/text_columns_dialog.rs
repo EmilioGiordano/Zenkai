@@ -1,6 +1,6 @@
-use gpui_kit::base::h_flex;
+use gpui_kit::base::{Disableable, h_flex};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -194,8 +194,8 @@ impl Workspace {
     }
 }
 
-// Back on the first step and Next on the last stay on screen, dimmed, plain and out of the
-// Tab order, so the buttons do not move between steps.
+// Back on the first step and Next on the last stay on screen, plain and disabled, so the
+// buttons do not move between steps and a screen reader hears that they do nothing.
 fn step_button(
     (id, button_id): (&'static str, &'static str),
     (label, enabled): (&'static str, bool),
@@ -214,9 +214,11 @@ fn step_button(
             action,
         );
     }
-    div()
-        .id(id)
-        .rounded_md()
-        .opacity(0.45)
-        .child(Button::new(button_id).label(label).tab_stop(false))
+    div().id(id).rounded_md().child(
+        Button::new(button_id)
+            .label(label)
+            .disabled(true)
+            .tab_stop(false)
+            .focus_ring(false),
+    )
 }
