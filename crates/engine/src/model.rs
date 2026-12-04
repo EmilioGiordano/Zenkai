@@ -276,6 +276,7 @@ impl CachedModel {
         if let Some(rows) = cache.get(&sheet) {
             return Ok(read(rows));
         }
+        let _span = tracing::info_span!("hidden_rows_index").entered();
         let ws = self
             .model
             .get_model()

@@ -329,9 +329,10 @@ fn put_filter(
     filter: Option<AutoFilter>,
     rows: &[(i32, bool)],
 ) -> Result<(), String> {
-    model
-        .set_auto_filter(sheet.0, filter)
-        .and_then(|()| model.set_scattered_rows_hidden(sheet.0, rows))
+    tracing::info_span!("filter_set_auto_filter")
+        .in_scope(|| model.set_auto_filter(sheet.0, filter))?;
+    tracing::info_span!("filter_hide_rows")
+        .in_scope(|| model.set_scattered_rows_hidden(sheet.0, rows))
 }
 
 // Sorted rows as runs of consecutive rows.
@@ -370,10 +371,11 @@ impl Workbook {
         filter: Option<AutoFilter>,
         rows: &[(i32, bool)],
     ) -> Result<(), EngineError> {
+        let _span = tracing::info_span!("filter_write").entered();
         let written = self.model.edit_keeping_cells(|model| {
             model.begin_edit_group()?;
             let written = put_filter(model, sheet, filter, rows);
-            let ended = model.end_edit_group();
+            let ended = tracing::info_span!("filter_recalc").in_scope(|| model.end_edit_group());
             written.and(ended)
         });
         self.model.invalidate_hidden_rows(sheet);
@@ -439,12 +441,14 @@ impl Workbook {
         mut filter: AutoFilter,
         cancel: &AtomicBool,
     ) -> Result<Refiltered, EngineError> {
+        let _span = tracing::info_span!("filter_scan").entered();
         if !filter.has_kept_rules() {
             filter.kept_rows.clear();
         }
         let model = self.model.get_model();
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
-        let hidden = hidden_rows(model, sheet)?;
+        let hidden =
+            tracing::info_span!("filter_hidden_set").in_scope(|| hidden_rows(model, sheet))?;
         let tests = RowCriteria::of(&filter, CriteriaRead::All);
         let mut changes = Vec::new();
         let mut filtered_rows = Vec::new();
