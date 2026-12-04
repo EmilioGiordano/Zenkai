@@ -280,11 +280,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
   evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
   index lists with the sheets they name, as it does at volatile ones, so no formula is
-  indexed again; a conditional formatting rule
-  calling SUBTOTAL is evaluated again after every recalculation
+  indexed again; a conditional formatting rule calling SUBTOTAL keeps what it reads and is
+  evaluated again in full only when rows of the sheets it names were shown or hidden
   (`src/user_model/recalculation.rs`, `src/dependency_index.rs`, `src/incremental.rs`,
   `src/cf_runs.rs`). Needs the incremental recalculation and its conditional formatting
-  patch. Tests: `src/test/test_hidden_rows_recalculation.rs`, `src/incremental.rs`.
+  patch. Tests: `src/test/test_hidden_rows_recalculation.rs`, `src/incremental.rs`,
+  `src/cf_runs.rs`.
 - A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
   sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
   and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`

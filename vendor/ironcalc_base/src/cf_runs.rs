@@ -6,8 +6,8 @@ use crate::{
     cf_types::{CfCellResult, CfRule, Cfvo},
     conditional_formatting::parse_sqref,
     dependency_index::{
-        precedent_rects, precedents_by_offset, reads_hidden_rows, CellKey, OffsetPrecedent,
-        PrecedentRect,
+        hidden_rows_read, precedent_rects, precedents_by_offset, CellKey, OffsetPrecedent,
+        PrecedentRect, SheetsRead,
     },
     expressions::{parser::Node, types::CellReferenceRC},
     types::Cell,
@@ -92,6 +92,9 @@ pub(crate) struct CfRun {
     bounds: Rect,
     reads: Reads,
     readers: Option<Readers>,
+    // Where the rule calls SUBTOTAL: hiding or showing rows there changes no cell, so its
+    // reads miss it.
+    hidden_rows_read: Option<SheetsRead>,
     // The day of the last evaluation, for the rules that depend on today.
     day: Option<i64>,
     results: HashMap<(i32, i32), Vec<(CfCellResult, bool)>>,
@@ -303,7 +306,7 @@ impl Model<'_> {
                 let Some(bounds) = bounding_box(ranges.iter().copied()) else {
                     continue;
                 };
-                let (reads, readers) = self.cf_reads(sheet, &cf.cf_rule, &ranges);
+                let (reads, readers, hidden_rows_read) = self.cf_reads(sheet, &cf.cf_rule, &ranges);
                 let at = cf_sheet.runs.len();
                 cf_sheet.runs.push(CfRun {
                     rule: cf.cf_rule,
@@ -311,6 +314,7 @@ impl Model<'_> {
                     bounds,
                     reads,
                     readers,
+                    hidden_rows_read,
                     day: None,
                     results: HashMap::new(),
                     blanks: Vec::new(),
@@ -323,11 +327,16 @@ impl Model<'_> {
         self.cf_runs = sheets;
     }
 
-    // Evaluates again only the rules the `changed` cells can change, and in them only the
-    // cells they can change when the rule looks at one cell at a time. The result is the one
-    // `evaluate_conditional_formatting` gives, provided nothing but the `changed` cells
-    // changed since it ran.
-    pub(crate) fn reevaluate_conditional_formatting(&mut self, changed: &HashSet<CellKey>) {
+    // Evaluates again only the rules the `changed` cells, or the rows shown or hidden on
+    // `sheets_with_rows_shown_or_hidden`, can change, and in them only the cells they can
+    // change when the rule looks at one cell at a time. The result is the one
+    // `evaluate_conditional_formatting` gives, provided nothing but the `changed` cells and
+    // which rows of those sheets are hidden changed since it ran.
+    pub(crate) fn reevaluate_conditional_formatting(
+        &mut self,
+        changed: &HashSet<CellKey>,
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) {
         let today = self.cf_today();
         let mut sheets = std::mem::take(&mut self.cf_runs);
         for (sheet, cf_sheet) in sheets.iter_mut().enumerate() {
@@ -343,7 +352,14 @@ impl Model<'_> {
             let mut blanks_changed = false;
             for at in 0..cf_sheet.runs.len() {
                 let formatted_blanks = cf_sheet.runs[at].formats_blanks();
-                self.refresh_cf_run(sheet, cf_sheet, at, changed, &on_sheet, today);
+                if cf_sheet.runs[at]
+                    .hidden_rows_read
+                    .is_some_and(|sheets| sheets.any_of(sheets_with_rows_shown_or_hidden))
+                {
+                    self.evaluate_cf_run(sheet, cf_sheet, at, today);
+                } else {
+                    self.refresh_cf_run(sheet, cf_sheet, at, changed, &on_sheet, today);
+                }
                 blanks_changed |= cf_sheet.runs[at].formats_blanks() != formatted_blanks;
             }
             if blanks_changed {
@@ -588,18 +604,21 @@ impl Model<'_> {
         Some((node, anchor))
     }
 
-    fn cf_reads(&mut self, sheet: u32, rule: &CfRule, ranges: &[Rect]) -> (Reads, Option<Readers>) {
+    fn cf_reads(
+        &mut self,
+        sheet: u32,
+        rule: &CfRule,
+        ranges: &[Rect],
+    ) -> (Reads, Option<Readers>, Option<SheetsRead>) {
         let CfRule::Formula { formula, .. } = rule else {
-            return (self.threshold_reads(sheet, rule), None);
+            let (reads, hidden_rows_read) = self.threshold_reads(sheet, rule);
+            return (reads, None, hidden_rows_read);
         };
         let Some((node, anchor)) = self.parse_cf_rule_formula(sheet, formula, ranges) else {
             // Evaluating the rule does nothing when there is no formula to parse.
-            return (Reads::Nothing, None);
+            return (Reads::Nothing, None, None);
         };
-        // Hiding or showing rows changes no cell, so nothing would tell such a rule to update.
-        if reads_hidden_rows(&node) {
-            return (Reads::Always, None);
-        }
+        let hidden_rows = hidden_rows_read(&node);
         let far = ranges
             .iter()
             .map(|&(_, _, row, column)| (row, column))
@@ -613,33 +632,40 @@ impl Model<'_> {
                 .iter()
                 .map(|precedent| precedent.reach(shift))
                 .collect();
-            return (reads_of(rects), Some(Readers { anchor, precedents }));
+            return (
+                reads_of(rects),
+                Some(Readers { anchor, precedents }),
+                hidden_rows,
+            );
         }
         match precedent_rects(&node, key, (sheet, far.0, far.1)) {
-            Some(rects) => (reads_of(rects), None),
-            None => (Reads::Always, None),
+            Some(rects) => (reads_of(rects), None, hidden_rows),
+            None => (Reads::Always, None, hidden_rows),
         }
     }
 
     // `evaluate_formula` reads these as if they were at A1.
-    fn threshold_reads(&mut self, sheet: u32, rule: &CfRule) -> Reads {
+    fn threshold_reads(&mut self, sheet: u32, rule: &CfRule) -> (Reads, Option<SheetsRead>) {
         let mut rects = Vec::new();
+        let mut hidden_rows = None;
         for formula in threshold_formulas(rule) {
             let Some(body) = formula_body(formula) else {
                 continue;
             };
             let Some(node) = self.parse_cf_formula(sheet, body, (1, 1)) else {
-                return Reads::Always;
+                return (Reads::Always, None);
             };
-            if reads_hidden_rows(&node) {
-                return Reads::Always;
-            }
+            hidden_rows = match (hidden_rows, hidden_rows_read(&node)) {
+                (None, found) | (found, None) => found,
+                (Some(one), Some(other)) if one == other => Some(one),
+                _ => Some(SheetsRead::Any),
+            };
             match precedent_rects(&node, (sheet, 1, 1), (sheet, 1, 1)) {
                 Some(found) => rects.extend(found),
-                None => return Reads::Always,
+                None => return (Reads::Always, None),
             }
         }
-        reads_of(rects)
+        (reads_of(rects), hidden_rows)
     }
 }
 
@@ -755,6 +781,37 @@ mod tests {
         assert!(!survives(&model, 9));
     }
 
+    // Hiding or showing rows changes no cell, so only the sheet they are on tells a rule
+    // calling SUBTOTAL to update, and an edit it does not read leaves it alone.
+    #[test]
+    fn a_rule_calling_subtotal_is_evaluated_again_only_for_rows_shown_or_hidden_on_its_sheet() {
+        let threshold = CfRuleInput::CellIs {
+            operator: ValueOperator::GreaterThan,
+            formula: "=SUBTOTAL(109,$C$1:$C$5)".to_string(),
+            formula2: None,
+            format: Dxf::default(),
+            stop_if_true: false,
+        };
+        for rule in [formula("=SUBTOTAL(109,$C$1:$C$5)>3"), threshold] {
+            let mut model = new_empty_model();
+            model.new_sheet();
+            model.add_conditional_formatting(0, "A1:A10", rule).unwrap();
+            model.evaluate_indexed();
+            model.cf_runs[0].runs[0]
+                .results
+                .insert((9, 1), vec![(CfCellResult::Dxf(99), false)]);
+            edit(&mut model, "D5", "1");
+            assert!(survives(&model, 9));
+            model.set_row_hidden(1, 2, true).unwrap();
+            model.evaluate_incremental(&[], &[1]);
+            assert!(survives(&model, 9));
+            model.set_row_hidden(0, 2, true).unwrap();
+            model.evaluate_incremental(&[], &[0]);
+            assert_eq!(model.last_recalculation(), Recalculation::Incremental);
+            assert!(!survives(&model, 9));
+        }
+    }
+
     #[test]
     fn a_threshold_read_from_a_cell_is_evaluated_again_when_that_cell_changes() {
         let rule = CfRuleInput::CellIs {
@@ -782,10 +839,10 @@ mod tests {
             stop_if_true: false,
         };
         let mut model = planted("A1:A10", rule, 9);
-        model.reevaluate_conditional_formatting(&HashSet::new());
+        model.reevaluate_conditional_formatting(&HashSet::new(), &[]);
         assert!(survives(&model, 9));
         model.cf_runs[0].runs[0].day = Some(0);
-        model.reevaluate_conditional_formatting(&HashSet::new());
+        model.reevaluate_conditional_formatting(&HashSet::new(), &[]);
         assert!(!survives(&model, 9));
     }
 
@@ -797,7 +854,7 @@ mod tests {
         let changed: HashSet<_> = (1..=4096).map(|row| (0, row, 1)).collect();
         for (count, kept) in [(4, true), (5, false)] {
             let mut model = planted(&areas(count), text_contains_a(), 5000);
-            model.reevaluate_conditional_formatting(&changed);
+            model.reevaluate_conditional_formatting(&changed, &[]);
             assert_eq!(survives(&model, 5000), kept, "{count} areas");
         }
     }
@@ -816,7 +873,7 @@ mod tests {
             let changed: HashSet<_> = (1..=i32::try_from(edited).unwrap())
                 .map(|row| (0, row, 1))
                 .collect();
-            model.reevaluate_conditional_formatting(&changed);
+            model.reevaluate_conditional_formatting(&changed, &[]);
             assert_eq!(survives(&model, last_row), kept, "{edited} cells");
         }
     }

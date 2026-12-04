@@ -56,6 +56,18 @@ impl References {
         references
     }
 
+    fn hidden_rows_read(&self) -> Option<SheetsRead> {
+        if !self.reads_hidden_rows {
+            return None;
+        }
+        match self.found.first().map(Reference::sheet) {
+            Some(sheet) if self.found.iter().all(|found| found.sheet() == sheet) => {
+                Some(SheetsRead::One(sheet))
+            }
+            _ => Some(SheetsRead::Any),
+        }
+    }
+
     fn visit_all(&mut self, nodes: &[Node], cell: CellKey) {
         for node in nodes {
             self.visit(node, cell);
@@ -234,10 +246,10 @@ fn widen_to_largest_shape(references: &mut [Reference]) {
     }
 }
 
-// Whether hiding or showing a row can change what the formula gives, which no reference
-// of it tells.
-pub(crate) fn reads_hidden_rows(node: &Node) -> bool {
-    References::of(node, (0, 1, 1)).reads_hidden_rows
+// The sheets where hiding or showing a row can change what the formula gives, which no
+// reference of it tells; None when it calls no SUBTOTAL.
+pub(crate) fn hidden_rows_read(node: &Node) -> Option<SheetsRead> {
+    References::of(node, (0, 1, 1)).hidden_rows_read()
 }
 
 // (sheet, first row, first column, last row, last column)
@@ -500,10 +512,20 @@ struct ColumnDependents {
 }
 
 // The sheets whose hidden rows a formula calling SUBTOTAL may leave out.
-enum SheetsRead {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SheetsRead {
     One(u32),
     // Several, or none it names.
     Any,
+}
+
+impl SheetsRead {
+    pub(crate) fn any_of(self, sheets: &[u32]) -> bool {
+        match self {
+            SheetsRead::One(sheet) => sheets.contains(&sheet),
+            SheetsRead::Any => !sheets.is_empty(),
+        }
+    }
 }
 
 // Entries of a formula that changed since the index was built stay until the next full
@@ -552,13 +574,7 @@ impl DependencyIndex {
         if references.reads_at_run_time {
             self.reads_at_run_time.insert(formula);
         }
-        if references.reads_hidden_rows {
-            let sheets = match references.found.first().map(Reference::sheet) {
-                Some(sheet) if references.found.iter().all(|found| found.sheet() == sheet) => {
-                    SheetsRead::One(sheet)
-                }
-                _ => SheetsRead::Any,
-            };
+        if let Some(sheets) = references.hidden_rows_read() {
             self.hidden_row_readers.insert(formula, sheets);
         }
         for reference in references.found {
@@ -696,10 +712,7 @@ impl DependencyIndex {
             start.extend(
                 self.hidden_row_readers
                     .iter()
-                    .filter(|(_, sheets)| match sheets {
-                        SheetsRead::One(sheet) => sheets_with_rows_shown_or_hidden.contains(sheet),
-                        SheetsRead::Any => true,
-                    })
+                    .filter(|(_, sheets)| sheets.any_of(sheets_with_rows_shown_or_hidden))
                     .map(|(formula, _)| *formula),
             );
         }

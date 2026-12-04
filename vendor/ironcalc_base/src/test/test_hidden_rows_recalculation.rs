@@ -190,7 +190,7 @@ fn red() -> Dxf {
 }
 
 // SUBTOTAL 9, 109 and 103 over rows that get hidden, by hand and by a filter, formulas and
-// conditional formatting reading them, and a SUBTOTAL on another sheet.
+// conditional formatting reading them, and a SUBTOTAL and a rule on another sheet.
 fn workbook_with_subtotals() -> UserModel<'static> {
     let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
     model.new_sheet();
@@ -241,6 +241,17 @@ fn workbook_with_subtotals() -> UserModel<'static> {
                 operator: ValueOperator::GreaterThan,
                 formula: "=SUBTOTAL(109,$A$1:$A$12)/8".to_string(),
                 formula2: None,
+                format: red(),
+                stop_if_true: false,
+            },
+        )
+        .unwrap();
+    model
+        .add_conditional_formatting(
+            1,
+            "G1:G3",
+            CfRuleInput::Formula {
+                formula: "=SUBTOTAL(109,Sheet1!$A$1:$A$12)>60".to_string(),
                 format: red(),
                 stop_if_true: false,
             },
@@ -336,6 +347,12 @@ fn showing_and_hiding_rows_gives_the_results_of_a_full_evaluation() {
         ("undo", |m| m.undo().unwrap()),
         ("hide on the other sheet", |m| {
             m.set_rows_hidden(1, 2, 2, true).unwrap()
+        }),
+        ("edit a cell no rule reads", |m| {
+            m.set_user_input(1, 10, 6, "7").unwrap()
+        }),
+        ("hide the first row", |m| {
+            m.set_rows_hidden(0, 1, 1, true).unwrap()
         }),
     ];
     let mut model = workbook_with_subtotals();

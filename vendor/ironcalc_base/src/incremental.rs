@@ -196,7 +196,7 @@ impl Model<'_> {
             self.evaluate_indexed();
             return;
         }
-        self.reevaluate_conditional_formatting(&changed);
+        self.reevaluate_conditional_formatting(&changed, sheets_with_rows_shown_or_hidden);
         self.dependencies = Some(dependencies);
         self.last_recalculation = Recalculation::Incremental;
     }
