@@ -190,7 +190,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Focusable as _, TestAppContext};
+    use gpui_kit::TestAppContext;
     use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{CellPos, SheetId};
 
@@ -209,23 +209,89 @@ mod tests {
         book
     }
 
+    fn open_dialog(app: &mut Harness) {
+        app.select("A1:B3");
+        app.dispatch(actions::GenerateData);
+        assert!(app.update(|workspace, _| workspace.generate.is_some()));
+    }
+
+    fn dialog_is_open(app: &mut Harness) -> bool {
+        app.update(|workspace, _| workspace.generate.is_some())
+    }
+
     #[gpui_kit::test]
     fn after_a_type_is_picked_the_focus_stays_in_the_dialog_and_escape_closes_it(
         cx: &mut TestAppContext,
     ) {
         let mut app = Harness::open(cx, people());
-        app.select("A1:B3");
-        app.dispatch(actions::GenerateData);
-        let dialog = app
-            .update(|workspace, _| workspace.render_generate())
-            .expect("the dialog opens");
-        app.update_in(|_, window, cx| {
-            dialog.update(cx, |dialog, cx| dialog.pick_first_type(window, cx))
-        });
-        app.settle();
-        let panel = app.update(|_, cx| dialog.read(cx).focus_handle(cx));
-        assert!(app.is_focused(&panel), "the focus moved to the dialog");
+        open_dialog(&mut app);
+        app.click_center("type-0");
+        app.click_center("kind-1");
+        assert!(app.drawn_bounds("kind-1").is_none(), "the menu closed");
         app.press("escape");
-        assert!(app.update(|workspace, _| workspace.generate.is_none()));
+        assert!(!dialog_is_open(&mut app));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_type_menu_from_a_row_and_then_the_dialog(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.click_center("type-0");
+        app.mouse_down_center("kind-1");
+        app.press("escape");
+        assert!(app.drawn_bounds("kind-1").is_none(), "the menu closed");
+        assert!(
+            dialog_is_open(&mut app),
+            "the first Escape only closed the menu"
+        );
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_options_popover_and_then_the_dialog(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.click_center("options-0");
+        assert!(dialog_is_open(&mut app));
+        app.press("escape");
+        assert!(
+            dialog_is_open(&mut app),
+            "the first Escape only closed the popover"
+        );
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
+    }
+
+    #[gpui_kit::test]
+    fn removing_an_added_column_leaves_the_focus_on_the_add_column_button(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.dispatch(actions::AddGenerateColumn);
+        assert!(app.drawn_bounds("remove-2").is_some());
+        app.click_center("remove-2");
+        assert!(app.drawn_bounds("remove-2").is_none(), "the column is gone");
+        app.press("enter");
+        assert!(
+            app.drawn_bounds("remove-2").is_some(),
+            "Enter did not press Add column"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn discarding_a_header_keeps_the_focus_in_the_dialog_so_escape_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.type_text("x");
+        assert!(app.drawn_bounds("discard-0").is_some());
+        app.click_center("discard-0");
+        assert!(
+            app.drawn_bounds("discard-0").is_none(),
+            "the header was discarded"
+        );
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
     }
 }

@@ -19,12 +19,16 @@ fn trigger(
     spec: Trigger,
     window: &mut Window,
     cx: &mut Context<GenerateDialog>,
-    open_panel: impl Fn(&mut GenerateDialog, &mut Window, &mut Context<GenerateDialog>) + 'static,
+    open_panel: impl Fn(&mut GenerateDialog, &FocusHandle, &mut Window, &mut Context<GenerateDialog>)
+    + 'static,
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
     let focus = stop_of(spec.id, window, cx);
     let ring = keyboard_focus(&focus, window, cx);
-    let press = std::rc::Rc::new(pressing(cx, open_panel));
+    let opener = focus.clone();
+    let press = std::rc::Rc::new(pressing(cx, move |this, window, cx| {
+        open_panel(this, &opener, window, cx)
+    }));
     let on_down = press.clone();
     pressable(
         field_surface(
@@ -52,6 +56,7 @@ fn trigger(
     .text_sm()
     .text_color(calm.ink)
     .cursor_pointer()
+    .debug_selector(move || format!("{}-{}", spec.id.0, spec.id.1))
     .on_key_down(move |event: &KeyDownEvent, window, cx| {
         if event.keystroke.key.as_str() == "down" {
             on_down(window, cx);
@@ -103,6 +108,7 @@ fn menu_row(
         &focus,
         pressing(cx, pick),
     )
+    .debug_selector(move || format!("{}-{}", id.0, id.1))
     .child(label.to_string())
     .child(
         div()
@@ -127,7 +133,7 @@ impl GenerateDialog {
                 .letters();
         let inputs = &self.columns[index];
         let kind_label = KindChoice::of(&column.kind).label();
-        let type_open = matches!(self.panel, Some(Panel::Type(open)) if open == index);
+        let type_open = matches!(self.panel, Some(Panel::Type { column, .. }) if column == index);
         let options_open =
             matches!(&self.panel, Some(Panel::Options(open)) if open.column == index);
         let type_field = trigger(
@@ -140,7 +146,7 @@ impl GenerateDialog {
             },
             window,
             cx,
-            move |this, _, cx| this.open_type_menu(index, cx),
+            move |this, trigger, _, cx| this.open_type_menu(index, trigger, cx),
         );
         let type_menu = type_open.then(|| self.render_type_menu(index, window, cx));
         let type_cell = v_flex()
@@ -173,7 +179,7 @@ impl GenerateDialog {
             },
             window,
             cx,
-            move |this, window, cx| this.open_options(index, window, cx),
+            move |this, trigger, window, cx| this.open_options(index, trigger, window, cx),
         );
         let options_menu = options_open.then(|| self.render_options(index, window, cx));
         let options_cell = v_flex()
@@ -196,6 +202,7 @@ impl GenerateDialog {
                 }),
             )
             .aria_label(t!("gen.aria_remove", letter = letter))
+            .debug_selector(move || format!("{}-{}", id.0, id.1))
         });
         let unique_ring = keyboard_focus(&inputs.unique_focus, window, cx);
         let unique_cell = h_flex()
@@ -244,6 +251,7 @@ impl GenerateDialog {
                 }),
             )
             .aria_label(t!("gen.aria_discard", letter = letter))
+            .debug_selector(move || format!("{}-{}", id.0, id.1))
         });
         let header = text_field(
             ("generate-header", index),

@@ -1,7 +1,7 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, Pixels,
-    TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
+    Pixels, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::GridEvent;
@@ -186,6 +186,20 @@ impl<'a> Harness<'a> {
             .center();
         VisualTestContext::from_window(self.window, self.cx)
             .simulate_click(center, Modifiers::default());
+        self.settle();
+    }
+
+    // The press without its release: the element takes the focus and nothing is activated.
+    pub(super) fn mouse_down_center(&mut self, selector: &'static str) {
+        let center = self
+            .drawn_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+            .center();
+        VisualTestContext::from_window(self.window, self.cx).simulate_mouse_down(
+            center,
+            MouseButton::Left,
+            Modifiers::default(),
+        );
         self.settle();
     }
 

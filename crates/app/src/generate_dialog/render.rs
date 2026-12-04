@@ -55,7 +55,7 @@ fn menu_surface(width: f32, cx: &Context<GenerateDialog>) -> Div {
     let calm = Calm::of(cx);
     calm.shell(v_flex())
         .occlude()
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_panel(cx)))
+        .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_panel(window, cx)))
         .w(rem_px(width))
         .p_2()
         .gap_2()
@@ -85,7 +85,7 @@ impl Render for GenerateDialog {
             .key_context("GenerateDialog")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ConfirmGenerate, _, cx| this.generate(cx)))
-            .on_action(cx.listener(|this, _: &CancelGenerate, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &CancelGenerate, window, cx| this.cancel(window, cx)))
             .on_action(cx.listener(|this, _: &SaveGenerateHeaders, _, cx| this.save_headers(cx)))
             .on_action(
                 cx.listener(|this, _: &AddGenerateColumn, window, cx| this.add_column(window, cx)),
@@ -284,11 +284,10 @@ impl GenerateDialog {
             .collect();
         let add_label = t!("gen.add_column");
         let add = if self.draft.can_add_column() {
-            let focus = stop_of("generate-add-column", window, cx);
             press_button(
                 "generate-add-column",
                 add_label,
-                &focus,
+                &self.add_focus,
                 ButtonLook::Standard,
                 (window, cx),
                 pressing(cx, |this, window, cx| this.add_column(window, cx)),
