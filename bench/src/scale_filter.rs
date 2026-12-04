@@ -198,14 +198,16 @@ fn copy_visible(
         return Ok(());
     }
     let stage = recorder.begin("copy_visible");
-    let mut text_bytes = 0;
+    // The app keeps every block alive in the internal clipboard until the copy is replaced.
+    let mut copied = Vec::with_capacity(runs.len());
     for (first, last) in &runs {
         let block = Range::new(
             CellPos::new(*first, table.start.col),
             CellPos::new(*last, table.end.col),
         );
-        text_bytes += workbook.copy(SHEET, block)?.text.len();
+        copied.push(workbook.copy(SHEET, block)?);
     }
+    let text_bytes: usize = copied.iter().map(|block| block.text.len()).sum();
     stage.end(&format!("blocks={} text_bytes={text_bytes}", runs.len()));
     Ok(())
 }
