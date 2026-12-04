@@ -3,8 +3,14 @@ use crate::interface_scale::rem_px;
 use zenkai_i18n::t;
 
 impl GenerateDialog {
-    pub(super) fn render_column(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    pub(super) fn render_column(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let calm = Calm::of(cx);
+        let warning = cx.theme().warning;
         let column = &self.draft.columns()[index];
         let letter =
             ColIdx::clamped(i64::from(self.draft.layout().first_col().get()) + index as i64)
@@ -38,8 +44,8 @@ impl GenerateDialog {
                                 .px_1()
                                 .rounded_sm()
                                 .text_xs()
-                                .bg(theme.secondary)
-                                .text_color(theme.secondary_foreground)
+                                .bg(calm.secondary_active)
+                                .text_color(calm.muted_text)
                                 .child(t!("gen.auto")),
                         )
                     }),
@@ -62,18 +68,45 @@ impl GenerateDialog {
                         })),
                 )
                 .when(options_open, |cell| {
-                    cell.child(below_trigger(self.render_options(index, cx)))
+                    cell.child(below_trigger(self.render_options(index, window, cx)))
                 });
         let removable = self.draft.is_added(index) && index + 1 == self.draft.columns().len();
+        let unique_ring = keyboard_focus(&inputs.unique_focus, window, cx);
+        let unique_toggle = if column.unique {
+            Toggled::True
+        } else {
+            Toggled::False
+        };
         let unique_cell = h_flex()
             .w(rem_px(64.0))
             .gap_1()
             .items_center()
             .child(
-                Checkbox::new(("unique", index))
-                    .checked(column.unique)
-                    .accessibility_label(t!("gen.aria_unique", letter = letter))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_unique(index, cx))),
+                washed_row(
+                    div()
+                        .id(("unique", index))
+                        .track_focus(&inputs.unique_focus)
+                        .role(Role::CheckBox)
+                        .aria_label(t!("gen.aria_unique", letter = letter))
+                        .aria_toggled(unique_toggle)
+                        .h(rem_px(OPTION_HEIGHT))
+                        .px_1p5()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer(),
+                    unique_ring,
+                    &calm,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_unique(index, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key.as_str() == "space" {
+                        this.toggle_unique(index, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(check_box(column.unique, unique_ring, &calm)),
             )
             .when(removable, |cell| {
                 cell.child(
@@ -99,22 +132,32 @@ impl GenerateDialog {
                             .w(rem_px(176.0))
                             .gap_2()
                             .items_center()
-                            .child(div().w(rem_px(18.0)).text_sm().child(letter.clone()))
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&inputs.header)
-                                        .aria_label(t!("gen.aria_header", letter = letter)),
-                                ),
-                            ),
+                                div()
+                                    .w(rem_px(18.0))
+                                    .text_sm()
+                                    .text_color(calm.muted_text)
+                                    .child(letter.clone()),
+                            )
+                            .child(div().flex_1().min_w_0().child(text_field(
+                                ("generate-header", index),
+                                &inputs.header,
+                                t!("gen.aria_header", letter = letter),
+                                false,
+                                window,
+                                cx,
+                            ))),
                     )
                     .child(type_cell)
                     .child(options_cell)
-                    .child(
-                        div().w(rem_px(84.0)).child(
-                            Input::new(&inputs.blanks)
-                                .aria_label(t!("gen.aria_blanks", letter = letter)),
-                        ),
-                    )
+                    .child(div().w(rem_px(84.0)).child(text_field(
+                        ("generate-blanks", index),
+                        &inputs.blanks,
+                        t!("gen.aria_blanks", letter = letter),
+                        false,
+                        window,
+                        cx,
+                    )))
                     .child(unique_cell),
             )
             .when(column.header_changed(), |row| {
@@ -123,11 +166,11 @@ impl GenerateDialog {
                         .pl(rem_px(30.0))
                         .gap_2()
                         .items_center()
-                        .child(div().size(rem_px(8.0)).rounded_full().bg(theme.warning))
+                        .child(div().size(rem_px(8.0)).rounded_full().bg(warning))
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme.warning)
+                                .text_color(warning)
                                 .child(t!("gen.unsaved_header")),
                         )
                         .child(
@@ -147,7 +190,7 @@ impl GenerateDialog {
                     div()
                         .pl(rem_px(30.0))
                         .text_xs()
-                        .text_color(theme.danger)
+                        .text_color(calm.danger_text)
                         .child(format!("⚠ {message}")),
                 )
             })
@@ -170,7 +213,13 @@ impl GenerateDialog {
             )
     }
 
-    fn render_options(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
+    fn render_options(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let calm = Calm::of(cx);
         let column = &self.draft.columns()[index];
         let Some(Panel::Options(panel)) = &self.panel else {
             return menu_surface(OPTIONS_WIDTH, cx);
@@ -208,14 +257,48 @@ impl GenerateDialog {
                 .child(self.render_sources(index, NameRole::Last, t!("gen.last_name_from"), cx))
         });
         let fields = options::fields(&column.kind);
-        let inputs = fields.iter().zip(&panel.inputs).map(|(field, input)| {
-            labelled(field.label, Input::new(input).aria_label(field.label), cx)
-        });
+        let inputs =
+            fields
+                .iter()
+                .zip(&panel.inputs)
+                .enumerate()
+                .map(|(field_index, (field, input))| {
+                    labelled(
+                        field.label,
+                        text_field(
+                            ("generate-option", field_index),
+                            input,
+                            field.label,
+                            false,
+                            window,
+                            cx,
+                        ),
+                        cx,
+                    )
+                });
         let accents = matches!(column.kind, ColumnKind::Email { .. }).then(|| {
-            Checkbox::new("strip-accents")
-                .checked(true)
-                .disabled(true)
-                .label(t!("gen.strip_accents"))
+            let tone = calm.unavailable_tone();
+            calm.unavailable(
+                unavailable_option_row(
+                    div()
+                        .id("strip-accents")
+                        .role(Role::CheckBox)
+                        .aria_label(t!("gen.strip_accents"))
+                        .aria_toggled(Toggled::True)
+                        .self_start()
+                        .min_h(rem_px(OPTION_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .gap(rem_px(OPTION_GAP)),
+                )
+                .child(check_box(true, false, &tone))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(tone.ink)
+                        .child(t!("gen.strip_accents")),
+                ),
+            )
         });
         menu_surface(OPTIONS_WIDTH, cx)
             .p_3()
@@ -228,7 +311,7 @@ impl GenerateDialog {
                 surface.child(
                     div()
                         .text_xs()
-                        .text_color(cx.theme().danger)
+                        .text_color(calm.danger_text)
                         .child(format!("⚠ {issue}")),
                 )
             })

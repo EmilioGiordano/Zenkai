@@ -56,6 +56,7 @@ struct Ready {
 struct ColumnInputs {
     header: Entity<InputState>,
     blanks: Entity<InputState>,
+    unique_focus: FocusHandle,
 }
 
 struct OptionsPanel {
@@ -85,6 +86,9 @@ pub struct GenerateDialog {
     problem: Option<WriteIssue>,
     outgoing: Option<Write>,
     focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    headers_focus: FocusHandle,
+    run_focus: FocusHandle,
     _fields: Vec<Subscription>,
     _column_fields: Vec<Subscription>,
 }
@@ -152,6 +156,9 @@ impl GenerateDialog {
             problem: None,
             outgoing: None,
             focus: cx.focus_handle(),
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            headers_focus: cx.focus_handle().tab_stop(true),
+            run_focus: cx.focus_handle().tab_stop(true),
             _fields: fields,
             _column_fields: Vec::new(),
         };
@@ -217,7 +224,11 @@ impl GenerateDialog {
                     }
                 },
             ));
-            self.columns.push(ColumnInputs { header, blanks });
+            self.columns.push(ColumnInputs {
+                header,
+                blanks,
+                unique_focus: cx.focus_handle().tab_stop(true),
+            });
         }
     }
 
