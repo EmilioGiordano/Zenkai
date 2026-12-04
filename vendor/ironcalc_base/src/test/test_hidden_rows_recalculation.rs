@@ -142,6 +142,32 @@ fn hiding_rows_recalculates_the_formulas_calling_subtotal_and_what_reads_them() 
 }
 
 #[test]
+fn hiding_rows_recalculates_only_the_formulas_calling_subtotal_over_that_sheet() {
+    let mut model = rows_of_values();
+    model.new_sheet().unwrap();
+    model
+        .set_user_input(0, 2, 6, "=SUBTOTAL(109,A1:A40)")
+        .unwrap();
+    model
+        .set_user_input(1, 1, 1, "=SUBTOTAL(9,Sheet1!A1:A3)")
+        .unwrap();
+    model.set_user_input(1, 2, 1, "=SUBTOTAL(9,B1:B3)").unwrap();
+    model
+        .set_user_input(1, 3, 1, "=SUBTOTAL(9,Sheet1!A1,B1)")
+        .unwrap();
+    model.set_user_input(1, 4, 1, "=SUBTOTAL(9,1,2)").unwrap();
+    // Those reading both sheets, or naming none, are recalculated for either.
+    assert_eq!(
+        recalculated_for_rows_of(&model, 0),
+        vec![(0, 2, 6), (1, 1, 1), (1, 3, 1), (1, 4, 1)]
+    );
+    assert_eq!(
+        recalculated_for_rows_of(&model, 1),
+        vec![(1, 2, 1), (1, 3, 1), (1, 4, 1)]
+    );
+}
+
+#[test]
 fn a_formula_that_stops_calling_subtotal_is_no_longer_recalculated_for_hidden_rows() {
     let mut model = rows_of_values();
     model
@@ -189,6 +215,12 @@ fn workbook_with_subtotals() -> UserModel<'static> {
     }
     model
         .set_user_input(1, 1, 1, "=SUBTOTAL(109,Sheet1!B1:B12)*2")
+        .unwrap();
+    for row in 1..=5 {
+        model.set_user_input(1, row, 3, &row.to_string()).unwrap();
+    }
+    model
+        .set_user_input(1, 1, 4, "=SUBTOTAL(109,C1:C5)")
         .unwrap();
     model
         .add_conditional_formatting(
@@ -302,6 +334,9 @@ fn showing_and_hiding_rows_gives_the_results_of_a_full_evaluation() {
         ("undo", |m| m.undo().unwrap()),
         ("undo", |m| m.undo().unwrap()),
         ("undo", |m| m.undo().unwrap()),
+        ("hide on the other sheet", |m| {
+            m.set_rows_hidden(1, 2, 2, true).unwrap()
+        }),
     ];
     let mut model = workbook_with_subtotals();
     let start = snapshot(&model);

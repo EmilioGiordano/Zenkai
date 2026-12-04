@@ -278,8 +278,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - `Model::support` recorded only when the workbook has spills (`src/model.rs`,
   `record_support`).
 - Hiding or showing rows records the sheet instead of every cell of the rows, and the next
-  evaluation starts at the formulas calling SUBTOTAL, which the dependency index lists, as
-  it does at volatile ones, so no formula is indexed again; a conditional formatting rule
+  evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
+  index lists with the sheets they name, as it does at volatile ones, so no formula is
+  indexed again; a conditional formatting rule
   calling SUBTOTAL is evaluated again after every recalculation
   (`src/user_model/recalculation.rs`, `src/dependency_index.rs`, `src/incremental.rs`,
   `src/cf_runs.rs`). Needs the incremental recalculation and its conditional formatting

@@ -26,6 +26,14 @@ enum Reference {
     },
 }
 
+impl Reference {
+    fn sheet(&self) -> u32 {
+        match self {
+            Reference::Cell((sheet, _, _)) | Reference::Range { sheet, .. } => *sheet,
+        }
+    }
+}
+
 struct References {
     found: Vec<Reference>,
     volatile: bool,
@@ -493,12 +501,19 @@ struct ColumnDependents {
 
 // Entries of a formula that changed since the index was built stay until the next full
 // evaluation rebuilds it: a stale entry only makes a recalculation do needless work.
+// The sheets whose hidden rows a formula calling SUBTOTAL may leave out.
+enum SheetsRead {
+    One(u32),
+    // Several, or none it names.
+    Any,
+}
+
 pub(crate) struct DependencyIndex {
     columns: HashMap<(u32, i32), ColumnDependents>,
     wide_ranges: HashMap<u32, RowIntervals<(i32, i32, CellKey)>>,
     volatile: HashSet<CellKey>,
     reads_at_run_time: HashSet<CellKey>,
-    hidden_row_readers: HashSet<CellKey>,
+    hidden_row_readers: HashMap<CellKey, SheetsRead>,
     unsorted_columns: HashSet<(u32, i32)>,
     unsorted_sheets: HashSet<u32>,
 }
@@ -510,7 +525,7 @@ impl DependencyIndex {
             wide_ranges: HashMap::new(),
             volatile: HashSet::new(),
             reads_at_run_time: HashSet::new(),
-            hidden_row_readers: HashSet::new(),
+            hidden_row_readers: HashMap::new(),
             unsorted_columns: HashSet::new(),
             unsorted_sheets: HashSet::new(),
         }
@@ -538,7 +553,13 @@ impl DependencyIndex {
             self.reads_at_run_time.insert(formula);
         }
         if references.reads_hidden_rows {
-            self.hidden_row_readers.insert(formula);
+            let sheets = match references.found.first().map(Reference::sheet) {
+                Some(sheet) if references.found.iter().all(|found| found.sheet() == sheet) => {
+                    SheetsRead::One(sheet)
+                }
+                _ => SheetsRead::Any,
+            };
+            self.hidden_row_readers.insert(formula, sheets);
         }
         for reference in references.found {
             match reference {
@@ -662,9 +683,9 @@ impl DependencyIndex {
     }
 
     // None when following the dependents would cost more than evaluating everything.
-    // Hiding or showing rows changes what the formulas calling SUBTOTAL give, so they start
-    // the walk as volatile formulas do; those reading cells through names or INDIRECT are
-    // volatile already.
+    // Hiding or showing rows changes what the formulas calling SUBTOTAL over them give, so
+    // they start the walk as volatile formulas do. Those reaching a sheet through names or
+    // INDIRECT are volatile already.
     pub(crate) fn affected_by(
         &self,
         edited: &[CellKey],
@@ -672,7 +693,15 @@ impl DependencyIndex {
     ) -> Option<HashSet<CellKey>> {
         let mut start: Vec<CellKey> = edited.iter().chain(&self.volatile).copied().collect();
         if !sheets_with_rows_shown_or_hidden.is_empty() {
-            start.extend(&self.hidden_row_readers);
+            start.extend(
+                self.hidden_row_readers
+                    .iter()
+                    .filter(|(_, sheets)| match sheets {
+                        SheetsRead::One(sheet) => sheets_with_rows_shown_or_hidden.contains(sheet),
+                        SheetsRead::Any => true,
+                    })
+                    .map(|(formula, _)| *formula),
+            );
         }
         self.reach(start, usize::MAX)
     }
