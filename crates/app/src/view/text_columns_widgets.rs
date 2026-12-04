@@ -83,6 +83,9 @@ pub(super) fn text_field(
         .when(state == FieldState::Invalid, |field| {
             field.border_color(theme.danger)
         })
+        .when(focused && state == FieldState::Invalid, |field| {
+            field.border_2().px(rem_px(7.0))
+        })
         .child(
             Input::new(input)
                 .px_0()
@@ -106,8 +109,6 @@ pub(super) enum FieldState {
     Invalid,
 }
 
-// A label and its field on one line: the field fills the rest, or sits at the right edge.
-// An invalid field has a danger border; the message beside it is what says why.
 pub(super) fn field_row(
     label: &'static str,
     input: &Entity<InputState>,
@@ -213,8 +214,6 @@ pub(super) fn radio_row(
         )
 }
 
-// A radio whose label is all there is to it, in a group that is one Tab stop: the ring
-// marks the picked one while the group has the keyboard focus.
 pub(super) fn plain_radio(
     id: &'static str,
     selected: bool,
