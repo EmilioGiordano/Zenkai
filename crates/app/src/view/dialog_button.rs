@@ -115,7 +115,14 @@ pub(crate) fn choice_surface(
     ring: bool,
     calm: &Calm,
 ) -> Stateful<Div> {
-    filled_when_chosen(secondary(face.cursor_pointer(), ring, calm), chosen, calm)
+    let (wash, border) = (calm.row_wash, calm.border_hover);
+    let face = outlined(face.cursor_pointer(), ring, calm);
+    if chosen {
+        let fill = calm.secondary_active;
+        chosen_fill(face, calm).hover(move |style| style.bg(fill).border_color(border))
+    } else {
+        face.hover(move |style| style.bg(wash).border_color(border))
+    }
 }
 
 // A choice that cannot be made now: dimmed, no focus, no key and no click, and announced as
@@ -128,7 +135,12 @@ pub(crate) fn unavailable_choice(
 ) -> Stateful<Div> {
     let tone = calm.unavailable_tone();
     let face = resting_secondary(choice_shape(id, label, chosen), &tone);
-    announce_disabled(calm.unavailable(filled_when_chosen(face, chosen, &tone)))
+    let face = if chosen {
+        chosen_fill(face, &tone)
+    } else {
+        face
+    };
+    announce_disabled(calm.unavailable(face))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
@@ -145,14 +157,9 @@ fn choice_shape(id: impl Into<ElementId>, label: &str, chosen: bool) -> Stateful
         .px(rem_px(CHOICE_PADDING))
 }
 
-fn filled_when_chosen(face: Stateful<Div>, chosen: bool, calm: &Calm) -> Stateful<Div> {
-    if !chosen {
-        return face;
-    }
-    let (fill, border) = (calm.secondary_active, calm.border_hover);
-    face.bg(fill)
+fn chosen_fill(face: Stateful<Div>, calm: &Calm) -> Stateful<Div> {
+    face.bg(calm.secondary_active)
         .font_weight(FontWeight::SEMIBOLD)
-        .hover(move |style| style.bg(fill).border_color(border))
 }
 
 // A button that does nothing, such as Back on the first step: a dimmed secondary button that
@@ -249,10 +256,14 @@ fn resting_secondary(face: Stateful<Div>, calm: &Calm) -> Stateful<Div> {
 }
 
 fn secondary(face: Stateful<Div>, ring: bool, calm: &Calm) -> Stateful<Div> {
-    let (wash, hover_border, active) = (calm.row_wash, calm.border_hover, calm.secondary_active);
-    let face = resting_secondary(face, calm)
-        .hover(move |style| style.bg(wash).border_color(hover_border))
-        .active(move |style| style.bg(active));
+    let (wash, hover_border) = (calm.row_wash, calm.border_hover);
+    outlined(face, ring, calm).hover(move |style| style.bg(wash).border_color(hover_border))
+}
+
+// What every outlined button has but its hover, which GPUI lets a style set only once.
+fn outlined(face: Stateful<Div>, ring: bool, calm: &Calm) -> Stateful<Div> {
+    let active = calm.secondary_active;
+    let face = resting_secondary(face, calm).active(move |style| style.bg(active));
     if ring {
         face.border_color(calm.keyboard_border())
             .shadow(calm.flush_focus())
@@ -263,11 +274,15 @@ fn secondary(face: Stateful<Div>, ring: bool, calm: &Calm) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::Styled;
     use gpui_kit::component::Theme;
+    use gpui_kit::{InteractiveElement, Styled, div};
 
-    use super::{ButtonLook, button_face, button_shape, resting_secondary};
+    use super::{
+        ButtonLook, button_face, button_shape, choice_surface, resting_secondary,
+        unavailable_choice,
+    };
     use crate::calm::Calm;
+    use crate::view::dialog_controls::take_disabled_announced;
 
     fn rings(look: ButtonLook, ring: bool, calm: &Calm) -> Option<usize> {
         let mut face = button_face("test-button", "OK", look, ring, calm);
@@ -288,6 +303,40 @@ mod tests {
         assert_eq!(rings(ButtonLook::Primary, false, &calm), None);
         let secondary = rings(ButtonLook::Standard, false, &calm).unwrap_or(0);
         assert!(secondary <= 1, "a resting button has at most its soft lift");
+    }
+
+    #[test]
+    fn the_chosen_choice_is_filled_with_the_neutral_selection_and_the_others_are_not() {
+        let calm = Calm::new(&Theme::default(), false);
+        let mut chosen = choice_surface(div().id("chosen"), true, false, &calm);
+        assert_eq!(
+            chosen.style().background,
+            Some(calm.secondary_active.into())
+        );
+        let mut other = choice_surface(div().id("other"), false, false, &calm);
+        assert_eq!(other.style().background, Some(calm.dialog_bg.into()));
+    }
+
+    #[test]
+    fn a_choice_is_ringed_on_its_own_border_only_when_the_keyboard_is_on_it() {
+        let calm = Calm::new(&Theme::default(), false);
+        for chosen in [false, true] {
+            let mut ringed = choice_surface(div().id("choice"), chosen, true, &calm);
+            assert_eq!(ringed.style().box_shadow.as_ref().map(Vec::len), Some(2));
+            assert_eq!(ringed.style().border_color, Some(calm.focus_border));
+            let mut resting = choice_surface(div().id("choice"), chosen, false, &calm);
+            let shadows = resting.style().box_shadow.as_ref().map_or(0, Vec::len);
+            assert!(shadows <= 1, "{shadows}");
+        }
+    }
+
+    #[test]
+    fn an_unavailable_choice_is_dimmed_and_announced_as_disabled() {
+        let calm = Calm::new(&Theme::default(), false);
+        take_disabled_announced();
+        let mut choice = unavailable_choice("choice", "1.5", false, &calm);
+        assert_eq!(choice.style().opacity, Some(0.45));
+        assert_eq!(take_disabled_announced(), 1);
     }
 
     #[test]
