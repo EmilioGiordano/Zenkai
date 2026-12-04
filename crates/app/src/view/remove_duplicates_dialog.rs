@@ -9,8 +9,8 @@ use zenkai_engine::HeaderRow;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
 use super::remove_duplicates::{Dialog, Duplicates};
-use super::size_dialog::{ButtonLook, dialog_button};
 use crate::actions::{
     ApplyRemoveDuplicates, CloseRemoveDuplicates, FocusNextControl, FocusPreviousControl,
     SelectAllDuplicateColumns, UnselectAllDuplicateColumns,

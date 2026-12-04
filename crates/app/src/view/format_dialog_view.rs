@@ -6,7 +6,7 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::dialog_button::{ButtonLook, dialog_button};
 use crate::actions::{
     ApplyFormatColor, ApplyNumberFormat, CloseFormatColor, CloseFormatDialog, FocusNextControl,
     FocusPreviousControl, FormatListDown, FormatListEnd, FormatListHome, FormatListLeft,

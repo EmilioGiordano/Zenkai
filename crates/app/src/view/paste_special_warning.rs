@@ -4,9 +4,9 @@ use gpui_kit::*;
 use zenkai_engine::{Loss, Operation};
 use zenkai_i18n::t;
 
+use super::dialog_button::{ButtonLook, dialog_button};
 use super::notice_card::severity_icon;
 use super::paste_special_run::{PasteRun, Stage};
-use super::size_dialog::{ButtonLook, dialog_button};
 use super::{Severity, Workspace};
 use crate::actions::{
     ClosePasteSpecialWarning, ConfirmPasteSpecialWarning, FocusNextControl, FocusPreviousControl,

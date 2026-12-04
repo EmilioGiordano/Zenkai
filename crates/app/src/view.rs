@@ -46,6 +46,8 @@ mod condfmt_job;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
+mod dialog_button;
+mod dialog_controls;
 mod display;
 mod duplicate_actions;
 mod duplicate_removal;

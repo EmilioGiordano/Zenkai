@@ -9,7 +9,7 @@ use super::Workspace;
 use super::condfmt::{CondFmt, Dialog, PreviewNote};
 use super::condfmt_clear::Alert;
 use super::condfmt_combo::Combo;
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::dialog_button::{ButtonLook, dialog_button};
 use crate::actions::{
     ApplyCondFmt, CloseCondFmt, ConfirmClearCondRules, FocusNextControl, FocusPreviousControl,
 };
