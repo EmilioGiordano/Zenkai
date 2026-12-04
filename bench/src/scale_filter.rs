@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::hint::black_box;
 use std::path::Path;
 use std::rc::Rc;
@@ -5,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use zenkai_engine::{Engine, Workbook, open_xlsx};
-use zenkai_grid::{Layout, cached_ranges};
+use zenkai_grid::{GridCell, Layout, cached_ranges, merge_cached_cells};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues};
 
 use crate::scale_memory as mem;
@@ -185,8 +186,8 @@ fn frames(recorder: &Recorder, layout: &Layout) {
 
 // What one wheel notch costs on the UI thread: the grid moves its origin three shown rows
 // and finds the rows on screen, then the app reads the cached ranges (those rows with one
-// screen above and below) from the engine. A step must not rebuild the hidden row index or
-// touch the filter.
+// screen above and below) from the engine and the grid merges them into its cache. A step
+// must not rebuild the hidden row index or touch the filter.
 fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Result<()> {
     let cols = layout.shown_cols(ColIdx::default(), WINDOW_WIDTH);
     for (name, start) in [
@@ -196,7 +197,8 @@ fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Res
         let stage = recorder.begin(name);
         let started = Instant::now();
         let mut top = layout.row_from(start);
-        let (mut cells, mut ranges, mut slowest_ms) = (0, 0, 0.0f64);
+        let (mut cells, mut ranges, mut slowest_ms, mut merge_ms) = (0, 0, 0.0f64, 0.0f64);
+        let mut cache = Rc::new(HashMap::new());
         for _ in 0..WHEEL_STEPS {
             let step = Instant::now();
             top = layout
@@ -212,7 +214,11 @@ fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Res
                 rows.extend(layout.rows_after(*last, margin));
             }
             let cached = cached_ranges(&rows, &cols, 0, 0);
-            cells += read_like_the_app(workbook, &cached)?;
+            let (read, fresh) = read_like_the_app(workbook, &cached)?;
+            let merging = Instant::now();
+            cache = Rc::new(merge_cached_cells(cache, fresh, &cached));
+            merge_ms += merging.elapsed().as_secs_f64() * 1000.0;
+            cells += read;
             ranges += cached.len();
             slowest_ms = slowest_ms.max(step.elapsed().as_secs_f64() * 1000.0);
         }
@@ -224,9 +230,11 @@ fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Res
             .filter(|span| *span == "hidden_rows_index" || span.starts_with("filter_"))
             .collect();
         stage.end(&format!(
-            "steps={WHEEL_STEPS} per_step_ms={per_step_ms:.2} slowest_ms={slowest_ms:.2} cells_per_step={} ranges_per_step={}",
+            "steps={WHEEL_STEPS} per_step_ms={per_step_ms:.2} merge_ms={:.3} slowest_ms={slowest_ms:.2} cells_per_step={} ranges_per_step={} cached_cells={}",
+            merge_ms / f64::from(WHEEL_STEPS),
             cells / steps,
-            ranges / steps
+            ranges / steps,
+            cache.len()
         ));
         if !rebuilt.is_empty() {
             bail!("a wheel step ran {rebuilt:?}");
@@ -237,10 +245,14 @@ fn wheel_steps(recorder: &Recorder, workbook: &Workbook, layout: &Layout) -> Res
 
 // The engine calls `read_cells` and `add_rule_blanks` in crates/app/src/document.rs make for
 // every cell of the cached ranges: cells past the used range only ask for a rule style.
-fn read_like_the_app(workbook: &Workbook, ranges: &[Range]) -> Result<usize> {
+fn read_like_the_app(
+    workbook: &Workbook,
+    ranges: &[Range],
+) -> Result<(usize, HashMap<CellPos, GridCell>)> {
     let end = workbook.used_end(SHEET);
     let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
     let mut read = 0;
+    let mut fresh = HashMap::new();
     for pos in ranges.iter().flat_map(Range::positions) {
         black_box(workbook.rule_style(SHEET, pos)?);
         if pos.row > limit.row || pos.col > limit.col {
@@ -248,11 +260,20 @@ fn read_like_the_app(workbook: &Workbook, ranges: &[Range]) -> Result<usize> {
         }
         let view = black_box(workbook.cell(SHEET, pos));
         if !view.text.is_empty() {
-            black_box(workbook.number_text_flag(SHEET, pos));
+            let number_as_text = workbook.number_text_flag(SHEET, pos);
+            fresh.insert(
+                pos,
+                GridCell {
+                    text: view.text.into(),
+                    kind: view.kind,
+                    style: view.style,
+                    number_as_text,
+                },
+            );
         }
         read += 1;
     }
-    Ok(read)
+    Ok((read, fresh))
 }
 
 // Select Visible Cells Only over the table, then Copy: one engine copy per run of shown rows.
