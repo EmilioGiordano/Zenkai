@@ -138,6 +138,21 @@ impl<'a> Harness<'a> {
         self.cx.update(|cx| focus_ring::input_mode(cx))
     }
 
+    // Rings that a full frame asked for: what render draws, not what a predicate says.
+    pub(super) fn rings_drawn(&mut self) -> usize {
+        focus_ring::take_rings_drawn();
+        self.settle();
+        focus_ring::take_rings_drawn()
+    }
+
+    pub(super) fn set_input_mode(&mut self, mode: InputMode) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                focus_ring::switch_to(mode, window, cx)
+            })
+            .expect("the test window is open");
+    }
+
     pub(super) fn keyboard_focus(&mut self, handle: &FocusHandle) -> bool {
         self.settle();
         self.cx

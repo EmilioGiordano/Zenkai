@@ -595,7 +595,7 @@ impl Workspace {
         div().relative().child(field).children(
             pane.color
                 .as_ref()
-                .map(|card| self.render_color_card(card, pane, cx)),
+                .map(|card| self.render_color_card(card, pane, window, cx)),
         )
     }
 
@@ -603,10 +603,12 @@ impl Workspace {
         &self,
         card: &ColorCard,
         pane: &FontPane,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let at = card.at;
+        let ring = keyboard_focus(&card.focus, window, cx);
         let secondary = secondary_text(theme);
         let shown = pane.draft.color();
         let marked = shown.and_then(|color| color.and_then(Swatch::of));
@@ -628,7 +630,7 @@ impl Workspace {
                 .border_color(theme.muted_foreground)
                 .cursor_pointer()
                 .when(is_marked, |el| el.border_2().border_color(theme.foreground))
-                .when(at == ColorAt::Swatch(swatch), |el| {
+                .when(ring && at == ColorAt::Swatch(swatch), |el| {
                     el.shadow(focus_ring(theme))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -671,7 +673,9 @@ impl Workspace {
             .border_1()
             .border_color(theme.muted_foreground)
             .cursor_pointer()
-            .when(at == ColorAt::Automatic, |el| el.shadow(focus_ring(theme)))
+            .when(ring && at == ColorAt::Automatic, |el| {
+                el.shadow(focus_ring(theme))
+            })
             .on_click(cx.listener(|this, _, window, cx| this.pick_font_color(None, window, cx)))
             .child(
                 div()
