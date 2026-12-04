@@ -183,12 +183,9 @@ impl Colors {
             },
         }
     }
-}
 
-impl Colors {
-    // The colour a cell's text is painted in. Files store automatic text as black; on a dark
-    // sheet it follows the theme, unless the cell has its own fill, which was designed for the
-    // file's colours.
+    // Files store automatic text as black; on a dark sheet it follows the theme, unless the cell
+    // has its own fill, which was designed for the file's colours.
     pub fn cell_text(&self, kind: ValueKind, font_color: Option<Rgb>, fill: Option<Rgb>) -> Hsla {
         let automatic_black = matches!(font_color, None | Some(Rgb(0)));
         let lifted = lifted_red_text(self.red_text, font_color, fill);
