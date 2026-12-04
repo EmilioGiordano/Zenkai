@@ -16,7 +16,7 @@ use crate::actions::{
     ActivateErrorItem, CancelConvert, CloseErrorOptions, ConvertToNumber, ErrorMenuDown,
     ErrorMenuEnd, ErrorMenuHome, ErrorMenuUp, IgnoreError, OpenErrorOptions,
 };
-use crate::focus_ring::inset_focus_ring;
+use crate::focus_ring::{inset_focus_ring, keyboard_in_use};
 use crate::keymap;
 
 const TAG_SIZE: f32 = 14.0;
@@ -337,9 +337,10 @@ impl Workspace {
             .cursor_pointer()
             .hover(|row| row.bg(theme.accent))
             .when(focused, |row| {
-                row.bg(theme.accent)
-                    .text_color(theme.accent_foreground)
-                    .shadow(inset_focus_ring(theme))
+                row.bg(theme.accent).text_color(theme.accent_foreground)
+            })
+            .when(focused && keyboard_in_use(cx), |row| {
+                row.shadow(inset_focus_ring(theme))
             })
             .child(label)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))

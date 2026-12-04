@@ -35,7 +35,10 @@ HTML is self-contained; boards share one source, so the themes cannot drift.
   and wheel do nothing). It is not a `capture_any_mouse_down` on the root `div`: that one is gated
   by the root's hitbox, which an occluding dialog panel blocks, so a click inside a dialog would
   not hide the ring. Both set the value only when it changes and then call `window.refresh()`
-  (every view reads it, so a `cx.notify()` on one view is not enough).
+  (every view reads it, so a `cx.notify()` on one view is not enough). `window.refresh()` redraws
+  only the window the event came from: a second window open at the same time keeps the old look until
+  its next redraw. Rings are drawn in the Workspace window only, so this is a known limit and not a
+  visible one today.
   The ring reads it through `keyboard_focus(handle, window, cx: &App)` =
   `handle.is_focused(window) && *cx.global::<InputMode>() == Keyboard`, which replaces
   `is_focused(window)` at every call site. A dialog opened by shortcut starts in Keyboard (its key
@@ -43,11 +46,14 @@ HTML is self-contained; boards share one source, so the themes cannot drift.
   Workspace (settings) are not covered.
 - **Text fields** (Other, Destination, Decimal, Step value) keep Excel and Windows behaviour: the
   1 px border turns accent while focused, mouse or keyboard, same size so the layout is stable and
-  never louder than the ring. In High Contrast it is 2 px (1 px border plus a 1 px inset line),
+  never louder than the ring. In High Contrast it is 2 px (1 px border plus a 1 px inset line; the
+  inset shadow is measured from the outer edge and the border paints over it, so its spread is 2 px),
   because white to yellow at 1 px is only a change of hue. Invalid is a danger border plus an icon
   message, never a ring.
 - **Contrast.** A line that thin must be seen on every palette: the ring colour goes through
-  `contrast::readable(ring, popover, foreground, 3.0)`, falling back to the foreground colour.
+  `contrast::readable(ring, popover, foreground, 3.0)`, falling back to the foreground colour, and then
+  the same guard against `background`, because Format Cells fields and the toolbar sit on the sheet
+  background and not on `popover`.
   The gap is `popover` everywhere, not `background`, including Format Cells.
 - **One primary button per step** (Excel highlights the default): Next on steps 1 and 2, Finish
   on 3, Enter does the same. Every other button is plain, in every step and theme. Next on step 3
