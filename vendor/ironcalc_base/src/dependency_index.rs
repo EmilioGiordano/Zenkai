@@ -499,8 +499,6 @@ struct ColumnDependents {
     ranges: RowIntervals<CellKey>,
 }
 
-// Entries of a formula that changed since the index was built stay until the next full
-// evaluation rebuilds it: a stale entry only makes a recalculation do needless work.
 // The sheets whose hidden rows a formula calling SUBTOTAL may leave out.
 enum SheetsRead {
     One(u32),
@@ -508,6 +506,8 @@ enum SheetsRead {
     Any,
 }
 
+// Entries of a formula that changed since the index was built stay until the next full
+// evaluation rebuilds it: a stale entry only makes a recalculation do needless work.
 pub(crate) struct DependencyIndex {
     columns: HashMap<(u32, i32), ColumnDependents>,
     wide_ranges: HashMap<u32, RowIntervals<(i32, i32, CellKey)>>,
