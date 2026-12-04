@@ -963,3 +963,34 @@ fn undo_and_redo_of_a_paste_that_sets_the_text_format_first() {
         }
     }
 }
+
+#[test]
+fn copy_within_the_dimension_matches_copy_to_clipboard() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 2, 2, "1").unwrap();
+    model.set_user_input(0, 3, 3, "=B2*2").unwrap();
+    model.set_user_input(0, 4, 2, "text").unwrap();
+    for (first_row, first_column, last_row, last_column) in
+        [(1, 1, 4, 3), (2, 2, 9, 7), (3, 1, 3, 1), (6, 5, 8, 9)]
+    {
+        model.set_selected_cell(first_row, first_column).unwrap();
+        model
+            .set_selected_range(first_row, first_column, last_row, last_column)
+            .unwrap();
+        let walked = serde_json::to_value(model.copy_to_clipboard().unwrap()).unwrap();
+        let within = serde_json::to_value(model.copy_to_clipboard_within(4, 3).unwrap()).unwrap();
+        assert_eq!(within, walked);
+    }
+}
+
+#[test]
+fn copy_within_stops_at_the_given_last_row_and_column() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "a").unwrap();
+    model.set_user_input(0, 5, 4, "b").unwrap();
+    model.set_selected_cell(1, 1).unwrap();
+    model.set_selected_range(1, 1, 9, 9).unwrap();
+    let copied = model.copy_to_clipboard_within(2, 2).unwrap();
+    assert_eq!(copied.range, (1, 1, 2, 2));
+    assert_eq!(copied.csv, "a");
+}

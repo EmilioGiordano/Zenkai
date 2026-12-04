@@ -2491,11 +2491,17 @@ impl Engine for Workbook {
         Ok(plan)
     }
 
+    // The cached end equals IronCalc's dimension, so copying each visible block of a
+    // filter walks the sheet at most once instead of once per block.
     fn copy(&mut self, sheet: SheetId, range: Range) -> Result<Copied, EngineError> {
+        let end = self.model.used_end(sheet);
         let clipboard = self.model.select_without_invalidation(|model| {
             select(model, sheet, range)?;
-            tracing::info_span!("copy_clipboard")
-                .in_scope(|| model.copy_to_clipboard().map_err(rejected))
+            tracing::info_span!("copy_clipboard").in_scope(|| {
+                model
+                    .copy_to_clipboard_within(row_i32(end.row), col_i32(end.col))
+                    .map_err(rejected)
+            })
         })?;
         let payload = serde_json::to_value(&clipboard).map_err(|e| rejected(e.to_string()))?;
         let text = payload
@@ -2792,7 +2798,7 @@ impl Engine for Workbook {
         self.forget_shown_ignores(sheet, range, &skipped);
         let cleared = self
             .model
-            .edit_keeping_cells(|model| {
+            .clear_within(sheet, range, |model| {
                 model.range_clear_contents_of_areas(&area(sheet, range), &areas)
             })
             .map_err(rejected);

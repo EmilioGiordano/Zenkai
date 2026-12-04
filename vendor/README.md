@@ -1001,6 +1001,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   General instead of taking `@` (`src/units.rs`). Stands on its own. Test:
   `a_formula_reading_a_text_cell_does_not_take_the_text_format` in
   `src/test/test_set_user_input.rs`.
+- `UserModel::copy_to_clipboard_within` copies the selection cut at a last row and column
+  the caller gives, so a caller that tracks the sheet's dimension copies many small areas
+  without walking every cell of the sheet once per copy; `copy_to_clipboard` passes the
+  walked dimension and copies as before (`src/user_model/clipboard.rs`). Stands on its
+  own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
+  `copy_within_stops_at_the_given_last_row_and_column` in
+  `src/test/user_model/test_cut_n_paste.rs`.
 
 Zenkai-only, not for upstream:
 
