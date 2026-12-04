@@ -76,7 +76,12 @@ impl Workspace {
         let theme = cx.theme();
         let pane = &dialog.font;
         let secondary = secondary_text(theme);
-        let several_cells = dialog.range.cell_count() > 1;
+        let several_cells = dialog
+            .areas
+            .iter()
+            .map(|area| area.cell_count())
+            .sum::<u64>()
+            > 1;
         let hint = pane.hint(self.system_fonts.is_empty_list(), several_cells);
         let fonts = v_flex()
             .w(rem_px(FONT_COLUMN))

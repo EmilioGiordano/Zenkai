@@ -10,6 +10,8 @@ use zenkai_types::{
     Rotation, SheetId, StyleChange, Uniform, VAlign,
 };
 
+use super::areas::{Budget, in_areas_step};
+use super::format_summary::{alignment_across_areas, font_across_areas};
 use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
@@ -29,7 +31,7 @@ struct Opening {
     tab: FormatTab,
     view: CellView,
     date_system: zenkai_engine::DateSystem,
-    range: Range,
+    areas: Vec<Range>,
     sheet: SheetId,
     generation: u64,
 }
@@ -46,26 +48,30 @@ enum Focused {
     Elsewhere,
 }
 
-// One OK is one undo step: the number format when it was edited, then each font and
-// alignment setting that was.
+// One OK is one undo step over every area: the number format when it was edited, then each
+// font and alignment setting that was, then the column and row sizes they call for.
 pub(super) fn apply_format(
     wb: &mut Workbook,
     sheet: SheetId,
-    range: Range,
+    areas: &[Range],
     number: Option<&str>,
     font: &[StyleChange],
     alignment: &[StyleChange],
 ) -> Result<(), EngineError> {
-    wb.as_one_undo_step(|wb| {
-        if let Some(code) = number {
-            wb.set_number_format(sheet, range, code)?;
-            widen_for_numbers(wb, sheet, range)?;
+    in_areas_step(wb, areas, Budget::Styled, |wb| {
+        for range in areas {
+            if let Some(code) = number {
+                wb.set_number_format(sheet, *range, code)?;
+            }
+            for change in font.iter().chain(alignment) {
+                wb.apply_style(sheet, *range, change.clone())?;
+            }
         }
-        for change in font {
-            wb.apply_style(sheet, range, change.clone())?;
+        if number.is_some() {
+            widen_for_numbers(wb, sheet, areas)?;
         }
-        for change in alignment {
-            wb.apply_style(sheet, range, change.clone())?;
+        if alignment.contains(&StyleChange::Wrap(true)) {
+            grow_wrapped_rows(wb, sheet, areas)?;
         }
         Ok(())
     })
@@ -93,7 +99,7 @@ impl Workspace {
         }
         let tab = tab.unwrap_or(self.format_tab);
         let active = self.grid.read(cx).selection().active;
-        let range = self.selection(cx);
+        let areas = self.selected_areas(cx);
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -109,7 +115,7 @@ impl Workspace {
             tab,
             view,
             date_system,
-            range,
+            areas: areas.clone(),
             sheet,
             generation,
         };
@@ -119,12 +125,13 @@ impl Workspace {
                     cx.background_executor()
                         .spawn(async move {
                             let workbook = shared.read().unwrap_or_else(PoisonError::into_inner);
-                            let font = workbook.font_summary(sheet, range).unwrap_or_else(|error| {
-                                tracing::warn!(%error, "could not summarise the fonts of the selection");
-                                None
-                            });
-                            let alignment =
-                                workbook.alignment_summary(sheet, range).unwrap_or_else(|error| {
+                            let font = font_across_areas(&workbook, sheet, &areas)
+                                .unwrap_or_else(|error| {
+                                    tracing::warn!(%error, "could not summarise the fonts of the selection");
+                                    None
+                                });
+                            let alignment = alignment_across_areas(&workbook, sheet, &areas)
+                                .unwrap_or_else(|error| {
                                     tracing::warn!(%error, "could not summarise the alignment of the selection");
                                     None
                                 });
@@ -247,7 +254,7 @@ impl Workspace {
             code_original,
             sample: opening.view.number.unwrap_or(1234.5678),
             date_system: opening.date_system,
-            range: opening.range,
+            areas: opening.areas,
             sheet: opening.sheet,
             generation: opening.generation,
             focus: cx.focus_handle(),
@@ -829,7 +836,7 @@ impl Workspace {
         let Some(dialog) = &self.format_dialog else {
             return;
         };
-        let range = dialog.range;
+        let areas = dialog.areas.clone();
         let number = dialog
             .number_edited(cx)
             .then(|| dialog.code.read(cx).value().trim().to_string());
@@ -878,13 +885,8 @@ impl Workspace {
             return;
         };
         if number.is_some() || !font.is_empty() || !alignment.is_empty() {
-            let wraps = alignment.contains(&StyleChange::Wrap(true));
             self.edit(window, cx, move |wb| {
-                apply_format(wb, sheet, range, number.as_deref(), &font, &alignment)?;
-                if wraps {
-                    grow_wrapped_rows(wb, sheet, range)?;
-                }
-                Ok(())
+                apply_format(wb, sheet, &areas, number.as_deref(), &font, &alignment)
             });
         }
         self.close_format_dialog(window, cx);
@@ -988,7 +990,7 @@ mod tests {
 
     fn apply(book: &mut Workbook, cells: &str, draft: &FontDraft, name: &str, size: &str) {
         let changes = draft.changes(name, size).unwrap();
-        apply_format(book, SHEET, range(cells), None, &changes, &[]).unwrap();
+        apply_format(book, SHEET, &[range(cells)], None, &changes, &[]).unwrap();
     }
 
     #[test]
@@ -1078,7 +1080,15 @@ mod tests {
     fn the_number_format_goes_in_the_same_undo_step_when_it_was_edited() {
         let mut book = two_fonts();
         let changes = [StyleChange::Strike(true)];
-        apply_format(&mut book, SHEET, range("A1"), Some("0.00%"), &changes, &[]).unwrap();
+        apply_format(
+            &mut book,
+            SHEET,
+            &[range("A1")],
+            Some("0.00%"),
+            &changes,
+            &[],
+        )
+        .unwrap();
         let after = book.cell(SHEET, at("A1")).style;
         assert_eq!(after.num_fmt, "0.00%");
         assert!(after.strike);
@@ -1113,7 +1123,7 @@ mod tests {
             StyleChange::ShrinkToFit(false),
             StyleChange::Rotation(Rotation::Degrees(45)),
         ];
-        apply_format(&mut book, SHEET, range("A1"), None, &[], &alignment).unwrap();
+        apply_format(&mut book, SHEET, &[range("A1")], None, &[], &alignment).unwrap();
         let after = book.cell(SHEET, at("A1")).style;
         assert!(after.wrap && !after.shrink);
         assert_eq!(after.rotation, Rotation::Degrees(45));

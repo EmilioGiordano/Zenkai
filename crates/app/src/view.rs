@@ -17,7 +17,7 @@ use zenkai_engine::{
 };
 use zenkai_grid::{
     CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
-    SheetView,
+    MAX_TYPED_PREVIEW_CELLS, SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -31,6 +31,7 @@ mod agent_calls;
 mod agent_chip;
 mod agent_files;
 mod agent_review;
+mod areas;
 mod chat_dock;
 mod close_dialog;
 mod closing;
@@ -70,9 +71,12 @@ mod format_dial;
 mod format_dialog_view;
 mod format_font_tab;
 mod format_painter;
+mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
 mod messages;
+#[cfg(test)]
+mod multi_area_paths;
 mod notice_card;
 mod notices;
 mod paste_special_alert;
@@ -135,6 +139,7 @@ mod whats_new;
 
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
+use areas::{Budget, in_areas_step, in_every_area, total_cells};
 use chat_dock::ChatDock;
 use region_scan::{Verdict, any_time};
 use zenkai_agent::settings::{HeldChange, PermissionMode};
@@ -1264,13 +1269,15 @@ impl Workspace {
     }
 
     fn insert_chart(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
         let Some(workbook) = document.workbook() else {
             return;
         };
-        let source = self.grid.read(cx).selection().range();
         self.chart = Some(ChartPanel::new(&workbook, document.sheet, source));
         cx.notify();
     }
@@ -1539,22 +1546,37 @@ impl Workspace {
                     self.commit_text(sheet, *pos, text.clone(), window, cx);
                 }
             }
-            GridEvent::CommitToSelection { pos, text, range } => {
+            GridEvent::CommitToSelection { pos, text, ranges } => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
-                let (pos, text, range) = (*pos, text.clone(), *range);
-                self.forget_review_range(sheet, range, cx);
-                self.show_typed(range, &text, cx);
-                self.edit(window, cx, move |wb| wb.fill_with(sheet, pos, &text, range));
+                let (pos, text, ranges) = (*pos, text.clone(), ranges.clone());
+                let previewed = total_cells(&ranges, Budget::Filled) <= MAX_TYPED_PREVIEW_CELLS;
+                for range in &ranges {
+                    self.forget_review_range(sheet, *range, cx);
+                    if previewed {
+                        self.show_typed(*range, &text, cx);
+                    }
+                }
+                self.edit(window, cx, move |wb| {
+                    in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
+                        wb.fill_with(sheet, pos, &text, range)
+                    })
+                });
             }
-            GridEvent::ClearRequested(range) => {
+            GridEvent::ClearRequested(ranges) => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
-                let range = *range;
-                self.forget_review_range(sheet, range, cx);
-                self.edit(window, cx, move |wb| wb.clear(sheet, range));
+                let ranges = ranges.clone();
+                for range in &ranges {
+                    self.forget_review_range(sheet, *range, cx);
+                }
+                self.edit(window, cx, move |wb| {
+                    in_every_area(wb, &ranges, Budget::Unlimited, |wb, range| {
+                        wb.clear(sheet, range)
+                    })
+                });
             }
             GridEvent::Jump { direction, extend } => self.jump(*direction, *extend, cx),
             GridEvent::ColumnResized { col, width } => {
@@ -2759,26 +2781,24 @@ impl Workspace {
         self.create_document(window, cx);
     }
 
-    fn selection(&self, cx: &App) -> Range {
-        self.grid.read(cx).selection().range()
-    }
-
     fn style(&mut self, change: StyleChange, window: &mut Window, cx: &mut Context<Self>) {
         self.last_style = Some(change.clone());
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
+        let areas = self.selected_areas(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
         let wraps = matches!(change, StyleChange::Wrap(true));
         self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.apply_style(sheet, range, change)?;
+            in_areas_step(wb, &areas, Budget::Styled, |wb| {
+                for range in &areas {
+                    wb.apply_style(sheet, *range, change.clone())?;
+                }
                 if widens {
-                    widen_for_numbers(wb, sheet, range)?;
+                    widen_for_numbers(wb, sheet, &areas)?;
                 }
                 if wraps {
-                    grow_wrapped_rows(wb, sheet, range)?;
+                    grow_wrapped_rows(wb, sheet, &areas)?;
                 }
                 Ok(())
             })
@@ -2830,10 +2850,12 @@ impl Workspace {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let Some(range) = self.single_area(cx) else {
+            return;
+        };
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.copy_request += 1;
-        let range = self.selection(cx);
         let scope = self.visible_mark.copy_scope();
         let shape = CopyShape::of(range, scope, self.grid.read(cx).layout())
             .leaving_out_rows(filtered_out(self.filter_view()));
@@ -2936,7 +2958,9 @@ impl Workspace {
     }
 
     fn select_visible_cells(&mut self, cx: &mut Context<Self>) {
-        let selection = self.selection(cx);
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let shape = CopyShape::of(
             selection,
             CopyScope::VisibleOnly,
@@ -2951,6 +2975,9 @@ impl Workspace {
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let Some(selection) = self.single_area(cx) else {
             return;
         };
         let Some(sheet) = self.active_sheet() else {
@@ -2981,7 +3008,6 @@ impl Workspace {
             origin.row.offset(i64::from(height.saturating_sub(1))),
             origin.col.offset(i64::from(width.saturating_sub(1))),
         );
-        let selection = self.selection(cx);
         let cut = internal.as_ref().is_some_and(|clip| clip.cut);
         let action = if cut {
             PasteAction::Cut
@@ -3092,6 +3118,9 @@ impl Workspace {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3120,7 +3149,6 @@ impl Workspace {
             origin.row.offset(height.saturating_sub(1)),
             origin.col.offset(width.saturating_sub(1)),
         );
-        let selection = self.selection(cx);
         let payload = (
             u32::try_from(height).unwrap_or(u32::MAX),
             u16::try_from(width).unwrap_or(u16::MAX),
@@ -3467,8 +3495,16 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let selection = self.selection(cx);
         let active = self.grid.read(cx).selection().active;
+        let selection = match action {
+            StructureEdit::FreezePanes => self.primary_area(cx),
+            _ => {
+                let Some(selection) = self.single_area(cx) else {
+                    return;
+                };
+                selection
+            }
+        };
         let rows = selection.rows();
         let cols = selection.cols();
         let whole_sheet_rows = rows == zenkai_types::MAX_ROWS;
@@ -3538,7 +3574,10 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        match selection_edit(insert, self.selection(cx)) {
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
+        match selection_edit(insert, selection) {
             Some(edit) => self.structure_edit(window, cx, edit),
             None => self.notify(Severity::Warning, t!("notice.select_rows_or_columns"), cx),
         }
@@ -3551,7 +3590,9 @@ impl Workspace {
         };
         // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
-        let range = self.selection(cx);
+        let Some(range) = self.single_area(cx) else {
+            return;
+        };
         if range.cell_count() == 1 {
             self.select_current_region_then(
                 window,
@@ -3590,7 +3631,7 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
+        let areas = self.selected_areas(cx);
         let active = self.grid.read(cx).selection().active;
         let Some(view) = self
             .documents
@@ -3609,9 +3650,11 @@ impl Workspace {
             return;
         };
         self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.set_number_format(sheet, range, &code)?;
-                widen_for_numbers(wb, sheet, range)
+            in_areas_step(wb, &areas, Budget::Styled, |wb| {
+                for range in &areas {
+                    wb.set_number_format(sheet, *range, &code)?;
+                }
+                widen_for_numbers(wb, sheet, &areas)
             })
         });
     }
@@ -3656,22 +3699,25 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
-        let whole_sheet = if rows {
-            range.rows() == zenkai_types::MAX_ROWS
+        let areas = self.selected_areas(cx);
+        let axis = if rows {
+            LineAxis::Row
         } else {
-            range.cols() == zenkai_types::MAX_COLS
+            LineAxis::Column
         };
+        let whole_sheet = Lines::union_of(axis, &areas).iter().any(|run| run.is_all());
         if hidden && whole_sheet {
             self.notify(Severity::Warning, t!("notice.cannot_hide_everything"), cx);
             return;
         }
         self.edit(window, cx, move |wb| {
-            if rows {
-                wb.set_rows_hidden(sheet, range, hidden)
-            } else {
-                wb.set_columns_hidden(sheet, range, hidden)
-            }
+            in_every_area(wb, &areas, Budget::Unlimited, |wb, range| {
+                if rows {
+                    wb.set_rows_hidden(sheet, range, hidden)
+                } else {
+                    wb.set_columns_hidden(sheet, range, hidden)
+                }
+            })
         });
     }
 
@@ -3758,7 +3804,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
+        let Some(range) = self.single_area(cx) else {
+            return;
+        };
         self.edit(window, cx, move |wb| wb.fill(sheet, range, down));
     }
 
@@ -3771,6 +3819,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
             return;
         };
@@ -3782,7 +3833,6 @@ impl Workspace {
             return;
         };
         let is_number = |pos: CellPos| matches!(contents(pos), Contents::Number(_));
-        let selection = self.selection(cx);
         if selection.start != selection.end {
             let found = auto_sum::totals(
                 selection,
@@ -4893,14 +4943,22 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ClearFormats, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
-                    let range = this.selection(cx);
-                    this.edit(window, cx, move |wb| wb.clear_formats(sheet, range));
+                    let areas = this.selected_areas(cx);
+                    this.edit(window, cx, move |wb| {
+                        in_every_area(wb, &areas, Budget::Styled, |wb, range| {
+                            wb.clear_formats(sheet, range)
+                        })
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearAll, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
-                    let range = this.selection(cx);
-                    this.edit(window, cx, move |wb| wb.clear_all(sheet, range));
+                    let areas = this.selected_areas(cx);
+                    this.edit(window, cx, move |wb| {
+                        in_every_area(wb, &areas, Budget::Styled, |wb, range| {
+                            wb.clear_all(sheet, range)
+                        })
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &CancelFormulaBar, window, cx| {
@@ -5031,8 +5089,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoTo, window, cx| this.open_go_to(window, cx)))
             .on_action(cx.listener(|this, _: &FillDown, window, cx| this.fill(true, window, cx)))
             .on_action(cx.listener(|this, _: &FillDownToData, window, cx| {
-                let source = this.selection(cx);
-                this.fill_down_to_data(source, FillGesture::Plain, window, cx)
+                if let Some(source) = this.single_area(cx) {
+                    this.fill_down_to_data(source, FillGesture::Plain, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &FillRight, window, cx| this.fill(false, window, cx)))
             .on_action(cx.listener(|this, _: &AutoSum, window, cx| {
@@ -5462,9 +5521,9 @@ fn enter_text(
             wb.set_input(sheet, pos, text)?;
             if wraps {
                 wb.apply_style(sheet, Range::single(pos), StyleChange::Wrap(true))?;
-                grow_wrapped_rows(wb, sheet, Range::single(pos))?;
+                grow_wrapped_rows(wb, sheet, &[Range::single(pos)])?;
             }
-            widen_for_numbers(wb, sheet, Range::single(pos))
+            widen_for_numbers(wb, sheet, &[Range::single(pos)])
         })
     })
 }
@@ -5472,22 +5531,22 @@ fn enter_text(
 // Excel widens a column that still has the default width when a formatted number or date
 // typed into it would only show as ####. General numbers are shortened when painted
 // instead, and text keeps overflowing.
-// Each default-width column of `range` grows to its widest formatted number, once.
-fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-    // Small ranges are read cell by cell, and so is the used part of a large one when it
-    // is small; otherwise only where the sheet has content.
-    let cells: Vec<CellPos> = if range.cell_count() <= MAX_AUTOFIT_CELLS as u64 {
-        range.positions().collect()
-    } else {
-        match range.clip_to(wb.used_end(sheet)) {
-            None => Vec::new(),
-            Some(used) if used.cell_count() <= MAX_AUTOFIT_CELLS as u64 => used
-                .positions()
-                .filter(|pos| !wb.input(sheet, *pos).is_empty())
-                .collect(),
-            Some(_) => wb.filled_cells_within(sheet, range, MAX_AUTOFIT_CELLS),
+// Each default-width column of the areas grows to its widest formatted number, once.
+// All the areas are measured together, so a column two of them share is widened once, to
+// the widest number of either, and the first MAX_AUTOFIT_CELLS cells are read in all.
+fn widen_for_numbers(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    areas: &[Range],
+) -> Result<(), EngineError> {
+    let mut cells: Vec<CellPos> = Vec::new();
+    for range in areas {
+        let room = MAX_AUTOFIT_CELLS - cells.len();
+        if room == 0 {
+            break;
         }
-    };
+        cells.extend(cells_to_widen(wb, sheet, *range, room));
+    }
     // Only the columns the cells are in are measured, once each.
     let cols: Vec<ColIdx> = cells
         .iter()
@@ -5518,16 +5577,38 @@ fn widen_for_numbers(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
     wb.set_column_widths(sheet, &widened)
 }
 
+// Small ranges are read cell by cell, and so is the used part of a large one when it is
+// small; otherwise only where the sheet has content. At most `room` cells.
+fn cells_to_widen(wb: &Workbook, sheet: SheetId, range: Range, room: usize) -> Vec<CellPos> {
+    if range.cell_count() <= room as u64 {
+        return range.positions().collect();
+    }
+    match range.clip_to(wb.used_end(sheet)) {
+        None => Vec::new(),
+        Some(used) if used.cell_count() <= room as u64 => used
+            .positions()
+            .filter(|pos| !wb.input(sheet, *pos).is_empty())
+            .collect(),
+        Some(_) => wb.filled_cells_within(sheet, range, room),
+    }
+}
+
 // Excel grows default-height rows to show every wrapped line; the line count is
 // estimated from the text length and column width, like the column autofit.
-// A range past MAX_AUTOFIT_CELLS keeps its row heights, as every cell of it would be read.
-fn grow_wrapped_rows(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<(), EngineError> {
-    if range.cell_count() > MAX_AUTOFIT_CELLS as u64 {
+// Areas that together pass MAX_AUTOFIT_CELLS keep their row heights, as every cell of
+// them would be read. A row two areas share grows once, to the tallest cell of either.
+fn grow_wrapped_rows(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    areas: &[Range],
+) -> Result<(), EngineError> {
+    if areas.iter().map(|range| range.cell_count()).sum::<u64>() > MAX_AUTOFIT_CELLS as u64 {
         return Ok(());
     }
     // Only the rows and columns the cells are in are measured, once each.
-    let cells: Vec<CellPos> = range
-        .positions()
+    let cells: Vec<CellPos> = areas
+        .iter()
+        .flat_map(Range::positions)
         .filter(|pos| !wb.input(sheet, *pos).is_empty())
         .collect();
     let rows: Vec<RowIdx> = cells
@@ -5581,9 +5662,9 @@ fn grow_wrapped_rows(wb: &mut Workbook, sheet: SheetId, range: Range) -> Result<
 #[cfg(test)]
 mod tests {
     use super::{
-        CHANGED_FILE_REPLACE, CHANGED_FILE_SAVE_AS, DelimitedAction, StructureEdit, TargetAction,
-        changed_file_answers, delimited_action, enter_text, grow_wrapped_rows, selection_edit,
-        target_action, widen_for_numbers,
+        AUTOFIT_CHAR_WIDTH, CHANGED_FILE_REPLACE, CHANGED_FILE_SAVE_AS, DelimitedAction,
+        StructureEdit, TargetAction, changed_file_answers, delimited_action, enter_text,
+        grow_wrapped_rows, selection_edit, target_action, widen_for_numbers,
     };
     use crate::files::TargetProbe;
     use zenkai_engine::{Engine, Workbook};
@@ -5769,7 +5850,7 @@ mod tests {
     fn formatting_a_number_that_no_longer_fits_widens_its_column() {
         let mut wb = Workbook::new_empty().unwrap();
         priced_number(&mut wb, "$#,##0.00");
-        widen_for_numbers(&mut wb, SHEET, Range::single(a1())).unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(column_is_widened(&wb));
     }
 
@@ -5777,7 +5858,7 @@ mod tests {
     fn a_number_in_general_format_does_not_widen_its_column() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "123456789012345").unwrap();
-        widen_for_numbers(&mut wb, SHEET, Range::single(a1())).unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(!column_is_widened(&wb));
     }
 
@@ -5787,7 +5868,7 @@ mod tests {
         wb.set_input(SHEET, a1(), "5").unwrap();
         wb.set_number_format(SHEET, Range::single(a1()), "0.0")
             .unwrap();
-        widen_for_numbers(&mut wb, SHEET, Range::single(a1())).unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert!(!column_is_widened(&wb));
     }
 
@@ -5796,7 +5877,7 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         priced_number(&mut wb, "$#,##0.00");
         wb.set_column_width(SHEET, a1().col, 40.0).unwrap();
-        widen_for_numbers(&mut wb, SHEET, Range::single(a1())).unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         let widths: Vec<f32> = wb
             .sizes(SHEET)
             .columns
@@ -5811,7 +5892,7 @@ mod tests {
     fn a_whole_column_widens_for_the_numbers_in_its_used_part() {
         let mut wb = Workbook::new_empty().unwrap();
         priced_number(&mut wb, "$#,##0.00");
-        widen_for_numbers(&mut wb, SHEET, Range::parse_a1("A1:A1048576").unwrap()).unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[Range::parse_a1("A1:A1048576").unwrap()]).unwrap();
         assert!(column_is_widened(&wb));
     }
 
@@ -5820,7 +5901,7 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         priced_number(&mut wb, "$#,##0.00");
         let elsewhere = Range::parse_a1("C3:D4").unwrap();
-        widen_for_numbers(&mut wb, SHEET, elsewhere).unwrap();
+        widen_for_numbers(&mut wb, SHEET, &[elsewhere]).unwrap();
         assert!(!column_is_widened(&wb));
     }
 
@@ -5828,7 +5909,7 @@ mod tests {
     fn long_wrapped_text_grows_a_default_height_row() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!(height > 2.0 * 19.0, "{height}");
     }
@@ -5842,7 +5923,7 @@ mod tests {
         wb.set_row_heights(SHEET, &own).unwrap();
         let rows: Vec<Vec<String>> = (0..90_000).map(|n| vec![format!("text {n}")]).collect();
         wb.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("A1:A90000").unwrap()).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("A1:A90000").unwrap()]).unwrap();
         assert!(row_height(&wb, RowIdx::clamped(1)).is_some_and(|height| height > 20.0));
         assert_eq!(row_height(&wb, RowIdx::clamped(0)), Some(30.0));
     }
@@ -5851,7 +5932,7 @@ mod tests {
     fn text_wrapping_to_two_lines_sets_a_two_line_row_height() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"x".repeat(10)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (2.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }
@@ -5860,7 +5941,7 @@ mod tests {
     fn text_that_fits_on_one_line_leaves_the_row_alone() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "short").unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
@@ -5868,7 +5949,7 @@ mod tests {
     fn numbers_never_grow_a_row() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "123456789012345678").unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
@@ -5878,7 +5959,7 @@ mod tests {
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
         wb.set_row_height(SHEET, a1().row, 30.0).unwrap();
         let before = row_height(&wb, a1().row);
-        grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         assert_eq!(row_height(&wb, a1().row), before);
     }
 
@@ -5886,7 +5967,7 @@ mod tests {
     fn wrapped_text_outside_the_range_does_not_grow_its_row() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("C3:D4").unwrap()).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("C3:D4").unwrap()]).unwrap();
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
@@ -5895,7 +5976,7 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
         let whole_sheet = Range::parse_a1("A1:XFD1048576").unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, whole_sheet).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[whole_sheet]).unwrap();
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
@@ -5905,7 +5986,7 @@ mod tests {
         let a3 = CellPos::parse_a1("A3").unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
         wb.set_input(SHEET, a3, &"word ".repeat(40)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("A1:XFD1").unwrap()).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("A1:XFD1").unwrap()]).unwrap();
         assert!(row_height(&wb, a1().row).is_some());
         assert_eq!(row_height(&wb, a3.row), None);
     }
@@ -5916,16 +5997,50 @@ mod tests {
         wb.set_input(SHEET, a1(), &"word ".repeat(10)).unwrap();
         let b1 = CellPos::parse_a1("B1").unwrap();
         wb.set_input(SHEET, b1, &"word ".repeat(20)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::parse_a1("A1:B1").unwrap()).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("A1:B1").unwrap()]).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (19.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
+    }
+
+    #[test]
+    fn a_row_shared_by_two_areas_grows_to_the_tallest_cell_of_either() {
+        let mut wb = Workbook::new_empty().unwrap();
+        wb.set_input(SHEET, a1(), &"word ".repeat(10)).unwrap();
+        let b1 = CellPos::parse_a1("B1").unwrap();
+        wb.set_input(SHEET, b1, &"word ".repeat(20)).unwrap();
+        let areas = [Range::single(a1()), Range::single(b1)];
+        grow_wrapped_rows(&mut wb, SHEET, &areas).unwrap();
+        let height = row_height(&wb, a1().row).unwrap();
+        assert!((height - (19.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
+    }
+
+    #[test]
+    fn a_column_shared_by_two_areas_widens_for_the_wider_number_of_either() {
+        let mut wb = Workbook::new_empty().unwrap();
+        let a3 = CellPos::parse_a1("A3").unwrap();
+        wb.set_input(SHEET, a1(), "1234.5").unwrap();
+        wb.set_input(SHEET, a3, "123456789012.5").unwrap();
+        for pos in [a1(), a3] {
+            wb.set_number_format(SHEET, Range::single(pos), "$#,##0.00")
+                .unwrap();
+        }
+        widen_for_numbers(&mut wb, SHEET, &[Range::single(a1()), Range::single(a3)]).unwrap();
+        let widths: Vec<f32> = wb
+            .sizes(SHEET)
+            .columns
+            .iter()
+            .map(|span| span.width)
+            .collect();
+        assert_eq!(widths.len(), 1);
+        let needed = "$123,456,789,012.50".len() as f32 * AUTOFIT_CHAR_WIDTH + 12.0;
+        assert!(widths[0] >= needed - 1.0, "{} < {needed}", widths[0]);
     }
 
     #[test]
     fn a_very_long_text_stops_growing_at_twenty_lines() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"x".repeat(20_000)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, Range::single(a1())).unwrap();
+        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (20.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }

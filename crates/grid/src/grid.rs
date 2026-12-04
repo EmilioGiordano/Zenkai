@@ -184,7 +184,7 @@ pub enum GridEvent {
         direction: Direction,
         extend: bool,
     },
-    ClearRequested(Range),
+    ClearRequested(Vec<Range>),
     EndRequested {
         extend: bool,
     },
@@ -209,7 +209,7 @@ pub enum GridEvent {
     CommitToSelection {
         pos: CellPos,
         text: String,
-        range: Range,
+        ranges: Vec<Range>,
     },
     AutoFitRequested(ColIdx),
     FilterButton(ColIdx),
@@ -445,6 +445,13 @@ impl Grid {
 
     pub fn selection(&self) -> Selection {
         self.selection
+    }
+
+    // Every selected area, the one holding the active cell first.
+    pub fn selected_areas(&self) -> Vec<Range> {
+        std::iter::once(self.selection.range())
+            .chain(self.extra_ranges.iter().copied())
+            .collect()
     }
 
     pub fn layout(&self) -> &Layout {
@@ -1512,7 +1519,9 @@ impl Grid {
         }
         let hit = self.hit(event.position);
         self.menu_target = menu_target_of(&hit);
-        if let Some((active, corner)) = right_click_selection(&hit, self.selection.range()) {
+        if let Some((active, corner)) =
+            right_click_selection(&hit, self.selection.range(), &self.extra_ranges)
+        {
             self.select(active, corner, cx);
         }
     }
@@ -1952,13 +1961,21 @@ enum Hit {
     Cell(CellPos),
 }
 
-// What a right click selects first, so the menu acts on what it was opened over. Only the
-// first area counts: a click over an extra area selects that cell and drops the rest.
-fn right_click_selection(hit: &Hit, range: Range) -> Option<(CellPos, CellPos)> {
+// What a right click selects first, so the menu acts on what it was opened over. A cell
+// inside any selected area keeps the whole selection; headers only look at the first area.
+fn right_click_selection(
+    hit: &Hit,
+    range: Range,
+    extra_areas: &[Range],
+) -> Option<(CellPos, CellPos)> {
     let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
     let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
     match *hit {
-        Hit::Cell(pos) if !range.contains(pos) => Some((pos, pos)),
+        Hit::Cell(pos)
+            if !range.contains(pos) && !extra_areas.iter().any(|area| area.contains(pos)) =>
+        {
+            Some((pos, pos))
+        }
         Hit::RowHeader(row)
             if !(whole_rows && (range.start.row..=range.end.row).contains(&row)) =>
         {
@@ -2223,7 +2240,7 @@ impl Render for Grid {
                 cx.emit(GridEvent::CommitToSelection {
                     pos: editor.pos,
                     text: editor.text,
-                    range: g.selection.range(),
+                    ranges: g.selected_areas(),
                 });
                 cx.emit(GridEvent::EditChanged);
                 cx.notify();
@@ -2299,7 +2316,7 @@ impl Render for Grid {
                         cx.emit(GridEvent::EditChanged);
                         cx.notify();
                     }
-                    None => cx.emit(GridEvent::ClearRequested(g.selection.range())),
+                    None => cx.emit(GridEvent::ClearRequested(g.selected_areas())),
                 }),
             )
             .on_action(cx.listener(|g, _: &DeleteBackward, _, cx| {
@@ -2731,10 +2748,27 @@ mod tests {
     fn a_right_click_outside_the_first_area_selects_the_cell_under_it() {
         let first = Range::new(pos("A1"), pos("B2"));
         assert_eq!(
-            right_click_selection(&Hit::Cell(pos("D4")), first),
+            right_click_selection(&Hit::Cell(pos("D4")), first, &[]),
             Some((pos("D4"), pos("D4")))
         );
-        assert_eq!(right_click_selection(&Hit::Cell(pos("B2")), first), None);
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("B2")), first, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_right_click_inside_an_extra_area_keeps_every_area_selected() {
+        let first = Range::new(pos("A1"), pos("B2"));
+        let extra = [Range::new(pos("D4"), pos("E5"))];
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("E5")), first, &extra),
+            None
+        );
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("G7")), first, &extra),
+            Some((pos("G7"), pos("G7")))
+        );
     }
 
     #[test]
@@ -2744,24 +2778,24 @@ mod tests {
             CellPos::new(RowIdx::clamped(1), ColIdx::LAST),
         );
         assert_eq!(
-            right_click_selection(&Hit::RowHeader(RowIdx::clamped(1)), rows),
+            right_click_selection(&Hit::RowHeader(RowIdx::clamped(1)), rows, &[]),
             None
         );
         assert_eq!(
-            right_click_selection(&Hit::RowHeader(RowIdx::clamped(5)), rows),
+            right_click_selection(&Hit::RowHeader(RowIdx::clamped(5)), rows, &[]),
             Some((
                 CellPos::new(RowIdx::clamped(5), ColIdx::default()),
                 CellPos::new(RowIdx::clamped(5), ColIdx::LAST)
             ))
         );
         assert_eq!(
-            right_click_selection(&Hit::ColHeader(ColIdx::clamped(2)), rows),
+            right_click_selection(&Hit::ColHeader(ColIdx::clamped(2)), rows, &[]),
             Some((
                 CellPos::new(RowIdx::default(), ColIdx::clamped(2)),
                 CellPos::new(RowIdx::LAST, ColIdx::clamped(2))
             ))
         );
-        assert_eq!(right_click_selection(&Hit::Corner, rows), None);
+        assert_eq!(right_click_selection(&Hit::Corner, rows, &[]), None);
     }
 
     #[test]
