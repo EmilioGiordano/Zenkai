@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estilo calmo en diálogos — Alto contraste</title>
+<style>
+:root{
+  --ui:system-ui,"Segoe UI",-apple-system,BlinkMacSystemFont,sans-serif;
+  --mono:"Cascadia Mono","Consolas",ui-monospace,Menlo,monospace;
+  /* High Contrast tokens (matches crates/app/src/theme.rs::apply_high_contrast) */
+  --bg:#000000;
+  --ink:#ffffff;
+  --muted:#ffffff;
+  --line:#ffffff;
+  --focus:#ffff00;
+  --hover:#333333;
+  --pri-bg:#ffff00;
+  --pri-fg:#000000;
+  --danger:#ff6b6b;
+  --off:#a0a0a0;
+}
+
+*,*::before,*::after{box-sizing:border-box}
+body{
+  margin:0;
+  padding:28px 32px 56px;
+  font:13px/1.45 var(--ui);
+  background:var(--bg);
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+}
+h1{font-size:18px;font-weight:600;color:var(--focus);margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:14px;font-weight:600;color:var(--focus);margin:32px 0 12px}
+p.lead{margin:0 0 20px;max-width:980px;font-size:12.5px;line-height:1.6}
+code{font-family:var(--mono);font-size:11.5px;color:var(--focus)}
+
+.pair{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:10px}
+figcaption{font-size:12px;line-height:1.5;max-width:548px;color:var(--ink)}
+figcaption b{color:var(--focus);font-weight:600}
+
+.stage{
+  background:var(--bg);
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:24px 18px;
+  display:flex;
+  justify-content:center;
+}
+
+.hc-dlg{
+  width:var(--w,520px);
+  background:var(--bg);
+  color:var(--ink);
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:20px;
+  display:flex;
+  flex-direction:column;
+  gap:16px;
+}
+.hc-dlg .hd{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.hc-dlg .ti{font-size:16px;font-weight:600;line-height:22px;color:var(--ink)}
+.hc-dlg .st{font-size:12px;line-height:18px;color:var(--ink);white-space:nowrap}
+.hc-dlg .ins{margin:-8px 0 0;font-size:13px;line-height:19px;color:var(--ink)}
+
+/* High Contrast keeps crisp 1px white group boxes */
+.hc-grp{
+  border:1px solid var(--line);
+  border-radius:6px;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.hc-grp.off{border-color:var(--off);color:var(--off)}
+.hc-grp.off .sec-title,.hc-grp.off .lab{color:var(--off)}
+.hc-grp.off .c-dot{border-color:var(--off)}
+.hc-grp.off .c-dot.on{border-color:var(--off)}
+.hc-grp.off .c-dot.on::after{background:var(--off)}
+.sec-wrap{display:flex;flex-direction:column;gap:6px}
+
+.sec-title{font-size:12px;font-weight:600;line-height:16px;color:var(--ink);margin-bottom:4px}
+.cols{display:flex;gap:28px}
+.cols > div{display:flex;flex-direction:column;gap:4px}
+.opt{
+  display:flex;align-items:flex-start;gap:10px;
+  padding:4px 6px;margin:0 -6px;min-height:28px;border-radius:5px;
+}
+.opt.mid{align-items:center}
+.opt.kf-row{background:var(--bg);box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--focus)}
+.opt .tx{display:flex;flex-direction:column;min-width:0;flex:1}
+.lab{font-size:13px;line-height:20px;color:var(--ink)}
+.ex{font-size:12px;line-height:16px;color:var(--ink);margin-top:1px}
+.hint-note{font-size:12px;line-height:16px;color:var(--ink);margin-top:0}
+
+.c-dot{
+  width:16px;height:16px;border-radius:50%;
+  border:1.5px solid var(--line);
+  background:var(--bg);
+  flex:none;margin-top:2px;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.opt.mid .c-dot,.inline-ctrl .c-dot{margin-top:0}
+.c-dot.on{border-color:var(--focus)}
+.c-dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--focus)}
+
+.c-box{
+  width:16px;height:16px;border-radius:4px;
+  border:1.5px solid var(--line);
+  background:var(--bg);
+  flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--pri-fg);
+}
+.c-box.on{background:var(--focus);border-color:var(--focus)}
+
+.inl{display:flex;align-items:center;gap:10px;min-height:30px}
+.c-tf{
+  height:30px;min-width:64px;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--bg);
+  color:var(--ink);
+  padding:0 10px;
+  display:inline-flex;align-items:center;
+  font-family:var(--mono);font-size:12.5px;
+}
+.c-tf.compact{height:28px;padding:0 8px}
+.c-tf.wide{flex:1;min-width:0}
+.c-tf.hov{background:var(--hover)}
+.c-tf.fo{border-color:var(--focus);box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--focus)}
+.c-tf.bad{border-color:var(--danger)}
+.c-tf.bad.fo{border-color:var(--danger);box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--danger)}
+.caret{display:inline-block;width:2px;height:14px;background:var(--focus);margin-left:1px}
+
+.c-cb{
+  height:30px;width:120px;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--bg);
+  color:var(--ink);
+  padding:0 10px;
+  display:inline-flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:13px;
+}
+.c-cb.hov{background:var(--hover)}
+.c-cb.kf{box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--focus)}
+.c-cb.off{border-color:var(--off);color:var(--off)}
+.c-cb.off .chev{color:var(--off)}
+.big-q{font-family:var(--mono);font-size:17px;line-height:18px}
+.chev{color:var(--ink);flex:none}
+
+.pv-wrap{display:flex;flex-direction:column;gap:8px}
+.pv-frame{border:1px solid var(--line);border-radius:6px;background:var(--bg);overflow:hidden}
+.hc-dlg table.tb{border-collapse:collapse;font-family:var(--mono);font-size:12px;width:100%}
+.hc-dlg .tb td{padding:6px 12px;text-align:left;color:var(--ink);border-bottom:1px solid var(--line);border-right:1px solid var(--line)}
+.hc-dlg .tb tr:last-child td{border-bottom:none}
+.hc-dlg .tb td:last-child{border-right:none}
+
+.hc-two{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.hc-col{display:flex;flex-direction:column;gap:14px;min-width:0}
+
+.hc-foot{display:flex;align-items:center;gap:8px;padding-top:14px;border-top:1px solid var(--line)}
+.hc-foot .gap{flex:1}
+.c-btn{
+  min-width:80px;height:30px;padding:0 14px;border-radius:6px;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:13px;font-weight:500;line-height:18px;
+  border:1px solid var(--line);
+  background:var(--bg);color:var(--ink);
+}
+.c-btn.hov{background:var(--hover)}
+.c-btn.kf{box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--focus)}
+.c-btn.pri{
+  background:var(--pri-bg);border-color:var(--pri-bg);
+  color:var(--pri-fg);font-weight:600;
+}
+.c-btn.pri.hov{background:var(--hover);border-color:var(--line);color:var(--ink)}
+.c-btn.pri.kf{box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--focus)}
+.c-btn.dis{border-color:var(--off);color:var(--off)}
+
+.states-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(270px,1fr));
+  gap:16px;
+  max-width:1160px;
+}
+.state-card{
+  background:var(--bg);
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:16px 18px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.state-card h3{margin:0;font-size:12.5px;font-weight:600;color:var(--focus)}
+.st-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.st-lbl{font-size:11.5px;color:var(--ink);flex:none}
+.err-line{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--danger)}
+</style>
+</head>
+<body>
+
+<h1>Estilo calmo en diálogos — Alto contraste (issue #473)</h1>
+<p class="lead">
+  En Alto contraste se conserva el ritmo espaciado y la jerarquía con líneas sólidas y sombras exclusivamente exteriores (sin <code>inset</code>) sobre fondos opacos: cajas de grupo con borde blanco <code>1 px</code> (<b>21.0:1</b>), hover uniforme con relleno <code>#333333</code> y borde blanco (<b>12.63:1</b>, sin borde amarillo para reservar el amarillo al foco), foco en todos los controles con separación negra de <code>1 px</code> + anillo exterior amarillo de <code>2 px</code> (<b>19.56:1</b>), controles deshabilitados en <code>#a0a0a0</code> sólido (<b>8.03:1</b>) y botón primario amarillo con texto negro.
+</p>
+
+<h2>1. Diálogos principales</h2>
+<div class="pair">
+  <figure>
+    <div class="stage">
+      <div class="hc-dlg" role="dialog" aria-label="Asistente para convertir texto en columnas - Paso 2 de 3" style="--w:520px">
+        <div class="hd">
+          <span class="ti">Asistente para convertir texto en columnas</span>
+          <span class="st">Paso 2 de 3</span>
+        </div>
+        <p class="ins">Esta pantalla te permite establecer los delimitadores que contienen tus datos.</p>
+
+        <div class="hc-grp" role="group" aria-label="Delimitadores">
+          <div class="sec-title">Delimitadores</div>
+          <div class="cols">
+            <div>
+              <div class="opt mid" role="checkbox" aria-checked="false"><span class="c-box"></span><span class="lab">Tabulación</span></div>
+              <div class="opt mid" role="checkbox" aria-checked="false"><span class="c-box"></span><span class="lab">Punto y coma</span></div>
+              <div class="opt mid" role="checkbox" aria-checked="true">
+                <span class="c-box on"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2L5 9l4.8-5.8"/></svg></span>
+                <span class="lab">Coma</span>
+              </div>
+            </div>
+            <div>
+              <div class="opt mid" role="checkbox" aria-checked="false"><span class="c-box"></span><span class="lab">Espacio</span></div>
+              <div class="inl" style="gap:8px">
+                <div class="opt mid inline-ctrl" role="checkbox" aria-checked="true" style="margin:0;padding:4px 0">
+                  <span class="c-box on"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2L5 9l4.8-5.8"/></svg></span>
+                  <span class="lab">Otro:</span>
+                </div>
+                <span class="c-tf compact fo" role="textbox" aria-label="Otro">|<span class="caret"></span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="opt mid" role="checkbox" aria-checked="false" style="margin:0;padding:0"><span class="c-box"></span><span class="lab">Considerar delimitadores consecutivos como uno solo</span></div>
+        <div class="inl">
+          <span class="lab">Calificador de texto:</span>
+          <span class="c-cb" role="combobox" aria-label="Calificador de texto" aria-expanded="false">
+            <span class="big-q">"</span>
+            <svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+          </span>
+        </div>
+
+        <div class="pv-wrap">
+          <div class="sec-title" style="margin:0">Vista previa de las primeras 100 filas:</div>
+          <div class="pv-frame">
+            <table class="tb">
+              <tr><td>ana</td><td>10</td></tr>
+              <tr><td>pepe</td><td>1230</td></tr>
+              <tr><td>pepon</td><td>430</td></tr>
+            </table>
+          </div>
+        </div>
+
+        <div class="hc-foot">
+          <span class="gap"></span>
+          <span class="c-btn">Cancelar</span>
+          <span class="c-btn">&lt; Atrás</span>
+          <span class="c-btn pri">Siguiente &gt;</span>
+          <span class="c-btn">Finalizar</span>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>Texto en columnas — Paso 2:</b> el campo <code>Otro:</code> enfocado usa separación negra de 1 px + anillo exterior amarillo de 2 px (<b>19.56:1</b>, sin <code>inset</code>), el grupo <code>Delimitadores</code> conserva su borde blanco de 1 px y el desplegable permanece nítido sin sombras suaves.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="stage">
+      <div class="hc-dlg" role="dialog" aria-label="Series" style="--w:480px">
+        <div class="hd"><span class="ti">Series</span></div>
+        <div class="hc-two">
+          <div class="hc-col">
+            <div class="hc-grp" role="radiogroup" aria-label="Series en">
+              <div class="sec-title">Series en</div>
+              <div class="opt mid" role="radio" aria-checked="false"><span class="c-dot"></span><span class="lab">Filas</span></div>
+              <div class="opt mid" role="radio" aria-checked="true"><span class="c-dot on"></span><span class="lab">Columnas</span></div>
+            </div>
+            <div class="hc-grp" role="radiogroup" aria-label="Tipo">
+              <div class="sec-title">Tipo</div>
+              <div class="opt kf-row" role="radio" aria-checked="true"><span class="c-dot on"></span><span class="tx"><span class="lab">Lineal</span><span class="ex">Suma: 1, 2, 3…</span></span></div>
+              <div class="opt" role="radio" aria-checked="false"><span class="c-dot"></span><span class="tx"><span class="lab">Geométrica</span><span class="ex">Multiplica: 1, 2, 4, 8…</span></span></div>
+              <div class="opt" role="radio" aria-checked="false"><span class="c-dot"></span><span class="tx"><span class="lab">Cronológica</span><span class="ex">Fechas: días, meses…</span></span></div>
+              <div class="opt" role="radio" aria-checked="false"><span class="c-dot"></span><span class="tx"><span class="lab">Autorrellenar</span><span class="ex">Patrón: T1, T2, T3…</span></span></div>
+            </div>
+          </div>
+
+          <div class="hc-col">
+            <div class="sec-wrap">
+              <div class="hc-grp off" role="radiogroup" aria-label="Unidad de tiempo">
+                <div class="sec-title">Unidad de tiempo</div>
+                <div class="opt mid" role="radio" aria-checked="true"><span class="c-dot on"></span><span class="lab">Día</span></div>
+                <div class="opt mid" role="radio" aria-checked="false"><span class="c-dot"></span><span class="lab">Día laborable</span></div>
+                <div class="opt mid" role="radio" aria-checked="false"><span class="c-dot"></span><span class="lab">Mes</span></div>
+                <div class="opt mid" role="radio" aria-checked="false"><span class="c-dot"></span><span class="lab">Año</span></div>
+              </div>
+              <div class="hint-note">Disponible con el tipo Cronológica.</div>
+            </div>
+            <div class="inl"><span class="lab" style="width:84px;flex:none">Incremento:</span><span class="c-tf wide" role="textbox">1</span></div>
+            <div class="inl"><span class="lab" style="width:84px;flex:none">Límite:</span><span class="c-tf wide" role="textbox">&nbsp;</span></div>
+          </div>
+        </div>
+        <div class="hc-foot">
+          <span class="gap"></span>
+          <span class="c-btn">Cancelar</span>
+          <span class="c-btn pri">Aceptar</span>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>Series:</b> foco de teclado en <code>Lineal</code> sobre fondo opaco <code>#000000</code> con separación negra de 1 px + anillo exterior amarillo sólido de 2 px (<b>19.56:1</b>); <code>Unidad de tiempo</code> deshabilitada en <code>#a0a0a0</code> sólido (<b>8.03:1</b>) y nota «Disponible con el tipo Cronológica.» fuera del recuadro en blanco pleno (<b>21.0:1</b>).</figcaption>
+  </figure>
+</div>
+
+<h2>2. Estados de cada primitiva (Alto contraste)</h2>
+<div class="states-grid">
+  <div class="state-card">
+    <h3>Campo de texto</h3>
+    <div class="st-row"><span class="st-lbl">Reposo</span><span class="c-tf" style="width:136px">$A$1</span></div>
+    <div class="st-row"><span class="st-lbl">Hover (relleno #333333)</span><span class="c-tf hov" style="width:136px">$A$1</span></div>
+    <div class="st-row"><span class="st-lbl">Foco (anillo ext. 2 px)</span><span class="c-tf fo" style="width:136px">$A$1<span class="caret"></span></span></div>
+    <div class="st-row"><span class="st-lbl">Error con foco (cursor + anillo)</span><span class="c-tf bad fo" style="width:136px">abc<span class="caret"></span></span></div>
+    <div class="err-line">
+      <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="5.5"/><path d="M4.8 4.8l4.4 4.4M9.2 4.8l-4.4 4.4"/></svg>
+      <span>El incremento debe ser un número.</span>
+    </div>
+  </div>
+
+  <div class="state-card">
+    <h3>Desplegable (Combobox)</h3>
+    <div class="st-row">
+      <span class="st-lbl">Reposo / Tras clic</span>
+      <span class="c-cb"><span class="big-q">"</span><svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></span>
+    </div>
+    <div class="st-row">
+      <span class="st-lbl">Hover</span>
+      <span class="c-cb hov"><span class="big-q">"</span><svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></span>
+    </div>
+    <div class="st-row">
+      <span class="st-lbl">Foco teclado</span>
+      <span class="c-cb kf"><span>DMA</span><svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></span>
+    </div>
+    <div class="st-row">
+      <span class="st-lbl">Deshabilitado</span>
+      <span class="c-cb off"><span>DMA</span><svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></span>
+    </div>
+  </div>
+
+  <div class="state-card">
+    <h3>Casilla y botón de opción</h3>
+    <div class="st-row">
+      <span class="st-lbl">Marcada (clic, sin anillo)</span>
+      <span style="display:inline-flex;align-items:center;gap:14px">
+        <span style="display:inline-flex;align-items:center;gap:8px"><span class="c-box on"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2L5 9l4.8-5.8"/></svg></span><span class="lab">Coma</span></span>
+        <span style="display:inline-flex;align-items:center;gap:8px"><span class="c-dot on" style="margin:0"></span><span class="lab">Columnas</span></span>
+      </span>
+    </div>
+    <div class="st-row">
+      <span class="st-lbl">Foco teclado (marcada)</span>
+      <span class="opt mid kf-row" style="margin:0">
+        <span class="c-box on"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2L5 9l4.8-5.8"/></svg></span>
+        <span class="lab">Coma</span>
+      </span>
+    </div>
+    <div class="st-row">
+      <span class="st-lbl">Foco teclado (sin marcar)</span>
+      <span class="opt mid kf-row" style="margin:0">
+        <span class="c-dot" style="margin:0"></span>
+        <span class="lab">Filas</span>
+      </span>
+    </div>
+  </div>
+
+  <div class="state-card">
+    <h3>Botón primario y secundario</h3>
+    <div class="st-row"><span class="st-lbl">Reposo / Clic</span><span style="display:flex;gap:8px"><span class="c-btn">Cancelar</span><span class="c-btn pri">Aceptar</span></span></div>
+    <div class="st-row"><span class="st-lbl">Hover</span><span style="display:flex;gap:8px"><span class="c-btn hov">Cancelar</span><span class="c-btn pri hov">Aceptar</span></span></div>
+    <div class="st-row"><span class="st-lbl">Foco teclado</span><span style="display:flex;gap:8px"><span class="c-btn kf">Cancelar</span><span class="c-btn pri kf">Aceptar</span></span></div>
+    <div class="st-row"><span class="st-lbl">Deshabilitado</span><span class="c-btn dis">&lt; Atrás</span></div>
+  </div>
+</div>
+
+</body>
+</html>
