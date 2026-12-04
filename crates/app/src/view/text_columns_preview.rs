@@ -8,7 +8,7 @@ use super::Workspace;
 use super::text_columns::{Step, Wizard};
 use super::text_columns_model::Kind;
 use crate::calm::Calm;
-use crate::focus_ring::{flush_ring, keyboard_focus};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 const SCROLL_STEP: f32 = 48.0;
@@ -47,7 +47,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let scroll = wizard.preview_scroll.clone();
         let key_scroll = scroll.clone();
         let focused = keyboard_focus(&wizard.preview_focus, window, cx);
@@ -70,7 +70,11 @@ impl Workspace {
                     .role(Role::Region)
                     .aria_label(t!("ttc.preview"))
                     .track_focus(&wizard.preview_focus)
-                    .when(focused, |region| region.shadow(flush_ring(&calm)))
+                    .when(focused, |region| {
+                        region
+                            .border_color(calm.keyboard_border())
+                            .shadow(calm.flush_focus())
+                    })
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
                         let (columns, lines) = match event.keystroke.key.as_str() {
                             "left" => (-1.0, 0.0),
@@ -92,9 +96,6 @@ impl Workspace {
         v_flex()
             .gap_1()
             .p(rem_px(8.0))
-            .rounded_md()
-            .border_1()
-            .border_color(calm.hairline)
             .child(div().text_xs().text_color(calm.muted_text).child(caption))
             .child(frame)
             .when(no_breaks, |preview| {
