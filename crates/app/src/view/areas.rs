@@ -98,8 +98,12 @@ impl Workspace {
         Some(self.primary_area(cx))
     }
 
+    // The grid keeps its selection while a text, PDF or notes tab is on screen; the areas it
+    // holds then belong to no command, so none is refused for them.
     pub(super) fn refuse_several_areas(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.grid.read(cx).selected_areas().len() < 2 {
+        if self.documents.sheet_on_screen().is_none()
+            || self.grid.read(cx).selected_areas().len() < 2
+        {
             return false;
         }
         self.notify(Severity::Warning, t!("notice.multiple_selections"), cx);
