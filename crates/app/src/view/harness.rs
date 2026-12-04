@@ -106,6 +106,28 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn select_areas(&mut self, areas: &[&str]) {
+        let ranges: Vec<Range> = areas
+            .iter()
+            .map(|area| Range::parse_a1(area).unwrap_or_else(|| panic!("{area} is not a range")))
+            .collect();
+        let grid = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.grid.clone());
+        grid.update(self.cx, |grid, cx| grid.select_ranges(&ranges, cx));
+        self.settle();
+    }
+
+    pub(super) fn notice_texts(&mut self) -> Vec<String> {
+        self.update(|workspace, _| {
+            workspace
+                .notices
+                .newest_first()
+                .map(|notice| notice.text.to_string())
+                .collect()
+        })
+    }
+
     pub(super) fn drawn_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.settle();
         VisualTestContext::from_window(self.window, self.cx).debug_bounds(selector)

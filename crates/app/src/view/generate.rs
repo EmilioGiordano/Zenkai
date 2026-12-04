@@ -37,6 +37,9 @@ impl Workspace {
         {
             return;
         }
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -61,7 +64,6 @@ impl Workspace {
             .get(sheet.0 as usize)
             .map(|info| info.name.clone())
             .unwrap_or_default();
-        let selection = self.selection(cx);
         let Some(workbook) = document.workbook() else {
             self.notify(Severity::Warning, t!("generate.recalculating"), cx);
             return;

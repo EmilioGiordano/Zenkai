@@ -96,7 +96,9 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() || !self.format_painter.is_active() {
             return;
         }
-        let target = self.selection(cx);
+        let Some(target) = self.single_area(cx) else {
+            return;
+        };
         self.step_format_painter(Input::Paint(target), window, cx);
     }
 
@@ -178,12 +180,10 @@ impl Workspace {
         }
     }
 
-    fn painter_selection(&self, cx: &App) -> Option<Source> {
+    fn painter_selection(&mut self, cx: &mut Context<Self>) -> Option<Source> {
+        let range = self.single_area(cx)?;
         let sheet = self.documents.active()?.sheet;
-        Some(Source {
-            sheet,
-            range: self.selection(cx),
-        })
+        Some(Source { sheet, range })
     }
 
     fn step_format_painter(&mut self, input: Input, window: &mut Window, cx: &mut Context<Self>) {

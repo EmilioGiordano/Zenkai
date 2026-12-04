@@ -31,6 +31,7 @@ mod agent_calls;
 mod agent_chip;
 mod agent_files;
 mod agent_review;
+mod areas;
 mod chat_dock;
 mod close_dialog;
 mod closing;
@@ -73,6 +74,8 @@ mod format_painter;
 mod goal_seek;
 mod goal_seek_dialog;
 mod messages;
+#[cfg(test)]
+mod multi_area_paths;
 mod notice_card;
 mod notices;
 mod paste_special_alert;
@@ -132,6 +135,7 @@ mod whats_new;
 
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
+use areas::in_every_area;
 use chat_dock::ChatDock;
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
@@ -1245,13 +1249,15 @@ impl Workspace {
     }
 
     fn insert_chart(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
         let Some(workbook) = document.workbook() else {
             return;
         };
-        let source = self.grid.read(cx).selection().range();
         self.chart = Some(ChartPanel::new(&workbook, document.sheet, source));
         cx.notify();
     }
@@ -1520,22 +1526,32 @@ impl Workspace {
                     self.commit_text(sheet, *pos, text.clone(), window, cx);
                 }
             }
-            GridEvent::CommitToSelection { pos, text, range } => {
+            GridEvent::CommitToSelection { pos, text, ranges } => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
-                let (pos, text, range) = (*pos, text.clone(), *range);
-                self.forget_review_range(sheet, range, cx);
-                self.show_typed(range, &text, cx);
-                self.edit(window, cx, move |wb| wb.fill_with(sheet, pos, &text, range));
+                let (pos, text, ranges) = (*pos, text.clone(), ranges.clone());
+                for range in &ranges {
+                    self.forget_review_range(sheet, *range, cx);
+                    self.show_typed(*range, &text, cx);
+                }
+                self.edit(window, cx, move |wb| {
+                    in_every_area(wb, &ranges, |wb, range| {
+                        wb.fill_with(sheet, pos, &text, range)
+                    })
+                });
             }
-            GridEvent::ClearRequested(range) => {
+            GridEvent::ClearRequested(ranges) => {
                 let Some(sheet) = self.active_sheet() else {
                     return;
                 };
-                let range = *range;
-                self.forget_review_range(sheet, range, cx);
-                self.edit(window, cx, move |wb| wb.clear(sheet, range));
+                let ranges = ranges.clone();
+                for range in &ranges {
+                    self.forget_review_range(sheet, *range, cx);
+                }
+                self.edit(window, cx, move |wb| {
+                    in_every_area(wb, &ranges, |wb, range| wb.clear(sheet, range))
+                });
             }
             GridEvent::Jump { direction, extend } => self.jump(*direction, *extend, cx),
             GridEvent::ColumnResized { col, width } => {
@@ -2740,28 +2756,26 @@ impl Workspace {
         self.create_document(window, cx);
     }
 
-    fn selection(&self, cx: &App) -> Range {
-        self.grid.read(cx).selection().range()
-    }
-
     fn style(&mut self, change: StyleChange, window: &mut Window, cx: &mut Context<Self>) {
         self.last_style = Some(change.clone());
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
+        let areas = self.selected_areas(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
         let wraps = matches!(change, StyleChange::Wrap(true));
         self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.apply_style(sheet, range, change)?;
-                if widens {
-                    widen_for_numbers(wb, sheet, range)?;
-                }
-                if wraps {
-                    grow_wrapped_rows(wb, sheet, range)?;
-                }
-                Ok(())
+            in_every_area(wb, &areas, |wb, range| {
+                wb.as_one_undo_step(|wb| {
+                    wb.apply_style(sheet, range, change.clone())?;
+                    if widens {
+                        widen_for_numbers(wb, sheet, range)?;
+                    }
+                    if wraps {
+                        grow_wrapped_rows(wb, sheet, range)?;
+                    }
+                    Ok(())
+                })
             })
         });
     }
@@ -2811,10 +2825,12 @@ impl Workspace {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let Some(range) = self.single_area(cx) else {
+            return;
+        };
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.copy_request += 1;
-        let range = self.selection(cx);
         let scope = self.visible_mark.copy_scope();
         let shape = CopyShape::of(range, scope, self.grid.read(cx).layout())
             .leaving_out_rows(filtered_out(self.filter_view()));
@@ -2917,7 +2933,9 @@ impl Workspace {
     }
 
     fn select_visible_cells(&mut self, cx: &mut Context<Self>) {
-        let selection = self.selection(cx);
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let shape = CopyShape::of(
             selection,
             CopyScope::VisibleOnly,
@@ -2932,6 +2950,9 @@ impl Workspace {
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let Some(selection) = self.single_area(cx) else {
             return;
         };
         let Some(sheet) = self.active_sheet() else {
@@ -2962,7 +2983,6 @@ impl Workspace {
             origin.row.offset(i64::from(height.saturating_sub(1))),
             origin.col.offset(i64::from(width.saturating_sub(1))),
         );
-        let selection = self.selection(cx);
         let cut = internal.as_ref().is_some_and(|clip| clip.cut);
         let action = if cut {
             PasteAction::Cut
@@ -3073,6 +3093,9 @@ impl Workspace {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3101,7 +3124,6 @@ impl Workspace {
             origin.row.offset(height.saturating_sub(1)),
             origin.col.offset(width.saturating_sub(1)),
         );
-        let selection = self.selection(cx);
         let payload = (
             u32::try_from(height).unwrap_or(u32::MAX),
             u16::try_from(width).unwrap_or(u16::MAX),
@@ -3448,8 +3470,16 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let selection = self.selection(cx);
         let active = self.grid.read(cx).selection().active;
+        let selection = match action {
+            StructureEdit::FreezePanes => self.primary_area(cx),
+            _ => {
+                let Some(selection) = self.single_area(cx) else {
+                    return;
+                };
+                selection
+            }
+        };
         let rows = selection.rows();
         let cols = selection.cols();
         let whole_sheet_rows = rows == zenkai_types::MAX_ROWS;
@@ -3519,7 +3549,10 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        match selection_edit(insert, self.selection(cx)) {
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
+        match selection_edit(insert, selection) {
             Some(edit) => self.structure_edit(window, cx, edit),
             None => self.notify(Severity::Warning, t!("notice.select_rows_or_columns"), cx),
         }
@@ -3532,7 +3565,9 @@ impl Workspace {
         };
         // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
-        let mut range = self.selection(cx);
+        let Some(mut range) = self.single_area(cx) else {
+            return;
+        };
         if range.cell_count() == 1 {
             range = self.select_current_region(cx);
         }
@@ -3551,7 +3586,7 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
+        let areas = self.selected_areas(cx);
         let active = self.grid.read(cx).selection().active;
         let Some(view) = self
             .documents
@@ -3570,9 +3605,11 @@ impl Workspace {
             return;
         };
         self.edit(window, cx, move |wb| {
-            wb.as_one_undo_step(|wb| {
-                wb.set_number_format(sheet, range, &code)?;
-                widen_for_numbers(wb, sheet, range)
+            in_every_area(wb, &areas, |wb, range| {
+                wb.as_one_undo_step(|wb| {
+                    wb.set_number_format(sheet, range, &code)?;
+                    widen_for_numbers(wb, sheet, range)
+                })
             })
         });
     }
@@ -3617,22 +3654,26 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
-        let whole_sheet = if rows {
-            range.rows() == zenkai_types::MAX_ROWS
-        } else {
-            range.cols() == zenkai_types::MAX_COLS
-        };
+        let areas = self.selected_areas(cx);
+        let whole_sheet = areas.iter().any(|range| {
+            if rows {
+                range.rows() == zenkai_types::MAX_ROWS
+            } else {
+                range.cols() == zenkai_types::MAX_COLS
+            }
+        });
         if hidden && whole_sheet {
             self.notify(Severity::Warning, t!("notice.cannot_hide_everything"), cx);
             return;
         }
         self.edit(window, cx, move |wb| {
-            if rows {
-                wb.set_rows_hidden(sheet, range, hidden)
-            } else {
-                wb.set_columns_hidden(sheet, range, hidden)
-            }
+            in_every_area(wb, &areas, |wb, range| {
+                if rows {
+                    wb.set_rows_hidden(sheet, range, hidden)
+                } else {
+                    wb.set_columns_hidden(sheet, range, hidden)
+                }
+            })
         });
     }
 
@@ -3736,7 +3777,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let range = self.selection(cx);
+        let Some(range) = self.single_area(cx) else {
+            return;
+        };
         self.edit(window, cx, move |wb| wb.fill(sheet, range, down));
     }
 
@@ -3749,6 +3792,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
             return;
         };
@@ -3760,7 +3806,6 @@ impl Workspace {
             return;
         };
         let is_number = |pos: CellPos| matches!(contents(pos), Contents::Number(_));
-        let selection = self.selection(cx);
         if selection.start != selection.end {
             let found = auto_sum::totals(
                 selection,
@@ -4870,14 +4915,18 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ClearFormats, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
-                    let range = this.selection(cx);
-                    this.edit(window, cx, move |wb| wb.clear_formats(sheet, range));
+                    let areas = this.selected_areas(cx);
+                    this.edit(window, cx, move |wb| {
+                        in_every_area(wb, &areas, |wb, range| wb.clear_formats(sheet, range))
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearAll, window, cx| {
                 if let Some(sheet) = this.active_sheet() {
-                    let range = this.selection(cx);
-                    this.edit(window, cx, move |wb| wb.clear_all(sheet, range));
+                    let areas = this.selected_areas(cx);
+                    this.edit(window, cx, move |wb| {
+                        in_every_area(wb, &areas, |wb, range| wb.clear_all(sheet, range))
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &CancelFormulaBar, window, cx| {
@@ -5008,8 +5057,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoTo, window, cx| this.open_go_to(window, cx)))
             .on_action(cx.listener(|this, _: &FillDown, window, cx| this.fill(true, window, cx)))
             .on_action(cx.listener(|this, _: &FillDownToData, window, cx| {
-                let source = this.selection(cx);
-                this.fill_down_to_data(source, FillGesture::Plain, window, cx)
+                if let Some(source) = this.single_area(cx) {
+                    this.fill_down_to_data(source, FillGesture::Plain, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &FillRight, window, cx| this.fill(false, window, cx)))
             .on_action(cx.listener(|this, _: &AutoSum, window, cx| {

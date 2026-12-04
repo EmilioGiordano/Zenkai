@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
-    ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, RowIdx, SheetId, SheetSizes, ValueKind,
+    ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, RowIdx, SheetId, SheetSizes, ValueKind,
 };
 
 use crate::line_size::Lines;
@@ -72,6 +72,13 @@ impl Measures {
 
     fn width(&self, col: ColIdx) -> f32 {
         self.widths.get(&col).copied().unwrap_or(self.default_width)
+    }
+}
+
+pub fn fit_lines(wb: &mut Workbook, sheet: SheetId, lines: Lines) -> Result<(), EngineError> {
+    match lines.axis {
+        LineAxis::Row => fit_rows(wb, sheet, lines),
+        LineAxis::Column => fit_columns(wb, sheet, lines),
     }
 }
 

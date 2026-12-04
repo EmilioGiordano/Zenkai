@@ -8,6 +8,7 @@ use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::{LineAxis, SheetId};
 
+use super::areas::in_every_area;
 use super::{Severity, Workspace, activates_button};
 use crate::actions::{ApplyLineSize, CloseLineSizeDialog, FocusNextControl, FocusPreviousControl};
 use crate::autofit;
@@ -76,6 +77,9 @@ impl Workspace {
         {
             return;
         }
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -85,7 +89,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let lines = Lines::of(axis, self.selection(cx));
+        let lines = Lines::of(axis, selection);
         let separator = Separator::of(zenkai_i18n::active().language());
         let prefill = Prefill::of(lines, &sizes);
         let prefill_text = prefill.text(axis, separator);
@@ -185,10 +189,7 @@ impl Workspace {
             return;
         };
         self.edit(window, cx, move |workbook| {
-            workbook.as_one_undo_step(|workbook| match lines.axis {
-                LineAxis::Row => autofit::fit_rows(workbook, sheet, lines),
-                LineAxis::Column => autofit::fit_columns(workbook, sheet, lines),
-            })
+            workbook.as_one_undo_step(|workbook| autofit::fit_lines(workbook, sheet, lines))
         });
     }
 
@@ -198,8 +199,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lines = Lines::of(axis, self.selection(cx));
-        self.auto_fit(lines, window, cx);
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        let areas = self.selected_areas(cx);
+        self.edit(window, cx, move |workbook| {
+            workbook.as_one_undo_step(|workbook| {
+                in_every_area(workbook, &areas, |workbook, area| {
+                    autofit::fit_lines(workbook, sheet, Lines::of(axis, area))
+                })
+            })
+        });
     }
 
     pub(super) fn render_size_dialog(

@@ -152,6 +152,9 @@ impl Workspace {
         {
             return;
         }
+        if self.refuse_several_areas(cx) {
+            return;
+        }
         let Some(document) = self.documents.sheet_on_screen() else {
             return;
         };

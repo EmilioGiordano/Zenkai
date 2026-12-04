@@ -85,6 +85,9 @@ impl Workspace {
             return;
         };
         self.close_filter_list(window, cx);
+        if self.filter_view().is_none() && self.refuse_several_areas(cx) {
+            return;
+        }
         let selection = self.grid.read(cx).selection();
         let active = selection.active;
         let target = match self.filter_view() {
