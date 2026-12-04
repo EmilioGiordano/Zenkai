@@ -117,6 +117,7 @@ fn a_wheel_step_on_a_filtered_sheet_reads_shown_rows_and_rebuilds_nothing(cx: &m
         let grid = workspace.grid.read(cx);
         assert_eq!(grid.view_state().top, RowIdx::clamped(120));
         let ranges = grid.cached_ranges();
+        assert!(!ranges.is_empty());
         let rows = ranges
             .iter()
             .flat_map(|range| range.start.row.get()..=range.end.row.get());
