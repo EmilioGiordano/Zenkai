@@ -8,7 +8,6 @@ use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::{LineAxis, SheetId};
 
-use super::areas::in_every_area;
 use super::{Severity, Workspace, activates_button};
 use crate::actions::{ApplyLineSize, CloseLineSizeDialog, FocusNextControl, FocusPreviousControl};
 use crate::autofit;
@@ -189,7 +188,9 @@ impl Workspace {
             return;
         };
         self.edit(window, cx, move |workbook| {
-            workbook.as_one_undo_step(|workbook| autofit::fit_lines(workbook, sheet, lines))
+            workbook.as_one_undo_step(|workbook| {
+                autofit::fit_lines(workbook, sheet, lines.axis, &[lines])
+            })
         });
     }
 
@@ -202,13 +203,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let areas = self.selected_areas(cx);
+        let lines = Lines::union_of(axis, &self.selected_areas(cx));
         self.edit(window, cx, move |workbook| {
-            workbook.as_one_undo_step(|workbook| {
-                in_every_area(workbook, &areas, |workbook, area| {
-                    autofit::fit_lines(workbook, sheet, Lines::of(axis, area))
-                })
-            })
+            workbook.as_one_undo_step(|workbook| autofit::fit_lines(workbook, sheet, axis, &lines))
         });
     }
 
