@@ -1,9 +1,8 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::interface_scale::rem_px;
+use crate::calm::Calm;
 
 // The label split around the letter its Alt key is, so the letter can be underlined while Alt
 // is held. A key the label does not hold leaves it whole.
@@ -62,7 +61,7 @@ pub fn labelled(label: &str, key: &str, underlined: bool) -> Div {
         .child(parts.after.to_string())
 }
 
-pub fn focus_ring(theme: &Theme) -> Div {
+pub fn focus_ring(calm: &Calm) -> Div {
     #[cfg(test)]
     crate::focus_ring::note_ring_drawn();
     div()
@@ -73,65 +72,27 @@ pub fn focus_ring(theme: &Theme) -> Div {
         .bottom(px(-RING_REACH))
         .rounded(px(4.0))
         .border_1()
-        .border_color(crate::focus_ring::line_color(theme))
+        .border_color(calm.focus_border)
 }
 
-pub const DISABLED_OPACITY: f32 = 0.55;
 // How far past its stop the focus ring is drawn.
 pub const RING_REACH: f32 = 2.0;
-const BOX: f32 = 16.0;
-
-pub fn checkbox_box(checked: bool, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(rem_px(BOX))
-        .rounded(px(4.0))
-        .border_2()
-        .border_color(theme.foreground)
-        .when(checked, |this| {
-            this.bg(theme.primary)
-                .text_color(theme.primary_foreground)
-                .text_size(px(12.0))
-                .child("\u{2713}")
-        })
-}
-
-pub fn radio_box(selected: bool, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(rem_px(BOX))
-        .rounded_full()
-        .border_2()
-        .border_color(theme.foreground)
-        .when(selected, |this| {
-            this.child(div().size(rem_px(8.0)).rounded_full().bg(theme.foreground))
-        })
-}
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Styled;
     use gpui_kit::component::Theme;
-    use gpui_kit::{Styled, rgb};
 
     use super::{RING_REACH, focus_ring, mnemonic};
+    use crate::calm::Calm;
 
     #[test]
-    fn the_overlay_ring_reaches_two_pixels_and_uses_the_shared_ring_colour() {
-        let mut theme = Theme::default();
-        theme.popover = rgb(0xFFFFFF).into();
-        theme.foreground = rgb(0x000000).into();
-        theme.ring = theme.popover;
-        let expected = crate::focus_ring::line_color(&theme);
+    fn the_overlay_ring_reaches_two_pixels_and_uses_the_calm_focus_colour() {
+        let calm = Calm::new(&Theme::default(), false);
         assert_eq!(RING_REACH, 2.0);
         crate::focus_ring::take_rings_drawn();
-        let mut overlay = focus_ring(&theme);
-        assert_eq!(overlay.style().border_color, Some(expected));
+        let mut overlay = focus_ring(&calm);
+        assert_eq!(overlay.style().border_color, Some(calm.focus_border));
         assert_eq!(crate::focus_ring::take_rings_drawn(), 1);
     }
 

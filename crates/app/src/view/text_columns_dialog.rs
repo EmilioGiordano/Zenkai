@@ -211,6 +211,6 @@ fn step_button(
     if enabled {
         dialog_button(id, label, focus, look, (window, cx), action)
     } else {
-        disabled_dialog_button(id, label, cx)
+        disabled_dialog_button(id, label, ButtonLook::Standard, cx)
     }
 }

@@ -6,9 +6,9 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
-use super::dialog_controls::{SECTION_GAP, dialog_panel};
+use super::dialog_controls::{SECTION_GAP, dialog_panel, group_box, section_divider};
 use super::fill_series::{Dialog, Session, Warning};
-use super::text_columns_widgets::{columns, group_box, legend, section_divider};
+use super::text_columns_widgets::{columns, legend};
 use crate::actions::{
     ApplyFillSeries, CloseFillSeries, ConfirmFillSeries, FocusNextControl, FocusPreviousControl,
 };

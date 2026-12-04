@@ -31,6 +31,8 @@ mod agent_calls;
 mod agent_chip;
 mod agent_files;
 mod agent_review;
+#[cfg(test)]
+mod announced_paths;
 mod areas;
 mod chat_dock;
 mod close_dialog;
@@ -47,8 +49,8 @@ mod condfmt_job;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
-mod dialog_button;
-mod dialog_controls;
+pub(crate) mod dialog_button;
+pub(crate) mod dialog_controls;
 #[cfg(test)]
 mod disabled_paths;
 mod display;
@@ -527,7 +529,7 @@ enum Replacing {
     Original(Vec<Unsupported>),
 }
 
-fn activates_button(event: &KeyDownEvent) -> bool {
+pub(crate) fn activates_button(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
@@ -5265,11 +5267,9 @@ impl Render for Workspace {
                     this.customize_space(window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &ResetSpaceAppearance, _, cx| {
-                    this.reset_space_appearance(cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ResetSpaceAppearance, window, cx| {
+                this.reset_space_appearance(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseSpacePanel, window, cx| {
                 this.close_space_panel(window, cx)
             }))
@@ -5409,7 +5409,7 @@ impl Render for Workspace {
             .children(self.render_busy(busy_label, cx))
             .children(self.render_toast(cx))
             .children(self.render_notice_card(window, cx))
-            .children(self.render_messages(cx))
+            .children(self.render_messages(window, cx))
             .children(self.render_csv_preview())
             .children(self.render_format_dialog(window, cx))
             .children(self.render_tab_color(window, cx))
@@ -5422,7 +5422,7 @@ impl Render for Workspace {
             .children(self.render_text_columns(window, cx))
             .children(self.render_goal_seek(window, cx))
             .children(self.render_fill_series(window, cx))
-            .children(self.render_close_dialog(cx))
+            .children(self.render_close_dialog(window, cx))
             .children(self.render_generate())
             .children(self.render_space_panel(window, cx))
     }

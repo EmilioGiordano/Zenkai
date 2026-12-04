@@ -7,12 +7,12 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
-use super::dialog_controls::dialog_panel;
+use super::dialog_controls::{FieldState, dialog_panel, group_box};
 use super::goal_seek_dialog::{DIALOG_WIDTH, scrim};
 use super::text_columns::Wizard;
 use super::text_columns_report::confirm_lines;
 use super::text_columns_widgets::{
-    FieldState, FieldWidth, TEXT_CONTRAST, check_row, field_row, footer, group_box, legend,
+    FieldWidth, TEXT_CONTRAST, check_row, field_row, footer, legend,
 };
 use crate::actions::{
     CloseTextToColumns, ConfirmTextToColumns, FocusNextControl, FocusPreviousControl,

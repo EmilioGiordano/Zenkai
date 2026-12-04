@@ -9,9 +9,10 @@ use zenkai_i18n::t;
 use zenkai_types::{Rgb, Underline};
 
 use super::Workspace;
-use super::format_dialog_view::secondary_text;
+use super::dialog_controls::{OPTION_GAP, check_box_mark, option_row};
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::contrast::readable;
-use crate::focus_ring::{focus_field, focus_ring, inset_focus_ring, keyboard_focus};
+use crate::focus_ring::keyboard_focus;
 use crate::font_draft::{Check, FontStyle, STANDARD_SIZES, parse_size, standard_row};
 use crate::format_dialog::FormatDialog;
 use crate::format_font::{ColorAt, ColorCard, FontPane, Hint};
@@ -46,7 +47,6 @@ const SLOT_HEIGHT: f32 = 34.0;
 const SCROLL_GUTTER: f32 = 8.0;
 const THUMB_INSET: f32 = 2.0;
 const PREVIEW_MAX_SIZE: f32 = 36.0;
-const CHECK_BOX: f32 = 16.0;
 const SWATCH_BOX: f32 = 16.0;
 const CARD_WIDTH: f32 = 300.0;
 const CARD_SWATCH: f32 = 20.0;
@@ -73,9 +73,9 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let pane = &dialog.font;
-        let secondary = secondary_text(theme);
+        let secondary = calm.muted_text;
         let several_cells = dialog
             .areas
             .iter()
@@ -167,10 +167,10 @@ impl Workspace {
                     .child(sizes),
             )
             .child(h_flex().gap_3().items_start().child(effects).child(preview))
-            .child(self.render_hint(hint, theme))
+            .child(self.render_hint(hint, &calm, cx.theme()))
     }
 
-    fn render_hint(&self, hint: Option<Hint>, theme: &Theme) -> impl IntoElement {
+    fn render_hint(&self, hint: Option<Hint>, calm: &Calm, theme: &Theme) -> impl IntoElement {
         let (text, warning) = match hint {
             Some(Hint::NotInstalled(name)) => (t!("format.font.not_installed", name = name), true),
             Some(Hint::NoFonts) => (t!("format.font.no_fonts").to_string(), true),
@@ -182,12 +182,7 @@ impl Workspace {
             Some(Hint::OnlyChanges) => (t!("format.font.only_changes").to_string(), false),
             None => (String::new(), false),
         };
-        let icon = readable(
-            theme.warning,
-            theme.background,
-            theme.foreground,
-            ICON_CONTRAST,
-        );
+        let icon = readable(theme.warning, calm.dialog_bg, calm.ink, ICON_CONTRAST);
         h_flex()
             .id("format-font-hint")
             .h(rem_px(SLOT_HEIGHT))
@@ -197,7 +192,7 @@ impl Workspace {
             .gap(rem_px(7.0))
             .text_xs()
             .line_height(rem_px(17.0))
-            .text_color(secondary_text(theme))
+            .text_color(calm.muted_text)
             .children(warning.then(|| {
                 Icon::new(IconName::TriangleAlert)
                     .size_3p5()
@@ -217,45 +212,35 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let focused = state.focus_handle(cx).is_focused(window);
-        let danger = readable(
-            theme.danger,
-            theme.background,
-            theme.foreground,
-            ICON_CONTRAST,
-        );
-        h_flex()
-            .items_center()
-            .gap_1()
-            .h(rem_px(FIELD_HEIGHT))
-            .flex_none()
-            .px(rem_px(8.0))
-            .rounded_md()
-            .border_1()
-            .border_color(if invalid {
-                danger
-            } else {
-                theme.muted_foreground
-            })
-            .bg(theme.background)
-            .when(focused && !invalid, |field| focus_field(field, cx))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(state)
-                        .px_0()
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .aria_label(aria),
-                ),
-            )
-            .children(invalid.then(|| {
-                Icon::new(IconName::TriangleAlert)
-                    .size_3p5()
-                    .flex_none()
-                    .text_color(danger)
-            }))
+        field_surface(
+            h_flex()
+                .id(aria)
+                .items_center()
+                .gap_1()
+                .h(rem_px(FIELD_HEIGHT))
+                .flex_none()
+                .px(rem_px(8.0)),
+            &calm,
+            FieldMode::of(focused, invalid),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(state)
+                    .px_0()
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .aria_label(aria),
+            ),
+        )
+        .children(invalid.then(|| {
+            Icon::new(IconName::TriangleAlert)
+                .size_3p5()
+                .flex_none()
+                .text_color(calm.danger_text)
+        }))
     }
 
     fn list_box(
@@ -264,7 +249,7 @@ impl Workspace {
         aria: &'static str,
         width: f32,
         height: f32,
-        theme: &Theme,
+        calm: &Calm,
     ) -> Stateful<Div> {
         div()
             .id(id)
@@ -275,9 +260,9 @@ impl Workspace {
             .h(rem_px(height))
             .flex_none()
             .border_1()
-            .border_color(theme.muted_foreground)
+            .border_color(calm.hairline)
             .rounded_md()
-            .bg(theme.background)
+            .bg(calm.field_bg)
             .overflow_hidden()
     }
 
@@ -287,8 +272,9 @@ impl Workspace {
         text: String,
         current: bool,
         ring: bool,
-        theme: &Theme,
+        calm: &Calm,
     ) -> Stateful<Div> {
+        let wash = calm.row_wash;
         div()
             .id(id)
             .role(Role::ListBoxOption)
@@ -300,18 +286,17 @@ impl Workspace {
             .gap_2()
             .px_2()
             .text_sm()
+            .text_color(calm.ink)
             .cursor_pointer()
             .when(current, |row| {
-                row.bg(theme.list_hover).font_weight(FontWeight::MEDIUM)
+                row.bg(calm.secondary_active)
+                    .font_weight(FontWeight::MEDIUM)
             })
-            .when(ring, |row| row.shadow(inset_focus_ring(theme)))
-            .hover(|row| row.bg(theme.list_hover))
-            .child(
-                div()
-                    .w(rem_px(14.0))
-                    .flex_none()
-                    .children(current.then(|| Icon::new(IconName::Check).size_3p5())),
-            )
+            .when(!current, |row| row.hover(move |row| row.bg(wash)))
+            .when(ring, |row| row.shadow(calm.inset_focus()))
+            .child(div().w(rem_px(14.0)).flex_none().children(
+                current.then(|| Icon::new(IconName::Check).size_3p5().text_color(calm.ink)),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -329,20 +314,20 @@ impl Workspace {
         _window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let list = self.list_box(
             "format-font-list",
             t!("format.font.list_fonts"),
             FONT_COLUMN,
             SHORT_LIST_HEIGHT,
-            theme,
+            &calm,
         );
         if self.system_fonts.is_empty_list() {
             return list.child(
                 div()
                     .p_2()
                     .text_sm()
-                    .text_color(secondary_text(theme))
+                    .text_color(calm.muted_text)
                     .child(t!("format.font.no_fonts_list")),
             );
         }
@@ -362,13 +347,13 @@ impl Workspace {
         .child(scroll_thumb::overlay_of_width(
             &pane.font_scroll,
             "format-font-scrollbar",
-            theme.muted_foreground,
+            calm.muted_text,
             SCROLL_GUTTER - 2.0 * THUMB_INSET,
         ))
     }
 
     fn render_font_rows(&self, range: Range<usize>, cx: &Context<Self>) -> Vec<Stateful<Div>> {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let current = self
             .format_dialog
             .as_ref()
@@ -382,7 +367,7 @@ impl Workspace {
                     name.clone(),
                     current == Some(index),
                     false,
-                    theme,
+                    &calm,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_font(index, window, cx)))
             })
@@ -395,7 +380,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let focused = keyboard_focus(&pane.style_focus, window, cx);
         let shown = pane.draft.style();
         self.list_box(
@@ -403,10 +388,14 @@ impl Workspace {
             t!("format.font.list_styles"),
             STYLE_COLUMN,
             STYLE_LIST_HEIGHT,
-            theme,
+            &calm,
         )
         .key_context("FormatStyleList")
         .track_focus(&pane.style_focus)
+        .when(focused, |box_| {
+            box_.border_color(calm.keyboard_border())
+                .shadow(calm.flush_focus())
+        })
         .children(FontStyle::ALL.map(|style| {
             let current = shown == Some(style);
             self.list_row(
@@ -414,20 +403,20 @@ impl Workspace {
                 style.label().to_string(),
                 current,
                 focused && current,
-                theme,
+                &calm,
             )
             .on_click(cx.listener(move |this, _, window, cx| this.pick_style(style, window, cx)))
         }))
     }
 
     fn render_size_list(&self, pane: &FontPane, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         self.list_box(
             "format-size-list",
             t!("format.font.list_sizes"),
             SIZE_COLUMN,
             SHORT_LIST_HEIGHT,
-            theme,
+            &calm,
         )
         .child(
             div().size_full().pr(rem_px(SCROLL_GUTTER)).child(
@@ -445,13 +434,13 @@ impl Workspace {
         .child(scroll_thumb::overlay_of_width(
             &pane.size_scroll,
             "format-size-scrollbar",
-            theme.muted_foreground,
+            calm.muted_text,
             SCROLL_GUTTER - 2.0 * THUMB_INSET,
         ))
     }
 
     fn render_size_rows(&self, range: Range<usize>, cx: &Context<Self>) -> Vec<Stateful<Div>> {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let current = self.format_dialog.as_ref().and_then(|dialog| {
             parse_size(&dialog.font.size.read(cx).value()).and_then(standard_row)
         });
@@ -463,7 +452,7 @@ impl Workspace {
                     points.to_string(),
                     current == Some(index),
                     false,
-                    theme,
+                    &calm,
                 )
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.pick_size(points, window, cx)),
@@ -485,7 +474,7 @@ impl Workspace {
             focus,
             click,
         } = row;
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let focused = keyboard_focus(focus, window, cx);
         let toggled = match check {
             Check::Unchecked => Toggled::False,
@@ -497,45 +486,26 @@ impl Workspace {
             Check::Checked => Some(IconName::Check),
             Check::Mixed => Some(IconName::Minus),
         };
-        div()
-            .id(id)
-            .key_context("FormatCheck")
-            .track_focus(focus)
-            .role(Role::CheckBox)
-            .aria_label(text)
-            .aria_toggled(toggled)
-            .self_start()
-            .h(rem_px(ROW_HEIGHT))
-            .flex()
-            .items_center()
-            .gap_2()
-            .pr_2()
-            .rounded_sm()
-            .cursor_pointer()
-            .when(focused, |row| row.shadow(focus_ring(theme)))
-            .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
-            .child(
-                div()
-                    .size(rem_px(CHECK_BOX))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(if mark.is_some() {
-                        theme.primary
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .when(mark.is_some(), |boxed| boxed.bg(theme.primary))
-                    .children(mark.map(|name| {
-                        Icon::new(name)
-                            .size_3()
-                            .text_color(theme.primary_foreground)
-                    })),
-            )
-            .child(div().text_sm().child(text))
+        option_row(
+            div()
+                .id(id)
+                .key_context("FormatCheck")
+                .track_focus(focus)
+                .role(Role::CheckBox)
+                .aria_label(text)
+                .aria_toggled(toggled)
+                .self_start()
+                .h(rem_px(ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(rem_px(OPTION_GAP))
+                .cursor_pointer(),
+            focused,
+            &calm,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
+        .child(check_box_mark(mark, focused, &calm))
+        .child(div().text_sm().text_color(calm.ink).child(text))
     }
 
     fn render_color_field(
@@ -544,7 +514,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let shown = pane.draft.color();
         let name = match shown {
             None => String::new(),
@@ -558,45 +528,55 @@ impl Workspace {
         let mixed = shown.is_none();
         let fill = match shown {
             Some(Some(color)) => Some(paint(color)),
-            Some(None) => Some(theme.foreground),
+            Some(None) => Some(calm.ink),
             None => None,
         };
         let aria = format!("{}: {}", t!("format.font.color"), name);
-        let field = h_flex()
-            .id("format-color")
-            .key_context("FormatColorButton")
-            .track_focus(&pane.color_focus)
-            .role(Role::Button)
-            .aria_label(aria)
-            .aria_expanded(pane.color.is_some())
-            .h(rem_px(FIELD_HEIGHT))
-            .flex_none()
-            .px(rem_px(8.0))
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .bg(theme.background)
-            .cursor_pointer()
-            .when(focused, |field| field.shadow(focus_ring(theme)))
-            .on_click(cx.listener(|this, _, window, cx| this.open_font_color(window, cx)))
-            .child(
-                div()
-                    .size(rem_px(SWATCH_BOX))
-                    .flex_none()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme.foreground)
-                    .when(mixed, |swatch| swatch.border_dashed())
-                    .when_some(fill, |swatch, color| swatch.bg(color)),
-            )
-            .child(div().flex_1().min_w_0().text_sm().child(name))
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size_3p5()
-                    .text_color(theme.muted_foreground),
-            );
+        let field = field_surface(
+            h_flex()
+                .id("format-color")
+                .key_context("FormatColorButton")
+                .track_focus(&pane.color_focus)
+                .role(Role::Button)
+                .aria_label(aria)
+                .aria_expanded(pane.color.is_some())
+                .h(rem_px(FIELD_HEIGHT))
+                .flex_none()
+                .px(rem_px(8.0))
+                .gap_2()
+                .items_center()
+                .cursor_pointer(),
+            &calm,
+            if focused {
+                FieldMode::KeyboardFocused
+            } else {
+                FieldMode::Rest
+            },
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open_font_color(window, cx)))
+        .child(
+            div()
+                .size(rem_px(SWATCH_BOX))
+                .flex_none()
+                .rounded_sm()
+                .border_1()
+                .border_color(if mixed { calm.ink } else { calm.control_border })
+                .when(mixed, |swatch| swatch.border_dashed())
+                .when_some(fill, |swatch, color| swatch.bg(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(calm.ink)
+                .child(name),
+        )
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size_3p5()
+                .text_color(calm.muted_text),
+        );
         div().relative().child(field).children(
             pane.color
                 .as_ref()
@@ -611,10 +591,10 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let at = card.at;
         let ring = keyboard_focus(&card.focus, window, cx);
-        let secondary = secondary_text(theme);
+        let secondary = calm.muted_text;
         let shown = pane.draft.color();
         let marked = shown.and_then(|color| color.and_then(Swatch::of));
         let swatch = |swatch: Swatch| {
@@ -632,20 +612,19 @@ impl Workspace {
                 .rounded_sm()
                 .bg(paint(color))
                 .border_1()
-                .border_color(theme.muted_foreground)
+                .border_color(calm.control_border)
                 .cursor_pointer()
-                .when(is_marked, |el| el.border_2().border_color(theme.foreground))
+                .when(is_marked, |el| el.border_2().border_color(calm.ink))
                 .when(ring && at == ColorAt::Swatch(swatch), |el| {
-                    el.shadow(focus_ring(theme))
+                    el.shadow(calm.gap_focus(calm.dialog_bg))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_font_color(Some(color), window, cx)
                 }))
                 .children(is_marked.then(|| {
-                    div()
-                        .text_xs()
+                    Icon::new(IconName::Check)
+                        .size_3()
                         .text_color(paint(glyph_color(color)))
-                        .child("✓")
                 }))
         };
         let row = |cells: Vec<Swatch>| {
@@ -666,34 +645,45 @@ impl Workspace {
             .map(|col| Swatch::Standard { col })
             .collect());
         let automatic_marked = shown == Some(None);
-        let automatic = h_flex()
-            .id("format-color-automatic")
-            .role(Role::Button)
-            .h(rem_px(ROW_HEIGHT))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .cursor_pointer()
-            .when(ring && at == ColorAt::Automatic, |el| {
-                el.shadow(focus_ring(theme))
-            })
-            .on_click(cx.listener(|this, _, window, cx| this.pick_font_color(None, window, cx)))
-            .child(
-                div()
-                    .size(rem_px(SWATCH_BOX))
-                    .flex_none()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme.foreground)
-                    .bg(theme.foreground),
-            )
-            .child(div().flex_1().text_sm().child(t!("format.font.automatic")))
-            .children(automatic_marked.then(|| Icon::new(IconName::Check).size_3p5()));
-        v_flex()
+        let auto_focused = ring && at == ColorAt::Automatic;
+        let automatic = field_surface(
+            h_flex()
+                .id("format-color-automatic")
+                .role(Role::Button)
+                .h(rem_px(ROW_HEIGHT))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .items_center()
+                .cursor_pointer(),
+            &calm,
+            if auto_focused {
+                FieldMode::KeyboardFocused
+            } else {
+                FieldMode::Rest
+            },
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.pick_font_color(None, window, cx)))
+        .child(
+            div()
+                .size(rem_px(SWATCH_BOX))
+                .flex_none()
+                .rounded_sm()
+                .border_1()
+                .border_color(calm.ink)
+                .bg(calm.ink),
+        )
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .text_color(calm.ink)
+                .child(t!("format.font.automatic")),
+        )
+        .children(
+            automatic_marked.then(|| Icon::new(IconName::Check).size_3p5().text_color(calm.ink)),
+        );
+        calm.shell(v_flex())
             .id("format-color-card")
             .key_context("FormatColorCard")
             .track_focus(&card.focus)
@@ -705,12 +695,6 @@ impl Workspace {
             .w(rem_px(CARD_WIDTH))
             .p_3()
             .gap_2()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_font_color(window, cx)))
             .child(automatic)
@@ -741,7 +725,7 @@ impl Workspace {
     }
 
     fn render_preview(&self, pane: &FontPane, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let name = pane.name.read(cx).value().trim().to_string();
         let frame = div()
             .id("format-font-preview")
@@ -756,13 +740,13 @@ impl Workspace {
             .px_2()
             .rounded_md()
             .border_1()
-            .border_color(theme.muted_foreground)
-            .bg(theme.background);
+            .border_color(calm.hairline)
+            .bg(calm.field_bg);
         if name.is_empty() {
             return frame;
         }
         let draft = &pane.draft;
-        let color = draft.color().flatten().map_or(theme.foreground, paint);
+        let color = draft.color().flatten().map_or(calm.ink, paint);
         let points = (pane.preview_size.points() as f32).min(PREVIEW_MAX_SIZE);
         frame.child(
             div()

@@ -1,15 +1,15 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::{HAlign, VAlign};
 
 use super::Workspace;
-use super::format_dialog_view::secondary_text;
+use super::dialog_controls::{announce_disabled, group_box, section_divider};
 use super::format_font_tab::{CheckRow, ClickCheck};
-use crate::contrast::readable;
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use super::text_columns_widgets::legend;
+use crate::calm::{Calm, FieldMode, field_surface};
+use crate::focus_ring::keyboard_focus;
 use crate::font_draft::Check;
 use crate::format_alignment::{AlignList, H_OPTIONS, V_OPTIONS};
 use crate::format_dialog::FormatDialog;
@@ -17,7 +17,6 @@ use crate::format_font::Move;
 use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 32.0;
-const DANGER_CONTRAST: f32 = 3.0;
 
 struct Dropdown<'a> {
     id: &'static str,
@@ -49,10 +48,6 @@ fn v_align_label(align: VAlign) -> &'static str {
     }
 }
 
-fn group_title(text: &'static str, color: Hsla) -> Div {
-    div().flex_none().text_sm().text_color(color).child(text)
-}
-
 fn field_label(text: &'static str, color: Hsla) -> Div {
     div().flex_none().text_sm().text_color(color).child(text)
 }
@@ -64,8 +59,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let secondary = secondary_text(theme);
+        let calm = Calm::of(cx);
         let pane = &dialog.align;
         let draft = &pane.draft;
         let mixed = draft.horizontal().is_none()
@@ -77,9 +71,8 @@ impl Workspace {
             .size_full()
             .gap_3()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(group_title(t!("format.align.text_alignment"), secondary))
+                group_box(&calm)
+                    .child(legend(t!("format.align.text_alignment"), &calm))
                     .child(
                         h_flex()
                             .gap_3()
@@ -87,13 +80,13 @@ impl Workspace {
                             .child(self.align_dropdown(dialog, AlignList::Vertical, window, cx)),
                     ),
             )
+            .children(section_divider(&calm))
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(group_title(t!("format.align.text_control"), secondary))
+                group_box(&calm)
+                    .child(legend(t!("format.align.text_control"), &calm))
                     .child(
                         h_flex()
-                            .gap_3()
+                            .gap(rem_px(20.0))
                             .child(self.render_check(
                                 CheckRow {
                                     id: "format-align-wrap",
@@ -118,10 +111,10 @@ impl Workspace {
                             )),
                     ),
             )
+            .children(section_divider(&calm))
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(group_title(t!("format.align.orientation"), secondary))
+                group_box(&calm)
+                    .child(legend(t!("format.align.orientation"), &calm))
                     .child(
                         h_flex()
                             .gap_3()
@@ -130,7 +123,7 @@ impl Workspace {
                             .child(self.degrees_column(dialog, window, cx)),
                     ),
             )
-            .child(div().text_sm().text_color(secondary).child(if mixed {
+            .child(div().text_xs().text_color(calm.muted_text).child(if mixed {
                 t!("format.align.mixed")
             } else {
                 t!("format.align.only_changes")
@@ -206,6 +199,7 @@ impl Workspace {
         choose: fn(&mut Workspace, T, &mut Window, &mut Context<Workspace>),
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
+        let calm = Calm::of(cx);
         options
             .iter()
             .copied()
@@ -216,7 +210,7 @@ impl Workspace {
                     label(option).to_string(),
                     chosen == Some(option),
                     false,
-                    cx.theme(),
+                    &calm,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| choose(this, option, window, cx)))
             })
@@ -238,8 +232,7 @@ impl Workspace {
             toggle,
             rows,
         } = dropdown;
-        let theme = cx.theme();
-        let secondary = secondary_text(theme);
+        let calm = Calm::of(cx);
         let focused = keyboard_focus(focus, window, cx);
         let open = self
             .format_dialog
@@ -253,42 +246,46 @@ impl Workspace {
         v_flex()
             .flex_1()
             .gap_1()
-            .child(field_label(label, secondary))
+            .child(field_label(label, calm.muted_text))
             .child(
-                h_flex()
-                    .id(id)
-                    .key_context("FormatAlignList")
-                    .track_focus(focus)
-                    .role(Role::Button)
-                    .aria_label(name)
-                    .aria_expanded(open)
-                    .h(rem_px(FIELD_HEIGHT))
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px(rem_px(8.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.muted_foreground)
-                    .bg(theme.background)
-                    .cursor_pointer()
-                    .when(focused, |row| row.shadow(focus_ring(theme)))
-                    .on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_sm()
-                            .child(value),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size_3p5()
-                            .text_color(theme.muted_foreground),
-                    ),
+                field_surface(
+                    h_flex()
+                        .id(id)
+                        .key_context("FormatAlignList")
+                        .track_focus(focus)
+                        .role(Role::Button)
+                        .aria_label(name)
+                        .aria_expanded(open)
+                        .h(rem_px(FIELD_HEIGHT))
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .px(rem_px(8.0))
+                        .cursor_pointer(),
+                    &calm,
+                    if focused {
+                        FieldMode::KeyboardFocused
+                    } else {
+                        FieldMode::Rest
+                    },
+                )
+                .on_click(cx.listener(move |this, _, window, cx| toggle(this, window, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_sm()
+                        .text_color(calm.ink)
+                        .child(value),
+                )
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size_3p5()
+                        .text_color(calm.muted_text),
+                ),
             )
             .children(open.then(|| {
                 div()
@@ -297,9 +294,10 @@ impl Workspace {
                     .aria_label(label)
                     .flex_none()
                     .border_1()
-                    .border_color(theme.muted_foreground)
+                    .border_color(calm.hairline_strong)
                     .rounded_md()
-                    .bg(theme.background)
+                    .bg(calm.dialog_bg)
+                    .shadow_md()
                     .py_1()
                     .children(rows)
             }))
@@ -311,27 +309,35 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let secondary = secondary_text(theme);
+        let calm = Calm::of(cx);
         let pane = &dialog.align;
         let field = if pane.draft.stacked() {
             // Plain text while stacked, so Tab skips the field; unchecking restores
             // the previous degrees into the input.
-            div()
-                .h(rem_px(FIELD_HEIGHT))
-                .flex_none()
-                .flex()
-                .items_center()
-                .px(rem_px(8.0))
-                .text_sm()
-                .text_color(secondary)
-                .child(
-                    pane.draft
-                        .previous_degrees
-                        .map(|angle| angle.to_string())
-                        .unwrap_or_default(),
-                )
-                .into_any_element()
+            announce_disabled(
+                calm.disabled(
+                    div()
+                        .id("format-align-degrees-disabled")
+                        .h(rem_px(FIELD_HEIGHT))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px(rem_px(8.0))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(calm.control_border)
+                        .bg(calm.field_bg)
+                        .text_sm()
+                        .text_color(calm.muted_text)
+                        .child(
+                            pane.draft
+                                .previous_degrees
+                                .map(|angle| angle.to_string())
+                                .unwrap_or_default(),
+                        ),
+                ),
+            )
+            .into_any_element()
         } else {
             self.input_field(
                 &pane.degrees,
@@ -345,15 +351,9 @@ impl Workspace {
         v_flex()
             .flex_1()
             .gap_1()
-            .child(field_label(t!("format.align.degrees"), secondary))
+            .child(field_label(t!("format.align.degrees"), calm.muted_text))
             .child(field)
             .children(pane.degrees_refused.then(|| {
-                let danger = readable(
-                    theme.danger,
-                    theme.background,
-                    theme.foreground,
-                    DANGER_CONTRAST,
-                );
                 h_flex()
                     .id("format-align-degrees-refused")
                     .role(Role::Alert)
@@ -362,13 +362,13 @@ impl Workspace {
                     .child(
                         Icon::new(IconName::TriangleAlert)
                             .size_3p5()
-                            .text_color(danger),
+                            .text_color(calm.danger_text),
                     )
                     .child(
                         div()
                             .flex_1()
                             .text_sm()
-                            .text_color(danger)
+                            .text_color(calm.danger_text)
                             .child(t!("notice.invalid_degrees")),
                     )
             }))

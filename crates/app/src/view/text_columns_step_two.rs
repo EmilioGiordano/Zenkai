@@ -5,13 +5,11 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::dialog_controls::SECTION_GAP;
+use super::dialog_controls::{FieldState, SECTION_GAP, group_box, section_divider, text_field};
 use super::text_columns::{Phase, Wizard};
 use super::text_columns_combo::Combo;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{
-    FieldState, check_row, group_box, lead, legend, section_divider, text_field,
-};
+use super::text_columns_widgets::{FIELD_HEIGHT, check_row, lead, legend};
 use crate::actions::{
     TextToColumnsComma, TextToColumnsConsecutive, TextToColumnsOther, TextToColumnsSemicolon,
     TextToColumnsSpace, TextToColumnsTab,
@@ -129,12 +127,17 @@ impl Workspace {
                                             .child(
                                                 text_field(
                                                     t!("ttc.delim.other_char"),
+                                                    t!("ttc.delim.other_char")
+                                                        .trim_end_matches(':'),
                                                     &wizard.other,
-                                                    if wizard.phase == Phase::Editing {
-                                                        FieldState::Editable
-                                                    } else {
-                                                        FieldState::Disabled
-                                                    },
+                                                    (
+                                                        FIELD_HEIGHT,
+                                                        if wizard.phase == Phase::Editing {
+                                                            FieldState::Editable
+                                                        } else {
+                                                            FieldState::Disabled
+                                                        },
+                                                    ),
                                                     window,
                                                     cx,
                                                 )

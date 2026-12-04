@@ -5,7 +5,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
 use super::dialog_controls::SECTION_GAP;
-use super::dialog_controls::{option_row, radio_circle};
+use super::dialog_controls::{option_row, radio_circle, toggled};
 use super::remove_duplicates::{Choice, Warning};
 use crate::actions::{
     CloseRemoveDuplicates, ConfirmDuplicateWarning, FocusNextControl, FocusPreviousControl,
@@ -21,10 +21,6 @@ const BODY_HEIGHT: f32 = 60.0;
 const TEXT_LINE_HEIGHT: f32 = 20.0;
 const RADIO_ROW_HEIGHT: f32 = 28.0;
 const RADIO_GAP: f32 = 10.0;
-
-pub(super) fn toggled(on: bool) -> Toggled {
-    if on { Toggled::True } else { Toggled::False }
-}
 
 impl Workspace {
     fn duplicate_radio(

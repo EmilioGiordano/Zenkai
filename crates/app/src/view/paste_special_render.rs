@@ -7,12 +7,11 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
 use super::dialog_controls::{
-    OPTION_GAP, announce_disabled, check_box, dialog_panel, option_row, radio_circle,
-    unavailable_option_row,
+    OPTION_GAP, announce_disabled, check_box, dialog_panel, group_box, option_row, radio_circle,
+    toggled, unavailable_option_row,
 };
 use super::paste_special_dialog::PasteSpecialDialog;
-use super::remove_duplicates_warning::toggled;
-use super::text_columns_widgets::{columns, group_box, legend};
+use super::text_columns_widgets::{columns, legend};
 use crate::actions::{
     ApplyPasteSpecial, ClosePasteSpecial, FocusNextControl, FocusPreviousControl,
 };

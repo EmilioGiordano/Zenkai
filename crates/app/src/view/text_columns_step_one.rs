@@ -3,10 +3,10 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::dialog_controls::SECTION_GAP;
+use super::dialog_controls::{SECTION_GAP, group_box};
 use super::text_columns::Wizard;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{group_box, lead, legend, radio_row};
+use super::text_columns_widgets::{lead, legend, radio_row};
 use crate::actions::{TextToColumnsDelimited, TextToColumnsFixed};
 use crate::calm::Calm;
 use crate::interface_scale::rem_px;

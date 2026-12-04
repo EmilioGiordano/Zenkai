@@ -5,9 +5,10 @@ use zenkai_engine::ColumnFormat;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_controls::group_box;
 use super::text_columns::Wizard;
 use super::text_columns_combo::Combo;
-use super::text_columns_widgets::{group_box, legend, plain_radio};
+use super::text_columns_widgets::{legend, plain_radio};
 use crate::actions::{
     TextToColumnsFormatDate, TextToColumnsFormatGeneral, TextToColumnsFormatSkip,
     TextToColumnsFormatText,

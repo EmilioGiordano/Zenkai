@@ -9,9 +9,10 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
-use super::dialog_controls::{OPTION_GAP, check_box, dialog_panel, option_row, washed_row};
+use super::dialog_controls::{
+    OPTION_GAP, check_box, dialog_panel, option_row, toggled, washed_row,
+};
 use super::remove_duplicates::{Dialog, Duplicates};
-use super::remove_duplicates_warning::toggled;
 use crate::actions::{
     ApplyRemoveDuplicates, CloseRemoveDuplicates, FocusNextControl, FocusPreviousControl,
     SelectAllDuplicateColumns, UnselectAllDuplicateColumns,

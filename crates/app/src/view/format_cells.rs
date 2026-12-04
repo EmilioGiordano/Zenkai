@@ -261,6 +261,9 @@ impl Workspace {
             number_tab_focus: cx.focus_handle().tab_stop(true),
             font_tab_focus: cx.focus_handle().tab_stop(true),
             alignment_tab_focus: cx.focus_handle().tab_stop(true),
+            category_focuses: (0..crate::format_category::FormatCategory::ALL.len())
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             cancel_focus: cx.focus_handle().tab_stop(true),
             ok_focus: cx.focus_handle().tab_stop(true),
             font,
