@@ -1,21 +1,23 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, FocusableExt};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
+use super::Workspace;
 use super::goal_seek_dialog::{dialog_panel, scrim_with_click};
 use super::size_dialog::{ButtonLook, dialog_button};
 use super::text_columns::{Phase, Session, Step, Wizard};
-use super::{Workspace, activates_button};
+use super::text_columns_widgets::{footer, muted};
 use crate::actions::{
-    CloseTextToColumns, FocusNextControl, FocusPreviousControl, TextToColumnsBack,
-    TextToColumnsFinish, TextToColumnsNext,
+    CloseTextToColumns, FocusNextControl, FocusPreviousControl, TextToColumnsAdvanced,
+    TextToColumnsBack, TextToColumnsFinish, TextToColumnsNext,
 };
 use crate::dialog_focus;
-use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
+
+const WIZARD_WIDTH: f32 = 520.0;
 
 impl Workspace {
     // Each layer is absolute and sized by the window, so none may sit inside a wrapper: a
@@ -57,6 +59,7 @@ impl Workspace {
         };
         let footer = self.render_text_footer(wizard, window, cx);
         let panel = dialog_panel(theme)
+            .w(rem_px(WIZARD_WIDTH))
             .id("text-columns-dialog")
             .debug_selector(|| "text-columns-dialog".to_string())
             .key_context("TextColumnsWizard")
@@ -70,11 +73,25 @@ impl Workspace {
                 this.cycle_text_focus(false, window, cx)
             }))
             .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(wizard.title()),
+                h_flex()
+                    .items_baseline()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(t!("ttc.title")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_sm()
+                            .whitespace_nowrap()
+                            .text_color(muted(theme))
+                            .child(wizard.step_text()),
+                    ),
             )
             .child(body)
             .child(footer);
@@ -110,9 +127,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Session::Open(wizard) = &self.text_columns else {
+        let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
+        wizard.open_list = None;
         dialog_focus::cycle(&wizard.focus, wizard.stops(), forward, window, cx);
     }
 
@@ -123,13 +141,19 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let back_enabled = wizard.step != Step::One;
-        let next_dimmed = wizard.step == Step::Three;
-        h_flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .mt(rem_px(12.0))
+        let last = wizard.step == Step::Three;
+        footer(theme)
+            .when(last, |footer| {
+                footer.child(dialog_button(
+                    ("ttc-advanced", "ttc-advanced-button"),
+                    t!("ttc.advanced"),
+                    &wizard.advanced_focus,
+                    ButtonLook::Standard,
+                    (window, theme, cx),
+                    || Box::new(TextToColumnsAdvanced),
+                ))
+            })
+            .child(div().flex_1())
             .child(dialog_button(
                 ("ttc-cancel", "ttc-cancel-button"),
                 t!("button.cancel"),
@@ -138,70 +162,27 @@ impl Workspace {
                 (window, theme, cx),
                 || Box::new(CloseTextToColumns),
             ))
-            .child(
-                div()
-                    .id("ttc-back-wrap")
-                    .when(back_enabled, |wrapper| {
-                        wrapper.track_focus(&wizard.back_focus)
-                    })
-                    .rounded_md()
-                    .when(keyboard_focus(&wizard.back_focus, window, cx), |wrapper| {
-                        wrapper.shadow(focus_ring(theme))
-                    })
-                    .when(!back_enabled, |wrapper| wrapper.opacity(0.45))
-                    .on_click(move |_, window, cx| {
-                        if back_enabled {
-                            window.dispatch_action(Box::new(TextToColumnsBack), cx)
-                        }
-                    })
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if back_enabled && activates_button(event) {
-                            window.dispatch_action(Box::new(TextToColumnsBack), cx);
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(
-                        Button::new("ttc-back-button")
-                            .label(t!("ttc.back"))
-                            .tab_stop(false)
-                            .focus_ring(false),
-                    ),
-            )
-            .child(
-                div()
-                    .id("ttc-next-wrap")
-                    .when(!next_dimmed, |wrapper| {
-                        wrapper.track_focus(&wizard.next_focus)
-                    })
-                    .rounded_md()
-                    .when(keyboard_focus(&wizard.next_focus, window, cx), |wrapper| {
-                        wrapper.shadow(focus_ring(theme))
-                    })
-                    .when(next_dimmed, |wrapper| wrapper.opacity(0.45))
-                    .on_click(move |_, window, cx| {
-                        if !next_dimmed {
-                            window.dispatch_action(Box::new(TextToColumnsNext), cx)
-                        }
-                    })
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if !next_dimmed && activates_button(event) {
-                            window.dispatch_action(Box::new(TextToColumnsNext), cx);
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(
-                        Button::new("ttc-next-button")
-                            .label(t!("ttc.next"))
-                            .primary()
-                            .tab_stop(false)
-                            .focus_ring(false),
-                    ),
-            )
+            .child(step_button(
+                ("ttc-back", "ttc-back-button"),
+                (t!("ttc.back"), wizard.step != Step::One),
+                &wizard.back_focus,
+                ButtonLook::Standard,
+                (window, theme, cx),
+                || Box::new(TextToColumnsBack),
+            ))
+            .child(step_button(
+                ("ttc-next", "ttc-next-button"),
+                (t!("ttc.next"), !last),
+                &wizard.next_focus,
+                ButtonLook::Primary,
+                (window, theme, cx),
+                || Box::new(TextToColumnsNext),
+            ))
             .child(dialog_button(
                 ("ttc-finish", "ttc-finish-button"),
                 t!("ttc.finish"),
                 &wizard.finish_focus,
-                if wizard.step == Step::Three {
+                if last {
                     ButtonLook::Primary
                 } else {
                     ButtonLook::Standard
@@ -211,4 +192,31 @@ impl Workspace {
             ))
             .into_any_element()
     }
+}
+
+// Back on the first step and Next on the last stay on screen, dimmed, plain and out of the
+// Tab order, so the buttons do not move between steps.
+fn step_button(
+    (id, button_id): (&'static str, &'static str),
+    (label, enabled): (&'static str, bool),
+    focus: &FocusHandle,
+    look: ButtonLook,
+    (window, theme, cx): (&Window, &Theme, &App),
+    action: fn() -> Box<dyn Action>,
+) -> Stateful<Div> {
+    if enabled {
+        return dialog_button(
+            (id, button_id),
+            label,
+            focus,
+            look,
+            (window, theme, cx),
+            action,
+        );
+    }
+    div()
+        .id(id)
+        .rounded_md()
+        .opacity(0.45)
+        .child(Button::new(button_id).label(label).tab_stop(false))
 }

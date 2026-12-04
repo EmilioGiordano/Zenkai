@@ -12,6 +12,7 @@ use zenkai_types::{CellPos, Range, WorkbookId};
 
 use super::Workspace;
 use super::remove_duplicates::Origin;
+use super::text_columns_combo::OpenList;
 use super::text_columns_model::{Control, Kind, Preview, Separators, split_of};
 use super::text_columns_widgets::MAX_SHOWN_COLUMNS;
 
@@ -80,6 +81,8 @@ pub(super) struct Wizard {
     pub(super) preview_focus: FocusHandle,
     pub(super) preview_scroll: ScrollHandle,
     pub(super) ruler_scroll: ScrollHandle,
+    pub(super) columns_scroll: ScrollHandle,
+    pub(super) open_list: Option<OpenList>,
     pub(super) tab_focus: FocusHandle,
     pub(super) semicolon_focus: FocusHandle,
     pub(super) comma_focus: FocusHandle,
@@ -190,12 +193,17 @@ pub(super) fn absolute(pos: CellPos) -> String {
 }
 
 impl Wizard {
-    pub(super) fn title(&self) -> String {
-        let step = match self.step {
+    pub(super) fn step_number(&self) -> usize {
+        match self.step {
             Step::One => 1,
             Step::Two => 2,
             Step::Three => 3,
-        };
+        }
+    }
+
+    // The full Excel string, kept as the accessible name of the dialog.
+    pub(super) fn title(&self) -> String {
+        let step = self.step_number();
         if self.whole_column {
             t!(
                 "ttc.title.step_range",
@@ -205,6 +213,15 @@ impl Wizard {
             .to_string()
         } else {
             t!("ttc.title.step", step = step).to_string()
+        }
+    }
+
+    pub(super) fn step_text(&self) -> String {
+        let n = self.step_number();
+        if self.whole_column {
+            t!("ttc.step_of_range", n = n, range = self.source.to_string()).to_string()
+        } else {
+            t!("ttc.step_of", n = n).to_string()
         }
     }
 
@@ -315,7 +332,7 @@ impl Wizard {
             ][self.delimiter_cursor.min(3)]
             .clone(),
             Control::Ruler => self.ruler_focus.clone(),
-            Control::Columns => self.columns_focus.clone(),
+            Control::Format => self.format_focus.clone(),
         }
     }
 
