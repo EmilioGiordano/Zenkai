@@ -5,11 +5,13 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button};
 use super::fill_series::{Dialog, Session, Warning};
-use super::size_dialog::{ButtonLook, dialog_button};
+use super::text_columns_widgets::{SECTION_GAP, group_box, legend, section_divider};
 use crate::actions::{
     ApplyFillSeries, CloseFillSeries, ConfirmFillSeries, FocusNextControl, FocusPreviousControl,
 };
+use crate::calm::Calm;
 use crate::contrast::readable;
 use crate::fill_series::{FocusTarget, Kind};
 use crate::interface_scale::rem_px;
@@ -21,22 +23,18 @@ const SLOT_LINE_HEIGHT: f32 = 17.0;
 const TEXT_CONTRAST: f32 = 4.5;
 const ICON_CONTRAST: f32 = 3.0;
 const DIMMED_OPACITY: f32 = 0.45;
+const HINT_LINE_HEIGHT: f32 = 16.0;
+const COLUMN_GAP: f32 = 24.0;
+const HIGH_CONTRAST_COLUMN_GAP: f32 = 12.0;
 const WARNING_WIDTH: f32 = 420.0;
 
-fn dialog_panel(theme: &Theme) -> Div {
-    v_flex()
+fn dialog_panel(calm: &Calm) -> Div {
+    calm.shell(v_flex())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .w(rem_px(DIALOG_WIDTH))
-        .p_4()
-        .gap_3()
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .border_1()
-        .border_color(theme.border)
-        .rounded_lg()
-        .shadow_lg()
+        .gap(rem_px(SECTION_GAP))
 }
 
 fn scrim(panel: impl IntoElement) -> impl IntoElement {
@@ -59,33 +57,6 @@ fn scrim(panel: impl IntoElement) -> impl IntoElement {
                 .justify_center()
                 .child(panel),
         )
-}
-
-fn group_box(
-    legend: &'static str,
-    hint: Option<&'static str>,
-    theme: &Theme,
-    content: impl IntoElement,
-) -> Div {
-    v_flex()
-        .gap_1()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_xs()
-                .text_color(readable(
-                    theme.muted_foreground,
-                    theme.popover,
-                    theme.foreground,
-                    TEXT_CONTRAST,
-                ))
-                .child(legend),
-        )
-        .child(content)
-        .children(hint.map(|hint| div().text_xs().text_color(theme.foreground).child(hint)))
 }
 
 impl Workspace {
@@ -126,8 +97,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let calm = Calm::of(theme, cx);
         scrim(
-            dialog_panel(theme)
+            dialog_panel(&calm)
                 .id("fill-series-dialog")
                 .debug_selector(|| "fill-series-dialog".to_string())
                 .key_context("FillSeriesDialog")
@@ -155,52 +127,70 @@ impl Workspace {
     }
 
     fn fill_series_columns(&self, dialog: &Dialog, window: &Window, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+        let calm = Calm::of(cx.theme(), cx);
         let unit_enabled = dialog.kind == Kind::Date;
         let fields_enabled = dialog.kind != Kind::AutoFill;
-        let axis_group = group_box(
+        let section = |title: &'static str, options: Stateful<Div>| {
+            group_box(&calm)
+                .gap_1()
+                .child(legend(title, &calm))
+                .child(options)
+        };
+        let axis_group = section(
             t!("series.series_in"),
-            None,
-            theme,
             self.fill_series_axis_options(dialog, window, cx),
         );
-        let kind_group = group_box(
+        let kind_group = section(
             t!("series.type"),
-            None,
-            theme,
             self.fill_series_kind_options(dialog, window, cx),
         );
-        let unit_group = group_box(
+        let unit_group = section(
             t!("series.date_unit"),
-            (!unit_enabled).then_some(t!("series.hint_unit")),
-            theme,
             self.fill_series_unit_options(dialog, window, cx),
         );
-        let unit_group = if unit_enabled {
-            unit_group.into_any_element()
-        } else {
-            div()
-                .opacity(DIMMED_OPACITY)
-                .child(unit_group)
-                .into_any_element()
-        };
+        // The hint explains why the group is dimmed, so it stays outside it at full strength.
+        let unit_section = v_flex()
+            .gap_1()
+            .child(if unit_enabled {
+                unit_group.into_any_element()
+            } else {
+                div()
+                    .opacity(DIMMED_OPACITY)
+                    .child(unit_group)
+                    .into_any_element()
+            })
+            .children((!unit_enabled).then(|| {
+                div()
+                    .text_xs()
+                    .line_height(rem_px(HINT_LINE_HEIGHT))
+                    .text_color(calm.muted_text)
+                    .child(t!("series.hint_unit"))
+            }));
+        let column = || v_flex().flex_1().min_w_0().gap(rem_px(SECTION_GAP));
         h_flex()
-            .gap_3()
+            .gap(rem_px(if calm.high_contrast {
+                HIGH_CONTRAST_COLUMN_GAP
+            } else {
+                COLUMN_GAP
+            }))
             .items_start()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
+                column()
                     .child(axis_group)
+                    .children(section_divider(&calm))
                     .child(kind_group),
             )
+            .children((!calm.high_contrast).then(|| {
+                div()
+                    .w(px(1.0))
+                    .self_stretch()
+                    .flex_none()
+                    .bg(calm.hairline)
+            }))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
-                    .child(unit_group)
+                column()
+                    .child(unit_section)
+                    .children(section_divider(&calm))
                     .child(self.fill_series_text_row(
                         t!("series.step"),
                         &dialog.step,
@@ -288,7 +278,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let panel = v_flex()
+        let calm = Calm::of(theme, cx);
+        let panel = calm
+            .shell(v_flex())
             .id("fill-series-warning")
             .key_context("FillSeriesWarning")
             .track_focus(&warning.focus)
@@ -304,19 +296,12 @@ impl Workspace {
                 this.cycle_fill_series_focus(false, window, cx)
             }))
             .w(rem_px(WARNING_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
+            .gap(rem_px(SECTION_GAP))
             .child(
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
+                    .text_color(calm.ink)
                     .child(t!("series.title")),
             )
             .child(
@@ -334,7 +319,7 @@ impl Workspace {
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(t!("series.c_undo")),
             )
             .child(
