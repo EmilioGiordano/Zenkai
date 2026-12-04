@@ -18,6 +18,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   work on multiple selections." instead of acting on the first area alone. A right click
   inside any selected area keeps the selection
   ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
+- Select Current Region (Ctrl+*), Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
+  region of a table of more than a million rows instead of stopping at 2,000,000 cells. A large
+  sheet is read in the background with a "Finding the data" pill; when the data is too scattered
+  for its edges to be found, the command says so and does nothing instead of acting on part of
+  the table ([#464](https://github.com/EmilioGiordano/Zenkai/issues/464)). Sorting more than
+  1,000,000 cells at once is still refused by the engine, with the real count.
 - The Text to Columns wizard is laid out as designed: a one-line header with the step on the
   right and a 520 px width, one primary button per step (Next, then Finish) with Back and Next
   dimmed and out of the Tab order when they do nothing, descriptions that wrap inside a group

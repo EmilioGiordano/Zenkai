@@ -7,6 +7,7 @@ use zenkai_grid::FilterBar;
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, ColIdx, FilterView, SheetId, WorkbookId};
 
+use super::region_scan::region_around;
 use super::{Document, Severity, Workspace};
 use crate::document;
 use crate::filter::apply::{Ended, JobOutcome};
@@ -68,14 +69,8 @@ fn filter_current_region(
     sheet: SheetId,
     active: CellPos,
 ) -> Result<(), EngineError> {
-    let region = {
-        let contents = workbook.contents(sheet)?;
-        region::used_region(active, workbook.used_end(sheet), |pos| {
-            contents(pos).is_filled()
-        })
-    };
-    let region =
-        region.ok_or_else(|| EngineError::Rejected(t!("filter.region_too_large").to_string()))?;
+    let region = region_around(workbook, sheet, active)?
+        .ok_or_else(|| EngineError::Rejected(t!("filter.region_too_large").to_string()))?;
     workbook.toggle_auto_filter(sheet, region)
 }
 
