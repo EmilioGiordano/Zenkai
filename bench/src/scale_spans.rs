@@ -163,7 +163,13 @@ fn by_name(costs: Vec<SpanCost>) -> Vec<(&'static str, usize, f64, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use std::hint::black_box;
+
+    use tracing::info_span;
+
     use super::*;
+
+    const BLOCK: usize = 32 * 1024 * 1024;
 
     fn cost(name: &'static str, ms: f64, peak_growth: usize) -> SpanCost {
         SpanCost {
@@ -184,5 +190,67 @@ mod tests {
             summary,
             vec![("filter_scan", 2, 5.0, 30), ("filter_recalc", 1, 5.0, 40)]
         );
+    }
+
+    fn allocate_and_free() {
+        drop(black_box(Vec::<u8>::with_capacity(BLOCK)));
+    }
+
+    fn record(work: impl FnOnce()) -> Vec<SpanCost> {
+        let recorder = Arc::new(Recorder::default());
+        let subscriber = Registry::default().with(SpanCosts(Arc::clone(&recorder)));
+        tracing::subscriber::with_default(subscriber, work);
+        recorder.take_closed()
+    }
+
+    fn growth(costs: &[SpanCost], name: &str) -> usize {
+        costs
+            .iter()
+            .find(|cost| cost.name == name)
+            .map(|cost| cost.peak_growth)
+            .unwrap()
+    }
+
+    #[test]
+    fn an_enclosing_span_keeps_the_peak_reached_before_a_child_opened() {
+        let costs = record(|| {
+            let _outer = info_span!("outer").entered();
+            allocate_and_free();
+            let _inner = info_span!("inner").entered();
+        });
+        assert!(growth(&costs, "outer") >= BLOCK);
+        assert!(growth(&costs, "inner") < BLOCK / 2);
+    }
+
+    #[test]
+    fn a_closing_span_hands_its_peak_to_its_parent_across_a_sibling() {
+        let costs = record(|| {
+            let _outer = info_span!("outer").entered();
+            {
+                let _first = info_span!("first").entered();
+                allocate_and_free();
+            }
+            let _second = info_span!("second").entered();
+        });
+        assert!(growth(&costs, "first") >= BLOCK);
+        assert!(growth(&costs, "second") < BLOCK / 2);
+        assert!(growth(&costs, "outer") >= BLOCK);
+    }
+
+    #[test]
+    fn a_peak_travels_up_through_every_nesting_level() {
+        let costs = record(|| {
+            let _outer = info_span!("outer").entered();
+            {
+                let _middle = info_span!("middle").entered();
+                let _inner = info_span!("inner").entered();
+                allocate_and_free();
+            }
+            let _sibling = info_span!("sibling").entered();
+        });
+        assert!(growth(&costs, "inner") >= BLOCK);
+        assert!(growth(&costs, "middle") >= BLOCK);
+        assert!(growth(&costs, "outer") >= BLOCK);
+        assert!(growth(&costs, "sibling") < BLOCK / 2);
     }
 }
