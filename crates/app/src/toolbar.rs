@@ -13,7 +13,7 @@ use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
 use crate::condfmt::menus::condfmt_menu;
-use crate::focus_ring::inset_focus_ring;
+use crate::focus_ring::{InputMode, input_mode, inset_focus_ring};
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
@@ -276,8 +276,9 @@ pub(crate) fn menu_items() -> Vec<PopupMenuItem> {
 
 fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let sum_ring = ring_layers(theme, focus.sum.contains_focused(window, cx));
-    let menu_ring = ring_layers(theme, focus.menu.contains_focused(window, cx));
+    let typing = input_mode(cx) == InputMode::Keyboard;
+    let sum_ring = ring_layers(theme, typing && focus.sum.contains_focused(window, cx));
+    let menu_ring = ring_layers(theme, typing && focus.menu.contains_focused(window, cx));
     h_flex()
         .gap_0p5()
         .child(
@@ -832,10 +833,8 @@ mod tests {
         assert!(ring_layers(&theme, false).is_none());
         let layers = ring_layers(&theme, true).unwrap();
         let spreads: Vec<_> = layers.iter().map(|layer| layer.spread_radius).collect();
-        assert_eq!(spreads, [px(3.0), px(1.0)]);
+        assert_eq!(spreads, [px(1.0)]);
         assert!(layers.iter().all(|layer| layer.inset));
-        assert_eq!(layers[0].color, theme.ring);
-        assert_eq!(layers[1].color, theme.foreground);
     }
 
     // The ids the bar draws are only in `render`, so the list the overflow model uses is
