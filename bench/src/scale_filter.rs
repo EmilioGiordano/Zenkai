@@ -15,6 +15,8 @@ const SHEET: SheetId = SheetId(0);
 // The app refuses a copy of visible cells made of more areas (MAX_COPY_BLOCKS in
 // crates/app/src/internal_clip.rs).
 const MAX_COPY_BLOCKS: usize = 2_000;
+// And more cells than this (MAX_COPY_CELLS in crates/app/src/clipboard.rs).
+const MAX_COPY_CELLS: u64 = 1_000_000;
 // The rows a full-height window on a 1080p screen shows.
 const WINDOW_HEIGHT: f32 = 1_080.0;
 const FRAMES: u32 = 200;
@@ -197,6 +199,13 @@ fn copy_visible(
         );
         return Ok(());
     }
+    let cells = shown_cells(&runs, table);
+    if cells > MAX_COPY_CELLS {
+        println!(
+            "stage=copy_visible skipped: the app refuses {cells} cells, more than {MAX_COPY_CELLS}"
+        );
+        return Ok(());
+    }
     let stage = recorder.begin("copy_visible");
     // The app keeps every block alive in the internal clipboard until the copy is replaced.
     let mut copied = Vec::with_capacity(runs.len());
@@ -209,7 +218,15 @@ fn copy_visible(
     }
     let text_bytes: usize = copied.iter().map(|block| block.text.len()).sum();
     stage.end(&format!("blocks={} text_bytes={text_bytes}", runs.len()));
-    Ok(())
+    mem::check_cap("copy_visible")
+}
+
+fn shown_cells(runs: &[(RowIdx, RowIdx)], table: Range) -> u64 {
+    let rows: u64 = runs
+        .iter()
+        .map(|(first, last)| u64::from(last.get() - first.get() + 1))
+        .sum();
+    rows * u64::from(table.cols())
 }
 
 #[cfg(test)]
@@ -222,6 +239,20 @@ mod tests {
         assert_eq!(criterion.column, ColIdx::new(2).unwrap());
         assert_eq!(criterion.value, "P-00012");
         assert!(Criterion::parse("1", "x").is_err());
+    }
+
+    #[test]
+    fn shown_cells_count_the_rows_of_every_run_across_the_table_width() {
+        let table = Range::new(
+            CellPos::default(),
+            CellPos::new(RowIdx::clamped(99), ColIdx::clamped(3)),
+        );
+        let runs = [
+            (RowIdx::clamped(0), RowIdx::clamped(0)),
+            (RowIdx::clamped(10), RowIdx::clamped(14)),
+        ];
+        assert_eq!(shown_cells(&runs, table), 6 * 4);
+        assert_eq!(shown_cells(&[], table), 0);
     }
 
     #[test]
