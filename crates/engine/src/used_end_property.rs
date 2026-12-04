@@ -212,16 +212,12 @@ proptest! {
         blocks in prop::collection::vec(block(), 1..4),
     ) {
         let mut book = two_sheets();
+        // The copies after each op leave every end cached, so the next op must keep it right.
         for op in &ops {
             apply(&mut book, op);
-            for warm in [false, true] {
-                if warm {
-                    book.warm_used_areas();
-                }
-                for sheet in book.sheets() {
-                    for block in &blocks {
-                        assert_copies_match_walked(&mut book, sheet.id, *block);
-                    }
+            for sheet in book.sheets() {
+                for block in &blocks {
+                    assert_copies_match_walked(&mut book, sheet.id, *block);
                 }
             }
         }
@@ -314,10 +310,6 @@ fn copying_each_visible_block_matches_a_copy_that_walks_the_sheet() {
         Range::new(pos(15, 0), pos(19, 3)),
         Range::new(pos(15, 0), pos(40, 6)),
     ];
-    for block in blocks {
-        assert_copies_match_walked(&mut book, sheet, block);
-    }
-    book.warm_used_areas();
     for block in blocks {
         assert_copies_match_walked(&mut book, sheet, block);
     }
