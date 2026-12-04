@@ -42,6 +42,7 @@ impl Lines {
 
     fn recount(&mut self) {
         self.counted.clear();
+        self.counted.reserve(self.hidden.len());
         let mut hidden_before = 0;
         for (&start, &end) in &self.hidden {
             self.counted.push(CountedRun {
