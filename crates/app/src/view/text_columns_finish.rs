@@ -21,6 +21,9 @@ impl Workspace {
         if self.text_wizard_busy_or_advanced() {
             return;
         }
+        if let Session::Open(wizard) = &mut self.text_columns {
+            wizard.open_list = None;
+        }
         let origin = match &self.text_columns {
             Session::Open(wizard) => wizard.origin,
             Session::Idle => return,
@@ -139,10 +142,13 @@ impl Workspace {
         let stop = Arc::clone(&cancel);
         if let Session::Open(wizard) = &mut self.text_columns {
             wizard.phase = Phase::Scanning;
+            wizard.open_list = None;
             wizard.scan_request = request;
             wizard.cancel = Arc::clone(&cancel);
             wizard.plan = None;
             wizard.job = Some(job.clone());
+            // Esc cancels the scan only from inside the dialog, not from a field that was focused.
+            window.focus(&wizard.focus.clone(), cx);
         }
         let sheet = origin.sheet;
         let label = t!("busy.checking_selection");
@@ -219,6 +225,7 @@ impl Workspace {
                 if let Session::Open(wizard) = &mut self.text_columns {
                     wizard.phase = Phase::Editing;
                     wizard.plan = None;
+                    window.focus(&wizard.finish_focus.clone(), cx);
                 }
                 self.notify(Severity::Info, t!("ttc.cancelled"), cx);
             }
@@ -229,6 +236,7 @@ impl Workspace {
                 tracing::warn!(%error, "Text to Columns scan failed");
                 if let Session::Open(wizard) = &mut self.text_columns {
                     wizard.phase = Phase::Editing;
+                    window.focus(&wizard.finish_focus.clone(), cx);
                 }
                 self.notify(Severity::Warning, error.to_string(), cx);
             }

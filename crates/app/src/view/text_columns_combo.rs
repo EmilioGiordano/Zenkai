@@ -7,11 +7,10 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::text_columns::{Phase, Session, Wizard, date_orders, order_label};
+use super::text_columns_widgets::{FIELD_HEIGHT, ROW_HEIGHT};
 use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
-const FIELD_HEIGHT: f32 = 28.0;
-const ROW_HEIGHT: f32 = 24.0;
 const QUALIFIER_WIDTH: f32 = 120.0;
 const DATE_ORDER_WIDTH: f32 = 96.0;
 const SIDE_GAP: f32 = 8.0;
@@ -114,12 +113,10 @@ impl Combo {
     }
 
     fn enabled(self, wizard: &Wizard) -> bool {
+        let usable = wizard.phase == Phase::Editing && !wizard.advanced_open;
         match self {
-            Combo::Qualifier => wizard.phase == Phase::Editing,
-            Combo::DateOrder => {
-                wizard.phase == Phase::Editing
-                    && matches!(wizard.selected_format(), ColumnFormat::Date(_))
-            }
+            Combo::Qualifier => usable,
+            Combo::DateOrder => usable && matches!(wizard.selected_format(), ColumnFormat::Date(_)),
         }
     }
 
@@ -247,6 +244,9 @@ impl Workspace {
             return;
         };
         wizard.open_list = None;
+        if !combo.enabled(wizard) {
+            return;
+        }
         window.focus(combo.focus(wizard), cx);
         match combo {
             Combo::Qualifier => {
@@ -282,7 +282,10 @@ impl Workspace {
             .role(Role::ComboBox)
             .aria_label(combo.name())
             .aria_value(current.name())
-            .aria_expanded(open.is_some())
+            .aria_expanded(open.is_some() && enabled)
+            .when(!enabled && combo == Combo::DateOrder, |field| {
+                field.aria_description(t!("ttc.format.date_order.off"))
+            })
             .w(rem_px(combo.width()))
             .h(rem_px(FIELD_HEIGHT))
             .px(rem_px(8.0))
@@ -321,7 +324,9 @@ impl Workspace {
                     .size_3p5()
                     .text_color(theme.muted_foreground),
             );
-        let layers = open.map(|open| self.text_combo_list(combo, open, selected, window, cx));
+        let layers = open
+            .filter(|_| enabled)
+            .map(|open| self.text_combo_list(combo, open, selected, window, cx));
         div()
             .relative()
             .child(field)
