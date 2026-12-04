@@ -59,7 +59,7 @@ HTML is self-contained; boards share one source, so the themes cannot drift.
   skipped column says Skip column and is struck through. A line under it, "Column 2 of 3:
   General" (live region, key `ttc.step3.column_of`), is shown always, at any column count and
   with the same text for a single column, and names the selected column in full, so a truncated
-  header is never the only place its format shows. It is on every Step 3 board. Destination keeps one helper line
+  header is never the only place its format shows. It is on every Step 3 board. With Date chosen, Spanish writes the order in parentheses, "Columna 2 de 3: Fecha (DMA)", not "Fecha: DMA", so the line does not carry two colons. Destination keeps one helper line
   (default note, valid note or error with icon). Advanced... moves to the footer's left edge, with
   the Tab order unchanged.
 - **Fill Series.** Excel's names stay (Linear, Growth, Date, AutoFill; Lineal, Geométrica,
