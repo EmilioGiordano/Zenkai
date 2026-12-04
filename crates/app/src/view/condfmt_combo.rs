@@ -1,12 +1,12 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
 use zenkai_engine::Preset;
 use zenkai_i18n::t;
 
 use super::Workspace;
 use super::condfmt::{CondFmt, Dialog};
+use super::dialog_controls::list_option;
 use crate::calm::{Calm, FieldMode, field_surface};
 use crate::condfmt::{REPEATS, preset_index, preset_name, repeats_index, repeats_name};
 use crate::focus_ring::keyboard_focus;
@@ -194,8 +194,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let open = dialog.open_list.filter(|open| open.combo == combo);
         let selected = combo.selected(dialog);
         let labels = combo.labels();
@@ -271,31 +270,32 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(labels.iter().enumerate().map(|(index, label)| {
                         let highlighted = open.highlighted == index;
-                        h_flex()
-                            .id((combo.list_id(), index))
-                            .role(Role::ListBoxOption)
-                            .aria_label(*label)
-                            .aria_selected(index == selected)
-                            .h(rem_px(ROW_HEIGHT))
-                            .px(rem_px(8.0))
-                            .gap_2()
-                            .items_center()
-                            .rounded_sm()
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(highlighted, |row| row.bg(calm.row_wash))
-                            .hover(move |row| row.bg(calm.row_wash))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                    this.pick_condfmt_item(combo, index, window, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(div().w(rem_px(CHECK_WIDTH)).flex_none().children(
-                                (index == selected).then(|| Icon::new(IconName::Check).size_3p5()),
-                            ))
-                            .child(*label)
+                        list_option(
+                            h_flex()
+                                .id((combo.list_id(), index))
+                                .role(Role::ListBoxOption)
+                                .aria_label(*label)
+                                .aria_selected(index == selected)
+                                .h(rem_px(ROW_HEIGHT))
+                                .px(rem_px(8.0))
+                                .gap_2()
+                                .items_center()
+                                .text_sm()
+                                .cursor_pointer(),
+                            highlighted,
+                            &calm,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                this.pick_condfmt_item(combo, index, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(div().w(rem_px(CHECK_WIDTH)).flex_none().children(
+                            (index == selected).then(|| Icon::new(IconName::Check).size_3p5()),
+                        ))
+                        .child(*label)
                     })),
             )
             .priority(1)

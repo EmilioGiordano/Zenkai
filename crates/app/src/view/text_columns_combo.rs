@@ -1,11 +1,12 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::{ColumnFormat, Qualifier};
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_controls::list_option;
 use super::text_columns::{Phase, Session, Wizard, date_orders, order_label};
 use super::text_columns_widgets::{FIELD_HEIGHT, ROW_HEIGHT};
 use crate::calm::{Calm, FieldMode, field_surface};
@@ -269,8 +270,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let enabled = combo.enabled(wizard);
         let open = wizard.open_list.filter(|open| open.combo == combo);
         let selected = combo.selected(wizard);
@@ -280,7 +280,9 @@ impl Workspace {
         let field = field_surface(
             h_flex().id(combo.id()),
             &calm,
-            if keyboard {
+            if !enabled {
+                FieldMode::Disabled
+            } else if keyboard {
                 FieldMode::KeyboardFocused
             } else {
                 FieldMode::Rest
@@ -301,9 +303,9 @@ impl Workspace {
         .items_center()
         .justify_between()
         .text_sm()
-        .text_color(calm.ink)
         .when(enabled, |field| {
             field
+                .text_color(calm.ink)
                 .key_context(if open.is_some() {
                     "TextColumnsComboOpen"
                 } else {
@@ -325,7 +327,6 @@ impl Workspace {
                 .size_3p5()
                 .text_color(calm.muted_text),
         );
-        let field = if enabled { field } else { calm.disabled(field) };
         let layers = open
             .filter(|_| enabled)
             .map(|open| self.text_combo_list(combo, open, selected, window, cx));
@@ -344,8 +345,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> [AnyElement; 2] {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let offset = if combo.opens_beside() {
             let gap = rem_px(combo.width() + SIDE_GAP).to_pixels(window.rem_size());
             point(gap, px(0.0))
@@ -372,46 +372,43 @@ impl Workspace {
                     cx.stop_propagation();
                 }),
             );
-        let list = v_flex()
-            .id(combo.list_id())
-            .role(Role::ListBox)
-            .aria_label(combo.name())
-            .occlude()
-            .min_w(rem_px(combo.width()))
-            .p_1()
-            .bg(calm.dialog_bg)
-            .text_color(calm.ink)
-            .border_1()
-            .border_color(calm.hairline_strong)
-            .rounded_md()
-            .shadow_md()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children((0..combo.len()).map(|index| {
-                let item = combo.item(index);
-                let highlighted = open.highlighted == index;
-                h_flex()
-                    .id((combo.list_id(), index))
-                    .role(Role::ListBoxOption)
-                    .aria_label(item.name())
-                    .aria_selected(index == selected)
-                    .h(rem_px(ROW_HEIGHT))
-                    .px(rem_px(8.0))
-                    .gap_3()
-                    .items_center()
-                    .justify_between()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(if highlighted && calm.high_contrast {
-                        calm.focus_border
-                    } else {
-                        transparent_black()
-                    })
-                    .text_sm()
-                    .cursor_pointer()
-                    .when(index == selected, |row| {
-                        row.font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(highlighted, |row| row.bg(calm.row_wash))
+        let list =
+            v_flex()
+                .id(combo.list_id())
+                .role(Role::ListBox)
+                .aria_label(combo.name())
+                .occlude()
+                .min_w(rem_px(combo.width()))
+                .p_1()
+                .bg(calm.dialog_bg)
+                .text_color(calm.ink)
+                .border_1()
+                .border_color(calm.hairline_strong)
+                .rounded_md()
+                .shadow_md()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children((0..combo.len()).map(|index| {
+                    let item = combo.item(index);
+                    let highlighted = open.highlighted == index;
+                    list_option(
+                        h_flex()
+                            .id((combo.list_id(), index))
+                            .role(Role::ListBoxOption)
+                            .aria_label(item.name())
+                            .aria_selected(index == selected)
+                            .h(rem_px(ROW_HEIGHT))
+                            .px(rem_px(8.0))
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .text_sm()
+                            .cursor_pointer()
+                            .when(index == selected, |row| {
+                                row.font_weight(FontWeight::SEMIBOLD)
+                            }),
+                        highlighted,
+                        &calm,
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -423,7 +420,7 @@ impl Workspace {
                     .child(div().w(rem_px(14.0)).flex_none().children(
                         (index == selected).then(|| Icon::new(IconName::Check).size_3p5()),
                     ))
-            }));
+                }));
         [
             deferred(
                 anchored()
