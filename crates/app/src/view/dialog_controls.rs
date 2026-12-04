@@ -1,9 +1,10 @@
 use gpui_kit::base::v_flex;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::calm::Calm;
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::interface_scale::rem_px;
 
 pub(crate) const SECTION_GAP: f32 = 16.0;
@@ -17,6 +18,7 @@ const CHECK_SIZE: f32 = 10.0;
 const CHECKBOX_RADIUS: f32 = 4.0;
 const ROW_RADIUS: f32 = 6.0;
 const ROW_PADDING: f32 = 8.0;
+const SECTION_PADDING: (f32, f32) = (10.0, 12.0);
 const THIN: f32 = 1.0;
 const CHECKED_RING: f32 = 1.5;
 const LIST_BAR: f32 = 2.0;
@@ -86,6 +88,69 @@ pub(crate) fn check_box_mark(mark: Option<IconName>, ring: bool, calm: &Calm) ->
         boxed.border_color(calm.control_border).bg(calm.field_bg)
     };
     boxed.when(ring, |boxed| boxed.shadow(calm.gap_focus(calm.row_wash)))
+}
+
+// A section of options sits straight on the dialog; high contrast keeps its box.
+pub(crate) fn group_box(calm: &Calm) -> Div {
+    if calm.high_contrast {
+        v_flex()
+            .px(rem_px(SECTION_PADDING.1))
+            .py(rem_px(SECTION_PADDING.0))
+            .border_1()
+            .border_color(calm.hairline)
+            .rounded_md()
+    } else {
+        v_flex()
+    }
+}
+
+// The line between two stacked sections; high contrast has their boxes instead.
+pub(crate) fn section_divider(calm: &Calm) -> Option<Div> {
+    (!calm.high_contrast).then(|| div().h(px(1.0)).w_full().flex_none().bg(calm.hairline))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldState {
+    Editable,
+    Disabled,
+    Invalid,
+}
+
+// A single-line field: the calm surface around the input, which draws nothing of its own.
+pub(crate) fn text_field(
+    id: impl Into<ElementId>,
+    aria: impl Into<SharedString>,
+    input: &Entity<InputState>,
+    (height, state): (f32, FieldState),
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let calm = Calm::of(cx);
+    let focused = input.focus_handle(cx).is_focused(window);
+    let field = field_surface(
+        div()
+            .id(id)
+            .min_w_0()
+            .h(rem_px(height))
+            .px(rem_px(8.0))
+            .flex()
+            .items_center(),
+        &calm,
+        if state == FieldState::Disabled {
+            FieldMode::Disabled
+        } else {
+            FieldMode::of(focused, state == FieldState::Invalid)
+        },
+    );
+    field.child(
+        Input::new(input)
+            .px_0()
+            .appearance(false)
+            .bordered(false)
+            .focus_bordered(false)
+            .disabled(state == FieldState::Disabled)
+            .aria_label(aria.into()),
+    )
 }
 
 // The panel of a calm dialog: a shell that keeps every press from reaching the sheet behind.

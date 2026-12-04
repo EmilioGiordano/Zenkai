@@ -5,9 +5,9 @@ use zenkai_i18n::t;
 use zenkai_types::{HAlign, VAlign};
 
 use super::Workspace;
-use super::dialog_controls::announce_disabled;
+use super::dialog_controls::{announce_disabled, group_box, section_divider};
 use super::format_font_tab::{CheckRow, ClickCheck};
-use super::text_columns_widgets::{group_box, legend, section_divider};
+use super::text_columns_widgets::legend;
 use crate::calm::{Calm, FieldMode, field_surface};
 use crate::focus_ring::keyboard_focus;
 use crate::font_draft::Check;

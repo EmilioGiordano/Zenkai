@@ -5,12 +5,10 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::dialog_controls::SECTION_GAP;
+use super::dialog_controls::{FieldState, SECTION_GAP, section_divider};
 use super::text_columns::{Phase, Wizard, absolute};
 use super::text_columns_table::format_name;
-use super::text_columns_widgets::{
-    FieldState, FieldWidth, TEXT_CONTRAST, field_row, lead, legend, section_divider,
-};
+use super::text_columns_widgets::{FieldWidth, TEXT_CONTRAST, field_row, lead, legend};
 use crate::calm::Calm;
 use crate::contrast::readable;
 use crate::interface_scale::rem_px;

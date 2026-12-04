@@ -8,8 +8,8 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::dialog_button::{ButtonLook, dialog_button, disabled_dialog_button};
-use super::dialog_controls::SECTION_GAP;
-use super::text_columns_widgets::{footer, section_divider};
+use super::dialog_controls::{SECTION_GAP, section_divider};
+use super::text_columns_widgets::footer;
 use super::{Severity, Workspace};
 use crate::actions::{CloseSpacePanel, ResetSpaceAppearance};
 use crate::calm::Calm;

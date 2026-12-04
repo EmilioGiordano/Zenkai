@@ -148,38 +148,38 @@ pub(crate) fn number_body(
                     .aria_label(label),
                 selected,
             )
-                .h(rem_px(28.0))
-                .flex_none()
-                .px_2()
-                .gap_2()
-                .items_center()
-                .rounded_sm()
-                .text_sm()
-                .text_color(calm.ink)
-                .cursor_pointer()
-                .when(selected, |row| {
-                    row.bg(calm.secondary_active)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!selected, |row| row.hover(move |style| style.bg(wash)))
-                .when(ring, |row| row.shadow(calm.inset_focus()))
-                .on_click(move |_, window, cx| {
+            .h(rem_px(28.0))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .items_center()
+            .rounded_sm()
+            .text_sm()
+            .text_color(calm.ink)
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(calm.secondary_active)
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!selected, |row| row.hover(move |style| style.bg(wash)))
+            .when(ring, |row| row.shadow(calm.inset_focus()))
+            .on_click(move |_, window, cx| {
+                if let Some(code) = category.start_code() {
+                    on_click_category(code, window, cx);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key.as_str() == "space" {
                     if let Some(code) = category.start_code() {
-                        on_click_category(code, window, cx);
+                        on_key_category(code, window, cx);
                     }
-                })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key.as_str() == "space" {
-                        if let Some(code) = category.start_code() {
-                            on_key_category(code, window, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                })
-                .child(div().w(rem_px(14.0)).flex_none().children(
-                    selected.then(|| Icon::new(IconName::Check).size_3p5().text_color(calm.ink)),
-                ))
-                .child(label)
+                    cx.stop_propagation();
+                }
+            })
+            .child(div().w(rem_px(14.0)).flex_none().children(
+                selected.then(|| Icon::new(IconName::Check).size_3p5().text_color(calm.ink)),
+            ))
+            .child(label)
         });
     let code_focused = dialog.code.focus_handle(cx).is_focused(window);
     h_flex()

@@ -1,8 +1,10 @@
+use std::rc::Rc;
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::activates_button;
-use super::dialog_controls::announce_disabled;
+use super::dialog_controls::{announce_disabled, toggled};
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
@@ -11,6 +13,7 @@ const HEIGHT: f32 = 30.0;
 const COMPACT_HEIGHT: f32 = 26.0;
 const MIN_WIDTH: f32 = 80.0;
 const PADDING: f32 = 14.0;
+const CHOICE_PADDING: f32 = 10.0;
 const TEXT_SIZE: f32 = 13.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub(crate) enum ButtonLook {
     Standard,
     Primary,
     Compact,
+    // A compact button that holds a single glyph, such as a close mark.
+    Square,
 }
 
 // The button the dialogs share: one quiet primary and neutral outlined buttons for the rest.
@@ -28,20 +33,119 @@ pub(crate) fn dialog_button(
     label: impl Into<SharedString>,
     focus: &FocusHandle,
     look: ButtonLook,
-    (window, cx): (&Window, &App),
+    context: (&Window, &App),
     action: fn() -> Box<dyn Action>,
+) -> Stateful<Div> {
+    press_button(id, label, focus, look, context, move |window, cx| {
+        window.dispatch_action(action(), cx)
+    })
+}
+
+// The same button for a command that is not an action: the caller says what a press does.
+pub(crate) fn press_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    focus: &FocusHandle,
+    look: ButtonLook,
+    (window, cx): (&Window, &App),
+    activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
     let ring = keyboard_focus(focus, window, cx);
-    button_face(id, label, look, ring, &calm)
-        .track_focus(focus)
+    pressable(button_face(id, label, look, ring, &calm), focus, activate)
+}
+
+fn pressable(
+    face: Stateful<Div>,
+    focus: &FocusHandle,
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let activate = Rc::new(activate);
+    let on_click = activate.clone();
+    face.track_focus(focus)
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if activates_button(event) {
-                window.dispatch_action(action(), cx);
+                activate(window, cx);
                 cx.stop_propagation();
             }
         })
-        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+// What a press does when it changes the view that drew the button.
+pub(crate) fn pressing<T: 'static>(
+    cx: &Context<T>,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let listener = cx.listener(move |this, _: &(), window, cx| run(this, window, cx));
+    move |window, cx| listener(&(), window, cx)
+}
+
+// The focus handle of a control drawn from data, which no field holds: it lives as long as an
+// element with this id keeps being drawn.
+pub(crate) fn stop_of(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true))
+        .read(cx)
+        .clone()
+}
+
+// One choice in a row of them: the outline of a secondary button, and the chosen one filled
+// with the neutral selection fill and led by a check mark, so the state never rests on the
+// fill alone.
+pub(crate) fn choice_button(
+    id: impl Into<ElementId>,
+    label: &str,
+    chosen: bool,
+    focus: &FocusHandle,
+    (window, cx): (&Window, &App),
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let calm = Calm::of(cx);
+    let ring = keyboard_focus(focus, window, cx);
+    let face = secondary(
+        choice_shape(id, label, chosen).cursor_pointer(),
+        ring,
+        &calm,
+    );
+    pressable(filled_when_chosen(face, chosen, &calm), focus, activate)
+}
+
+// A choice that cannot be made now: dimmed, no focus, no key and no click, and announced as
+// disabled.
+pub(crate) fn unavailable_choice(
+    id: impl Into<ElementId>,
+    label: &str,
+    chosen: bool,
+    calm: &Calm,
+) -> Stateful<Div> {
+    let tone = calm.unavailable_tone();
+    let face = resting_secondary(choice_shape(id, label, chosen), &tone);
+    announce_disabled(calm.unavailable(filled_when_chosen(face, chosen, &tone)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+fn choice_shape(id: impl Into<ElementId>, label: &str, chosen: bool) -> Stateful<Div> {
+    let shown = if chosen {
+        format!("\u{2713} {label}")
+    } else {
+        label.to_string()
+    };
+    button_shape(id, shown, ButtonLook::Compact)
+        .aria_label(label.to_string())
+        .aria_toggled(toggled(chosen))
+        .min_w_0()
+        .px(rem_px(CHOICE_PADDING))
+}
+
+fn filled_when_chosen(face: Stateful<Div>, chosen: bool, calm: &Calm) -> Stateful<Div> {
+    if !chosen {
+        return face;
+    }
+    let (fill, border) = (calm.secondary_active, calm.border_hover);
+    face.bg(fill)
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(move |style| style.bg(fill).border_color(border))
 }
 
 // A button that does nothing, such as Back on the first step: a dimmed secondary button that
@@ -61,25 +165,30 @@ pub(crate) fn disabled_dialog_button(
 }
 
 fn button_shape(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     look: ButtonLook,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    div()
+    let shape = div()
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
         .flex()
         .items_center()
-        .justify_center()
-        .h(rem_px(if look == ButtonLook::Compact {
-            COMPACT_HEIGHT
-        } else {
-            HEIGHT
-        }))
-        .min_w(rem_px(MIN_WIDTH))
-        .px(rem_px(PADDING))
+        .justify_center();
+    let shape = match look {
+        ButtonLook::Standard | ButtonLook::Primary => shape
+            .h(rem_px(HEIGHT))
+            .min_w(rem_px(MIN_WIDTH))
+            .px(rem_px(PADDING)),
+        ButtonLook::Compact => shape
+            .h(rem_px(COMPACT_HEIGHT))
+            .min_w(rem_px(MIN_WIDTH))
+            .px(rem_px(PADDING)),
+        ButtonLook::Square => shape.size(rem_px(COMPACT_HEIGHT)).flex_none(),
+    };
+    shape
         .rounded_md()
         .border_1()
         .text_size(rem_px(TEXT_SIZE))
@@ -88,7 +197,7 @@ fn button_shape(
 }
 
 pub(crate) fn button_face(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     look: ButtonLook,
     ring: bool,

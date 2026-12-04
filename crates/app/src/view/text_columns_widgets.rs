@@ -1,11 +1,12 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
 use super::dialog_controls::{
-    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, check_box, option_row, radio_circle, toggled,
+    DESCRIBED_PADDING, FieldState, OPTION_GAP, OPTION_HEIGHT, check_box, option_row, radio_circle,
+    text_field, toggled,
 };
-use crate::calm::{Calm, FieldMode, field_surface};
+use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
@@ -16,29 +17,9 @@ pub(super) const MAX_SHOWN_COLUMNS: usize = 64;
 pub(super) const FIELD_HEIGHT: f32 = 28.0;
 pub(super) const ROW_HEIGHT: f32 = 24.0;
 const LEGEND_GAP: f32 = 6.0;
-const SECTION_PADDING: (f32, f32) = (10.0, 12.0);
 const FOOTER_PADDING: f32 = 14.0;
 const COLUMN_GAP: f32 = 24.0;
 const HIGH_CONTRAST_COLUMN_GAP: f32 = 12.0;
-
-// A section of options sits straight on the dialog; high contrast keeps its box.
-pub(super) fn group_box(calm: &Calm) -> Div {
-    if calm.high_contrast {
-        v_flex()
-            .px(rem_px(SECTION_PADDING.1))
-            .py(rem_px(SECTION_PADDING.0))
-            .border_1()
-            .border_color(calm.hairline)
-            .rounded_md()
-    } else {
-        v_flex()
-    }
-}
-
-// The line between two stacked sections; high contrast has their boxes instead.
-pub(super) fn section_divider(calm: &Calm) -> Option<Div> {
-    (!calm.high_contrast).then(|| div().h(px(1.0)).w_full().flex_none().bg(calm.hairline))
-}
 
 // Two stacked groups of sections side by side: a hairline rule between them, or their boxes in
 // high contrast.
@@ -79,52 +60,9 @@ pub(super) fn legend(text: &'static str, calm: &Calm) -> Div {
         .child(text)
 }
 
-pub(super) fn text_field(
-    label: &'static str,
-    input: &Entity<InputState>,
-    state: FieldState,
-    window: &Window,
-    cx: &App,
-) -> Stateful<Div> {
-    let calm = Calm::of(cx);
-    let focused = input.focus_handle(cx).is_focused(window);
-    let invalid = state == FieldState::Invalid;
-    let field = field_surface(
-        div()
-            .id(label)
-            .min_w_0()
-            .h(rem_px(FIELD_HEIGHT))
-            .px(rem_px(8.0))
-            .flex()
-            .items_center(),
-        &calm,
-        if state == FieldState::Disabled {
-            FieldMode::Disabled
-        } else {
-            FieldMode::of(focused, invalid)
-        },
-    );
-    field.child(
-        Input::new(input)
-            .px_0()
-            .appearance(false)
-            .bordered(false)
-            .focus_bordered(false)
-            .disabled(state == FieldState::Disabled)
-            .aria_label(label.trim_end_matches(':')),
-    )
-}
-
 pub(super) enum FieldWidth {
     Fill,
     Narrow,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FieldState {
-    Editable,
-    Disabled,
-    Invalid,
 }
 
 pub(super) fn field_row(
@@ -134,7 +72,14 @@ pub(super) fn field_row(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let field = text_field(label, input, state, window, cx);
+    let field = text_field(
+        label,
+        label.trim_end_matches(':'),
+        input,
+        (FIELD_HEIGHT, state),
+        window,
+        cx,
+    );
     h_flex()
         .items_center()
         .gap_2()
