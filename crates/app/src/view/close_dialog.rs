@@ -74,7 +74,7 @@ fn button_row(
             || Box::new(ConfirmCloseDialog),
         )
     } else {
-        disabled_dialog_button("close-save", save_label, cx)
+        disabled_dialog_button("close-save", save_label, ButtonLook::Standard, cx)
     };
     footer(&calm)
         .justify_end()

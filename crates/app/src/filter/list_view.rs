@@ -707,7 +707,7 @@ impl FilterListView {
         let enabled = button.enabled(controls);
         let primary = button == FooterButton::Ok;
         if !enabled {
-            return disabled_dialog_button(button.id(), label, cx)
+            return disabled_dialog_button(button.id(), label, ButtonLook::Standard, cx)
                 .flex_1()
                 .h(px(MENU_ROW))
                 .into_any_element();

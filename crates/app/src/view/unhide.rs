@@ -341,7 +341,7 @@ impl Workspace {
             )
             .key_context("UnhideButton")
         } else {
-            disabled_dialog_button("unhide-ok", t!("button.ok"), cx)
+            disabled_dialog_button("unhide-ok", t!("button.ok"), ButtonLook::Standard, cx)
         };
         let footer = footer(&calm)
             .child(

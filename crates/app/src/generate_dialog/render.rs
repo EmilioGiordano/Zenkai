@@ -294,7 +294,7 @@ impl GenerateDialog {
                 pressing(cx, |this, window, cx| this.add_column(window, cx)),
             )
         } else {
-            disabled_dialog_button("generate-add-column", add_label, cx)
+            disabled_dialog_button("generate-add-column", add_label, ButtonLook::Standard, cx)
         };
         v_flex()
             .gap_1()
@@ -395,7 +395,12 @@ impl GenerateDialog {
         );
         let headers = (self.draft.changed_headers() > 0).then(|| {
             if self.draft.has_local_issue() {
-                disabled_dialog_button("generate-headers", t!("gen.save_headers"), cx)
+                disabled_dialog_button(
+                    "generate-headers",
+                    t!("gen.save_headers"),
+                    ButtonLook::Standard,
+                    cx,
+                )
             } else {
                 dialog_button(
                     "generate-headers",
@@ -422,7 +427,7 @@ impl GenerateDialog {
                 || Box::new(ConfirmGenerate),
             )
         } else {
-            disabled_dialog_button("generate-run", run_label, cx)
+            disabled_dialog_button("generate-run", run_label, ButtonLook::Primary, cx)
         };
         h_flex()
             .items_center()

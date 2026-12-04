@@ -55,7 +55,7 @@ pub(crate) fn press_button(
     pressable(button_face(id, label, look, ring, &calm), focus, activate)
 }
 
-fn pressable(
+pub(crate) fn pressable(
     face: Stateful<Div>,
     focus: &FocusHandle,
     activate: impl Fn(&mut Window, &mut App) + 'static,
@@ -103,12 +103,19 @@ pub(crate) fn choice_button(
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
     let ring = keyboard_focus(focus, window, cx);
-    let face = secondary(
-        choice_shape(id, label, chosen).cursor_pointer(),
-        ring,
-        &calm,
-    );
-    pressable(filled_when_chosen(face, chosen, &calm), focus, activate)
+    let face = choice_surface(choice_shape(id, label, chosen), chosen, ring, &calm);
+    pressable(face, focus, activate)
+}
+
+// Any element with an id, drawn as a choice among others: an outlined surface that the chosen
+// one fills with the neutral selection fill.
+pub(crate) fn choice_surface(
+    face: Stateful<Div>,
+    chosen: bool,
+    ring: bool,
+    calm: &Calm,
+) -> Stateful<Div> {
+    filled_when_chosen(secondary(face.cursor_pointer(), ring, calm), chosen, calm)
 }
 
 // A choice that cannot be made now: dimmed, no focus, no key and no click, and announced as
@@ -152,16 +159,14 @@ fn filled_when_chosen(face: Stateful<Div>, chosen: bool, calm: &Calm) -> Statefu
 // takes no focus, no key and no click. It keeps its role and name so a screen reader still
 // finds it, and says it is disabled.
 pub(crate) fn disabled_dialog_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    look: ButtonLook,
     cx: &App,
 ) -> Stateful<Div> {
     let calm = Calm::of(cx);
-    announce_disabled(calm.disabled_button(resting_secondary(
-        button_shape(id, label, ButtonLook::Standard),
-        &calm,
-    )))
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    announce_disabled(calm.disabled_button(resting_secondary(button_shape(id, label, look), &calm)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 fn button_shape(

@@ -1,13 +1,12 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::base::{Selectable, h_flex, v_flex};
-use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::dialog_button::{ButtonLook, dialog_button, disabled_dialog_button};
+use super::dialog_button::{
+    ButtonLook, choice_button, dialog_button, disabled_dialog_button, pressing, stop_of,
+};
 use super::dialog_controls::{SECTION_GAP, section_divider};
 use super::text_columns_widgets::footer;
 use super::{Severity, Workspace};
@@ -17,9 +16,10 @@ use crate::interface_scale::rem_px;
 use crate::keymap;
 use crate::panel_width::Panel;
 use crate::space_appearance::{
-    ApplyTo, Custom, Intensity, MAX_INTENSITY, Opacity, Resolved, Rgba, SpaceOverride, resolve,
+    ApplyTo, Custom, Intensity, MAX_INTENSITY, Opacity, Resolved, Rgba, SpaceOverride, SpaceStyle,
+    resolve,
 };
-use crate::space_controls::{self, apply_to_checkboxes, caption, intensity_row, style_cards};
+use crate::space_controls::{self, apply_to_checkboxes, calm_style_cards, caption, intensity_row};
 use crate::space_settings;
 use crate::spaces::{SpaceColor, SpaceId};
 
@@ -260,51 +260,63 @@ impl Workspace {
                 let selected =
                     custom.is_none_or(|custom| custom.color.is_none()) && color == option;
                 let act = act_palette.clone();
+                let id = ("space-color", option as usize);
+                let focus = stop_of(id, window, cx);
                 space_controls::swatch(
-                    ("space-color", option as usize),
+                    id,
                     option,
                     selected,
+                    &focus,
                     move |_, cx| within(&act, cx, move |this, cx| this.pick_palette(option, cx)),
-                    cx,
+                    (window, cx),
                 )
             }));
         let is_custom = custom.is_some();
-        let mode_button = |id: &'static str, label: &'static str, chosen: bool| {
-            Button::new(id)
-                .label(if chosen {
-                    format!("✓ {label}")
-                } else {
-                    label.to_string()
-                })
-                .selected(chosen)
-        };
+        let default_focus = stop_of("space-mode-default", window, cx);
+        let custom_focus = stop_of("space-mode-custom", window, cx);
         let mode = h_flex()
             .gap_1()
-            .child(
-                mode_button("space-mode-default", t!("space.mode_default"), !is_custom)
-                    .on_click(cx.listener(|this, _, _, cx| this.use_default_appearance(cx))),
-            )
-            .child(
-                mode_button("space-mode-custom", t!("space.mode_custom"), is_custom)
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_custom(cx, |_| {}))),
-            );
+            .child(choice_button(
+                "space-mode-default",
+                t!("space.mode_default"),
+                !is_custom,
+                &default_focus,
+                (window, cx),
+                pressing(cx, |this, _, cx| this.use_default_appearance(cx)),
+            ))
+            .child(choice_button(
+                "space-mode-custom",
+                t!("space.mode_custom"),
+                is_custom,
+                &custom_focus,
+                (window, cx),
+                pressing(cx, |this, _, cx| this.edit_custom(cx, |_| {})),
+            ));
         let custom_sections = custom.map(|custom| {
             let look = custom.look;
+            let style_stops: Vec<FocusHandle> = SpaceStyle::ALL
+                .map(|style| stop_of(("space-style", style as usize), window, cx))
+                .to_vec();
+            let intensity_stops = (
+                stop_of("intensity-down", window, cx),
+                stop_of("intensity-up", window, cx),
+            );
             v_flex()
                 .gap_4()
                 .child(
                     v_flex()
                         .gap_2()
                         .child(caption(t!("space.style"), cx))
-                        .child(style_cards(
+                        .child(calm_style_cards(
                             "space-style",
                             look,
+                            &style_stops,
                             move |style, _, cx| {
                                 within(&act_style, cx, move |this, cx| {
                                     this.edit_custom(cx, |custom| custom.look.style = style)
                                 })
                             },
-                            cx,
+                            (window, cx),
                         )),
                 )
                 .child(
@@ -325,6 +337,7 @@ impl Workspace {
                         .child(div().flex_1().child(intensity_row(
                             &slider,
                             look.intensity,
+                            (&intensity_stops.0, &intensity_stops.1),
                             move |up, _, cx| {
                                 within(&act_step, cx, move |this, cx| {
                                     this.edit_custom(cx, |custom| {
@@ -332,7 +345,7 @@ impl Workspace {
                                     })
                                 })
                             },
-                            cx,
+                            (window, cx),
                         )))
                         .child(div().flex_1().child(apply_to_checkboxes(
                             "space-apply",
@@ -369,8 +382,18 @@ impl Workspace {
                 || Box::new(ResetSpaceAppearance),
             )
         } else {
-            disabled_dialog_button("space-reset", reset_label, cx)
+            disabled_dialog_button("space-reset", reset_label, ButtonLook::Standard, cx)
         };
+        let close_focus = stop_of("space-panel-close", window, cx);
+        let close = dialog_button(
+            "space-panel-close",
+            "✕",
+            &close_focus,
+            ButtonLook::Square,
+            (window, cx),
+            || Box::new(CloseSpacePanel),
+        )
+        .aria_label(t!("gen.close"));
         let done_button = dialog_button(
             "space-done",
             t!("button.done"),
@@ -414,15 +437,7 @@ impl Workspace {
                                         .text_color(calm.ink)
                                         .child(t!("space.customize_title", name = name)),
                                 )
-                                .child(
-                                    Button::new("space-panel-close")
-                                        .ghost()
-                                        .icon(Icon::new(IconName::Close))
-                                        .accessibility_label(t!("gen.close"))
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(CloseSpacePanel), cx)
-                                        }),
-                                ),
+                                .child(close),
                         )
                         .child(v_flex().gap_2().child(mode).child(caption(note, cx)))
                         .children(custom_sections)
