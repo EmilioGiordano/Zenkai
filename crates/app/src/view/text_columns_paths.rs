@@ -1,9 +1,13 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui_kit::{FocusHandle, Focusable as _, TestAppContext, px};
 use zenkai_engine::{ColumnFormat, Engine, ImportDateOrder, Qualifier, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
 use super::harness::{Harness, window_area};
-use super::text_columns::{Session, Step};
+use super::text_columns::{Phase, Session, Step};
+use super::text_columns_step_three::column_line;
 use crate::actions;
 
 const SHEET: SheetId = SheetId(0);
@@ -21,6 +25,7 @@ fn people() -> Workbook {
 }
 
 struct Stops {
+    dialog: FocusHandle,
     format: FocusHandle,
     date_order: FocusHandle,
     columns: FocusHandle,
@@ -42,6 +47,7 @@ struct Stops {
 fn stops(app: &mut Harness<'_>) -> Stops {
     app.update(|workspace, cx| match &workspace.text_columns {
         Session::Open(wizard) => Stops {
+            dialog: wizard.focus.clone(),
             format: wizard.format_focus.clone(),
             date_order: wizard.date_order_focus.clone(),
             columns: wizard.columns_focus.clone(),
@@ -613,4 +619,71 @@ fn the_date_order_picked_in_the_combobox_decides_the_dates_and_one_undo_takes_th
     assert_eq!(app.input("A1"), "01/02/2026,x");
     assert_eq!(number_at(&mut app, "A1"), None);
     assert_eq!(app.input("B1"), "");
+}
+
+#[gpui_kit::test]
+fn tab_and_shift_tab_during_a_scan_keep_the_focus_in_the_dialog_and_escape_still_cancels(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Three);
+    app.dispatch(actions::TextToColumnsFormatDate);
+    let stops = stops(&mut app);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let scan_cancel = Arc::clone(&cancel);
+    app.update(|workspace, cx| {
+        if let Session::Open(wizard) = &mut workspace.text_columns {
+            wizard.phase = Phase::Scanning;
+            wizard.cancel = scan_cancel;
+        }
+        cx.notify();
+    });
+    for keys in ["tab", "tab", "shift-tab", "shift-tab", "shift-tab"] {
+        app.press(keys);
+        assert!(
+            app.is_focused(&stops.dialog),
+            "{keys} during a scan stays on the dialog"
+        );
+    }
+    app.press("escape");
+    assert!(cancel.load(Ordering::Relaxed), "Esc cancels the scan");
+}
+
+#[gpui_kit::test]
+fn a_scan_that_finds_every_column_skipped_returns_to_editing_with_the_columns_focused(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Three);
+    let stops = stops(&mut app);
+    app.dispatch(actions::TextToColumnsFormatSkip);
+    app.dispatch(actions::TextToColumnsNextColumn);
+    app.dispatch(actions::TextToColumnsFormatSkip);
+    app.dispatch(actions::TextToColumnsFinish);
+    let (phase, all_skipped) = app.update(|workspace, _| match &workspace.text_columns {
+        Session::Open(wizard) => (wizard.phase, wizard.all_skipped),
+        Session::Idle => panic!("the wizard is closed"),
+    });
+    assert!(all_skipped, "the refusal is shown");
+    assert_eq!(phase, Phase::Editing, "the wizard is not left scanning");
+    assert!(app.is_focused(&stops.columns));
+    assert_eq!(app.input("A1"), "ana,10", "nothing was written");
+}
+
+#[gpui_kit::test]
+fn the_live_line_names_the_column_and_its_format(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, people());
+    open_wizard(&mut app, "A1:A3");
+    to_step(&mut app, Step::Three);
+    let line = |app: &mut Harness<'_>| {
+        app.update(|workspace, _| match &workspace.text_columns {
+            Session::Open(wizard) => column_line(wizard),
+            Session::Idle => panic!("the wizard is not open"),
+        })
+    };
+    assert_eq!(line(&mut app), "Column 1 of 2: General");
+    app.dispatch(actions::TextToColumnsFormatDate);
+    assert_eq!(line(&mut app), "Column 1 of 2: Date: MDY");
 }

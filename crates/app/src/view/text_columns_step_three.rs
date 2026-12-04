@@ -45,7 +45,6 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let shown = wizard.shown_columns().max(1);
         let table = self.text_table(wizard, true, window, cx);
         let headers = self.text_table_headers(wizard, window, cx);
         let frame = self.text_table_frame(
@@ -75,12 +74,7 @@ impl Workspace {
                     .role(Role::Status)
                     .text_xs()
                     .text_color(muted(theme))
-                    .child(t!(
-                        "ttc.step3.column_of",
-                        n = wizard.selected_column + 1,
-                        total = shown,
-                        format = format_name(wizard, wizard.selected_column)
-                    )),
+                    .child(column_line(wizard)),
             )
             .when(wizard.all_skipped, |columns| {
                 columns.child(
@@ -153,4 +147,14 @@ impl Workspace {
             .child(note)
             .into_any_element()
     }
+}
+
+pub(super) fn column_line(wizard: &Wizard) -> String {
+    t!(
+        "ttc.step3.column_of",
+        n = wizard.selected_column + 1,
+        total = wizard.shown_columns().max(1),
+        format = format_name(wizard, wizard.selected_column)
+    )
+    .to_string()
 }
