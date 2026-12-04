@@ -256,7 +256,7 @@ Applies to `text_columns_widgets::group_box`, `fill_series_dialog::group_box`, `
   - **Hints explaining a disabled group** (e.g. `"Disponible con el tipo Cronológica."` beneath `Unidad de tiempo` in Series): render the hint **outside** the dimmed (`opacity: 0.45` / HC `.off`) radio group as a sibling directly below it, at **full opacity (`1.0`)** in `muted_text` (`#a3a3a3` Dark = `7.85:1`, `#6b6b6b` Light = `5.33:1`, `#ffffff` HC = `21.00:1`). Never dim explanatory text along with disabled controls.
 - **Data preview / table frame** (`Vista previa`, `Columnas del resultado`):
   - Keeps a quiet recessed frame so tabular rows read as a spreadsheet slice: `1 px solid hairline` (Dark `#222222`, Light `#e6e6e6`, HC `#ffffff`), radius `6 px`, opaque background `field_bg`, cell borders `1 px solid hairline`, cell padding `5 px 12 px`, header background `table_head_bg`.
-  - Selected column of `Columnas del resultado`: header and cells fill with `secondary_active` (the same fill as the highlighted row of a list) and the header has a `2 px` `ink` bar at its bottom edge, so the selection does not rest on a colour; no `theme.primary` tint. Keyboard focus on that list is an inset `2 px` `focus_border` line inside the header cell (HC: the yellow ring), drawn with `Calm::inset_focus`. List rows (`list_option`, the Format Cells categories, the filter and message lists) use the same inset line for the row the keyboard is on; the rule above that bans `.inset()` is for fields and buttons only. Skipped columns keep `muted_text` pulled to >= 4.5:1 on the fill.
+  - Selected column of `Columnas del resultado`: header and cells fill with `secondary_active` (the same fill as the highlighted row of a list) and the header has a `2 px` `ink` bar at its bottom edge, so the selection does not rest on a colour; no `theme.primary` tint. Keyboard focus on that list is an inset `2 px` `focus_border` line inside the header cell (HC: the yellow ring), drawn with `Calm::inset_focus`. The inset line is only for header cells and for the list rows that draw it with `Calm::inset_focus` (the Format Cells categories and the filter list); the rule above that bans `.inset()` is for fields and buttons only. A `list_option` row (the Generate Data menu, the message list and the combo lists) draws no inset line: the row the keyboard is on gets the `secondary_active` fill and a `2 px` `ink` bar at its left edge (HC: a `2 px` `focus_border` ring instead of the bar), and a row under the pointer only gets the `row_wash` fill. Skipped columns keep `muted_text` pulled to >= 4.5:1 on the fill.
   - The ruler of Step 2 paints an explicit opaque `dialog_bg` under its focus ring.
   - Keyboard focus on the scrollable preview region: Dark & Light `1 px solid focus_border` + outer `[spread 4.0 focus_halo, spread 1.0 focus_border]`; HC `1 px` `#000000` gap + `2 px` `#ffff00` outer ring.
 
@@ -277,6 +277,13 @@ Applies to `goal_seek_dialog::dialog_panel`, `fill_series_dialog::dialog_panel`,
   - Section title (`Delimitadores`, `Series en`, `Tipo`, `Unidad de tiempo`): `12 px`, `font-weight: 500`, `line-height: 16 px`, color `muted_text`.
   - Option descriptions, explanatory hints & Series examples (`Suma: 1, 2, 3...`, `Disponible con el tipo Cronológica.`): `12 px`, `font-weight: 400`, `line-height: 16 px`, color `muted_text` at full `opacity: 1.0` (`#a3a3a3` Dark = `7.85:1` / `6.97:1` on `row_wash_comp`; `#6b6b6b` Light = `5.33:1` / `4.89:1` on `row_wash_comp`; `#ffffff` HC = `21.00:1`).
   - Footer: `padding-top: 14 px`, `border-top: 1 px solid hairline`, `gap: 8 px`, `justify-content: flex-end`.
+
+## Stock widgets kept
+
+These controls are not restyled by this style; they stay the gpui-component widgets and follow its theme tokens:
+
+- `Slider` (intensity of the space panel) and `ColorSelect` (custom colour of the space panel): restyling their track, thumb and popover by hand would fight the library, so they keep its look.
+- The per-row copy button of the Messages panel is a stock ghost icon `Button`: `press_button` with `ButtonLook::Square` takes a text label, not an icon, and a glyph in its place would not render the copy symbol on every platform font.
 
 ## Implementation touchpoints (for reference)
 
