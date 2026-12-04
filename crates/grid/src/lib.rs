@@ -13,6 +13,7 @@ mod grid;
 mod layout;
 mod paint;
 mod paint_failure;
+mod range_union;
 mod rotated_cache;
 mod rotated_text;
 mod scrollbar;
@@ -21,6 +22,7 @@ mod svg_text;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
+pub use cell_cache::merge as merge_cached_cells;
 pub use center_runs::{CenterRun, RunCell, RunsWindow, StartedRun, window_runs};
 pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
