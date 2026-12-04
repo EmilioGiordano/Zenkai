@@ -9,7 +9,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
-- Ctrl+A, Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
+- Select Current Region (Ctrl+*), Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
   region of a table of more than a million rows instead of stopping at 2,000,000 cells. A large
   sheet is read in the background with a "Finding the data" pill; when the data is too scattered
   for its edges to be found, the command says so and does nothing instead of acting on part of
