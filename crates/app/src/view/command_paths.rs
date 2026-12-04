@@ -342,7 +342,7 @@ fn the_filter_covers_every_column_of_a_table_past_a_million_rows(cx: &mut TestAp
     filters_the_whole_table_from_each_start(&mut app, "A1:H1000001", &["A1", "D1"]);
 }
 
-fn notice_texts(app: &mut Harness<'_>) -> Vec<String> {
+pub(super) fn notice_texts(app: &mut Harness<'_>) -> Vec<String> {
     app.update(|workspace, _| {
         workspace
             .notices
@@ -352,7 +352,7 @@ fn notice_texts(app: &mut Harness<'_>) -> Vec<String> {
     })
 }
 
-fn staircase(steps: u32) -> Workbook {
+pub(super) fn staircase(steps: u32) -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
     for step in 0..steps {
         let pos = CellPos::new(

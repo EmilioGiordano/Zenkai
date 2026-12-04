@@ -8,6 +8,7 @@ pub enum LongJob {
     Autosaving,
     Calculating,
     Filtering,
+    FindingData,
     Rotating,
     RemovingDuplicates,
     PastingSpecial,
@@ -18,10 +19,11 @@ pub enum LongJob {
     Saving,
 }
 
-const JOBS: [LongJob; 11] = [
+const JOBS: [LongJob; 12] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
+    LongJob::FindingData,
     LongJob::Rotating,
     LongJob::RemovingDuplicates,
     LongJob::PastingSpecial,

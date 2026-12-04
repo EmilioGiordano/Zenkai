@@ -85,6 +85,9 @@ mod paste_special_run;
 mod paste_special_warning;
 mod paste_special_write;
 mod pdfs;
+#[cfg(test)]
+mod region_paths;
+mod region_scan;
 mod remove_duplicates;
 mod remove_duplicates_dialog;
 mod remove_duplicates_warning;
@@ -135,6 +138,7 @@ mod whats_new;
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
 use chat_dock::ChatDock;
+use region_scan::{Verdict, any_time};
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
 use crate::actions::*;
@@ -176,7 +180,6 @@ use crate::previews::TypedPreviews;
 use crate::recent;
 use crate::recovery;
 use crate::refresh::{CellsRefresh, MissedRefreshes};
-use crate::region;
 use crate::selection_menu;
 use crate::session::{SaveOrder, Session};
 use crate::sheet_tabs::{self, StripTab};
@@ -246,6 +249,20 @@ enum StructureEdit {
 }
 
 // Excel asks with a dialog for a plain cell range; without one, only whole rows or columns act.
+fn sort_verdict(workspace: &Workspace, _: &App) -> Verdict {
+    if workspace.editing_blocked() {
+        return Verdict::Quiet;
+    }
+    let read_only = workspace
+        .documents
+        .sheet_on_screen()
+        .is_some_and(|document| document.read_only);
+    if read_only {
+        return Verdict::Say(t!("notice.read_only_refused").to_string());
+    }
+    Verdict::Go
+}
+
 fn selection_edit(insert: bool, selection: Range) -> Option<StructureEdit> {
     let whole_columns = selection.rows() == zenkai_types::MAX_ROWS;
     let whole_rows = selection.cols() == zenkai_types::MAX_COLS;
@@ -338,6 +355,7 @@ pub struct Workspace {
     paste_run: Option<paste_special_run::PasteRun>,
     duplicates: remove_duplicates::Duplicates,
     duplicates_requests: u64,
+    region_requests: u64,
     condfmt: condfmt::CondFmt,
     removal: Option<duplicate_removal::Removal>,
     text_columns: text_columns::Session,
@@ -620,6 +638,7 @@ impl Workspace {
             paste_run: None,
             duplicates: remove_duplicates::Duplicates::default(),
             duplicates_requests: 0,
+            region_requests: 0,
             condfmt: condfmt::CondFmt::default(),
             text_columns: text_columns::Session::default(),
             text_columns_requests: 0,
@@ -3534,10 +3553,30 @@ impl Workspace {
         };
         // Taken before the region is selected, which moves the active cell to its corner.
         let key = self.grid.read(cx).selection().active.col;
-        let mut range = self.selection(cx);
+        let range = self.selection(cx);
         if range.cell_count() == 1 {
-            range = self.select_current_region(cx);
+            self.select_current_region_then(
+                window,
+                cx,
+                sort_verdict,
+                move |this, region, window, cx| {
+                    this.sort_range(sheet, region, key, descending, window, cx)
+                },
+            );
+        } else {
+            self.sort_range(sheet, range, key, descending, window, cx);
         }
+    }
+
+    fn sort_range(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        key: ColIdx,
+        descending: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if range.rows() < 2 {
             self.notify(Severity::Info, t!("notice.nothing_to_sort"), cx);
             return;
@@ -3708,23 +3747,6 @@ impl Workspace {
         let focus = self.grid.focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
-    }
-
-    fn select_current_region(&mut self, cx: &mut Context<Self>) -> Range {
-        let active = self.grid.read(cx).selection().active;
-        let Some(sheet) = self.active_sheet() else {
-            return Range::single(active);
-        };
-        let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
-            return Range::single(active);
-        };
-        let Some(contents) = document::contents_of(&workbook, sheet) else {
-            return Range::single(active);
-        };
-        let region = region::current_region(active, |pos| contents(pos).is_filled());
-        self.grid
-            .update(cx, |grid, cx| grid.select(region.start, region.end, cx));
-        region
     }
 
     fn freeze(&mut self, rows: u32, cols: u16, window: &mut Window, cx: &mut Context<Self>) {
@@ -4065,6 +4087,7 @@ impl Workspace {
             LongJob::ClearingRules => t!("busy.clearing_condfmt"),
             LongJob::ConvertingNumbers => t!("busy.converting_numbers"),
             LongJob::Filtering => t!("busy.filtering"),
+            LongJob::FindingData => t!("busy.finding_data"),
             LongJob::Rotating => t!("busy.rotating"),
             LongJob::Autosaving => t!("busy.autosaving"),
         });
@@ -4696,8 +4719,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &BordersNone, window, cx| {
                 this.style(StyleChange::Borders(BorderPreset::None), window, cx)
             }))
-            .on_action(cx.listener(|this, _: &SelectCurrentRegion, _, cx| {
-                this.select_current_region(cx);
+            .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
+                this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
             }))
             .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
                 this.select_visible_cells(cx);
