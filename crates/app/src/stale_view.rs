@@ -371,7 +371,8 @@ mod tests {
         assert_eq!(viewport, range("A100000:O102980"));
         let old_margin = STALE_CELL_BUDGET / (150 * 15) / 2;
         assert!(u64::from(viewport.start.row.get() - window.start.row.get()) > old_margin);
-        assert!(window.cell_count() <= STALE_CELL_BUDGET + viewport.cell_count());
+        let shown: u64 = rows.iter().map(Range::cell_count).sum();
+        assert!(window.cell_count() <= STALE_CELL_BUDGET + shown);
     }
 
     #[test]
