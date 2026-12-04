@@ -176,6 +176,12 @@ impl GenerateDialog {
         self.draft.range_text()
     }
 
+    #[cfg(test)]
+    pub(crate) fn pick_first_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_type_menu(0, cx);
+        self.choose_kind(0, KindChoice::ALL[0], window, cx);
+    }
+
     pub fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(first) = self.columns.first() {
             let handle = first.header.focus_handle(cx);

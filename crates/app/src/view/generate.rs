@@ -187,3 +187,45 @@ impl Workspace {
         self.generate.as_ref().map(|session| session.dialog.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Focusable as _, TestAppContext};
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, SheetId};
+
+    use crate::actions;
+    use crate::view::harness::Harness;
+
+    fn people() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = [["Name", "Total"], ["Ana", "5"], ["Bruno", "7"]];
+        let rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| row.iter().map(ToString::to_string).collect())
+            .collect();
+        book.set_inputs(SheetId(0), CellPos::default(), &rows)
+            .unwrap();
+        book
+    }
+
+    #[gpui_kit::test]
+    fn after_a_type_is_picked_the_focus_stays_in_the_dialog_and_escape_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut app = Harness::open(cx, people());
+        app.select("A1:B3");
+        app.dispatch(actions::GenerateData);
+        let dialog = app
+            .update(|workspace, _| workspace.render_generate())
+            .expect("the dialog opens");
+        app.update_in(|_, window, cx| {
+            dialog.update(cx, |dialog, cx| dialog.pick_first_type(window, cx))
+        });
+        app.settle();
+        let panel = app.update(|_, cx| dialog.read(cx).focus_handle(cx));
+        assert!(app.is_focused(&panel), "the focus moved to the dialog");
+        app.press("escape");
+        assert!(app.update(|workspace, _| workspace.generate.is_none()));
+    }
+}
