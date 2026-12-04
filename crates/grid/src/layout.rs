@@ -83,7 +83,9 @@ impl Lines {
         }
         remove_sizes_in(&mut self.sizes, first, last);
         let upper = last.saturating_add(1);
-        while let Some((next_start, next_end)) = self.hidden.range(first..=upper).next().map(copied_run) {
+        while let Some((next_start, next_end)) =
+            self.hidden.range(first..=upper).next().map(copied_run)
+        {
             self.hidden.remove(&next_start);
             end = end.max(next_end);
         }
