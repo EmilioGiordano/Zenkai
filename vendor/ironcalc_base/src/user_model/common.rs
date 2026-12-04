@@ -1580,13 +1580,7 @@ impl<'a> UserModel<'a> {
         let mut old_data = Vec::new();
         // Collect data for all rows to be deleted
         for r in row..row + row_count {
-            let mut row_data = None;
-            for rd in &worksheet.rows {
-                if rd.r == r {
-                    row_data = Some(rd.clone());
-                    break;
-                }
-            }
+            let row_data = worksheet.row_entry(r).cloned();
             let data = worksheet
                 .sheet_data
                 .row_cells(r)

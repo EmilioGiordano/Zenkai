@@ -58,13 +58,9 @@ impl Worksheet {
 
     // See: get_style_for_cell
     fn get_row_column_style(&self, row_index: i32, column_index: i32) -> i32 {
-        let rows = &self.rows;
-        for row in rows {
-            if row.r == row_index {
-                if row.custom_format {
-                    return row.s;
-                }
-                break;
+        if let Some(row) = self.row_entry(row_index) {
+            if row.custom_format {
+                return row.s;
             }
         }
         let cols = &self.cols;
@@ -424,6 +420,13 @@ impl Worksheet {
         self.rows[self.row_entries(row)].first()
     }
 
+    /// Every entry of the rows `first` to `last`, in row order.
+    pub fn row_entries_in(&self, first: i32, last: i32) -> &[Row] {
+        let start = self.rows.partition_point(|r| r.r < first);
+        let end = self.rows.partition_point(|r| r.r <= last);
+        &self.rows[start..end.max(start)]
+    }
+
     fn row_entry_mut(&mut self, row: i32) -> Option<&mut Row> {
         let entries = self.row_entries(row);
         self.rows[entries].first_mut()
@@ -700,13 +703,7 @@ impl Worksheet {
         if !is_valid_row(row) {
             return Err(format!("Row number '{row}' is not valid."));
         }
-        let rows = &self.rows;
-        for r in rows {
-            if r.r == row {
-                return Ok(r.hidden);
-            }
-        }
-        Ok(false)
+        Ok(self.row_entry(row).is_some_and(|r| r.hidden))
     }
 
     /// Returns the column style index if present
@@ -759,16 +756,11 @@ impl Worksheet {
             return Err(format!("Row number '{row}' is not valid."));
         }
 
-        let rows = &self.rows;
-        for r in rows {
-            if r.r == row {
-                if r.hidden {
-                    return Ok(0.0);
-                }
-                return Ok(r.height * constants::ROW_HEIGHT_FACTOR);
-            }
+        match self.row_entry(row) {
+            Some(r) if r.hidden => Ok(0.0),
+            Some(r) => Ok(r.height * constants::ROW_HEIGHT_FACTOR),
+            None => Ok(constants::DEFAULT_ROW_HEIGHT),
         }
-        Ok(constants::DEFAULT_ROW_HEIGHT)
     }
 
     /// Calculates dimension of the sheet. This function isn't cheap to calculate.

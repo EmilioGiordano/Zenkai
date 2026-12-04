@@ -60,14 +60,7 @@ impl<'a> Model<'a> {
         column: i32,
     ) -> Result<CellTableStatus, String> {
         let worksheet = self.workbook.worksheet(sheet_index)?;
-        let mut hidden = false;
-        for row_style in &worksheet.rows {
-            if row_style.r == row {
-                hidden = row_style.hidden;
-                break;
-            }
-        }
-        if !hidden {
+        if !worksheet.row_entry(row).is_some_and(|entry| entry.hidden) {
             return Ok(CellTableStatus::Normal);
         }
         // A filter hides whole rows, so they are filtered out in every column.

@@ -529,11 +529,7 @@ impl UserModel<'_> {
         };
         let mut hidden = HashMap::new();
         // IronCalc reads the first entry that names a row.
-        for entry in worksheet
-            .rows
-            .iter()
-            .filter(|entry| (*first..=*last).contains(&entry.r))
-        {
+        for entry in worksheet.row_entries_in(*first, *last) {
             hidden.entry(entry.r).or_insert(entry.hidden);
         }
         Ok(rows
