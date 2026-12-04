@@ -48,26 +48,23 @@ fn rows_of_values() -> UserModel<'static> {
     model
 }
 
-fn sorted_pending(model: &UserModel) -> Vec<CellKey> {
-    match &model.pending_recalculation {
-        PendingRecalculation::Cells(cells) | PendingRecalculation::CellsAndRules(cells) => {
-            let mut cells = cells.clone();
-            cells.sort_unstable();
-            cells
-        }
-        PendingRecalculation::Workbook => panic!("the whole workbook is pending"),
-    }
-}
-
-// With evaluation paused, what the change leaves for the next evaluation is observable.
+// With evaluation paused, what the change leaves for the next evaluation is observable:
+// the cells to index and evaluate again, and the sheets whose rows were shown or hidden.
 fn pending_after(
     mut model: UserModel<'static>,
     change: impl FnOnce(&mut UserModel),
-) -> Vec<CellKey> {
+) -> (Vec<CellKey>, Vec<u32>) {
     model.evaluate();
     model.pause_evaluation();
     change(&mut model);
-    sorted_pending(&model)
+    match &model.pending_recalculation {
+        PendingRecalculation::Cells(edits) | PendingRecalculation::CellsAndRules(edits) => {
+            let mut cells = edits.cells.clone();
+            cells.sort_unstable();
+            (cells, edits.sheets_with_rows_shown_or_hidden.clone())
+        }
+        PendingRecalculation::Workbook => panic!("the whole workbook is pending"),
+    }
 }
 
 fn every_way_to_show_or_hide_rows() -> Vec<(&'static str, fn(&mut UserModel))> {
@@ -86,6 +83,8 @@ fn every_way_to_show_or_hide_rows() -> Vec<(&'static str, fn(&mut UserModel))> {
             m.set_auto_filter(0, Some(filter_hiding((2..=ROWS).collect())))
                 .unwrap();
         }),
+        // The filter's list and the rows it hides, in one group, as the app writes them.
+        ("filter and its rows", |m| filter(m, &[2, 5, 9])),
         ("undo", |m| m.undo().unwrap()),
         ("shown in bulk", |m| {
             m.set_rows_hidden_in_bulk(0, 1, ROWS, false).unwrap();
@@ -93,40 +92,53 @@ fn every_way_to_show_or_hide_rows() -> Vec<(&'static str, fn(&mut UserModel))> {
     ]
 }
 
-// Before, each row shown or hidden put every cell of it on the list: 4 * 40 cells here.
+// Before, each row shown or hidden put every cell of it on the list, and later the
+// formulas calling SUBTOTAL, which the next evaluation indexed and sorted again.
 #[test]
-fn hiding_rows_leaves_nothing_to_recalculate_without_subtotals() {
+fn hiding_rows_leaves_no_cell_to_index_again_only_the_sheet() {
     for (way, change) in every_way_to_show_or_hide_rows() {
         let mut model = rows_of_values();
+        for row in 2..=9 {
+            model
+                .set_user_input(0, row, 6, &format!("=SUBTOTAL(109,A1:A{row})"))
+                .unwrap();
+        }
         // Something to undo and to show: the rows hidden in bulk.
         model.set_rows_hidden_in_bulk(0, 1, ROWS, true).unwrap();
         if way != "undo" && way != "shown in bulk" {
             model.undo().unwrap();
         }
-        assert_eq!(pending_after(model, change), Vec::new(), "{way}");
+        assert_eq!(pending_after(model, change), (Vec::new(), vec![0]), "{way}");
     }
 }
 
+// What an evaluation after rows of `sheet` were shown or hidden evaluates again.
+fn recalculated_for_rows_of(model: &UserModel, sheet: u32) -> Vec<CellKey> {
+    let index = &model.model.dependencies.as_ref().unwrap().index;
+    let mut cells: Vec<CellKey> = index
+        .affected_by(&[], &[sheet])
+        .unwrap()
+        .into_iter()
+        .collect();
+    cells.sort_unstable();
+    cells
+}
+
 #[test]
-fn hiding_rows_leaves_only_the_formulas_calling_subtotal() {
-    for (way, change) in every_way_to_show_or_hide_rows() {
-        let mut model = rows_of_values();
-        model
-            .set_user_input(0, 2, 6, "=SUBTOTAL(109,A1:A40)")
-            .unwrap();
-        model
-            .set_user_input(0, 3, 6, "=1+SUBTOTAL(9,B1:B40)")
-            .unwrap();
-        model.set_rows_hidden_in_bulk(0, 1, ROWS, true).unwrap();
-        if way != "undo" && way != "shown in bulk" {
-            model.undo().unwrap();
-        }
-        assert_eq!(
-            pending_after(model, change),
-            vec![(0, 2, 6), (0, 3, 6)],
-            "{way}"
-        );
-    }
+fn hiding_rows_recalculates_the_formulas_calling_subtotal_and_what_reads_them() {
+    let mut model = rows_of_values();
+    assert_eq!(recalculated_for_rows_of(&model, 0), Vec::new());
+    model
+        .set_user_input(0, 2, 6, "=SUBTOTAL(109,A1:A40)")
+        .unwrap();
+    model
+        .set_user_input(0, 3, 6, "=1+SUBTOTAL(9,B1:B40)")
+        .unwrap();
+    model.set_user_input(0, 4, 6, "=F2*2").unwrap();
+    assert_eq!(
+        recalculated_for_rows_of(&model, 0),
+        vec![(0, 2, 6), (0, 3, 6), (0, 4, 6)]
+    );
 }
 
 #[test]
@@ -136,10 +148,7 @@ fn a_formula_that_stops_calling_subtotal_is_no_longer_recalculated_for_hidden_ro
         .set_user_input(0, 2, 6, "=SUBTOTAL(109,A1:A40)")
         .unwrap();
     model.set_user_input(0, 2, 6, "=SUM(A1:A40)").unwrap();
-    let pending = pending_after(model, |m| {
-        m.set_rows_hidden_in_bulk(0, 1, ROWS, true).unwrap();
-    });
-    assert_eq!(pending, Vec::new());
+    assert_eq!(recalculated_for_rows_of(&model, 0), Vec::new());
 }
 
 fn red() -> Dxf {
@@ -275,6 +284,13 @@ fn showing_and_hiding_rows_gives_the_results_of_a_full_evaluation() {
         ("redo", |m| m.redo().unwrap()),
         ("edit a hidden row", |m| {
             m.set_user_input(0, 2, 1, "100").unwrap()
+        }),
+        // One evaluation indexes the new formula and evaluates it for the hidden row.
+        ("write a SUBTOTAL and hide a row at once", |m| {
+            m.begin_edit_group().unwrap();
+            m.set_user_input(0, 7, 5, "=SUBTOTAL(109,A1:A12)").unwrap();
+            m.set_rows_hidden(0, 10, 10, true).unwrap();
+            m.end_edit_group().unwrap();
         }),
         ("clear the filter", unfilter),
         ("undo", |m| m.undo().unwrap()),

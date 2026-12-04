@@ -706,7 +706,7 @@ mod tests {
     fn edit(model: &mut Model, cell: &str, value: &str) {
         model._set(cell, value);
         let reference = model._parse_reference(cell);
-        model.evaluate_incremental(&[(reference.sheet, reference.row, reference.column)]);
+        model.evaluate_incremental(&[(reference.sheet, reference.row, reference.column)], &[]);
         assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     }
 
@@ -995,7 +995,7 @@ mod tests {
                 };
                 let input = random.input();
                 model._set(&name(row, column), &input);
-                model.evaluate_incremental(&[(0, row, column)]);
+                model.evaluate_incremental(&[(0, row, column)], &[]);
                 steps += 1;
                 if model.last_recalculation() == Recalculation::Incremental {
                     incremental += 1;

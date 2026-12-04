@@ -462,8 +462,8 @@ impl UserModel<'_> {
     pub fn direct_dependents_on_sheet(&self, sheet: u32, row: i32, column: i32) -> Dependents {
         let index_current = matches!(
             &self.pending_recalculation,
-            PendingRecalculation::Cells(cells) | PendingRecalculation::CellsAndRules(cells)
-                if cells.is_empty()
+            PendingRecalculation::Cells(edits) | PendingRecalculation::CellsAndRules(edits)
+                if edits.cells.is_empty()
         );
         if index_current {
             self.model

@@ -581,12 +581,6 @@ impl DependencyIndex {
         self.hidden_row_readers.remove(&formula);
     }
 
-    // The formulas whose result hiding or showing a row can change: those calling SUBTOTAL.
-    // Formulas reading cells through names or INDIRECT are volatile and evaluated anyway.
-    pub(crate) fn hidden_row_readers(&self) -> impl Iterator<Item = CellKey> + '_ {
-        self.hidden_row_readers.iter().copied()
-    }
-
     // Only once built: shrinking after each edit would reallocate a large column twice.
     pub(crate) fn shrink_to_fit(&mut self) {
         for column in self.columns.values_mut() {
@@ -668,11 +662,19 @@ impl DependencyIndex {
     }
 
     // None when following the dependents would cost more than evaluating everything.
-    pub(crate) fn affected_by(&self, edited: &[CellKey]) -> Option<HashSet<CellKey>> {
-        self.reach(
-            edited.iter().chain(&self.volatile).copied().collect(),
-            usize::MAX,
-        )
+    // Hiding or showing rows changes what the formulas calling SUBTOTAL give, so they start
+    // the walk as volatile formulas do; those reading cells through names or INDIRECT are
+    // volatile already.
+    pub(crate) fn affected_by(
+        &self,
+        edited: &[CellKey],
+        sheets_with_rows_shown_or_hidden: &[u32],
+    ) -> Option<HashSet<CellKey>> {
+        let mut start: Vec<CellKey> = edited.iter().chain(&self.volatile).copied().collect();
+        if !sheets_with_rows_shown_or_hidden.is_empty() {
+            start.extend(&self.hidden_row_readers);
+        }
+        self.reach(start, usize::MAX)
     }
 
     // The cells and everything that reads them, directly or not; volatile formulas only
@@ -780,7 +782,7 @@ mod tests {
         index.add((0, i32::MAX, i32::MAX), &reference);
         index.add((0, i32::MAX, i32::MAX), &sumif);
         index.sort();
-        assert!(index.affected_by(&[(0, i32::MAX, i32::MAX)]).is_some());
+        assert!(index.affected_by(&[(0, i32::MAX, i32::MAX)], &[]).is_some());
     }
 
     #[test]

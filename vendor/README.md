@@ -277,12 +277,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_full_evaluation_cells.rs`.
 - `Model::support` recorded only when the workbook has spills (`src/model.rs`,
   `record_support`).
-- Hiding or showing rows recalculates the formulas calling SUBTOTAL, which the dependency
-  index lists, and what reads them, instead of every cell of the rows; a conditional
-  formatting rule calling SUBTOTAL is evaluated again after every recalculation
-  (`src/user_model/recalculation.rs`, `src/dependency_index.rs`, `src/cf_runs.rs`). Needs
-  the incremental recalculation and its conditional formatting patch. Tests:
-  `src/test/test_hidden_rows_recalculation.rs`.
+- Hiding or showing rows records the sheet instead of every cell of the rows, and the next
+  evaluation starts at the formulas calling SUBTOTAL, which the dependency index lists, as
+  it does at volatile ones, so no formula is indexed again; a conditional formatting rule
+  calling SUBTOTAL is evaluated again after every recalculation
+  (`src/user_model/recalculation.rs`, `src/dependency_index.rs`, `src/incremental.rs`,
+  `src/cf_runs.rs`). Needs the incremental recalculation and its conditional formatting
+  patch. Tests: `src/test/test_hidden_rows_recalculation.rs`, `src/incremental.rs`.
 - A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
   sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
   and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`
