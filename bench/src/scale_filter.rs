@@ -3,7 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use zenkai_engine::{Engine, Workbook, open_xlsx};
 use zenkai_grid::Layout;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues};
@@ -27,6 +27,9 @@ pub struct Criterion<'a> {
 
 impl<'a> Criterion<'a> {
     pub fn parse(letters: &str, value: &'a str) -> Result<Criterion<'a>> {
+        if !letters.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            bail!("bad column letters {letters}");
+        }
         let column = CellPos::parse_a1(&format!("{letters}1"))
             .map(|pos| pos.col)
             .ok_or_else(|| anyhow!("bad column letters {letters}"))?;
@@ -217,6 +220,13 @@ mod tests {
         assert_eq!(criterion.column, ColIdx::new(2).unwrap());
         assert_eq!(criterion.value, "P-00012");
         assert!(Criterion::parse("1", "x").is_err());
+    }
+
+    #[test]
+    fn criteria_reject_a_column_that_is_not_letters_only() {
+        for letters in ["B2", "2B", "B ", "", "B$"] {
+            assert!(Criterion::parse(letters, "x").is_err(), "{letters:?}");
+        }
     }
 
     // Stages read committed memory, which the bench measures on Windows and Linux only.
