@@ -11,7 +11,7 @@ use crate::actions::{
     CloseRemoveDuplicates, ConfirmDuplicateWarning, FocusNextControl, FocusPreviousControl,
 };
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 const WARNING_WIDTH: f32 = 420.0;
@@ -65,7 +65,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let theme = cx.theme();
         let selected = warning.choice == choice;
-        let ring = selected && warning.choices_focus.is_focused(window);
+        let ring = selected && keyboard_focus(&warning.choices_focus, window, cx);
         h_flex()
             .id(label)
             .role(Role::RadioButton)
@@ -133,7 +133,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &warning.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseRemoveDuplicates),
             ))
             .child(dialog_button(
@@ -144,7 +144,7 @@ impl Workspace {
                 t!("dedupe.warning.confirm"),
                 &warning.confirm_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ConfirmDuplicateWarning),
             ));
         let panel = v_flex()

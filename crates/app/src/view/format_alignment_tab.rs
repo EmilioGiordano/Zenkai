@@ -9,7 +9,7 @@ use super::Workspace;
 use super::format_dialog_view::secondary_text;
 use super::format_font_tab::{CheckRow, ClickCheck};
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::font_draft::Check;
 use crate::format_alignment::{AlignList, H_OPTIONS, V_OPTIONS};
 use crate::format_dialog::FormatDialog;
@@ -240,7 +240,7 @@ impl Workspace {
         } = dropdown;
         let theme = cx.theme();
         let secondary = secondary_text(theme);
-        let focused = focus.is_focused(window);
+        let focused = keyboard_focus(focus, window, cx);
         let open = self
             .format_dialog
             .as_ref()

@@ -14,7 +14,7 @@ use crate::actions::{
     OpenFormatColor, PreviousFormatTab, ToggleFormatCheck,
 };
 use crate::contrast::readable;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::format_dialog::{self, FormatDialog, FormatTab};
 use crate::format_font::Move;
 use crate::interface_scale::rem_px;
@@ -57,7 +57,7 @@ impl Workspace {
             .children(FormatTab::ALL.map(|tab| {
                 let selected = dialog.tab == tab;
                 let handle = dialog.tab_focus(tab).clone().tab_stop(selected);
-                let focused = handle.is_focused(window);
+                let focused = keyboard_focus(&handle, window, cx);
                 div()
                     .id(("format-tab", tab as usize))
                     .track_focus(&handle)
@@ -135,7 +135,7 @@ impl Workspace {
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(CloseFormatDialog),
             )))
             .child(div().key_context("FormatButton").child(dialog_button(
@@ -143,7 +143,7 @@ impl Workspace {
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, theme, cx),
                 || Box::new(ApplyNumberFormat),
             )));
         let panel =

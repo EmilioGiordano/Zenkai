@@ -11,7 +11,7 @@ use zenkai_types::{Rgb, Underline};
 use super::Workspace;
 use super::format_dialog_view::secondary_text;
 use crate::contrast::readable;
-use crate::focus_ring::{focus_ring, inset_focus_ring};
+use crate::focus_ring::{focus_field, focus_ring, inset_focus_ring, keyboard_focus};
 use crate::font_draft::{Check, FontStyle, STANDARD_SIZES, parse_size, standard_row};
 use crate::format_dialog::FormatDialog;
 use crate::format_font::{ColorAt, ColorCard, FontPane, Hint};
@@ -203,7 +203,7 @@ impl Workspace {
             .child(div().flex_1().min_w_0().child(text))
     }
 
-    // A text field with the shared ring; a field the user got wrong carries an icon too.
+    // A text field whose border takes the ring colour on focus; a field the user got wrong carries an icon too.
     pub(super) fn input_field(
         &self,
         state: &Entity<InputState>,
@@ -234,7 +234,7 @@ impl Workspace {
                 theme.muted_foreground
             })
             .bg(theme.background)
-            .when(focused, |field| field.shadow(focus_ring(theme)))
+            .when(focused && !invalid, |field| focus_field(field, theme, cx))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(state)
@@ -391,7 +391,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let focused = pane.style_focus.is_focused(window);
+        let focused = keyboard_focus(&pane.style_focus, window, cx);
         let shown = pane.draft.style();
         self.list_box(
             "format-style-list",
@@ -481,7 +481,7 @@ impl Workspace {
             click,
         } = row;
         let theme = cx.theme();
-        let focused = focus.is_focused(window);
+        let focused = keyboard_focus(focus, window, cx);
         let toggled = match check {
             Check::Unchecked => Toggled::False,
             Check::Checked => Toggled::True,
@@ -549,7 +549,7 @@ impl Workspace {
                 Swatch::name,
             ),
         };
-        let focused = pane.color_focus.is_focused(window);
+        let focused = keyboard_focus(&pane.color_focus, window, cx);
         let mixed = shown.is_none();
         let fill = match shown {
             Some(Some(color)) => Some(paint(color)),

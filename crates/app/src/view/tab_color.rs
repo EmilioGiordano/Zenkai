@@ -11,7 +11,7 @@ use crate::actions::{
     TabColorEnd, TabColorHome, TabColorLeft, TabColorRight, TabColorUp,
 };
 use crate::document::Document;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 use crate::sheet_tabs;
@@ -236,7 +236,7 @@ impl Workspace {
         let marked = card.state.marked() == Some(swatch);
         let focused = card
             .handle_of(swatch)
-            .is_some_and(|handle| handle.is_focused(window));
+            .is_some_and(|handle| keyboard_focus(handle, window, cx));
         let mut element =
             div()
                 .id(("tab-swatch", swatch.index()))
@@ -374,7 +374,7 @@ impl Workspace {
             }
             Caption::Blank => SharedString::default(),
         };
-        let none_focused = card.focus.none.is_focused(window);
+        let none_focused = keyboard_focus(&card.focus.none, window, cx);
         let none_row = h_flex()
             .id("tab-color-none")
             .track_focus(&card.focus.none)

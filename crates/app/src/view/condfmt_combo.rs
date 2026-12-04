@@ -8,7 +8,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::condfmt::{CondFmt, Dialog};
 use crate::condfmt::{REPEATS, preset_index, preset_name, repeats_index, repeats_name};
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::{focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 30.0;
@@ -221,7 +221,7 @@ impl Workspace {
             .border_color(theme.muted_foreground)
             .bg(theme.popover)
             .cursor_pointer()
-            .when(focus.is_focused(window), |field| {
+            .when(keyboard_focus(focus, window, cx), |field| {
                 field.shadow(focus_ring(theme))
             })
             .on_mouse_down(
