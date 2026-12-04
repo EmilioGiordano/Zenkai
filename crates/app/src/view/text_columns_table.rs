@@ -1,4 +1,5 @@
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -7,12 +8,11 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::text_columns::{Wizard, order_label};
-use super::text_columns_widgets::muted;
+use super::text_columns_widgets::{ROW_HEIGHT, muted};
 use crate::focus_ring::{inset_focus_ring, keyboard_focus};
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 
-const ROW_HEIGHT: f32 = 24.0;
 // The table shows this many rows before it scrolls, and draws a few more around them.
 const SHOWN_ROWS: usize = 6;
 const SPARE_ROWS: usize = 2;
@@ -82,7 +82,6 @@ pub(super) fn column_widths(wizard: &Wizard, result: bool) -> Vec<f32> {
         .collect()
 }
 
-// Left of the selected column and its width, so the key that picks it can bring it into view.
 pub(super) fn reveal_selected_column(wizard: &Wizard, rem_size: Pixels) {
     let widths = column_widths(wizard, true);
     let selected = wizard.selected_column.min(widths.len() - 1);
@@ -139,16 +138,22 @@ fn cell(text: String, note: Option<&'static str>, look: &CellLook, theme: &Theme
             cell.bg(theme.muted).text_xs().text_color(muted_text)
         })
         .when(!header, |cell| cell.font_family("monospace").text_xs())
+        .when(selected, |cell| cell.bg(theme.primary.opacity(TINT)))
         .when(header && selected, |cell| {
-            cell.border_b_2()
-                .border_color(theme.primary)
+            cell.relative()
                 .text_color(theme.foreground)
                 .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.0))
+                        .bg(theme.primary),
+                )
         })
         .when(ring, |cell| cell.shadow(inset_focus_ring(theme)))
-        .when(!header && selected, |cell| {
-            cell.bg(theme.primary.opacity(TINT))
-        })
         .when(skipped, |cell| cell.text_color(muted_text))
         .child(
             div()
@@ -170,8 +175,6 @@ fn cell(text: String, note: Option<&'static str>, look: &CellLook, theme: &Theme
 }
 
 impl Workspace {
-    // The rows the pointer or the keyboard can reach; a table of a hundred rows draws a few
-    // more than the ones in view, and spacers keep its height.
     pub(super) fn text_table(
         &self,
         wizard: &Wizard,
@@ -191,59 +194,28 @@ impl Workspace {
         let scrolled = (f32::from(-scroll.offset().y) / row_pixels).max(0.0) as usize;
         let from = scrolled.saturating_sub(SPARE_ROWS).min(rows.len());
         let to = (scrolled + SHOWN_ROWS + 2 * SPARE_ROWS).min(rows.len());
-        let ring = result && keyboard_focus(&wizard.columns_focus, window, cx);
-        let look = |column: usize, header: bool| CellLook {
-            width: widths[column],
-            ring: ring && header && wizard.selected_column == column,
-            selected: result && wizard.selected_column == column,
-            skipped: result && wizard.format(column) == ColumnFormat::Skip,
-            header,
+        let right_room = if scroll.max_offset().y > px(0.0) {
+            THUMB_ROOM
+        } else {
+            0.0
+        };
+        let below_room = if scroll.max_offset().x > px(0.0) {
+            THUMB_ROOM
+        } else {
+            0.0
         };
         let mut content = v_flex()
             .flex_none()
-            .w(rem_px(widths.iter().sum::<f32>()))
-            .pr(rem_px(if scroll.max_offset().y > px(0.0) {
-                THUMB_ROOM
-            } else {
-                0.0
-            }))
-            .pb(rem_px(if scroll.max_offset().x > px(0.0) {
-                THUMB_ROOM
-            } else {
-                0.0
-            }))
-            .text_xs();
-        if result {
-            let mut headers = h_flex();
-            for column in 0..widths.len() {
-                headers = headers.child(
-                    cell(
-                        header_text(wizard, column),
-                        None,
-                        &look(column, true),
-                        theme,
-                    )
-                    .id(("ttc-column", column))
-                    .role(Role::ListBoxOption)
-                    .aria_selected(wizard.selected_column == column)
-                    .when(wizard.selected_column == column, |header| {
-                        header.aria_active_descendant()
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            this.text_select_column(column, cx)
-                        }),
-                    ),
-                );
-            }
-            content = content.child(headers);
-        }
-        content = content.child(div().h(rem_px(ROW_HEIGHT * from as f32)));
-        for row in &rows[from..to] {
+            .w(rem_px(widths.iter().sum::<f32>() + right_room))
+            .pb(rem_px(below_room))
+            .text_xs()
+            .child(div().h(rem_px(ROW_HEIGHT * from as f32)));
+        for (offset, row) in rows[from..to].iter().enumerate() {
+            let index = from + offset;
             if !row.is_text {
                 content = content.child(
                     h_flex()
+                        .debug_selector(|| format!("ttc-row-{index}"))
                         .h(rem_px(ROW_HEIGHT))
                         .items_center()
                         .gap_1()
@@ -257,8 +229,8 @@ impl Workspace {
                 );
                 continue;
             }
-            let mut line = h_flex();
-            for column in 0..widths.len() {
+            let mut line = h_flex().debug_selector(|| format!("ttc-row-{index}"));
+            for (column, width) in widths.iter().enumerate() {
                 let text = piece(row, column);
                 let stays_text = result
                     && matches!(wizard.format(column), ColumnFormat::Date(order)
@@ -271,17 +243,24 @@ impl Workspace {
                         ),
                         Some(Converted::Text(_))
                     ));
+                let look = CellLook {
+                    width: *width,
+                    ring: false,
+                    selected: result && wizard.selected_column == column,
+                    skipped: result && wizard.format(column) == ColumnFormat::Skip,
+                    header: false,
+                };
                 let body = cell(
                     text.to_string(),
                     stays_text.then(|| t!("ttc.preview.stays_text")),
-                    &look(column, false),
+                    &look,
                     theme,
                 );
                 line = line.child(if result {
                     body.on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            this.text_select_column(column, cx)
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.text_select_column(column, window, cx)
                         }),
                     )
                 } else {
@@ -293,41 +272,80 @@ impl Workspace {
         content.child(div().h(rem_px(ROW_HEIGHT * (rows.len() - to) as f32)))
     }
 
-    // The scrolling frame both tables share: six rows, then a thumb on each axis.
+    pub(super) fn text_table_headers(
+        &self,
+        wizard: &Wizard,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let ring = keyboard_focus(&wizard.columns_focus, window, cx);
+        let shift = wizard.columns_scroll.offset().x.min(px(0.0));
+        let mut headers = h_flex().flex_none().ml(shift);
+        for (column, width) in column_widths(wizard, true).into_iter().enumerate() {
+            let selected = wizard.selected_column == column;
+            let look = CellLook {
+                width,
+                ring: ring && selected,
+                selected,
+                skipped: wizard.format(column) == ColumnFormat::Skip,
+                header: true,
+            };
+            headers = headers.child(
+                cell(header_text(wizard, column), None, &look, theme)
+                    .id(("ttc-column", column))
+                    .debug_selector(|| format!("ttc-column-{column}"))
+                    .role(Role::ListBoxOption)
+                    .aria_selected(selected)
+                    .when(selected, |header| header.aria_active_descendant())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.text_select_column(column, window, cx)
+                        }),
+                    ),
+            );
+        }
+        div()
+            .overflow_hidden()
+            .h(rem_px(ROW_HEIGHT))
+            .w_full()
+            .child(headers)
+    }
+
     pub(super) fn text_table_frame(
         &self,
         scroll: &ScrollHandle,
-        id: &'static str,
-        table: Div,
-        result: bool,
+        (id, thumb_id): (&'static str, &'static str),
+        (headers, table): (Option<Div>, Div),
         decorate: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
         cx: &Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let rows = SHOWN_ROWS + usize::from(result);
         let region = div()
             .id(id)
             .track_scroll(scroll)
             .overflow_scroll()
-            .max_h(rem_px(ROW_HEIGHT * rows as f32 + 2.0))
+            .max_h(rem_px(ROW_HEIGHT * SHOWN_ROWS as f32 + 2.0))
             .rounded_sm()
             .child(table);
-        div()
-            .relative()
+        v_flex()
             .w_full()
             .min_w_0()
             .border_t_1()
             .border_l_1()
             .border_color(theme.border)
-            .child(decorate(region))
-            .child(scroll_thumb::overlay_both(
-                scroll,
-                if result {
-                    "ttc-columns-thumb"
-                } else {
-                    "ttc-preview-thumb"
-                },
-                theme.muted_foreground,
-            ))
+            .children(headers)
+            .child(
+                div()
+                    .relative()
+                    .child(decorate(region))
+                    .child(scroll_thumb::overlay(
+                        scroll,
+                        thumb_id,
+                        ScrollbarAxis::Both,
+                        theme.muted_foreground,
+                    )),
+            )
     }
 }

@@ -8,7 +8,7 @@ use super::Workspace;
 use super::text_columns::{Phase, Wizard};
 use super::text_columns_combo::Combo;
 use super::text_columns_model::Kind;
-use super::text_columns_widgets::{check_row, group_box, legend, muted, text_field};
+use super::text_columns_widgets::{FieldState, check_row, group_box, legend, muted, text_field};
 use crate::actions::{
     TextToColumnsComma, TextToColumnsConsecutive, TextToColumnsOther, TextToColumnsSemicolon,
     TextToColumnsSpace, TextToColumnsTab,
@@ -126,7 +126,11 @@ impl Workspace {
                                                 text_field(
                                                     t!("ttc.delim.other_char"),
                                                     &wizard.other,
-                                                    wizard.phase != Phase::Editing,
+                                                    if wizard.phase == Phase::Editing {
+                                                        FieldState::Editable
+                                                    } else {
+                                                        FieldState::Disabled
+                                                    },
                                                     window,
                                                     cx,
                                                 )

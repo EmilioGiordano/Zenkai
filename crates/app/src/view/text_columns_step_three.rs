@@ -47,11 +47,11 @@ impl Workspace {
         let theme = cx.theme();
         let shown = wizard.shown_columns().max(1);
         let table = self.text_table(wizard, true, window, cx);
+        let headers = self.text_table_headers(wizard, window, cx);
         let frame = self.text_table_frame(
             &wizard.columns_scroll,
-            "ttc-columns",
-            table,
-            true,
+            ("ttc-columns", "ttc-columns-thumb"),
+            (Some(headers), table),
             |region| {
                 region
                     .key_context("TextColumnsColumns")

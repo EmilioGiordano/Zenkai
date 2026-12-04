@@ -16,7 +16,12 @@ pub(super) enum ColumnMove {
 }
 
 impl Workspace {
-    pub(super) fn text_select_column(&mut self, column: usize, cx: &mut Context<Self>) {
+    pub(super) fn text_select_column(
+        &mut self,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Session::Open(wizard) = &mut self.text_columns else {
             return;
         };
@@ -24,7 +29,9 @@ impl Workspace {
             return;
         }
         wizard.selected_column = column.min(wizard.shown_columns().saturating_sub(1));
+        wizard.open_list = None;
         wizard.all_skipped = false;
+        window.focus(&wizard.columns_focus.clone(), cx);
         cx.notify();
     }
 
@@ -47,6 +54,7 @@ impl Workspace {
             ColumnMove::First => 0,
             ColumnMove::Last => last,
         };
+        wizard.open_list = None;
         reveal_selected_column(wizard, window.rem_size());
         cx.notify();
     }
@@ -66,6 +74,7 @@ impl Workspace {
         if wizard.phase != Phase::Editing {
             return;
         }
+        wizard.open_list = None;
         wizard.set_selected_format(format);
         wizard.refresh_examples();
         wizard.all_skipped = false;
@@ -96,6 +105,7 @@ impl Workspace {
             return;
         }
         wizard.advanced_open = open;
+        wizard.open_list = None;
         wizard.advanced_error = None;
         if open {
             let focus = wizard.decimal_text.focus_handle(cx);

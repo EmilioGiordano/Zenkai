@@ -15,7 +15,8 @@ pub(super) const TEXT_CONTRAST: f32 = 4.5;
 // a hostile row could split into thousands.
 pub(super) const MAX_SHOWN_COLUMNS: usize = 64;
 const OPTION_HEIGHT: f32 = 26.0;
-const FIELD_HEIGHT: f32 = 28.0;
+pub(super) const FIELD_HEIGHT: f32 = 28.0;
+pub(super) const ROW_HEIGHT: f32 = 24.0;
 
 pub(super) fn muted(theme: &Theme) -> Hsla {
     readable(
@@ -60,7 +61,7 @@ fn label_chip(label: &'static str, ring: bool, bold: bool, theme: &Theme) -> Div
 pub(super) fn text_field(
     label: &'static str,
     input: &Entity<InputState>,
-    disabled: bool,
+    state: FieldState,
     window: &Window,
     cx: &App,
 ) -> Div {
@@ -76,14 +77,19 @@ pub(super) fn text_field(
         .border_1()
         .border_color(theme.muted_foreground)
         .bg(theme.popover)
-        .when(focused, |field| focus_field(field, theme, cx))
+        .when(focused && state != FieldState::Invalid, |field| {
+            focus_field(field, theme, cx)
+        })
+        .when(state == FieldState::Invalid, |field| {
+            field.border_color(theme.danger)
+        })
         .child(
             Input::new(input)
                 .px_0()
                 .appearance(false)
                 .bordered(false)
                 .focus_bordered(false)
-                .disabled(disabled)
+                .disabled(state == FieldState::Disabled)
                 .aria_label(label.trim_end_matches(':')),
         )
 }
@@ -109,10 +115,7 @@ pub(super) fn field_row(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let field = text_field(label, input, state == FieldState::Disabled, window, cx)
-        .when(state == FieldState::Invalid, |field| {
-            field.border_color(cx.theme().danger)
-        });
+    let field = text_field(label, input, state, window, cx);
     h_flex()
         .items_center()
         .gap_2()
@@ -234,7 +237,6 @@ pub(super) fn plain_radio(
         .child(label_chip(label, ring, false, theme))
 }
 
-// The line above the buttons of a step and of the dialogs on top of it.
 pub(super) fn footer(theme: &Theme) -> Div {
     h_flex()
         .items_center()

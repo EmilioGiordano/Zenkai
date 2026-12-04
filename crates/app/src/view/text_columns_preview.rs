@@ -40,7 +40,6 @@ pub(super) fn scroll_by(handle: &ScrollHandle, columns: f32, rows: f32) {
 }
 
 impl Workspace {
-    // Step 1 shows the lines as they are; from step 2 on, the table they split into.
     pub(super) fn render_text_preview(
         &self,
         wizard: &Wizard,
@@ -63,16 +62,15 @@ impl Workspace {
         };
         let frame = self.text_table_frame(
             &scroll,
-            "ttc-preview-region",
-            content,
-            false,
+            ("ttc-preview-region", "ttc-preview-thumb"),
+            (None, content),
             |region| {
                 region
                     .role(Role::Region)
                     .aria_label(t!("ttc.preview"))
                     .track_focus(&wizard.preview_focus)
                     .when(focused, |region| region.shadow(focus_ring(theme)))
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
                         let (columns, lines) = match event.keystroke.key.as_str() {
                             "left" => (-1.0, 0.0),
                             "right" => (1.0, 0.0),
@@ -81,6 +79,7 @@ impl Workspace {
                             _ => return,
                         };
                         scroll_by(&key_scroll, columns, lines);
+                        window.refresh();
                         cx.stop_propagation();
                     })
             },
