@@ -153,6 +153,58 @@ fn entries_read_in_any_order_are_found_as_the_first_that_names_each_row() {
     }
 }
 
+// A file can repeat a row's entry any number of times; the lookups find the first without
+// walking the others, and the edits change only that one.
+#[test]
+fn a_row_named_by_many_entries_is_read_and_edited_through_the_first() {
+    const REPEATS: usize = 20_000;
+    let entry = |r: i32, height: f64| Row {
+        r,
+        height,
+        custom_format: false,
+        custom_height: true,
+        s: 0,
+        hidden: false,
+    };
+    let mut read = vec![entry(4, 10.0)];
+    read.extend((0..REPEATS).map(|i| entry(5, 11.0 + i as f64)));
+    read.push(entry(6, 12.0));
+    let mut model = loaded(read.clone());
+    assert_eq!(rows_of(&model), read);
+    let worksheet = model.get_model().workbook.worksheet(0).unwrap();
+    assert_eq!(worksheet.row_entries(5), 1..1 + REPEATS);
+    assert_eq!(worksheet.row_entry_position(5), Some(1));
+    assert_eq!(worksheet.row_entry(5), Some(&read[1]));
+    assert_eq!(worksheet.row_entry(4), Some(&read[0]));
+    assert_eq!(worksheet.row_entry(6), read.last());
+    assert_eq!(worksheet.row_entries_in(5, 5).len(), REPEATS);
+    assert_eq!(
+        model.get_model().get_row_height(0, 5),
+        Ok(11.0 * crate::constants::ROW_HEIGHT_FACTOR)
+    );
+
+    model.set_rows_hidden_in_bulk(0, 5, 5, true).unwrap();
+    assert_eq!(model.get_model().is_row_hidden(0, 5), Ok(true));
+    let rows = rows_of(&model);
+    assert!(rows[1].hidden);
+    assert!(rows[2..=REPEATS].iter().all(|entry| !entry.hidden));
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), read);
+
+    model.set_row_heights(0, &[(5, 50.0)]).unwrap();
+    assert_eq!(model.get_model().get_row_height(0, 5), Ok(50.0));
+    assert_eq!(rows_of(&model)[2..], read[2..]);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), read);
+
+    let worksheet = model.model.workbook.worksheet_mut(0).unwrap();
+    worksheet.set_row_style(5, 1).unwrap();
+    assert!(worksheet.rows[1].custom_format);
+    assert!(worksheet.rows[2..=REPEATS]
+        .iter()
+        .all(|entry| !entry.custom_format));
+}
+
 // Undoing is checked exactly for the edits that restore their entries exactly on a sheet
 // without repeated entries, and that made a step; IronCalc's per-row hiding and row styles
 // leave an entry behind.

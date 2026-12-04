@@ -157,8 +157,9 @@ impl Worksheet {
             } else {
                 (&change.old, &change.new)
             };
-            let entries = self.row_entries(change.row);
-            let at = (from.is_some() && !entries.is_empty()).then_some(entries.start);
+            let at = from
+                .as_ref()
+                .and_then(|_| self.row_entry_position(change.row));
             match (at, to) {
                 (Some(at), Some(row)) => self.rows[at] = row.clone(),
                 (Some(at), None) => {

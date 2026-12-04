@@ -411,13 +411,21 @@ impl Worksheet {
     // The positions in `rows` of the entries of `row`, which its order keeps together.
     pub(crate) fn row_entries(&self, row: i32) -> std::ops::Range<usize> {
         let start = self.rows.partition_point(|r| r.r < row);
-        let count = self.rows[start..].iter().take_while(|r| r.r == row).count();
-        start..start + count
+        let end = self.rows.partition_point(|r| r.r <= row);
+        start..end
+    }
+
+    // The position in `rows` of the entry in force for `row`. Found without walking the
+    // other entries of the row, which a file can repeat any number of times.
+    pub(crate) fn row_entry_position(&self, row: i32) -> Option<usize> {
+        let at = self.rows.partition_point(|r| r.r < row);
+        self.rows.get(at).is_some_and(|r| r.r == row).then_some(at)
     }
 
     /// The entry in force for `row`, the first that names it, if it has one.
     pub fn row_entry(&self, row: i32) -> Option<&Row> {
-        self.rows[self.row_entries(row)].first()
+        self.row_entry_position(row)
+            .and_then(|at| self.rows.get(at))
     }
 
     /// Every entry of the rows `first` to `last`, in row order.
@@ -428,8 +436,8 @@ impl Worksheet {
     }
 
     fn row_entry_mut(&mut self, row: i32) -> Option<&mut Row> {
-        let entries = self.row_entries(row);
-        self.rows[entries].first_mut()
+        let at = self.row_entry_position(row)?;
+        self.rows.get_mut(at)
     }
 
     // Only for a row that has no entry.
