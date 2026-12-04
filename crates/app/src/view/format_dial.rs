@@ -1,12 +1,12 @@
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_grid::HighContrast;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::format_dialog_view::secondary_text;
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use super::dialog_controls::announce_disabled;
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::format_alignment::{degrees_at, needle_rgb, parse_degrees, polar};
 use crate::format_dialog::FormatDialog;
 use crate::interface_scale::rem_px;
@@ -39,12 +39,16 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let secondary = secondary_text(theme);
-        let contrast = cx.try_global::<HighContrast>().is_some_and(|high| high.0);
-        let needle: Hsla = rgb(needle_rgb(theme.is_dark(), contrast)).into();
+        let calm = Calm::of(cx);
+        let needle: Hsla = rgb(needle_rgb(cx.theme().is_dark(), calm.high_contrast)).into();
         let pane = &dialog.align;
         let stacked = pane.draft.stacked();
+        let tone = if stacked {
+            calm.unavailable_tone()
+        } else {
+            calm
+        };
+        let secondary = tone.muted_text;
         let degrees = if stacked {
             None
         } else {
@@ -66,11 +70,17 @@ impl Workspace {
             .h(rem_px(DIAL_HEIGHT))
             .flex_none()
             .border_1()
-            .border_color(theme.border)
+            .border_color(if focused {
+                calm.keyboard_border()
+            } else {
+                tone.control_border
+            })
             .rounded_lg()
-            .bg(theme.background)
-            .when(focused, |dial| dial.shadow(focus_ring(theme)));
-        if !stacked {
+            .bg(calm.field_bg)
+            .when(focused, |dial| dial.shadow(calm.flush_focus()));
+        if stacked {
+            face = announce_disabled(calm.unavailable(face));
+        } else {
             face = face
                 .track_focus(&pane.dial_focus)
                 .on_mouse_down(
@@ -151,6 +161,7 @@ impl Workspace {
                 .left(px(x.clamp(2.0, DIAL_WIDTH - 36.0)))
                 .top(px(y.clamp(2.0, DIAL_HEIGHT - 14.0)))
                 .text_sm()
+                .text_color(calm.ink)
                 .child(t!("format.align.dial_sample"));
             shaft.chain([tip, sample])
         }))

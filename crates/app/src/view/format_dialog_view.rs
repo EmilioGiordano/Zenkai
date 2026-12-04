@@ -1,5 +1,4 @@
-use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::base::h_flex;
 use gpui_kit::component::input::{MoveDown, MovePageDown, MovePageUp, MoveUp};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -7,14 +6,16 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::dialog_panel;
+use super::text_columns_widgets::footer;
 use crate::actions::{
     ApplyFormatColor, ApplyNumberFormat, CloseFormatColor, CloseFormatDialog, FocusNextControl,
     FocusPreviousControl, FormatListDown, FormatListEnd, FormatListHome, FormatListLeft,
     FormatListPageDown, FormatListPageUp, FormatListRight, FormatListUp, NextFormatTab,
     OpenFormatColor, PreviousFormatTab, ToggleFormatCheck,
 };
-use crate::contrast::readable;
-use crate::focus_ring::{focus_ring, keyboard_focus};
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::format_dialog::{self, FormatDialog, FormatTab};
 use crate::format_font::Move;
 use crate::interface_scale::rem_px;
@@ -24,16 +25,6 @@ const DIALOG_WIDTH: f32 = 560.0;
 // Both tabs share it, so switching never moves the buttons.
 const BODY_HEIGHT: f32 = 408.0;
 const TABS_HEIGHT: f32 = 36.0;
-const TEXT_CONTRAST: f32 = 4.5;
-
-pub(super) fn secondary_text(theme: &gpui_kit::component::Theme) -> Hsla {
-    readable(
-        theme.muted_foreground,
-        theme.background,
-        theme.foreground,
-        TEXT_CONTRAST,
-    )
-}
 
 impl Workspace {
     fn render_format_tabs(
@@ -42,8 +33,13 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let secondary = secondary_text(theme);
+        let calm = Calm::of(cx);
+        let wash = calm.row_wash;
+        let underline = if calm.high_contrast {
+            calm.primary_bg
+        } else {
+            calm.ink
+        };
         h_flex()
             .id("format-tabs")
             .key_context("FormatTabStrip")
@@ -53,7 +49,7 @@ impl Workspace {
             .flex_none()
             .gap_1()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(calm.hairline)
             .children(FormatTab::ALL.map(|tab| {
                 let selected = dialog.tab == tab;
                 let handle = dialog.tab_focus(tab).clone().tab_stop(selected);
@@ -70,20 +66,18 @@ impl Workspace {
                     .items_center()
                     .text_sm()
                     .rounded_t_md()
+                    .bg(calm.dialog_bg)
                     .cursor_pointer()
                     .border_b_2()
                     .border_color(if selected {
-                        theme.primary
+                        underline
                     } else {
                         gpui_kit::transparent_black()
                     })
-                    .text_color(if selected {
-                        theme.foreground
-                    } else {
-                        secondary
-                    })
+                    .text_color(if selected { calm.ink } else { calm.muted_text })
                     .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
-                    .when(focused, |el| el.shadow(focus_ring(theme)))
+                    .when(!selected, |el| el.hover(move |style| style.bg(wash)))
+                    .when(focused, |el| el.shadow(calm.flush_focus()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_format_tab(tab, true, window, cx)
                     }))
@@ -97,7 +91,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let dialog = self.format_dialog.as_ref()?;
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let (title, body) = match dialog.tab {
             FormatTab::Number => {
                 let code = dialog.code.read(cx).value().to_string();
@@ -111,7 +105,8 @@ impl Workspace {
                 let category = format_dialog::current_category(dialog, cx).label();
                 (
                     t!("format.title", category = category),
-                    format_dialog::number_body(dialog, preview, on_category, cx).into_any_element(),
+                    format_dialog::number_body(dialog, preview, on_category, window, cx)
+                        .into_any_element(),
                 )
             }
             FormatTab::Font => (
@@ -124,12 +119,8 @@ impl Workspace {
                     .into_any_element(),
             ),
         };
-        let buttons = h_flex()
-            .gap_2()
+        let buttons = footer(&calm)
             .justify_end()
-            .mt(rem_px(2.0))
-            .py(rem_px(4.0))
-            .pr(rem_px(5.0))
             .child(div().key_context("FormatButton").child(dialog_button(
                 "format-cancel",
                 t!("button.cancel"),
@@ -147,16 +138,12 @@ impl Workspace {
                 || Box::new(ApplyNumberFormat),
             )));
         let panel =
-            v_flex()
+            dialog_panel(&calm, DIALOG_WIDTH)
                 .id("format-dialog")
                 .key_context("FormatDialog")
                 .track_focus(&dialog.focus)
                 .role(Role::Dialog)
                 .aria_label(SharedString::from(title.clone()))
-                // Clicks on the dialog must not reach the grid underneath.
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                     this.cycle_format_focus(true, window, cx)
                 }))
@@ -219,19 +206,11 @@ impl Workspace {
                 .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
                     this.drive_list_from_field(Move::PageDown, window, cx)
                 }))
-                .w(rem_px(DIALOG_WIDTH))
-                .p_4()
-                .gap_3()
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .border_1()
-                .border_color(theme.border)
-                .rounded_lg()
-                .shadow_lg()
                 .child(
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(calm.ink)
                         .child(title),
                 )
                 .child(self.render_format_tabs(dialog, window, cx))

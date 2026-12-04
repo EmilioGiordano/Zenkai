@@ -1,12 +1,14 @@
-use gpui_kit::base::{Selectable, h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Icon, IconName};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::DateSystem;
 use zenkai_i18n::t;
 use zenkai_types::{Range, SheetId};
 
+use crate::calm::{Calm, FieldMode, field_surface};
+use crate::focus_ring::keyboard_focus;
 use crate::format_alignment::AlignmentPane;
 use crate::format_category::FormatCategory;
 use crate::format_font::FontPane;
@@ -76,6 +78,7 @@ pub(crate) struct FormatDialog {
     pub(crate) number_tab_focus: FocusHandle,
     pub(crate) alignment_tab_focus: FocusHandle,
     pub(crate) font_tab_focus: FocusHandle,
+    pub(crate) category_focuses: Vec<FocusHandle>,
     pub(crate) cancel_focus: FocusHandle,
     pub(crate) ok_focus: FocusHandle,
     pub(crate) font: FontPane,
@@ -119,33 +122,76 @@ pub(crate) fn number_body(
     dialog: &FormatDialog,
     preview: String,
     on_category: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let calm = Calm::of(cx);
+    let wash = calm.row_wash;
     let current = dialog.code.read(cx).value().to_string();
     let current_category = FormatCategory::of(&current);
-    let categories = FormatCategory::ALL.map(|category| {
-        let on_category = on_category.clone();
-        let label = category.label();
-        let selected = current_category == category;
-        Button::new(label)
-            .ghost()
-            .label(if selected {
-                format!("✓ {label}")
-            } else {
-                label.to_string()
-            })
-            .selected(selected)
-            .on_click(move |_, window, cx| {
-                if let Some(code) = category.start_code() {
-                    on_category(code, window, cx);
-                }
-            })
-    });
+    let categories = FormatCategory::ALL
+        .into_iter()
+        .enumerate()
+        .zip(&dialog.category_focuses)
+        .map(|((index, category), focus)| {
+            let on_click_category = on_category.clone();
+            let on_key_category = on_category.clone();
+            let label = category.label();
+            let selected = current_category == category;
+            let ring = keyboard_focus(focus, window, cx);
+            h_flex()
+                .id(("format-category", index))
+                .track_focus(focus)
+                .role(Role::Button)
+                .aria_label(label)
+                .h(rem_px(28.0))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .items_center()
+                .rounded_sm()
+                .text_sm()
+                .text_color(calm.ink)
+                .cursor_pointer()
+                .when(selected, |row| {
+                    row.bg(calm.secondary_active)
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!selected, |row| row.hover(move |style| style.bg(wash)))
+                .when(ring, |row| row.shadow(calm.inset_focus()))
+                .on_click(move |_, window, cx| {
+                    if let Some(code) = category.start_code() {
+                        on_click_category(code, window, cx);
+                    }
+                })
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key.as_str() == "space" {
+                        if let Some(code) = category.start_code() {
+                            on_key_category(code, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+                .child(div().w(rem_px(14.0)).flex_none().children(
+                    selected.then(|| Icon::new(IconName::Check).size_3p5().text_color(calm.ink)),
+                ))
+                .child(label)
+        });
+    let code_focused = dialog.code.focus_handle(cx).is_focused(window);
     h_flex()
         .gap_4()
         .items_start()
-        .child(v_flex().w(rem_px(150.0)).gap_0p5().children(categories))
+        .child(
+            v_flex()
+                .w(rem_px(160.0))
+                .p_1()
+                .gap_0p5()
+                .rounded_md()
+                .border_1()
+                .border_color(calm.hairline)
+                .bg(calm.field_bg)
+                .children(categories),
+        )
         .child(
             v_flex()
                 .flex_1()
@@ -153,25 +199,47 @@ pub(crate) fn number_body(
                 .child(
                     div()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(calm.muted_text)
                         .child(t!("format.sample")),
                 )
                 .child(
                     div()
                         .px_2()
-                        .py_1()
+                        .py_1p5()
                         .border_1()
-                        .border_color(theme.border)
+                        .border_color(calm.hairline)
                         .rounded_md()
+                        .bg(calm.field_bg)
+                        .text_sm()
+                        .text_color(calm.ink)
                         .child(preview),
                 )
                 .child(
                     div()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(calm.muted_text)
                         .child(t!("format.type")),
                 )
-                .child(Input::new(&dialog.code)),
+                .child(
+                    field_surface(
+                        div()
+                            .id("format-code")
+                            .h(rem_px(32.0))
+                            .px(rem_px(8.0))
+                            .flex()
+                            .items_center(),
+                        &calm,
+                        FieldMode::of(code_focused, false),
+                    )
+                    .child(
+                        Input::new(&dialog.code)
+                            .px_0()
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .aria_label(t!("format.type")),
+                    ),
+                ),
         )
 }
 
