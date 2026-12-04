@@ -58,24 +58,19 @@ impl PendingRecalculation {
         }
     }
 
-    // SUBTOTAL skips hidden rows, so hiding or showing one changes what reads its cells.
-    fn add_row(&mut self, model: &Model, sheet: u32, row: i32) {
-        let Ok(worksheet) = model.workbook.worksheet(sheet) else {
-            *self = PendingRecalculation::Workbook;
-            return;
-        };
-        if let Some(cells) = self.cells_mut() {
-            cells.extend(
-                worksheet
-                    .sheet_data
-                    .row_columns(row)
-                    .map(|column| (sheet, row, column)),
-            );
+    // Hiding or showing a row changes no cell, only what SUBTOTAL gives, so the formulas
+    // calling it are recalculated as if edited, with what reads them, instead of every cell
+    // of the rows. Formulas written since the last evaluation are in the list already, and
+    // without an index the next evaluation is a full one.
+    fn add_hidden_row_readers(&mut self, model: &Model) {
+        if let (Some(cells), Some(dependencies)) = (self.cells_mut(), &model.dependencies) {
+            cells.extend(dependencies.index.hidden_row_readers());
         }
     }
 
     // The same cells change whether `diff_list` is applied or undone.
     pub(crate) fn add(&mut self, diff_list: &DiffList, model: &Model) {
+        let mut rows_shown_or_hidden = false;
         for diff in diff_list {
             match diff {
                 Diff::SetCellValue {
@@ -136,24 +131,17 @@ impl PendingRecalculation {
                         cells.extend(reordered_changed_cells(*sheet, moves, old_cells));
                     }
                 }
-                Diff::SetRowHidden { sheet, row, .. } => self.add_row(model, *sheet, *row),
-                Diff::FlipRowsHidden { sheet, rows, .. } => {
-                    for row in rows {
-                        self.add_row(model, *sheet, *row);
-                    }
+                Diff::SetRowHidden { .. } | Diff::FlipRowsHidden { .. } => {
+                    rows_shown_or_hidden = true;
                 }
                 // SUBTOTAL skips a row its filter hides even when it counts rows hidden by
-                // hand, so the rows that enter or leave the filter's list change what reads
-                // their cells.
-                Diff::SetAutoFilter { sheet, flipped, .. } => {
-                    for row in &flipped.filtered {
-                        self.add_row(model, *sheet, *row);
-                    }
+                // hand, so rows entering or leaving the filter's list change its result.
+                Diff::SetAutoFilter { flipped, .. } => {
+                    rows_shown_or_hidden |= !flipped.filtered.is_empty();
                 }
-                Diff::SetRowEntries { sheet, changes } => {
-                    for change in changes.iter().filter(|change| change.changes_visibility()) {
-                        self.add_row(model, *sheet, change.row);
-                    }
+                Diff::SetRowEntries { changes, .. } => {
+                    rows_shown_or_hidden |=
+                        changes.iter().any(|change| change.changes_visibility());
                 }
                 Diff::CellClearFormatting { .. }
                 | Diff::SetCellStyle { .. }
@@ -204,6 +192,9 @@ impl PendingRecalculation {
                 | Diff::UpdateConditionalFormatting { .. }
                 | Diff::SwapConditionalFormattingPriority { .. } => self.add_rules(),
             }
+        }
+        if rows_shown_or_hidden {
+            self.add_hidden_row_readers(model);
         }
     }
 }

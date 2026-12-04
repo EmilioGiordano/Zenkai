@@ -134,7 +134,7 @@ impl Model<'_> {
             return;
         }
         for &cell in edited {
-            dependencies.index.forget_volatile(cell);
+            dependencies.index.forget_flags(cell);
             if let Some(node) = self.formula_node(cell) {
                 dependencies.index.add(cell, node);
                 if matches!(dependencies.tainted, Taint::Cells(_)) {

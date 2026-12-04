@@ -498,6 +498,7 @@ pub(crate) struct DependencyIndex {
     wide_ranges: HashMap<u32, RowIntervals<(i32, i32, CellKey)>>,
     volatile: HashSet<CellKey>,
     reads_at_run_time: HashSet<CellKey>,
+    hidden_row_readers: HashSet<CellKey>,
     unsorted_columns: HashSet<(u32, i32)>,
     unsorted_sheets: HashSet<u32>,
 }
@@ -509,6 +510,7 @@ impl DependencyIndex {
             wide_ranges: HashMap::new(),
             volatile: HashSet::new(),
             reads_at_run_time: HashSet::new(),
+            hidden_row_readers: HashSet::new(),
             unsorted_columns: HashSet::new(),
             unsorted_sheets: HashSet::new(),
         }
@@ -534,6 +536,9 @@ impl DependencyIndex {
         }
         if references.reads_at_run_time {
             self.reads_at_run_time.insert(formula);
+        }
+        if references.reads_hidden_rows {
+            self.hidden_row_readers.insert(formula);
         }
         for reference in references.found {
             match reference {
@@ -570,9 +575,16 @@ impl DependencyIndex {
         }
     }
 
-    pub(crate) fn forget_volatile(&mut self, formula: CellKey) {
+    pub(crate) fn forget_flags(&mut self, formula: CellKey) {
         self.volatile.remove(&formula);
         self.reads_at_run_time.remove(&formula);
+        self.hidden_row_readers.remove(&formula);
+    }
+
+    // The formulas whose result hiding or showing a row can change: those calling SUBTOTAL.
+    // Formulas reading cells through names or INDIRECT are volatile and evaluated anyway.
+    pub(crate) fn hidden_row_readers(&self) -> impl Iterator<Item = CellKey> + '_ {
+        self.hidden_row_readers.iter().copied()
     }
 
     // Only once built: shrinking after each edit would reallocate a large column twice.
