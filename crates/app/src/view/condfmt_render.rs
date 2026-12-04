@@ -1,7 +1,5 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Theme};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
@@ -10,11 +8,13 @@ use super::condfmt::{CondFmt, Dialog, PreviewNote};
 use super::condfmt_clear::Alert;
 use super::condfmt_combo::Combo;
 use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::dialog_panel;
+use super::text_columns_widgets::footer;
 use crate::actions::{
     ApplyCondFmt, CloseCondFmt, ConfirmClearCondRules, FocusNextControl, FocusPreviousControl,
 };
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::condfmt::{RuleKind, other_rule_text, rule_dialog_title};
-use crate::focus_ring::focus_field;
 use crate::interface_scale::rem_px;
 
 const DIALOG_WIDTH: f32 = 420.0;
@@ -40,7 +40,7 @@ fn field_row(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let calm = Calm::of(cx);
     let focused = input.focus_handle(cx).is_focused(window);
     h_flex()
         .items_center()
@@ -50,29 +50,30 @@ fn field_row(
                 .w(rem_px(LABEL_WIDTH))
                 .flex_none()
                 .text_sm()
+                .text_color(calm.ink)
                 .child(label),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(rem_px(FIELD_HEIGHT))
-                .px(rem_px(8.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .bg(theme.popover)
-                .when(focused, |field| focus_field(field, cx))
-                .child(
-                    Input::new(input)
-                        .px_0()
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .aria_label(label),
-                ),
+            field_surface(
+                div()
+                    .id(label)
+                    .flex_1()
+                    .min_w_0()
+                    .h(rem_px(FIELD_HEIGHT))
+                    .px(rem_px(8.0))
+                    .flex()
+                    .items_center(),
+                &calm,
+                FieldMode::of(focused, false),
+            )
+            .child(
+                Input::new(input)
+                    .px_0()
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .aria_label(label),
+            ),
         )
 }
 
@@ -106,22 +107,6 @@ fn dialog_overlay(panel: impl IntoElement) -> Div {
         )
 }
 
-fn dialog_panel(theme: &Theme) -> Div {
-    v_flex()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .w(rem_px(DIALOG_WIDTH))
-        .p_4()
-        .gap_3()
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .border_1()
-        .border_color(theme.border)
-        .rounded_lg()
-        .shadow_lg()
-}
-
 impl Workspace {
     pub(super) fn render_condfmt(
         &self,
@@ -147,9 +132,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let title = rule_dialog_title(dialog.kind);
-        let mut panel = dialog_panel(theme)
+        let mut panel = dialog_panel(&calm, DIALOG_WIDTH)
             .id("condfmt-dialog")
             .key_context("CondFmtDialog")
             .track_focus(&dialog.focus)
@@ -165,9 +150,20 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_condfmt_focus(false, window, cx);
             }))
-            .child(div().text_lg().child(title))
-            .child(div().text_sm().child(sentence(dialog.kind)))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(t!(
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(calm.ink)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(calm.ink)
+                    .child(sentence(dialog.kind)),
+            )
+            .child(div().text_xs().text_color(calm.muted_text).child(t!(
                 "condfmt.applies_to",
                 range = dialog.selection[0].to_string()
             )));
@@ -203,26 +199,23 @@ impl Workspace {
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(t!("condfmt.hint")),
             )
-            .children(note_line(dialog).map(|note| {
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(note)
-            }))
+            .children(
+                note_line(dialog)
+                    .map(|note| div().text_xs().text_color(calm.muted_text).child(note)),
+            )
             .children(dialog.refused.as_ref().map(|refused| {
                 div()
                     .id("condfmt-refusal")
                     .role(Role::Alert)
                     .text_sm()
-                    .text_color(theme.danger)
+                    .text_color(calm.danger_text)
                     .child(refused.clone())
             }))
             .child(
-                h_flex()
-                    .gap_2()
+                footer(&calm)
                     .justify_end()
                     .child(dialog_button(
                         "condfmt-cancel",
@@ -255,9 +248,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let total = alert.outlook.removed + alert.outlook.trimmed;
-        let panel = dialog_panel(theme)
+        let panel = dialog_panel(&calm, DIALOG_WIDTH)
             .id("condfmt-clear-alert")
             .key_context("CondFmtAlert")
             .track_focus(&alert.focus)
@@ -269,8 +262,14 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_condfmt_focus(false, window, cx);
             }))
-            .child(div().text_lg().child(t!("condfmt.clear_title")))
-            .child(div().text_sm().child(t!(
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(calm.ink)
+                    .child(t!("condfmt.clear_title")),
+            )
+            .child(div().text_sm().text_color(calm.ink).child(t!(
                 "condfmt.clear_body",
                 count = total,
                 range = alert.selection[0].to_string()
@@ -278,6 +277,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .text_sm()
+                    .text_color(calm.muted_text)
                     .child(t!("condfmt.clear_removed", count = alert.outlook.removed))
                     .child(t!("condfmt.clear_trimmed", count = alert.outlook.trimmed))
                     .children(
@@ -289,8 +289,7 @@ impl Workspace {
                     ),
             )
             .child(
-                h_flex()
-                    .gap_2()
+                footer(&calm)
                     .justify_end()
                     .child(dialog_button(
                         "condfmt-clear-cancel",
