@@ -3,9 +3,11 @@ use zenkai_types::{AlignmentSummary, FontSummary, Range, SheetId, Uniform};
 
 use super::areas::{Budget, total_cells};
 
-// As many cells as the engine reads from one range; several areas share the same limit, and
-// past it the settings open blank, which applies nothing on OK.
+// What several areas may add up to before the settings open blank, which applies nothing on
+// OK. Whole rows and columns count at full size and the areas are limited in number, because
+// the engine reads each area on its own, with a fresh budget, while the read lock is held.
 const MAX_SUMMARY_CELLS: u64 = 500_000;
+const MAX_SUMMARY_AREAS: usize = 64;
 
 // What the selection has as a whole: a setting is only the same when every area has the same
 // value, so OK reaches the areas whose value differs from the first one's.
@@ -52,7 +54,10 @@ fn across_areas<T>(
     read: impl Fn(Range) -> Result<Option<T>, EngineError>,
     combine: impl Fn(T, T) -> T,
 ) -> Result<Option<T>, EngineError> {
-    if areas.len() > 1 && total_cells(areas, Budget::Styled) > MAX_SUMMARY_CELLS {
+    if areas.len() > 1
+        && (areas.len() > MAX_SUMMARY_AREAS
+            || total_cells(areas, Budget::Filled) > MAX_SUMMARY_CELLS)
+    {
         return Ok(None);
     }
     let mut summary = None;
@@ -165,6 +170,32 @@ mod tests {
         assert_eq!(alignment_across_areas(&book, SHEET, &areas).unwrap(), None);
         assert!(
             font_across_areas(&book, SHEET, &areas[..1])
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_whole_column_beside_another_area_opens_blank() {
+        let book = Workbook::new_empty().unwrap();
+        let areas = [area("A1:A2"), area("C1:C1048576")];
+        assert_eq!(font_across_areas(&book, SHEET, &areas).unwrap(), None);
+        assert_eq!(alignment_across_areas(&book, SHEET, &areas).unwrap(), None);
+    }
+
+    #[test]
+    fn many_small_areas_open_blank_but_a_few_are_summarised() {
+        let book = Workbook::new_empty().unwrap();
+        let cells = |count: usize| -> Vec<Range> {
+            (1..=count).map(|row| area(&format!("A{row}"))).collect()
+        };
+        assert_eq!(font_across_areas(&book, SHEET, &cells(65)).unwrap(), None);
+        assert_eq!(
+            alignment_across_areas(&book, SHEET, &cells(65)).unwrap(),
+            None
+        );
+        assert!(
+            font_across_areas(&book, SHEET, &cells(64))
                 .unwrap()
                 .is_some()
         );
