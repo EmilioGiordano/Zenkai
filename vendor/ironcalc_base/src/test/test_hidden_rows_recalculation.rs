@@ -112,6 +112,30 @@ fn hiding_rows_leaves_no_cell_to_index_again_only_the_sheet() {
     }
 }
 
+// The Hide and Unhide commands write a diff for every row of the selection, also for those
+// already as asked.
+#[test]
+fn hiding_rows_already_hidden_leaves_nothing_to_recalculate() {
+    let mut model = rows_of_values();
+    model.set_rows_hidden(0, 2, 3, true).unwrap();
+    assert_eq!(
+        pending_after(model, |m| m.set_rows_hidden(0, 2, 3, true).unwrap()),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(
+        pending_after(rows_of_values(), |m| {
+            m.set_rows_hidden(0, 1, ROWS, false).unwrap()
+        }),
+        (Vec::new(), Vec::new())
+    );
+    let mut model = rows_of_values();
+    model.set_rows_hidden(0, 2, 2, true).unwrap();
+    assert_eq!(
+        pending_after(model, |m| m.set_rows_hidden(0, 1, 3, true).unwrap()),
+        (Vec::new(), vec![0])
+    );
+}
+
 // What an evaluation after rows of `sheet` were shown or hidden evaluates again.
 fn recalculated_for_rows_of(model: &UserModel, sheet: u32) -> Vec<CellKey> {
     let index = &model.model.dependencies.as_ref().unwrap().index;

@@ -139,9 +139,17 @@ impl PendingRecalculation {
                         cells.extend(reordered_changed_cells(*sheet, moves, old_cells));
                     }
                 }
-                Diff::SetRowHidden { sheet, .. } | Diff::FlipRowsHidden { sheet, .. } => {
-                    self.add_rows_shown_or_hidden(*sheet);
+                Diff::SetRowHidden {
+                    sheet,
+                    new_value,
+                    old_value,
+                    ..
+                } => {
+                    if new_value != old_value {
+                        self.add_rows_shown_or_hidden(*sheet);
+                    }
                 }
+                Diff::FlipRowsHidden { sheet, .. } => self.add_rows_shown_or_hidden(*sheet),
                 // SUBTOTAL skips a row its filter hides even when it counts rows hidden by
                 // hand, so rows entering or leaving the filter's list change its result.
                 Diff::SetAutoFilter { sheet, flipped, .. } => {
