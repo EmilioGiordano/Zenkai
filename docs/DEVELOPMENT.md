@@ -195,7 +195,10 @@ Where the time and heap of AutoFilter commands go on a large file: it opens the 
 the first sheet by one value of a column, clears, filters by another, copies the visible
 cells, undoes and turns the filter off. Each stage prints its time and heap growth, the
 engine's `filter_*` and `copy_*` spans inside it, and the UI-thread view rebuild that follows
-each edit:
+each edit. After the first filter, `wheel_top` and `wheel_middle` replay 200 wheel notches from
+the top and from row 500,000: the rows the grid finds and the cells the app reads per notch,
+with `per_step_ms`, `cells_per_step` and `ranges_per_step`. The stage fails if a notch rebuilds
+the hidden row index or runs a filter span:
 
 ```powershell
 .\target\release\zenkai-bench.exe scale-stage filter big.xlsx B City03 C P-00012

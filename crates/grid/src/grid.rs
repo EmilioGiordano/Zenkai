@@ -2645,7 +2645,7 @@ pub fn typed_preview(existing: Option<&GridCell>, text: &SharedString) -> Option
 
 // `rows` carries a margin above and below the viewport, so a short scroll while the
 // workbook is busy still lands on cached values. Hidden lines split the ranges.
-fn cached_ranges(
+pub fn cached_ranges(
     rows: &[RowIdx],
     cols: &[ColIdx],
     frozen_rows: u32,

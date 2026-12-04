@@ -26,7 +26,7 @@ pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
-    MenuTarget, PainterMode, Selection, SheetView, ViewState, step, typed_preview,
+    MenuTarget, PainterMode, Selection, SheetView, ViewState, cached_ranges, step, typed_preview,
 };
 pub use layout::Layout;
 pub use paint::{

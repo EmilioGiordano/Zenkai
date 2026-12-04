@@ -109,6 +109,11 @@ impl Recorder {
         std::mem::take(&mut *self.closed.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    pub fn closed_names(&self) -> Vec<&'static str> {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        closed.iter().map(|cost| cost.name).collect()
+    }
+
     pub fn begin(&self, name: &'static str) -> Stage<'_> {
         self.take_closed();
         PEAK.reset_peak_usage();
