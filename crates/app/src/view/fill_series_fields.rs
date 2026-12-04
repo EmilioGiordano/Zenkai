@@ -1,12 +1,13 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
-use super::dialog_controls::{option_row, radio_circle};
+use super::dialog_controls::{
+    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, option_row, radio_circle, unavailable_option_row,
+};
 use super::fill_series::Dialog;
 use super::remove_duplicates_warning::toggled;
 use crate::calm::{Calm, FieldMode, field_surface};
@@ -16,9 +17,6 @@ use crate::interface_scale::rem_px;
 
 const FIELD_HEIGHT: f32 = 30.0;
 const LABEL_WIDTH: f32 = 96.0;
-const OPTION_HEIGHT: f32 = 28.0;
-const OPTION_GAP: f32 = 10.0;
-const DESCRIBED_PADDING: f32 = 5.0;
 const LABEL_LINE_HEIGHT: f32 = 20.0;
 const EXAMPLE_LINE_HEIGHT: f32 = 16.0;
 
@@ -28,6 +26,7 @@ struct FillOption {
     example: Option<&'static str>,
     selected: bool,
     ring: bool,
+    enabled: bool,
 }
 
 fn axis_label(axis: Axis) -> &'static str {
@@ -68,24 +67,24 @@ impl Workspace {
     fn fill_series_option(
         &self,
         option: FillOption,
-        theme: &Theme,
         cx: &Context<Self>,
         pick: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let ring = option.ring && option.selected;
-        let row = option_row(
-            h_flex()
-                .id(option.id)
-                .role(Role::RadioButton)
-                .aria_label(option.label)
-                .aria_toggled(toggled(option.selected))
-                .gap(rem_px(OPTION_GAP))
-                .text_sm(),
-            ring,
-            &calm,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)));
+        let row = h_flex()
+            .id(option.id)
+            .role(Role::RadioButton)
+            .aria_label(option.label)
+            .aria_toggled(toggled(option.selected))
+            .gap(rem_px(OPTION_GAP))
+            .text_sm();
+        let row = if option.enabled {
+            option_row(row, ring, &calm)
+        } else {
+            unavailable_option_row(row)
+        };
+        let row = row.on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)));
         match option.example {
             Some(example) => {
                 let text = v_flex()
@@ -125,7 +124,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
         let ring = keyboard_focus(&dialog.axis_focus, window, cx);
         v_flex()
             .id("fill-series-axis-options")
@@ -144,8 +142,9 @@ impl Workspace {
                             example: None,
                             selected: dialog.axis == axis,
                             ring,
+                            enabled: true,
                         };
-                        self.fill_series_option(option, theme, cx, move |this, window, cx| {
+                        self.fill_series_option(option, cx, move |this, window, cx| {
                             this.pick_fill_axis(axis, window, cx)
                         })
                     }),
@@ -158,7 +157,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
         let ring = keyboard_focus(&dialog.kind_focus, window, cx);
         v_flex()
             .id("fill-series-kind-options")
@@ -177,8 +175,9 @@ impl Workspace {
                             example: Some(kind_example(kind)),
                             selected: dialog.kind == kind,
                             ring,
+                            enabled: true,
                         };
-                        self.fill_series_option(option, theme, cx, move |this, window, cx| {
+                        self.fill_series_option(option, cx, move |this, window, cx| {
                             this.pick_fill_kind(kind, window, cx)
                         })
                     }),
@@ -191,7 +190,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
         let enabled = dialog.kind == Kind::Date;
         let ring = enabled && keyboard_focus(&dialog.unit_focus, window, cx);
         v_flex()
@@ -211,8 +209,9 @@ impl Workspace {
                             example: None,
                             selected: dialog.unit == unit,
                             ring,
+                            enabled,
                         };
-                        self.fill_series_option(option, theme, cx, move |this, _, cx| {
+                        self.fill_series_option(option, cx, move |this, _, cx| {
                             this.pick_fill_unit(unit, cx)
                         })
                     }),
@@ -228,7 +227,6 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         if !enabled {
             return h_flex()
                 .items_center()
@@ -250,7 +248,7 @@ impl Workspace {
                         .items_center()
                         .rounded_md()
                         .text_sm()
-                        .text_color(Calm::of(theme, cx).muted_text)
+                        .text_color(Calm::of(cx).muted_text)
                         .child(t!("series.not_used")),
                 )
                 .into_any_element();
@@ -276,7 +274,7 @@ impl Workspace {
                         .px(rem_px(8.0))
                         .flex()
                         .items_center(),
-                    &Calm::of(theme, cx),
+                    &Calm::of(cx),
                     FieldMode::of(focused, invalid),
                 )
                 .child(

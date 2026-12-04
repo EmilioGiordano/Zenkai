@@ -1,9 +1,10 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
-use super::dialog_controls::{check_box, option_row, radio_circle};
+use super::dialog_controls::{
+    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, check_box, option_row, radio_circle,
+};
 use super::remove_duplicates_warning::toggled;
 use crate::calm::{Calm, FieldMode, field_surface};
 use crate::focus_ring::keyboard_focus;
@@ -13,15 +14,13 @@ pub(super) const TEXT_CONTRAST: f32 = 4.5;
 // The step previews and the step 3 column list never render more than this many pieces:
 // a hostile row could split into thousands.
 pub(super) const MAX_SHOWN_COLUMNS: usize = 64;
-pub(super) const SECTION_GAP: f32 = 16.0;
-const OPTION_HEIGHT: f32 = 28.0;
-const OPTION_GAP: f32 = 10.0;
-const DESCRIBED_PADDING: f32 = 5.0;
 pub(super) const FIELD_HEIGHT: f32 = 28.0;
 pub(super) const ROW_HEIGHT: f32 = 24.0;
 const LEGEND_GAP: f32 = 6.0;
 const SECTION_PADDING: (f32, f32) = (10.0, 12.0);
 const FOOTER_PADDING: f32 = 14.0;
+const COLUMN_GAP: f32 = 24.0;
+const HIGH_CONTRAST_COLUMN_GAP: f32 = 12.0;
 
 // A section of options sits straight on the dialog; high contrast keeps its box.
 pub(super) fn group_box(calm: &Calm) -> Div {
@@ -40,6 +39,27 @@ pub(super) fn group_box(calm: &Calm) -> Div {
 // The line between two stacked sections; high contrast has their boxes instead.
 pub(super) fn section_divider(calm: &Calm) -> Option<Div> {
     (!calm.high_contrast).then(|| div().h(px(1.0)).w_full().flex_none().bg(calm.hairline))
+}
+
+// Two stacked groups of sections side by side: a hairline rule between them, or their boxes in
+// high contrast.
+pub(super) fn columns(calm: &Calm, left: Div, right: Div) -> Div {
+    h_flex()
+        .gap(rem_px(if calm.high_contrast {
+            HIGH_CONTRAST_COLUMN_GAP
+        } else {
+            COLUMN_GAP
+        }))
+        .items_start()
+        .child(left)
+        .children((!calm.high_contrast).then(|| {
+            div()
+                .w(px(1.0))
+                .self_stretch()
+                .flex_none()
+                .bg(calm.hairline)
+        }))
+        .child(right)
 }
 
 pub(super) fn lead(text: &'static str, calm: &Calm) -> Div {
@@ -67,7 +87,7 @@ pub(super) fn text_field(
     window: &Window,
     cx: &App,
 ) -> Stateful<Div> {
-    let calm = Calm::of(cx.theme(), cx);
+    let calm = Calm::of(cx);
     let focused = input.focus_handle(cx).is_focused(window);
     let invalid = state == FieldState::Invalid;
     let field = field_surface(
@@ -79,13 +99,12 @@ pub(super) fn text_field(
             .flex()
             .items_center(),
         &calm,
-        FieldMode::of(focused, invalid),
+        if state == FieldState::Disabled {
+            FieldMode::Disabled
+        } else {
+            FieldMode::of(focused, invalid)
+        },
     );
-    let field = if state == FieldState::Disabled {
-        calm.disabled(field)
-    } else {
-        field
-    };
     field.child(
         Input::new(input)
             .px_0()
@@ -145,7 +164,7 @@ pub(super) fn check_row(
     cx: &App,
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
-    let calm = Calm::of(cx.theme(), cx);
+    let calm = Calm::of(cx);
     let focused = keyboard_focus(focus, window, cx);
     option_row(
         div()
@@ -177,10 +196,10 @@ pub(super) fn radio_row(
     focus: &FocusHandle,
     selected: bool,
     (label, description): (&'static str, &'static str),
-    (window, theme, cx): (&Window, &Theme, &App),
+    (window, cx): (&Window, &App),
     action: fn() -> Box<dyn Action>,
 ) -> Stateful<Div> {
-    let calm = Calm::of(theme, cx);
+    let calm = Calm::of(cx);
     let focused = keyboard_focus(focus, window, cx);
     option_row(
         div()

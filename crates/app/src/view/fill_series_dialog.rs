@@ -6,8 +6,9 @@ use zenkai_i18n::t;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::{SECTION_GAP, dialog_panel};
 use super::fill_series::{Dialog, Session, Warning};
-use super::text_columns_widgets::{SECTION_GAP, group_box, legend, section_divider};
+use super::text_columns_widgets::{columns, group_box, legend, section_divider};
 use crate::actions::{
     ApplyFillSeries, CloseFillSeries, ConfirmFillSeries, FocusNextControl, FocusPreviousControl,
 };
@@ -24,18 +25,7 @@ const TEXT_CONTRAST: f32 = 4.5;
 const ICON_CONTRAST: f32 = 3.0;
 const DIMMED_OPACITY: f32 = 0.45;
 const HINT_LINE_HEIGHT: f32 = 16.0;
-const COLUMN_GAP: f32 = 24.0;
-const HIGH_CONTRAST_COLUMN_GAP: f32 = 12.0;
 const WARNING_WIDTH: f32 = 420.0;
-
-fn dialog_panel(calm: &Calm) -> Div {
-    calm.shell(v_flex())
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .w(rem_px(DIALOG_WIDTH))
-        .gap(rem_px(SECTION_GAP))
-}
 
 fn scrim(panel: impl IntoElement) -> impl IntoElement {
     div()
@@ -97,9 +87,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         scrim(
-            dialog_panel(&calm)
+            dialog_panel(&calm, DIALOG_WIDTH)
                 .id("fill-series-dialog")
                 .debug_selector(|| "fill-series-dialog".to_string())
                 .key_context("FillSeriesDialog")
@@ -121,13 +111,13 @@ impl Workspace {
                 )
                 .child(self.fill_series_columns(dialog, window, cx))
                 .child(self.fill_series_slot(dialog, theme))
-                .child(self.fill_series_footer(dialog, window, theme, cx)),
+                .child(self.fill_series_footer(dialog, window, cx)),
         )
         .into_any_element()
     }
 
     fn fill_series_columns(&self, dialog: &Dialog, window: &Window, cx: &Context<Self>) -> Div {
-        let calm = Calm::of(cx.theme(), cx);
+        let calm = Calm::of(cx);
         let unit_enabled = dialog.kind == Kind::Date;
         let fields_enabled = dialog.kind != Kind::AutoFill;
         let section = |title: &'static str, options: Stateful<Div>| {
@@ -167,47 +157,32 @@ impl Workspace {
                     .child(t!("series.hint_unit"))
             }));
         let column = || v_flex().flex_1().min_w_0().gap(rem_px(SECTION_GAP));
-        h_flex()
-            .gap(rem_px(if calm.high_contrast {
-                HIGH_CONTRAST_COLUMN_GAP
-            } else {
-                COLUMN_GAP
-            }))
-            .items_start()
-            .child(
-                column()
-                    .child(axis_group)
-                    .children(section_divider(&calm))
-                    .child(kind_group),
-            )
-            .children((!calm.high_contrast).then(|| {
-                div()
-                    .w(px(1.0))
-                    .self_stretch()
-                    .flex_none()
-                    .bg(calm.hairline)
-            }))
-            .child(
-                column()
-                    .child(unit_section)
-                    .children(section_divider(&calm))
-                    .child(self.fill_series_text_row(
-                        t!("series.step"),
-                        &dialog.step,
-                        fields_enabled,
-                        matches!(dialog.refused_target, Some(FocusTarget::Step)),
-                        window,
-                        cx,
-                    ))
-                    .child(self.fill_series_text_row(
-                        t!("series.stop"),
-                        &dialog.stop,
-                        fields_enabled,
-                        matches!(dialog.refused_target, Some(FocusTarget::Stop)),
-                        window,
-                        cx,
-                    )),
-            )
+        columns(
+            &calm,
+            column()
+                .child(axis_group)
+                .children(section_divider(&calm))
+                .child(kind_group),
+            column()
+                .child(unit_section)
+                .children(section_divider(&calm))
+                .child(self.fill_series_text_row(
+                    t!("series.step"),
+                    &dialog.step,
+                    fields_enabled,
+                    matches!(dialog.refused_target, Some(FocusTarget::Step)),
+                    window,
+                    cx,
+                ))
+                .child(self.fill_series_text_row(
+                    t!("series.stop"),
+                    &dialog.stop,
+                    fields_enabled,
+                    matches!(dialog.refused_target, Some(FocusTarget::Stop)),
+                    window,
+                    cx,
+                )),
+        )
     }
 
     fn fill_series_slot(&self, dialog: &Dialog, theme: &Theme) -> impl IntoElement {
@@ -239,13 +214,7 @@ impl Workspace {
             )
     }
 
-    fn fill_series_footer(
-        &self,
-        dialog: &Dialog,
-        window: &Window,
-        theme: &Theme,
-        cx: &App,
-    ) -> impl IntoElement {
+    fn fill_series_footer(&self, dialog: &Dialog, window: &Window, cx: &App) -> impl IntoElement {
         h_flex()
             .items_center()
             .justify_end()
@@ -254,19 +223,19 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("fill-series-cancel", "fill-series-cancel-button"),
+                "fill-series-cancel",
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseFillSeries),
             ))
             .child(dialog_button(
-                ("fill-series-ok", "fill-series-ok-button"),
+                "fill-series-ok",
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ApplyFillSeries),
             ))
     }
@@ -277,8 +246,7 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let calm = Calm::of(theme, cx);
+        let calm = Calm::of(cx);
         let panel = calm
             .shell(v_flex())
             .id("fill-series-warning")
@@ -331,25 +299,19 @@ impl Workspace {
                     .py(rem_px(4.0))
                     .pr(rem_px(5.0))
                     .child(dialog_button(
-                        (
-                            "fill-series-warning-cancel",
-                            "fill-series-warning-cancel-button",
-                        ),
+                        "fill-series-warning-cancel",
                         t!("button.cancel"),
                         &warning.cancel_focus,
                         ButtonLook::Standard,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(CloseFillSeries),
                     ))
                     .child(dialog_button(
-                        (
-                            "fill-series-warning-replace",
-                            "fill-series-warning-replace-button",
-                        ),
+                        "fill-series-warning-replace",
                         t!("button.replace"),
                         &warning.replace_focus,
                         ButtonLook::Primary,
-                        (window, theme, cx),
+                        (window, cx),
                         || Box::new(ConfirmFillSeries),
                     )),
             );

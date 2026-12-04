@@ -1,4 +1,4 @@
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::h_flex;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -8,6 +8,7 @@ use zenkai_types::Language;
 
 use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::dialog_panel;
 use super::goal_seek::{Entry, Session, Status};
 use crate::actions::{
     ApplyGoalSeek, CloseGoalSeek, FocusNextControl, FocusPreviousControl, KeepGoalSeek,
@@ -18,10 +19,9 @@ use crate::goal_seek::{closest_text, headline, refusal_text};
 use crate::interface_scale::rem_px;
 use crate::line_size::Separator;
 
-const DIALOG_WIDTH: f32 = 420.0;
+pub(super) const DIALOG_WIDTH: f32 = 420.0;
 const DIALOG_TOP: f32 = 96.0;
 const FIELD_HEIGHT: f32 = 30.0;
-const SECTION_GAP: f32 = 16.0;
 const ENGLISH_LABEL_WIDTH: f32 = 132.0;
 // `Para cambiar la celda:` measures about 150 px at 14 px.
 const SPANISH_LABEL_WIDTH: f32 = 160.0;
@@ -46,7 +46,7 @@ fn field_row(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let calm = Calm::of(cx.theme(), cx);
+    let calm = Calm::of(cx);
     let focused = input.focus_handle(cx).is_focused(window);
     h_flex()
         .items_center()
@@ -94,15 +94,6 @@ fn value_row(label: &'static str, value: String, calm: &Calm) -> impl IntoElemen
                 .child(label),
         )
         .child(div().flex_1().min_w_0().text_sm().child(value))
-}
-
-pub(super) fn dialog_panel(calm: &Calm) -> Div {
-    calm.shell(v_flex())
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .w(rem_px(DIALOG_WIDTH))
-        .gap(rem_px(SECTION_GAP))
 }
 
 // The scrim keeps clicks and the wheel from reaching the sheet behind the dialog.
@@ -201,22 +192,22 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("goal-seek-cancel", "goal-seek-cancel-button"),
+                "goal-seek-cancel",
                 t!("button.cancel"),
                 &entry.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseGoalSeek),
             ))
             .child(dialog_button(
-                ("goal-seek-ok", "goal-seek-ok-button"),
+                "goal-seek-ok",
                 t!("button.ok"),
                 &entry.ok_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(ApplyGoalSeek),
             ));
-        let panel = dialog_panel(&Calm::of(theme, cx))
+        let panel = dialog_panel(&Calm::of(cx), DIALOG_WIDTH)
             .id("goal-seek-dialog")
             .key_context("GoalSeekDialog")
             .track_focus(&entry.focus)
@@ -274,22 +265,22 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("goal-seek-status-cancel", "goal-seek-status-cancel-button"),
+                "goal-seek-status-cancel",
                 t!("button.cancel"),
                 &status.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(CloseGoalSeek),
             ))
             .child(dialog_button(
-                ("goal-seek-status-ok", "goal-seek-status-ok-button"),
+                "goal-seek-status-ok",
                 t!("button.ok"),
                 &status.ok_focus,
                 ButtonLook::Primary,
-                (window, theme, cx),
+                (window, cx),
                 || Box::new(KeepGoalSeek),
             ));
-        let panel = dialog_panel(&Calm::of(theme, cx))
+        let panel = dialog_panel(&Calm::of(cx), DIALOG_WIDTH)
             .id("goal-seek-status")
             .key_context("GoalSeekStatus")
             .track_focus(&status.focus)
@@ -328,12 +319,12 @@ impl Workspace {
             .child(value_row(
                 t!("goal.target"),
                 status.seek.checked.target_text.clone(),
-                &Calm::of(theme, cx),
+                &Calm::of(cx),
             ))
             .child(value_row(
                 t!("goal.current"),
                 status.end.reached_text.clone(),
-                &Calm::of(theme, cx),
+                &Calm::of(cx),
             ))
             .children(detail.map(|text| {
                 div()
