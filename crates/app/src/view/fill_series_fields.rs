@@ -7,10 +7,9 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_controls::{
     DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, announce_disabled, option_row, radio_circle,
-    unavailable_option_row,
+    toggled, unavailable_option_row,
 };
 use super::fill_series::Dialog;
-use super::remove_duplicates_warning::toggled;
 use crate::calm::{Calm, FieldMode, field_surface};
 use crate::fill_series::{Axis, Kind, Unit};
 use crate::focus_ring::keyboard_focus;

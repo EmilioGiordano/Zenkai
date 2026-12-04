@@ -12,8 +12,9 @@ use crate::documents::Unsaved;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::view::Workspace;
-use crate::view::dialog_controls::{OPTION_GAP, OPTION_HEIGHT, check_box, option_row, washed_row};
-use crate::view::remove_duplicates_warning::toggled;
+use crate::view::dialog_controls::{
+    OPTION_GAP, OPTION_HEIGHT, check_box, option_row, toggled, washed_row,
+};
 
 fn age_text(since_edit: Option<Duration>) -> String {
     match since_edit.map(Age::of) {

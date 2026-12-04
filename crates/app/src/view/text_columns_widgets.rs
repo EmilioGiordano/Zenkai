@@ -3,9 +3,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 
 use super::dialog_controls::{
-    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, check_box, option_row, radio_circle,
+    DESCRIBED_PADDING, OPTION_GAP, OPTION_HEIGHT, check_box, option_row, radio_circle, toggled,
 };
-use super::remove_duplicates_warning::toggled;
 use crate::calm::{Calm, FieldMode, field_surface};
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;

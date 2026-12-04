@@ -165,6 +165,35 @@ pub(super) fn take_disabled_announced() -> usize {
     DISABLED_ANNOUNCED.with(|announced| announced.replace(0))
 }
 
+pub(crate) fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
+
+// A row that stands for one choice among several says whether it is the chosen one, so a
+// screen reader does not have to rely on the check mark and the weight of the label.
+pub(crate) fn announce_toggled<E: StatefulInteractiveElement>(element: E, on: bool) -> E {
+    #[cfg(test)]
+    note_toggled_announced(on);
+    element.aria_toggled(toggled(on))
+}
+
+// What a frame announced through `announce_toggled`, in drawing order: the accessibility
+// tree is not built under test.
+#[cfg(test)]
+thread_local! {
+    static TOGGLES_ANNOUNCED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note_toggled_announced(on: bool) {
+    TOGGLES_ANNOUNCED.with(|announced| announced.borrow_mut().push(on));
+}
+
+#[cfg(test)]
+pub(super) fn take_toggles_announced() -> Vec<bool> {
+    TOGGLES_ANNOUNCED.with(|announced| announced.take())
+}
+
 // A row of an open list. The row the keyboard is on has a stronger fill and a bar at its left
 // edge, two pixels of ink that do not depend on the colour; high contrast rings it in the
 // focus colour instead. A row under the pointer only gets the wash.

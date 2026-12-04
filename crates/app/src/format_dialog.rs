@@ -13,6 +13,7 @@ use crate::format_alignment::AlignmentPane;
 use crate::format_category::FormatCategory;
 use crate::format_font::FontPane;
 use crate::interface_scale::rem_px;
+use crate::view::dialog_controls::announce_toggled;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FormatTab {
@@ -139,11 +140,14 @@ pub(crate) fn number_body(
             let label = category.label();
             let selected = current_category == category;
             let ring = keyboard_focus(focus, window, cx);
-            h_flex()
-                .id(("format-category", index))
-                .track_focus(focus)
-                .role(Role::Button)
-                .aria_label(label)
+            announce_toggled(
+                h_flex()
+                    .id(("format-category", index))
+                    .track_focus(focus)
+                    .role(Role::Button)
+                    .aria_label(label),
+                selected,
+            )
                 .h(rem_px(28.0))
                 .flex_none()
                 .px_2()
