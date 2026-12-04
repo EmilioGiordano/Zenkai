@@ -147,6 +147,13 @@ impl<'a> Harness<'a> {
             .expect("the test window is open")
     }
 
+    pub(super) fn is_focused(&mut self, handle: &FocusHandle) -> bool {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, _| handle.is_focused(window))
+            .expect("the test window is open")
+    }
+
     pub(super) fn undo(&mut self) {
         self.dispatch(Undo);
     }
