@@ -7,6 +7,7 @@ use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::Range;
 
+use super::region_scan::Verdict;
 use super::{Severity, Workspace};
 use crate::generate_dialog::{DialogEvent, GenerateDialog, Layout, Opening, Target};
 
@@ -27,24 +28,26 @@ fn today() -> Option<Date> {
     Date::from_ymd(i64::from(now.year()), now.month(), now.day())
 }
 
+fn generate_verdict(workspace: &Workspace, _: &App) -> Verdict {
+    if workspace.generate.is_some()
+        || workspace.fill_series_is_open()
+        || workspace.condfmt_sheet_locked()
+    {
+        return Verdict::Quiet;
+    }
+    let read_only = workspace
+        .documents
+        .sheet_on_screen()
+        .is_some_and(|document| document.read_only);
+    if read_only {
+        return Verdict::Say(t!("generate.read_only").to_string());
+    }
+    Verdict::Go
+}
+
 impl Workspace {
     pub(super) fn open_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generate.is_some()
-            || self.fill_series_is_open()
-            || self.condfmt_sheet_locked()
-            || self.user_is_editing(cx)
-        {
-            return;
-        }
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        if document.read_only {
-            self.notify(Severity::Warning, t!("generate.read_only"), cx);
-            return;
-        }
-        let Some(today) = today() else {
-            self.notify(Severity::Error, t!("generate.date_out_of_range"), cx);
+        let Some(document) = self.documents.sheet_on_screen() else {
             return;
         };
         let (target, sheet) = (
@@ -55,20 +58,17 @@ impl Workspace {
             },
             document.sheet,
         );
-        let sheet_name = document
+        let sheet_name: SharedString = document
             .sheets
             .get(sheet.0 as usize)
             .map(|info| info.name.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into();
         let selection = self.selection(cx);
-        if document.workbook().is_none() {
-            self.notify(Severity::Warning, t!("generate.recalculating"), cx);
-            return;
-        }
-        let sheet_name: SharedString = sheet_name.into();
         self.read_sheet_then(
             window,
             cx,
+            generate_verdict,
             move |workbook, sheet| {
                 let contents = workbook.contents(sheet)?;
                 Ok(Layout::from_selection(
@@ -79,6 +79,10 @@ impl Workspace {
                 ))
             },
             move |this, layout, window, cx| {
+                let Some(today) = today() else {
+                    this.notify(Severity::Error, t!("generate.date_out_of_range"), cx);
+                    return;
+                };
                 let Some(layout) = layout else {
                     this.notify(Severity::Warning, t!("region.too_scattered"), cx);
                     return;

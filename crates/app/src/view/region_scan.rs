@@ -9,8 +9,21 @@ use crate::document;
 use crate::job_pill::LongJob;
 use crate::region;
 
-// A used area this small is scanned in less than a frame, so the answer is instant.
-const IN_PLACE_USED_CELLS: u64 = 100_000;
+pub(super) const IN_PLACE_USED_CELLS: u64 = 100_000;
+
+pub(super) enum Verdict {
+    Go,
+    Quiet,
+    Say(String),
+}
+
+pub(super) type Check = fn(&Workspace, &App) -> Verdict;
+
+struct Started {
+    request: u64,
+    origin: Origin,
+    check: Check,
+}
 
 pub(super) fn region_around(
     workbook: &Workbook,
@@ -26,20 +39,26 @@ pub(super) fn region_around(
 }
 
 impl Workspace {
-    // Reads the active sheet in place when it is small and on the worker when it is not,
-    // then hands the answer on only if the document and the selection are as they were.
     pub(super) fn read_sheet_then<T: Send + 'static>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        check: Check,
         read: impl FnOnce(&Workbook, SheetId) -> Result<T, EngineError> + Send + 'static,
         then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(document) = self.documents.active() else {
+        if self.prompts.blocks_input() || self.user_is_editing(cx) || !self.may_go(check, cx) {
+            return;
+        }
+        let Some(document) = self.documents.sheet_on_screen() else {
             return;
         };
         let sheet = document.sheet;
         let origin = Origin::of(document, self.grid.read(cx).selection());
+        let Some(shared) = document.begin_read() else {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return;
+        };
         let Some(workbook) = document.workbook() else {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
@@ -47,18 +66,18 @@ impl Workspace {
         let used = workbook.used_end(sheet);
         let used_cells = (u64::from(used.row.get()) + 1) * (u64::from(used.col.get()) + 1);
         self.region_requests += 1;
-        let request = self.region_requests;
+        let started = Started {
+            request: self.region_requests,
+            origin,
+            check,
+        };
         if used_cells <= IN_PLACE_USED_CELLS {
             let value = read(&workbook, sheet);
             drop(workbook);
-            self.finish_read(request, origin, value, then, window, cx);
+            self.finish_read(started, value, then, window, cx);
             return;
         }
         drop(workbook);
-        let Some(shared) = self.documents.active().and_then(|doc| doc.begin_read()) else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
         self.start_long_job(LongJob::FindingData, cx);
         cx.spawn_in(window, async move |this, cx| {
             let value = cx
@@ -67,7 +86,7 @@ impl Workspace {
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.end_long_job(LongJob::FindingData, cx);
-                this.finish_read(request, origin, value, then, window, cx);
+                this.finish_read(started, value, then, window, cx);
             });
             if let Err(error) = update {
                 tracing::debug!(%error, "workspace closed during a sheet read");
@@ -76,25 +95,41 @@ impl Workspace {
         .detach();
     }
 
+    fn may_go(&mut self, check: Check, cx: &mut Context<Self>) -> bool {
+        match check(self, cx) {
+            Verdict::Go => true,
+            Verdict::Quiet => false,
+            Verdict::Say(text) => {
+                self.notify(Severity::Warning, text, cx);
+                false
+            }
+        }
+    }
+
     fn finish_read<T>(
         &mut self,
-        request: u64,
-        origin: Origin,
+        started: Started,
         value: Result<T, EngineError>,
         then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if request != self.region_requests {
+        if started.request != self.region_requests {
             return;
         }
-        let current = self
+        let sheet_unchanged = self
             .documents
-            .active()
-            .is_some_and(|document| origin.is_current(document))
-            && self.grid.read(cx).selection() == origin.before;
-        if !current {
+            .sheet_on_screen()
+            .is_some_and(|document| started.origin.is_current(document))
+            && !self.prompts.blocks_input()
+            && !self.user_is_editing(cx);
+        if !sheet_unchanged {
             self.notify(Severity::Warning, t!("region.stale"), cx);
+            return;
+        }
+        if self.grid.read(cx).selection() != started.origin.before
+            || !self.may_go(started.check, cx)
+        {
             return;
         }
         match value {
@@ -103,17 +138,18 @@ impl Workspace {
         }
     }
 
-    // Selects the whole current region of the active cell, or refuses it as a whole.
     pub(super) fn select_current_region_then(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        check: Check,
         then: impl FnOnce(&mut Self, Range, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let active = self.grid.read(cx).selection().active;
         self.read_sheet_then(
             window,
             cx,
+            check,
             move |workbook, sheet| region_around(workbook, sheet, active),
             move |this, region, window, cx| {
                 let Some(region) = region else {
@@ -126,8 +162,8 @@ impl Workspace {
             },
         );
     }
+}
 
-    pub(super) fn select_current_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_current_region_then(window, cx, |_, _, _, _| {});
-    }
+pub(super) fn any_time(_: &Workspace, _: &App) -> Verdict {
+    Verdict::Go
 }

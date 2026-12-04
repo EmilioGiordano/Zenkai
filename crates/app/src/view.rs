@@ -136,6 +136,7 @@ mod whats_new;
 use crate::prompt_gate::{PROMPT_OPEN_CONTEXT, PromptGate};
 use agent_calls::{AgentLink, Decision};
 use chat_dock::ChatDock;
+use region_scan::{Verdict, any_time};
 use zenkai_agent::settings::{HeldChange, PermissionMode};
 
 use crate::actions::*;
@@ -246,6 +247,20 @@ enum StructureEdit {
 }
 
 // Excel asks with a dialog for a plain cell range; without one, only whole rows or columns act.
+fn sort_verdict(workspace: &Workspace, _: &App) -> Verdict {
+    if workspace.editing_blocked() {
+        return Verdict::Quiet;
+    }
+    let read_only = workspace
+        .documents
+        .sheet_on_screen()
+        .is_some_and(|document| document.read_only);
+    if read_only {
+        return Verdict::Say(t!("notice.read_only_refused").to_string());
+    }
+    Verdict::Go
+}
+
 fn selection_edit(insert: bool, selection: Range) -> Option<StructureEdit> {
     let whole_columns = selection.rows() == zenkai_types::MAX_ROWS;
     let whole_rows = selection.cols() == zenkai_types::MAX_COLS;
@@ -3538,9 +3553,14 @@ impl Workspace {
         let key = self.grid.read(cx).selection().active.col;
         let range = self.selection(cx);
         if range.cell_count() == 1 {
-            self.select_current_region_then(window, cx, move |this, region, window, cx| {
-                this.sort_range(sheet, region, key, descending, window, cx)
-            });
+            self.select_current_region_then(
+                window,
+                cx,
+                sort_verdict,
+                move |this, region, window, cx| {
+                    this.sort_range(sheet, region, key, descending, window, cx)
+                },
+            );
         } else {
             self.sort_range(sheet, range, key, descending, window, cx);
         }
@@ -4698,7 +4718,7 @@ impl Render for Workspace {
                 this.style(StyleChange::Borders(BorderPreset::None), window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
-                this.select_current_region(window, cx);
+                this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
             }))
             .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
                 this.select_visible_cells(cx);
