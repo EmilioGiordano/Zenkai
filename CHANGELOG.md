@@ -9,6 +9,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
+  All, every formatting command (font, fill, borders, number format, alignment, rotation),
+  Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
+  commands Excel refuses on multiple selections (Cut, Copy, Paste, Fill Down and Right, Fill
+  Series, Sort, Filter, Remove Duplicates, Text to Columns, Insert and Delete, Paste Special,
+  Row Height and Column Width, conditional formatting and a few more) say "This action won't
+  work on multiple selections." instead of acting on the first area alone. A right click
+  inside any selected area keeps the selection
+  ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
 - The Text to Columns wizard is laid out as designed: a one-line header with the step on the
   right and a 520 px width, one primary button per step (Next, then Finish) with Back and Next
   dimmed and out of the Tab order when they do nothing, descriptions that wrap inside a group
