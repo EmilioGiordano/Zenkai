@@ -2747,6 +2747,9 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 }
 
 #[cfg(test)]
+mod scroll_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
