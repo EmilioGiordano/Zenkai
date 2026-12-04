@@ -1,10 +1,8 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::calm::Calm;
-use crate::view::dialog_controls::{check_box, radio_circle};
 
 // The label split around the letter its Alt key is, so the letter can be underlined while Alt
 // is held. A key the label does not hold leaves it whole.
@@ -63,7 +61,7 @@ pub fn labelled(label: &str, key: &str, underlined: bool) -> Div {
         .child(parts.after.to_string())
 }
 
-pub fn focus_ring(theme: &Theme) -> Div {
+pub fn focus_ring(calm: &Calm) -> Div {
     #[cfg(test)]
     crate::focus_ring::note_ring_drawn();
     div()
@@ -74,38 +72,27 @@ pub fn focus_ring(theme: &Theme) -> Div {
         .bottom(px(-RING_REACH))
         .rounded(px(4.0))
         .border_1()
-        .border_color(crate::focus_ring::line_color(theme))
+        .border_color(calm.focus_border)
 }
 
 // How far past its stop the focus ring is drawn.
 pub const RING_REACH: f32 = 2.0;
 
-pub fn checkbox_box(checked: bool, calm: &Calm) -> Div {
-    check_box(checked, false, calm)
-}
-
-pub fn radio_box(selected: bool, calm: &Calm) -> Div {
-    radio_circle(selected, false, calm)
-}
-
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Styled;
     use gpui_kit::component::Theme;
-    use gpui_kit::{Styled, rgb};
 
     use super::{RING_REACH, focus_ring, mnemonic};
+    use crate::calm::Calm;
 
     #[test]
-    fn the_overlay_ring_reaches_two_pixels_and_uses_the_shared_ring_colour() {
-        let mut theme = Theme::default();
-        theme.popover = rgb(0xFFFFFF).into();
-        theme.foreground = rgb(0x000000).into();
-        theme.ring = theme.popover;
-        let expected = crate::focus_ring::line_color(&theme);
+    fn the_overlay_ring_reaches_two_pixels_and_uses_the_calm_focus_colour() {
+        let calm = Calm::new(&Theme::default(), false);
         assert_eq!(RING_REACH, 2.0);
         crate::focus_ring::take_rings_drawn();
-        let mut overlay = focus_ring(&theme);
-        assert_eq!(overlay.style().border_color, Some(expected));
+        let mut overlay = focus_ring(&calm);
+        assert_eq!(overlay.style().border_color, Some(calm.focus_border));
         assert_eq!(crate::focus_ring::take_rings_drawn(), 1);
     }
 

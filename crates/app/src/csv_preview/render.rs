@@ -1,15 +1,13 @@
 use std::rc::Rc;
 
-use gpui_kit::base::{Disableable, FocusableExt, Selectable, h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_formats::{DateOrder, DecimalMark, Delimiter};
 use zenkai_i18n::t;
 
 use super::columns::Format;
-use super::controls::{RING_REACH, checkbox_box, focus_ring, labelled};
+use super::controls::{RING_REACH, labelled};
 use super::words;
 use super::{
     CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS,
@@ -19,7 +17,10 @@ use crate::actions::*;
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
-use crate::view::dialog_controls::announce_disabled;
+use crate::view::dialog_button::{
+    ButtonLook, choice_button, dialog_button, pressing, unavailable_choice,
+};
+use crate::view::dialog_controls::{OPTION_GAP, announce_disabled, check_box, option_row, toggled};
 
 const DELIMITERS: [Delimiter; 4] = [
     Delimiter::Comma,
@@ -31,8 +32,6 @@ const TITLE_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SETTINGS_WRAP_GAP: f32 = 8.0;
 const FOOTER_HEIGHT: f32 = 34.0;
-// Under the height of the row, so the ring of a choice has room inside the section.
-const CHOICE_HEIGHT: f32 = 28.0;
 // The section clips what is drawn past its edge, and a focus ring reaches 2px past a stop: the
 // section is that much larger on every side, and its content stays where it was.
 const RING_ROOM: f32 = 3.0;
@@ -62,15 +61,6 @@ fn reveal_offset(block: Span, view: Span, offset: f32, max_offset: f32) -> Optio
     };
     let furthest = -max_offset.max(0.0);
     Some(target.clamp(furthest, 0.0))
-}
-
-// A button of the dialog as a stop: where it is among them, what a screen reader calls it, whether
-// it is a choice that is on or off, and whether it can be used now.
-struct Stop {
-    index: usize,
-    name: &'static str,
-    chosen: Option<bool>,
-    enabled: bool,
 }
 
 type Activation = Rc<dyn Fn(&mut CsvPreview, &mut Window, &mut Context<CsvPreview>)>;
@@ -244,57 +234,6 @@ impl CsvPreview {
             .child(t!("csv.title", name = name))
     }
 
-    // A button of the dialog with the focus ring of the other stops, not the library's. The stop
-    // is a wrapper that keeps the focus and answers Enter and Space; the button answers clicks.
-    fn stop_button(
-        &self,
-        button: Button,
-        stop: Stop,
-        activate: Activation,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let Stop {
-            index: stop,
-            name,
-            chosen,
-            enabled,
-        } = stop;
-        let focused = enabled && keyboard_focus(&self.button_stops[stop], window, cx);
-        let by_click = activate.clone();
-        div()
-            .id(("csv-button", stop))
-            .relative()
-            .flex_none()
-            .when(enabled, |wrapper| {
-                wrapper
-                    .role(Role::Button)
-                    .aria_label(name)
-                    .track_focus(&self.button_stops[stop])
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.is_keyboard() {
-                            activate(this, window, cx);
-                        }
-                    }))
-            })
-            .when_some(chosen.filter(|_| enabled), |wrapper, chosen| {
-                wrapper.aria_toggled(if chosen {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-            })
-            .child(
-                button
-                    .focus_ring(false)
-                    .tab_stop(false)
-                    .accessibility_label(if enabled { "" } else { name })
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| by_click(this, window, cx))),
-            )
-            .when(focused, |wrapper| wrapper.child(focus_ring(cx.theme())))
-    }
-
     fn render_settings(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
         let reading_open = !self.keep_all;
@@ -303,25 +242,19 @@ impl CsvPreview {
                       selected: bool,
                       enabled: bool,
                       activate: Activation| {
-            // The check mark keeps the choice readable without colour.
-            let text = if selected {
-                format!("\u{2713} {label}")
-            } else {
-                label.to_string()
-            };
-            let button = Button::new(("csv-choice", stop))
-                .ghost()
-                .compact()
-                .label(text)
-                .h(rem_px(CHOICE_HEIGHT))
-                .selected(selected);
-            let stop = Stop {
-                index: stop,
-                name: label,
-                chosen: Some(selected),
-                enabled,
-            };
-            self.stop_button(button, stop, activate, window, cx)
+            let id = ("csv-choice", stop);
+            if !enabled {
+                return unavailable_choice(id, label, selected, &calm);
+            }
+            let press = pressing(cx, move |this, window, cx| activate(this, window, cx));
+            choice_button(
+                id,
+                label,
+                selected,
+                &self.button_stops[stop],
+                (window, cx),
+                press,
+            )
         };
         let group =
             |id: &'static str, name: &'static str, enabled: bool, buttons: Vec<Stateful<Div>>| {
@@ -439,7 +372,6 @@ impl CsvPreview {
 
     fn render_keep_all(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
-        let theme = cx.theme();
         let enabled = self.has_columns();
         let tone = if enabled {
             calm
@@ -448,30 +380,28 @@ impl CsvPreview {
         };
         let focused = enabled && keyboard_focus(&self.keep_all_stop, window, cx);
         let label = t!("csv.keep_all");
-        let toggled = if self.keep_all {
-            Toggled::True
-        } else {
-            Toggled::False
-        };
-        let check = h_flex()
-            .id("csv-keep-all")
-            .key_context("CsvControl")
-            .role(Role::CheckBox)
-            .aria_label(label)
-            .aria_toggled(toggled)
-            .relative()
-            .flex_none()
-            .gap_2()
-            .items_center()
-            .text_color(tone.ink)
-            .when(enabled, |stop| {
-                stop.track_focus(&self.keep_all_stop)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_keep_all(cx)))
-            })
-            .child(checkbox_box(self.keep_all, &tone))
-            .child(labelled(label, t!("csv.mnemonic.keep_all"), self.alt_held))
-            .when(focused, |stop| stop.child(focus_ring(theme)));
+        let check = option_row(
+            h_flex()
+                .id("csv-keep-all")
+                .key_context("CsvControl")
+                .role(Role::CheckBox)
+                .aria_label(label)
+                .aria_toggled(toggled(self.keep_all))
+                .flex_none()
+                .h(rem_px(ROW_HEIGHT))
+                .gap(rem_px(OPTION_GAP))
+                .items_center()
+                .text_color(tone.ink),
+            focused,
+            &calm,
+        )
+        .when(enabled, |stop| {
+            stop.track_focus(&self.keep_all_stop)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_keep_all(cx)))
+        })
+        .child(check_box(self.keep_all, focused, &tone))
+        .child(labelled(label, t!("csv.mnemonic.keep_all"), self.alt_held));
         let check = if enabled {
             check
         } else {
@@ -481,7 +411,7 @@ impl CsvPreview {
             .h(rem_px(ROW_HEIGHT))
             .w_full()
             .flex_none()
-            .gap_2()
+            .gap(rem_px(OPTION_GAP))
             .items_center()
             .child(check)
             .child(
@@ -497,13 +427,22 @@ impl CsvPreview {
 
     fn render_footer(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
-        let cancel = Button::new("csv-cancel")
-            .label(t!("button.cancel"))
-            .h(rem_px(FOOTER_HEIGHT));
-        let open = Button::new("csv-import")
-            .primary()
-            .label(t!("csv.import"))
-            .h(rem_px(FOOTER_HEIGHT));
+        let cancel = dialog_button(
+            "csv-cancel",
+            t!("button.cancel"),
+            &self.button_stops[CANCEL_STOP],
+            ButtonLook::Standard,
+            (window, cx),
+            || Box::new(CancelCsvImport),
+        );
+        let open = dialog_button(
+            "csv-import",
+            t!("csv.import"),
+            &self.button_stops[OPEN_STOP],
+            ButtonLook::Primary,
+            (window, cx),
+            || Box::new(ConfirmCsvImport),
+        );
         h_flex()
             .h(rem_px(FOOTER_HEIGHT))
             .flex_none()
@@ -519,30 +458,8 @@ impl CsvPreview {
                     .text_color(calm.muted_text)
                     .child(words::footer_hint(self.keep_all, self.has_columns())),
             )
-            .child(div().key_context("CsvControl").child(self.stop_button(
-                cancel,
-                Stop {
-                    index: CANCEL_STOP,
-                    name: t!("button.cancel"),
-                    chosen: None,
-                    enabled: true,
-                },
-                activation(|_, window, cx| window.dispatch_action(Box::new(CancelCsvImport), cx)),
-                window,
-                cx,
-            )))
-            .child(div().key_context("CsvControl").child(self.stop_button(
-                open,
-                Stop {
-                    index: OPEN_STOP,
-                    name: t!("csv.import"),
-                    chosen: None,
-                    enabled: true,
-                },
-                activation(|_, window, cx| window.dispatch_action(Box::new(ConfirmCsvImport), cx)),
-                window,
-                cx,
-            )))
+            .child(div().key_context("CsvControl").child(cancel))
+            .child(div().key_context("CsvControl").child(open))
     }
 }
 

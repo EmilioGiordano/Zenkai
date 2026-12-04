@@ -1,6 +1,6 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_virtual_list};
+use gpui_kit::component::{Icon, IconName, h_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -10,7 +10,7 @@ use super::fit::ROW_HEIGHT;
 use super::words::{format_label, header_label};
 use super::{CsvPreview, columns_height};
 use crate::calm::Calm;
-use crate::focus_ring::{keyboard_focus, line_color};
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 
 pub const HEADER_HEIGHT: f32 = 48.0;
@@ -22,9 +22,7 @@ pub fn table_height(rows: usize) -> f32 {
 }
 
 // Drawn 3px inside the header so a 1px gap separates it from the 2px selection outline.
-fn strip_ring(theme: &Theme) -> Div {
-    #[cfg(test)]
-    crate::focus_ring::note_ring_drawn();
+fn strip_ring(calm: &Calm) -> Div {
     div()
         .absolute()
         .top(px(3.0))
@@ -32,8 +30,7 @@ fn strip_ring(theme: &Theme) -> Div {
         .right(px(3.0))
         .bottom(px(3.0))
         .rounded(px(1.0))
-        .border_1()
-        .border_color(line_color(theme))
+        .shadow(calm.inset_focus())
 }
 
 fn selection_outline(calm: &Calm) -> Div {
@@ -118,7 +115,6 @@ impl CsvPreview {
 
     fn column_item(&self, index: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let calm = Calm::of(cx);
-        let theme = cx.theme();
         let column = &self.columns[index];
         let format = self.format_of(index);
         let selected = index == self.selected;
@@ -193,7 +189,7 @@ impl CsvPreview {
                     })
                     .child(format_label(format)),
             )
-            .when(focused, |header| header.child(strip_ring(theme)));
+            .when(focused, |header| header.child(strip_ring(&calm)));
         let cells = (0..self.rows_shown).map(|row| {
             let raw = column.sample.get(row).map_or("", String::as_str);
             let shown = match format {

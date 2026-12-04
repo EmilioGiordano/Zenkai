@@ -6,12 +6,14 @@ use zenkai_i18n::t;
 
 use super::CsvPreview;
 use super::columns::Format;
-use super::controls::{focus_ring, labelled, radio_box};
+use super::controls::{focus_ring, labelled};
 use super::words::{self, Note};
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
-use crate::view::dialog_controls::announce_disabled;
+use crate::view::dialog_controls::{
+    OPTION_GAP, announce_disabled, option_row, radio_circle, toggled, unavailable_option_row,
+};
 
 pub(super) const NOTE_HEIGHT: f32 = 54.0;
 pub(super) const PANEL_HEIGHT: f32 = 90.0;
@@ -25,7 +27,6 @@ enum Jump {
 impl CsvPreview {
     pub(super) fn render_note(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
-        let theme = cx.theme();
         let note = words::note(&self.columns, &self.formats, self.keep_all);
         let intro = words::note_intro(&note);
         let stops: Vec<(String, Jump)> = match note {
@@ -70,7 +71,7 @@ impl CsvPreview {
                                 Jump::NextFlagged => this.select_next_flagged(cx),
                             }))
                             .child(text)
-                            .when(focused, |entry| entry.child(focus_ring(theme))),
+                            .when(focused, |entry| entry.child(focus_ring(&calm))),
                     )
             }));
         h_flex()
@@ -112,43 +113,41 @@ impl CsvPreview {
 
     fn render_radios(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
-        let theme = cx.theme();
         let open = self.formats_are_open();
         let tone = if open { calm } else { calm.unavailable_tone() };
         let focused = open && keyboard_focus(&self.radios, window, cx);
         let current = self.format_of(self.selected);
         let row = |format: Format, label: &'static str, key: &'static str| {
             let selected = current == format;
-            h_flex()
+            let ring = focused && selected;
+            let line = h_flex()
                 .id(match format {
                     Format::General => "csv-format-general",
                     Format::Text => "csv-format-text",
                 })
                 .role(Role::RadioButton)
                 .aria_label(label)
-                .aria_toggled(if selected {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .relative()
-                .w_full()
+                .aria_toggled(toggled(selected))
                 .h(rem_px(24.0))
-                .gap_2()
+                .gap(rem_px(OPTION_GAP))
                 .items_center()
-                .text_color(tone.ink)
-                .when(open, |row| {
-                    row.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_format(format, cx);
-                            if this.formats_are_open() {
-                                window.focus(&this.radios, cx);
-                            }
-                        }))
-                })
-                .child(radio_box(selected, &tone))
-                .child(labelled(label, key, self.alt_held))
-                .when(focused && selected, |line| line.child(focus_ring(theme)))
+                .text_color(tone.ink);
+            let line = if open {
+                option_row(line, ring, &calm)
+            } else {
+                unavailable_option_row(line)
+            };
+            line.when(open, |row| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_format(format, cx);
+                        if this.formats_are_open() {
+                            window.focus(&this.radios, cx);
+                        }
+                    }))
+            })
+            .child(radio_circle(selected, ring, &tone))
+            .child(labelled(label, key, self.alt_held))
         };
         let group = v_flex()
             .id("csv-radios")
