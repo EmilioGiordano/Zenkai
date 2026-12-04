@@ -277,7 +277,7 @@ impl FilterListView {
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
-        match self.state.outcome() {
+        match self.state.outcome(self.filtered) {
             Outcome::Unchanged => cx.emit(FilterListEvent::Close),
             outcome => cx.emit(FilterListEvent::Apply(outcome)),
         }
