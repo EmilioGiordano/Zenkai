@@ -161,7 +161,13 @@ impl Worksheet {
                 .as_ref()
                 .and_then(|_| self.row_entry_position(change.row));
             match (at, to) {
-                (Some(at), Some(row)) => self.rows[at] = row.clone(),
+                (Some(at), Some(row)) if row.r == change.row => self.rows[at] = row.clone(),
+                // A step decoded from bytes can give a row an entry naming another; it
+                // goes where that row's entries are, so the order holds.
+                (Some(at), Some(row)) => {
+                    removed.insert(at);
+                    fresh.push(row.clone());
+                }
                 (Some(at), None) => {
                     removed.insert(at);
                 }

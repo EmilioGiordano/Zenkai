@@ -3,6 +3,7 @@
 use crate::constants::LAST_COLUMN;
 use crate::expressions::types::Area;
 use crate::types::Row;
+use crate::user_model::history::RowChange;
 use crate::UserModel;
 
 // Rows 0 to 13 can hold entries; 0 is outside the sheet, as a damaged file can have it.
@@ -203,6 +204,38 @@ fn a_row_named_by_many_entries_is_read_and_edited_through_the_first() {
     assert!(worksheet.rows[2..=REPEATS]
         .iter()
         .all(|entry| !entry.custom_format));
+}
+
+// A step decoded from bytes is not checked to give each row an entry that names it.
+#[test]
+fn a_change_whose_entry_names_another_row_keeps_the_entries_in_order() {
+    let entry = |r: i32| Row {
+        r,
+        height: 10.0,
+        custom_format: false,
+        custom_height: true,
+        s: 0,
+        hidden: false,
+    };
+    let mut model = loaded(vec![entry(2), entry(4), entry(6)]);
+    let worksheet = model.model.workbook.worksheet_mut(0).unwrap();
+    let changes = [RowChange {
+        row: 2,
+        old: Some(entry(2)),
+        new: Some(entry(9)),
+    }];
+    worksheet.apply_row_changes(&changes, false);
+    assert_eq!(worksheet.rows, vec![entry(4), entry(6), entry(9)]);
+    worksheet.apply_row_changes(&changes, true);
+    assert_eq!(worksheet.rows, vec![entry(2), entry(4), entry(6), entry(9)]);
+    let changes = [RowChange {
+        row: 6,
+        old: Some(entry(6)),
+        new: Some(entry(4)),
+    }];
+    worksheet.apply_row_changes(&changes, false);
+    assert_eq!(worksheet.rows, vec![entry(2), entry(4), entry(4), entry(9)]);
+    assert_eq!(worksheet.row_entry(6), None);
 }
 
 // Undoing is checked exactly for the edits that restore their entries exactly on a sheet
