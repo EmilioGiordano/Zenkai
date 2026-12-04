@@ -56,7 +56,7 @@ fn is_modifier_only(keystroke: &Keystroke) -> bool {
     MODIFIER_KEYS.contains(&keystroke.key.as_str())
 }
 
-fn switch_to(mode: InputMode, window: &mut Window, cx: &mut App) {
+pub(crate) fn switch_to(mode: InputMode, window: &mut Window, cx: &mut App) {
     if *cx.global::<InputMode>() != mode {
         cx.set_global(mode);
         window.refresh();
@@ -67,14 +67,42 @@ pub(crate) fn input_mode(cx: &App) -> InputMode {
     *cx.global::<InputMode>()
 }
 
+pub(crate) fn keyboard_in_use(cx: &App) -> bool {
+    input_mode(cx) == InputMode::Keyboard
+}
+
 pub(crate) fn keyboard_focus(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
-    handle.is_focused(window) && input_mode(cx) == InputMode::Keyboard
+    handle.is_focused(window) && keyboard_in_use(cx)
 }
 
 // A line this thin has to be seen on every palette, so the theme's ring colour is pulled
-// toward the foreground until it reads against the dialog background.
+// toward the foreground until it reads against the dialog background and, because some
+// controls (Format Cells fields, the toolbar) sit on the sheet background, against that too.
 fn line_color(theme: &Theme) -> Hsla {
-    readable(theme.ring, theme.popover, theme.foreground, LINE_CONTRAST)
+    let on_popover = readable(theme.ring, theme.popover, theme.foreground, LINE_CONTRAST);
+    readable(
+        on_popover,
+        theme.background,
+        theme.foreground,
+        LINE_CONTRAST,
+    )
+}
+
+// Counts the rings a frame asked for, so a test reads what render drew and not what a
+// predicate says it should draw.
+#[cfg(test)]
+thread_local! {
+    static RINGS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_rings_drawn() -> usize {
+    RINGS_DRAWN.with(|drawn| drawn.replace(0))
+}
+
+#[cfg(test)]
+fn note_ring_drawn() {
+    RINGS_DRAWN.with(|drawn| drawn.set(drawn.get() + 1));
 }
 
 fn layer(color: Hsla, reach: f32) -> BoxShadow {
@@ -84,6 +112,8 @@ fn layer(color: Hsla, reach: f32) -> BoxShadow {
 // Shadows paint in list order, so the outer line comes first and the gap covers the inside
 // of it: what is left is a 1px line around a 1px gap in the dialog background.
 pub(crate) fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
+    #[cfg(test)]
+    note_ring_drawn();
     vec![
         layer(line_color(theme), GAP + LINE),
         layer(theme.popover, GAP),
@@ -93,17 +123,20 @@ pub(crate) fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
 // The same line for an element with no room around it, such as a list row: drawn inside
 // its edge.
 pub(crate) fn inset_focus_ring(theme: &Theme) -> Vec<BoxShadow> {
+    #[cfg(test)]
+    note_ring_drawn();
     vec![layer(line_color(theme), LINE).inset()]
 }
 
 // A text field keeps the border it always has and turns it to the ring colour while it has
 // focus, from the mouse or the keyboard. In high contrast one pixel of hue is not enough, so
-// an inset line makes it two.
+// an inset line makes it two. The inset spread is measured from the outer edge and the border
+// is painted over it, so it takes twice the line to leave one pixel showing inside the border.
 pub(crate) fn focus_field<E: Styled>(field: E, theme: &Theme, cx: &App) -> E {
     let color = line_color(theme);
     let field = field.border_color(color);
     if cx.try_global::<HighContrast>().is_some_and(|high| high.0) {
-        field.shadow(vec![layer(color, LINE).inset()])
+        field.shadow(vec![layer(color, 2.0 * LINE).inset()])
     } else {
         field
     }
@@ -112,7 +145,7 @@ pub(crate) fn focus_field<E: Styled>(field: E, theme: &Theme, cx: &App) -> E {
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Theme;
-    use gpui_kit::{Styled, TestAppContext, div, px, rgb};
+    use gpui_kit::{Hsla, Styled, TestAppContext, div, px, rgb};
     use zenkai_grid::HighContrast;
 
     use super::{focus_field, focus_ring, inset_focus_ring, line_color};
@@ -126,6 +159,19 @@ mod tests {
         assert_eq!(layers[0].color, line_color(&theme));
         assert_eq!(layers[1].color, theme.popover);
         assert!(layers.iter().all(|layer| !layer.inset));
+    }
+
+    #[test]
+    fn a_ring_colour_that_vanishes_into_the_sheet_background_is_pulled_away_from_it_too() {
+        let mut theme = Theme::default();
+        let white: Hsla = rgb(0xFFFFFF).into();
+        theme.popover = rgb(0x202020).into();
+        theme.background = white;
+        theme.foreground = rgb(0x000000).into();
+        theme.ring = rgb(0xF0F0F0).into();
+        let color = line_color(&theme);
+        assert!(crate::contrast::ratio(color, theme.popover) >= 3.0 - 0.05);
+        assert!(crate::contrast::ratio(color, theme.background) >= 3.0 - 0.05);
     }
 
     #[test]
@@ -169,6 +215,6 @@ mod tests {
         let inset = high.1.expect("high contrast adds an inset line");
         assert_eq!(inset.len(), 1);
         assert!(inset[0].inset);
-        assert_eq!(inset[0].spread_radius, px(1.0));
+        assert_eq!(inset[0].spread_radius, px(2.0));
     }
 }

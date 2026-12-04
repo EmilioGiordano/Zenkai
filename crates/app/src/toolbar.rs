@@ -13,7 +13,7 @@ use zenkai_types::{CellStyle, HAlign, Rotation, Underline, VAlign};
 
 use crate::actions::*;
 use crate::condfmt::menus::condfmt_menu;
-use crate::focus_ring::{InputMode, input_mode, inset_focus_ring};
+use crate::focus_ring::{inset_focus_ring, keyboard_in_use};
 use crate::interface_scale::{self, rem_px};
 use crate::keymap;
 
@@ -276,7 +276,7 @@ pub(crate) fn menu_items() -> Vec<PopupMenuItem> {
 
 fn autosum(focus: &AutoSumFocus, window: &Window, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let typing = input_mode(cx) == InputMode::Keyboard;
+    let typing = keyboard_in_use(cx);
     let sum_ring = ring_layers(theme, typing && focus.sum.contains_focused(window, cx));
     let menu_ring = ring_layers(theme, typing && focus.menu.contains_focused(window, cx));
     h_flex()
