@@ -20,18 +20,13 @@ use crate::spaces::SpaceColor;
 use crate::view::dialog_button::{
     ButtonLook, choice_surface, disabled_dialog_button, press_button, pressable,
 };
-use crate::view::dialog_controls::{OPTION_GAP, OPTION_HEIGHT, check_box, option_row, toggled};
+use crate::view::dialog_controls::{
+    OPTION_GAP, OPTION_HEIGHT, caption, check_box, option_row, toggled,
+};
 
 const SWATCH_SIZE: f32 = 26.0;
 
 const SAMPLE: u32 = 0x5b8def;
-
-pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(Calm::of(cx).muted_text)
-        .child(text.into())
-}
 
 fn paint_or(fill: Option<Fill>, fallback: Hsla) -> Hsla {
     fill.map_or(fallback, space_settings::paint)

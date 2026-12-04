@@ -22,8 +22,9 @@ use crate::view::dialog_button::{
     pressing, stop_of,
 };
 use crate::view::dialog_controls::{
-    FieldState, OPTION_GAP, OPTION_HEIGHT, SECTION_GAP, announce_disabled, check_box, dialog_panel,
-    group_box, list_option, section_divider, text_field, unavailable_option_row, washed_row,
+    FieldState, OPTION_GAP, OPTION_HEIGHT, SECTION_GAP, announce_disabled, caption, check_box,
+    dialog_panel, group_box, list_option, section_divider, text_field, unavailable_option_row,
+    washed_row,
 };
 
 mod column;
@@ -38,13 +39,6 @@ fn ellipsize(text: &str, limit: usize) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
     }
-}
-
-fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(Calm::of(cx).muted_text)
-        .child(text.into())
 }
 
 fn labelled(label: &'static str, field: impl IntoElement, cx: &App) -> Div {

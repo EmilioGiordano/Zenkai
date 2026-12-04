@@ -7,7 +7,7 @@ use zenkai_i18n::t;
 use super::dialog_button::{
     ButtonLook, choice_button, dialog_button, disabled_dialog_button, pressing, stop_of,
 };
-use super::dialog_controls::{SECTION_GAP, section_divider};
+use super::dialog_controls::{SECTION_GAP, caption, section_divider};
 use super::text_columns_widgets::footer;
 use super::{Severity, Workspace};
 use crate::actions::{CloseSpacePanel, ResetSpaceAppearance};
@@ -19,7 +19,7 @@ use crate::space_appearance::{
     ApplyTo, Custom, Intensity, MAX_INTENSITY, Opacity, Resolved, Rgba, SpaceOverride, SpaceStyle,
     resolve,
 };
-use crate::space_controls::{self, apply_to_checkboxes, calm_style_cards, caption, intensity_row};
+use crate::space_controls::{self, apply_to_checkboxes, calm_style_cards, intensity_row};
 use crate::space_settings;
 use crate::spaces::{SpaceColor, SpaceId};
 

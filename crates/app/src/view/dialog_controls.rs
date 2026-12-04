@@ -104,6 +104,14 @@ pub(crate) fn group_box(calm: &Calm) -> Div {
     }
 }
 
+// The small muted text above a control or under a title.
+pub(crate) fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(Calm::of(cx).muted_text)
+        .child(text.into())
+}
+
 // The line between two stacked sections; high contrast has their boxes instead.
 pub(crate) fn section_divider(calm: &Calm) -> Option<Div> {
     (!calm.high_contrast).then(|| div().h(px(1.0)).w_full().flex_none().bg(calm.hairline))
