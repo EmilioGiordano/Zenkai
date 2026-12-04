@@ -8,6 +8,7 @@ use zenkai_types::{
 use super::Severity;
 use super::harness::Harness;
 use crate::actions;
+use crate::format_painter::FormatPainter;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -564,4 +565,47 @@ fn format_cells_sets_the_font_one_area_already_has_on_the_other_areas_too(cx: &m
     app.undo();
     assert_eq!(font_of(&mut app, "C2"), ("Calibri".to_string(), Some(11.0)));
     assert_eq!(font_of(&mut app, "A1"), ("Arial".to_string(), Some(14.0)));
+}
+
+fn painter(app: &mut Harness<'_>) -> FormatPainter {
+    app.update(|workspace, _| workspace.format_painter)
+}
+
+fn refused_several_areas(app: &mut Harness<'_>) -> bool {
+    app.notice_texts()
+        .contains(&t!("notice.multiple_selections").to_string())
+}
+
+#[gpui_kit::test]
+fn the_format_painter_arms_only_from_one_area(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.dispatch(actions::FormatPainter);
+    assert_eq!(painter(&mut app), FormatPainter::Off);
+    assert!(refused_several_areas(&mut app));
+}
+
+#[gpui_kit::test]
+fn an_armed_format_painter_is_disarmed_whatever_the_selection(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    app.select_areas(&["A1:A2"]);
+    app.dispatch(actions::FormatPainter);
+    assert!(matches!(painter(&mut app), FormatPainter::Armed(_)));
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.dispatch(actions::FormatPainter);
+    assert_eq!(painter(&mut app), FormatPainter::Off);
+    assert!(!refused_several_areas(&mut app));
+}
+
+#[gpui_kit::test]
+fn an_active_format_painter_is_locked_and_unlocked_whatever_the_selection(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_columns());
+    app.select_areas(&["A1:A2"]);
+    app.dispatch(actions::FormatPainter);
+    app.select_areas(&["A1:A2", "C1:C2"]);
+    app.dispatch(actions::LockFormatPainter);
+    assert!(matches!(painter(&mut app), FormatPainter::Locked(_)));
+    app.dispatch(actions::LockFormatPainter);
+    assert_eq!(painter(&mut app), FormatPainter::Off);
+    assert!(!refused_several_areas(&mut app));
 }

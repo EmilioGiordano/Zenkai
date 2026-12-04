@@ -72,7 +72,8 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        let Some(selection) = self.painter_selection(cx) else {
+        let replaces_source = !self.format_painter.is_active() || count >= 2;
+        let Some(selection) = self.painter_selection(replaces_source, cx) else {
             return;
         };
         self.step_format_painter(Input::Click { count, selection }, window, cx);
@@ -84,7 +85,8 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        let Some(selection) = self.painter_selection(cx) else {
+        let replaces_source = !self.format_painter.is_active();
+        let Some(selection) = self.painter_selection(replaces_source, cx) else {
             return;
         };
         self.step_format_painter(Input::Lock(selection), window, cx);
@@ -180,7 +182,16 @@ impl Workspace {
         }
     }
 
-    fn painter_selection(&mut self, cx: &mut Context<Self>) -> Option<Source> {
+    // An active painter that is only being disarmed or locked keeps its own source, so
+    // several selected areas do not refuse what never reads the selection.
+    fn painter_selection(
+        &mut self,
+        replaces_source: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Source> {
+        if !replaces_source && let Some(source) = self.format_painter.source() {
+            return Some(source);
+        }
         let range = self.single_area(cx)?;
         let sheet = self.documents.active()?.sheet;
         Some(Source { sheet, range })
