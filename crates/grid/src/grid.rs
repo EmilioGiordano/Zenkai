@@ -2400,6 +2400,7 @@ impl Render for Grid {
                 }
             }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .debug_selector(|| "grid".to_string())
             .when(
                 painter_cursor || self.fill_hover || self.fill_target.is_some(),
                 |grid| grid.cursor(fill_cursor),

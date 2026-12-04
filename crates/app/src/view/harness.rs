@@ -1,7 +1,8 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
-    Pixels, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::GridEvent;
@@ -190,6 +191,21 @@ impl<'a> Harness<'a> {
     }
 
     // The press without its release: the element takes the focus and nothing is activated.
+    // One notch of the wheel down for each line, over the middle of what `selector` drew.
+    pub(super) fn wheel_down_over(&mut self, selector: &'static str, lines: f32) {
+        let center = self
+            .drawn_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+            .center();
+        VisualTestContext::from_window(self.window, self.cx).simulate_event(ScrollWheelEvent {
+            position: center,
+            delta: ScrollDelta::Lines(point(0.0, -lines)),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        self.settle();
+    }
+
     pub(super) fn mouse_down_center(&mut self, selector: &'static str) {
         let center = self
             .drawn_bounds(selector)
