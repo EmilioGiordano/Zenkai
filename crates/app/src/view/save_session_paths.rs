@@ -1,13 +1,14 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::TestAppContext;
 use zenkai_engine::Workbook;
 
 use super::harness::Harness;
 use crate::actions;
+use crate::recovery;
 use crate::session::FileRecord;
 
-fn book_on_disk(directory: &std::path::Path) -> (Workbook, PathBuf) {
+fn book_on_disk(directory: &Path) -> (Workbook, PathBuf) {
     let path = directory.join("book.xlsx");
     let mut source = rust_xlsxwriter::Workbook::new();
     source
@@ -19,6 +20,45 @@ fn book_on_disk(directory: &std::path::Path) -> (Workbook, PathBuf) {
     (opened.workbook, path)
 }
 
+fn open_book<'a>(cx: &'a mut TestAppContext, directory: &Path) -> Harness<'a> {
+    let (book, path) = book_on_disk(directory);
+    let mut app = Harness::open(cx, book);
+    app.update(|workspace, _| {
+        let id = workspace.documents.active_id().expect("a workbook is open");
+        let document = workspace.documents.get_mut(id).expect("it is loaded");
+        document.path = Some(path);
+    });
+    app
+}
+
+fn open_csv<'a>(cx: &'a mut TestAppContext, directory: &Path) -> Harness<'a> {
+    let path = directory.join("book.csv");
+    std::fs::write(&path, "a,b\n1,2\n").expect("the file is written");
+    let mut app = Harness::open(cx, Workbook::new_empty().expect("an empty workbook"));
+    app.update_in_window(|workspace, window, cx| workspace.open_path(path, window, cx));
+    app.update_in_window(|workspace, window, cx| workspace.confirm_csv_import(window, cx));
+    app
+}
+
+// An edit that an autosave already wrote a recovery copy for, and a session that lists it.
+fn autosaved_edit(app: &mut Harness<'_>, directory: &Path) -> PathBuf {
+    app.select("A1");
+    app.commit_to_selection("2");
+    let recovery_directory = directory.join("recovery");
+    std::fs::create_dir_all(&recovery_directory).expect("a recovery folder");
+    app.update(|workspace, cx| {
+        workspace.recovery_dir = Some(recovery_directory.clone());
+        let id = workspace.documents.active_id().expect("a workbook is open");
+        let copy = recovery::document_file(&recovery_directory, id);
+        std::fs::write(&copy, b"the copy an autosave wrote").expect("the copy is written");
+        let document = workspace.documents.get_mut(id).expect("it is loaded");
+        assert!(document.dirty);
+        document.set_autosaved_at(Some(document.edit_count()));
+        workspace.persist_session(cx);
+        copy
+    })
+}
+
 fn recorded_tab(app: &mut Harness<'_>) -> FileRecord {
     app.update(|workspace, _| {
         workspace
@@ -28,9 +68,25 @@ fn recorded_tab(app: &mut Harness<'_>) -> FileRecord {
             .spaces
             .into_iter()
             .flat_map(|space| space.files)
-            .next()
+            .find(|file| file.path.is_some())
             .expect("the workbook is listed")
     })
+}
+
+fn persist(app: &mut Harness<'_>) {
+    app.update(|workspace, cx| workspace.persist_session(cx));
+}
+
+fn assert_recorded_with_the_copy(app: &mut Harness<'_>) {
+    let before = recorded_tab(app);
+    assert!(before.dirty && before.recovery.is_some() && before.file_modified.is_some());
+}
+
+fn assert_recorded_clean(app: &mut Harness<'_>) {
+    let after = recorded_tab(app);
+    assert!(!after.dirty);
+    assert_eq!(after.recovery, None);
+    assert_eq!(after.file_modified, None);
 }
 
 #[gpui_kit::test]
@@ -38,30 +94,53 @@ fn saving_records_the_tab_clean_without_the_recovery_copy_or_the_old_file_stamp(
     cx: &mut TestAppContext,
 ) {
     let directory = tempfile::tempdir().expect("a temp folder");
-    let (book, path) = book_on_disk(directory.path());
-    let mut app = Harness::open(cx, book);
-    app.update(|workspace, _| {
-        workspace.recovery_dir = Some(directory.path().join("recovery"));
-        let id = workspace.documents.active_id().expect("a workbook is open");
-        let document = workspace.documents.get_mut(id).expect("it is loaded");
-        document.path = Some(path);
-    });
-    app.select("A1");
-    app.commit_to_selection("2");
-    app.update(|workspace, cx| {
-        let id = workspace.documents.active_id().expect("a workbook is open");
-        let document = workspace.documents.get_mut(id).expect("it is loaded");
-        assert!(document.dirty);
-        document.set_autosaved_at(Some(document.edit_count()));
-        workspace.persist_session(cx);
-    });
-    let before = recorded_tab(&mut app);
-    assert!(before.dirty && before.recovery.is_some() && before.file_modified.is_some());
+    let mut app = open_book(cx, directory.path());
+    autosaved_edit(&mut app, directory.path());
+    assert_recorded_with_the_copy(&mut app);
 
     app.dispatch(actions::Save);
 
+    assert_recorded_clean(&mut app);
+}
+
+#[gpui_kit::test]
+fn saving_removes_the_recovery_copy_the_save_made_obsolete(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a temp folder");
+    let mut app = open_book(cx, directory.path());
+    let copy = autosaved_edit(&mut app, directory.path());
+    assert!(copy.exists());
+
+    app.dispatch(actions::Save);
+
+    assert!(!copy.exists());
+}
+
+#[gpui_kit::test]
+fn an_edit_after_a_save_is_not_recorded_with_the_copy_from_before_the_save(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a temp folder");
+    let mut app = open_book(cx, directory.path());
+    autosaved_edit(&mut app, directory.path());
+
+    app.dispatch(actions::Save);
+    app.commit_to_selection("3");
+    persist(&mut app);
+
     let after = recorded_tab(&mut app);
-    assert!(!after.dirty);
+    assert!(after.dirty);
     assert_eq!(after.recovery, None);
-    assert_eq!(after.file_modified, None);
+}
+
+#[gpui_kit::test]
+fn saving_a_csv_records_the_tab_clean_and_removes_its_recovery_copy(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a temp folder");
+    let mut app = open_csv(cx, directory.path());
+    let copy = autosaved_edit(&mut app, directory.path());
+    assert_recorded_with_the_copy(&mut app);
+
+    app.dispatch(actions::Save);
+
+    assert_recorded_clean(&mut app);
+    assert!(!copy.exists());
 }
