@@ -251,6 +251,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reader instead of hanging while it fills one map entry per cell: like the streaming reader,
   a formula past 1,000,000 cells and a sheet past 4,000,000 array cells are refused
   ([#411](https://github.com/EmilioGiordano/Zenkai/issues/411)).
+- A save writes the session at once, so a Zenkai that is killed right after Ctrl+S no longer
+  restores the tab as unsaved work and warns that the file changed on disk when the only change
+  was its own save ([#485](https://github.com/EmilioGiordano/Zenkai/issues/485)).
 
 ### Settings
 
