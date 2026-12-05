@@ -2665,41 +2665,41 @@ impl Workspace {
         self.start_long_job(LongJob::Saving, cx);
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let saved = match overwrite {
-                        None => document::write_document_copy(&shared, &target, save_xlsx).map(
-                            |copy| Saved::Written {
-                                kept: copy.kept,
-                                lacks: copy.lacks,
-                            },
-                        ),
-                        Some(overwrite) => document::save_document_file(
-                            &shared,
-                            &target,
-                            overwrite.accepted(),
-                            changed,
-                            guard,
-                            save_xlsx,
-                        )
-                        .map(|saved| match saved {
-                            DocumentSave::Written { kept } => Saved::Written {
-                                kept,
-                                lacks: Vec::new(),
-                            },
-                            DocumentSave::Refused { dropped } => {
-                                Saved::Refused { dropped, overwrite }
-                            }
-                            DocumentSave::BaseChanged => Saved::BaseChanged { overwrite },
-                        }),
-                    };
-                    if let (Ok(Saved::Written { .. }), Some(copy)) = (&saved, &obsolete_copy) {
-                        recovery::remove(copy);
-                    }
-                    saved
-                })
-                .await;
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        let saved = match overwrite {
+                            None => document::write_document_copy(&shared, &target, save_xlsx).map(
+                                |copy| Saved::Written {
+                                    kept: copy.kept,
+                                    lacks: copy.lacks,
+                                },
+                            ),
+                            Some(overwrite) => document::save_document_file(
+                                &shared,
+                                &target,
+                                overwrite.accepted(),
+                                changed,
+                                guard,
+                                save_xlsx,
+                            )
+                            .map(|saved| match saved {
+                                DocumentSave::Written { kept } => Saved::Written {
+                                    kept,
+                                    lacks: Vec::new(),
+                                },
+                                DocumentSave::Refused { dropped } => {
+                                    Saved::Refused { dropped, overwrite }
+                                }
+                                DocumentSave::BaseChanged => Saved::BaseChanged { overwrite },
+                            }),
+                        };
+                        if let (Ok(Saved::Written { .. }), Some(copy)) = (&saved, &obsolete_copy) {
+                            recovery::remove(copy);
+                        }
+                        saved
+                    })
+                    .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.clear_busy(t!("busy.saving"), cx);
                 this.end_long_job(LongJob::Saving, cx);
