@@ -105,6 +105,8 @@ mod rotation;
 #[cfg(test)]
 mod rotation_paths;
 mod save_flow;
+#[cfg(test)]
+mod save_session_paths;
 mod settings_gate;
 mod sheet_commands;
 mod size_dialog;
@@ -2655,39 +2657,49 @@ impl Workspace {
         let edits_at_start = document.edit_count();
         let generation = document.generation();
         let guard = document.file_guard();
+        let obsolete_copy = self
+            .recovery_dir
+            .as_deref()
+            .map(|directory| recovery::document_file(directory, id));
         self.busy = Some(t!("busy.saving").into());
         self.start_long_job(LongJob::Saving, cx);
         cx.spawn_in(window, async move |this, cx| {
             let target = path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let Some(overwrite) = overwrite else {
-                        return document::write_document_copy(&shared, &target, save_xlsx).map(
-                            |copy| Saved::Written {
-                                kept: copy.kept,
-                                lacks: copy.lacks,
-                            },
-                        );
-                    };
-                    document::save_document_file(
-                        &shared,
-                        &target,
-                        overwrite.accepted(),
-                        changed,
-                        guard,
-                        save_xlsx,
-                    )
-                    .map(|saved| match saved {
-                        DocumentSave::Written { kept } => Saved::Written {
-                            kept,
-                            lacks: Vec::new(),
-                        },
-                        DocumentSave::Refused { dropped } => Saved::Refused { dropped, overwrite },
-                        DocumentSave::BaseChanged => Saved::BaseChanged { overwrite },
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        let saved = match overwrite {
+                            None => document::write_document_copy(&shared, &target, save_xlsx).map(
+                                |copy| Saved::Written {
+                                    kept: copy.kept,
+                                    lacks: copy.lacks,
+                                },
+                            ),
+                            Some(overwrite) => document::save_document_file(
+                                &shared,
+                                &target,
+                                overwrite.accepted(),
+                                changed,
+                                guard,
+                                save_xlsx,
+                            )
+                            .map(|saved| match saved {
+                                DocumentSave::Written { kept } => Saved::Written {
+                                    kept,
+                                    lacks: Vec::new(),
+                                },
+                                DocumentSave::Refused { dropped } => {
+                                    Saved::Refused { dropped, overwrite }
+                                }
+                                DocumentSave::BaseChanged => Saved::BaseChanged { overwrite },
+                            }),
+                        };
+                        if let (Ok(Saved::Written { .. }), Some(copy)) = (&saved, &obsolete_copy) {
+                            recovery::remove(copy);
+                        }
+                        saved
                     })
-                })
-                .await;
+                    .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.clear_busy(t!("busy.saving"), cx);
                 this.end_long_job(LongJob::Saving, cx);
@@ -2772,6 +2784,7 @@ impl Workspace {
                         return;
                     }
                 }
+                this.retire_recovery_copy(id, cx);
                 this.flush_edits(id, cx);
                 this.save_ended(id, fully_saved, window, cx);
                 if follow_up == AfterJob::SaveAgain {

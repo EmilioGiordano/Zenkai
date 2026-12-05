@@ -862,7 +862,12 @@ impl Workspace {
             }
             let update = this.update(cx, |this, cx| {
                 if adopted && let Some(document) = this.documents.get_mut(id) {
-                    document.mark_recovery_adopted();
+                    // A save that ran meanwhile removed the copy and the document no longer
+                    // stands on it; a copy moved after that is replaced or removed by the next
+                    // autosave.
+                    if document.restored {
+                        document.mark_recovery_adopted();
+                    }
                 }
                 this.persist_session(cx)
             });

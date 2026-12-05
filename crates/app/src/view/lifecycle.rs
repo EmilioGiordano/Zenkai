@@ -715,6 +715,15 @@ impl Workspace {
                     .any(|text| text.needs_recovery() && plan.keeps(text.id)))
     }
 
+    // The save task already removed the copy while it held the file job, so no autosave or close
+    // write of the same path can be deleted by it.
+    pub(super) fn retire_recovery_copy(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.get_mut(id) {
+            document.recovery_superseded_by_save();
+        }
+        self.persist_session(cx);
+    }
+
     fn recovery_file_of(&self, id: WorkbookId) -> Option<PathBuf> {
         let directory = self.recovery_dir.as_deref()?;
         Some(if self.documents.text(id).is_some() {
@@ -754,12 +763,6 @@ impl Workspace {
     // Written when something changed, so a crash leaves the spaces and files as they were a
     // minute ago instead of as they were at the last clean close.
     pub(super) fn persist_session(&mut self, cx: &mut Context<Self>) {
-        if self.persistence == Persistence::Off {
-            return;
-        }
-        let Some(directory) = recovery::session_directory() else {
-            return;
-        };
         if self.lifecycle == Lifecycle::Closing {
             return;
         }
@@ -768,6 +771,12 @@ impl Workspace {
             return;
         }
         self.saved_session = Some(session.clone());
+        if self.persistence == Persistence::Off {
+            return;
+        }
+        let Some(directory) = recovery::session_directory() else {
+            return;
+        };
         self.unwritten_session = Some((directory, session, session::SaveOrder::next()));
         if !self.session_writing {
             self.session_writing = true;
