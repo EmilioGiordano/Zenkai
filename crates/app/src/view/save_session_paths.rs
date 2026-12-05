@@ -73,10 +73,6 @@ fn recorded_tab(app: &mut Harness<'_>) -> FileRecord {
     })
 }
 
-fn persist(app: &mut Harness<'_>) {
-    app.update(|workspace, cx| workspace.persist_session(cx));
-}
-
 fn assert_recorded_with_the_copy(app: &mut Harness<'_>) {
     let before = recorded_tab(app);
     assert!(before.dirty && before.recovery.is_some() && before.file_modified.is_some());
@@ -125,7 +121,7 @@ fn an_edit_after_a_save_is_not_recorded_with_the_copy_from_before_the_save(
 
     app.dispatch(actions::Save);
     app.commit_to_selection("3");
-    persist(&mut app);
+    app.update(|workspace, cx| workspace.persist_session(cx));
 
     let after = recorded_tab(&mut app);
     assert!(after.dirty);
