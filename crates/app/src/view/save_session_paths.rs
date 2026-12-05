@@ -142,7 +142,6 @@ fn an_edit_queued_while_the_save_runs_is_recorded_dirty_without_the_old_copy(
 
     app.dispatch_unsettled(actions::Save);
     app.commit_to_selection("3");
-    persist(&mut app);
 
     let after = recorded_tab(&mut app);
     assert!(after.dirty);
