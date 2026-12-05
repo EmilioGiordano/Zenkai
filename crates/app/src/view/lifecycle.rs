@@ -754,12 +754,6 @@ impl Workspace {
     // Written when something changed, so a crash leaves the spaces and files as they were a
     // minute ago instead of as they were at the last clean close.
     pub(super) fn persist_session(&mut self, cx: &mut Context<Self>) {
-        if self.persistence == Persistence::Off {
-            return;
-        }
-        let Some(directory) = recovery::session_directory() else {
-            return;
-        };
         if self.lifecycle == Lifecycle::Closing {
             return;
         }
@@ -768,6 +762,12 @@ impl Workspace {
             return;
         }
         self.saved_session = Some(session.clone());
+        if self.persistence == Persistence::Off {
+            return;
+        }
+        let Some(directory) = recovery::session_directory() else {
+            return;
+        };
         self.unwritten_session = Some((directory, session, session::SaveOrder::next()));
         if !self.session_writing {
             self.session_writing = true;

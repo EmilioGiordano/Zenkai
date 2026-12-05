@@ -105,6 +105,8 @@ mod rotation;
 #[cfg(test)]
 mod rotation_paths;
 mod save_flow;
+#[cfg(test)]
+mod save_session_paths;
 mod settings_gate;
 mod sheet_commands;
 mod size_dialog;
