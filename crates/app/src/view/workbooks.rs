@@ -849,7 +849,9 @@ impl Workspace {
             return;
         };
         let target = recovery::document_file(&directory, id);
+        let already_in_place = copy == target;
         cx.spawn(async move |this, cx| {
+            let adopted_copy = target.clone();
             let moved = cx
                 .background_executor()
                 .spawn(
@@ -862,7 +864,15 @@ impl Workspace {
             }
             let update = this.update(cx, |this, cx| {
                 if adopted && let Some(document) = this.documents.get_mut(id) {
-                    document.mark_recovery_adopted();
+                    // A save that ran while the copy moved made it obsolete, and the document
+                    // no longer stands on it.
+                    if already_in_place || document.restored {
+                        document.mark_recovery_adopted();
+                    } else {
+                        cx.background_executor()
+                            .spawn(async move { recovery::remove(&adopted_copy) })
+                            .detach();
+                    }
                 }
                 this.persist_session(cx)
             });
