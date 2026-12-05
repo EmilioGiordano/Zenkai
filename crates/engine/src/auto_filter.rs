@@ -18,7 +18,7 @@ use zenkai_types::{
 
 use crate::error::EngineError;
 use crate::shown_cells::UNREADABLE_CELL;
-use crate::workbook::{Engine, KeptCell, SortedRows, Workbook, col_i32, row_i32};
+use crate::workbook::{Workbook, col_i32, row_i32};
 
 fn rejected(message: &str) -> EngineError {
     EngineError::Rejected(message.to_string())
@@ -329,9 +329,10 @@ fn put_filter(
     filter: Option<AutoFilter>,
     rows: &[(i32, bool)],
 ) -> Result<(), String> {
-    model
-        .set_auto_filter(sheet.0, filter)
-        .and_then(|()| model.set_scattered_rows_hidden(sheet.0, rows))
+    tracing::info_span!("filter_set_auto_filter")
+        .in_scope(|| model.set_auto_filter(sheet.0, filter))?;
+    tracing::info_span!("filter_hide_rows")
+        .in_scope(|| model.set_scattered_rows_hidden(sheet.0, rows))
 }
 
 // Sorted rows as runs of consecutive rows.
@@ -349,16 +350,6 @@ fn runs(rows: impl IntoIterator<Item = i32>) -> Vec<(i32, i32)> {
 struct Refiltered {
     filter: AutoFilter,
     changes: Vec<(i32, bool)>,
-}
-
-pub(crate) struct SortedRun {
-    pub(crate) at: CellPos,
-    pub(crate) rows: Vec<Vec<String>>,
-}
-
-pub(crate) struct SortedRuns {
-    pub(crate) runs: Vec<SortedRun>,
-    pub(crate) kept: Vec<KeptCell>,
 }
 
 impl Workbook {
@@ -380,10 +371,11 @@ impl Workbook {
         filter: Option<AutoFilter>,
         rows: &[(i32, bool)],
     ) -> Result<(), EngineError> {
+        let _span = tracing::info_span!("filter_write").entered();
         let written = self.model.edit_keeping_cells(|model| {
             model.begin_edit_group()?;
             let written = put_filter(model, sheet, filter, rows);
-            let ended = model.end_edit_group();
+            let ended = tracing::info_span!("filter_recalc").in_scope(|| model.end_edit_group());
             written.and(ended)
         });
         self.model.invalidate_hidden_rows(sheet);
@@ -449,12 +441,14 @@ impl Workbook {
         mut filter: AutoFilter,
         cancel: &AtomicBool,
     ) -> Result<Refiltered, EngineError> {
+        let _span = tracing::info_span!("filter_scan").entered();
         if !filter.has_kept_rules() {
             filter.kept_rows.clear();
         }
         let model = self.model.get_model();
         let sheet_data = &worksheet(model, sheet)?.sheet_data;
-        let hidden = hidden_rows(model, sheet)?;
+        let hidden =
+            tracing::info_span!("filter_hidden_set").in_scope(|| hidden_rows(model, sheet))?;
         let tests = RowCriteria::of(&filter, CriteriaRead::All);
         let mut changes = Vec::new();
         let mut filtered_rows = Vec::new();
@@ -494,12 +488,9 @@ impl Workbook {
     }
 
     // The rows of `range` an edit over it skips: in a filter that hides rows, as in Excel,
-    // every hidden row of its data, the ones hidden by hand too. 0-based.
-    pub(crate) fn skipped_rows(
-        &self,
-        sheet: SheetId,
-        range: Range,
-    ) -> Result<HashSet<u32>, EngineError> {
+    // every hidden row of its data, the ones hidden by hand too. 0-based. Read by the
+    // Fill Series dialog so its seed checks skip the same rows the engine will.
+    pub fn skipped_rows(&self, sheet: SheetId, range: Range) -> Result<HashSet<u32>, EngineError> {
         let Some(span) = self.skipped_span(sheet, range)? else {
             return Ok(HashSet::new());
         };
@@ -760,36 +751,6 @@ impl Workbook {
         })
     }
 
-    // `rows` (1-based, sorted) of `range` sorted by `key`, as the runs of consecutive rows
-    // they fill, each with its first cell and the texts written there, and the cells that
-    // keep a cached value; `None` when nothing moves.
-    pub(crate) fn sorted_runs(
-        &self,
-        sheet: SheetId,
-        range: Range,
-        rows: &[i32],
-        key: ColIdx,
-        descending: bool,
-    ) -> Result<Option<SortedRuns>, EngineError> {
-        let indices: Vec<RowIdx> = rows.iter().map(|row| row_index(*row)).collect();
-        let Some(SortedRows { texts, kept }) =
-            self.sorted_rows(sheet, range, &indices, key, descending)?
-        else {
-            return Ok(None);
-        };
-        let mut texts = texts.into_iter();
-        Ok(Some(SortedRuns {
-            runs: runs(rows.iter().copied())
-                .into_iter()
-                .map(|(first, last)| SortedRun {
-                    at: CellPos::new(row_index(first), range.start.col),
-                    rows: texts.by_ref().take((last - first) as usize + 1).collect(),
-                })
-                .collect(),
-            kept,
-        }))
-    }
-
     // Excel sorts only the visible data rows of a filter; the rows it hides stay where they
     // are. The sort is remembered in the filter, as Excel does for Reapply.
     pub(crate) fn sort_filter(
@@ -801,9 +762,10 @@ impl Workbook {
         let filter = self.existing_filter(sheet)?.clone();
         Workbook::column_offset(&filter, col)?;
         let hidden = hidden_rows(self.model.get_model(), sheet)?;
-        let visible: Vec<i32> = filter
+        let visible: Vec<RowIdx> = filter
             .data_rows()
             .filter(|row| !hidden.contains(row))
+            .map(row_index)
             .collect();
         if visible.is_empty() {
             return Ok(());
@@ -815,7 +777,12 @@ impl Workbook {
             ),
             CellPos::new(row_index(filter.last_row), col_index(filter.last_column)),
         );
-        let moved = self.sorted_runs(sheet, sorted, &visible, col, descending)?;
+        self.check_sort_range(sheet, sorted)?;
+        let moved = self.sorted_moves(sheet, sorted, &visible, col, descending)?;
+        let skipped: HashSet<u32> = hidden
+            .iter()
+            .filter_map(|row| u32::try_from(*row - 1).ok())
+            .collect();
         let mut remembered = filter.clone();
         remembered.sort_state = Some(SortState {
             first_row: filter.first_row + 1,
@@ -834,12 +801,8 @@ impl Workbook {
             extensions: String::new(),
         });
         self.as_one_undo_step(|book| {
-            if let Some(SortedRuns { runs, kept }) = moved {
-                for run in &runs {
-                    book.set_inputs(sheet, run.at, &run.rows)?;
-                }
-                book.write_kept_cells(sheet, sorted, kept)?;
-                book.model.count_moved_edit();
+            if let Some(moves) = moved {
+                book.apply_row_moves(sheet, sorted, &moves, &skipped)?;
             }
             book.model
                 .edit_keeping_cells(|model| model.set_auto_filter(sheet.0, Some(remembered)))

@@ -19,7 +19,7 @@ fn only_dependents_are_recalculated() {
     model._set("C1", "=10");
     model.evaluate_indexed();
     let edited = set(&mut model, "A1", "5");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model._get_text("A2"), "10");
     assert_eq!(model._get_text("A3"), "11");
@@ -35,10 +35,10 @@ fn edited_formulas_and_volatile_ones() {
     model._set("D1", "=INDIRECT(\"B1\")*10");
     model.evaluate_indexed();
     let edited = set(&mut model, "C1", "=B1+100");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model._get_text("C1"), "102");
     let edited = set(&mut model, "B1", "3");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model._get_text("C1"), "103");
     assert_eq!(
         model._get_text("D1"),
@@ -46,7 +46,7 @@ fn edited_formulas_and_volatile_ones() {
         "INDIRECT is always recalculated"
     );
     let edited = set(&mut model, "A1", "50");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model._get_text("C1"), "103", "A1 no longer feeds C1");
 }
 
@@ -59,7 +59,7 @@ fn criteria_ranges_are_read_in_the_shape_of_the_sum_range() {
     model.evaluate_indexed();
     assert_eq!(model._get_text("C1"), "7");
     let edited = set(&mut model, "A3", "y");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model._get_text("C1"), "0");
 }
 
@@ -71,9 +71,9 @@ fn wide_and_tall_ranges() {
     model._set("A3", "=SUM($B$2:B3)");
     model.evaluate_indexed();
     let edited = set(&mut model, "CY3", "4");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     let edited = set(&mut model, "B3", "5");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model._get_text("A1"), "9");
     assert_eq!(model._get_text("A2"), "5");
@@ -93,7 +93,7 @@ fn nested_ranges_past_the_visit_limit_evaluate_everything() {
     }
     model.evaluate_indexed();
     let edited = set(&mut model, "B1", "7");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Full);
     assert_eq!(model._get_text("B3000"), "7");
 }
@@ -111,7 +111,7 @@ fn wide_ranges_walked_past_the_visit_limit_evaluate_everything() {
             .set_user_input(sheet, row, column, "1".to_string())
             .unwrap();
     }
-    model.evaluate_incremental(&few);
+    model.evaluate_incremental(&few, &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     let many: Vec<(u32, i32, i32)> = (29..2129).map(|column| (0, 1, column)).collect();
     for &(sheet, row, column) in &many {
@@ -119,7 +119,7 @@ fn wide_ranges_walked_past_the_visit_limit_evaluate_everything() {
             .set_user_input(sheet, row, column, "2".to_string())
             .unwrap();
     }
-    model.evaluate_incremental(&many);
+    model.evaluate_incremental(&many, &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Full);
     assert_eq!(model._get_text("AB2100"), "0");
 }
@@ -131,14 +131,14 @@ fn circular_reference_made_by_an_edit() {
     model._set("B1", "1");
     model.evaluate_indexed();
     let edited = set(&mut model, "B1", "=A1");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Full);
     assert_eq!(model._get_text("A1"), "#CIRC!");
     let edited = set(&mut model, "B1", "4");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model._get_text("A1"), "5");
     let edited = set(&mut model, "B1", "6");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model._get_text("A1"), "7");
 }
@@ -152,13 +152,13 @@ fn full_evaluations_counts_only_full_evaluations() {
     let counted = model.full_evaluations();
     assert!(counted > 0);
     let edited = set(&mut model, "A1", "5");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Incremental);
     assert_eq!(model.full_evaluations(), counted);
     model.evaluate();
     assert_eq!(model.full_evaluations(), counted + 1);
     let edited = set(&mut model, "B1", "=SEQUENCE(2)");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Full);
     assert_eq!(model.full_evaluations(), counted + 2);
 }
@@ -172,14 +172,14 @@ fn spills_fall_back_to_a_full_evaluation() {
     model.evaluate_indexed();
     assert_eq!(model._get_text("C1"), "6");
     let edited = set(&mut model, "A1", "4");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model.last_recalculation(), Recalculation::Full);
     assert_eq!(model._get_text("C1"), "10");
     let edited = set(&mut model, "B3", "x");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(model._get_text("B1"), "#SPILL!");
     let edited = set(&mut model, "D1", "1");
-    model.evaluate_incremental(&[edited]);
+    model.evaluate_incremental(&[edited], &[]);
     assert_eq!(
         model.last_recalculation(),
         Recalculation::Full,

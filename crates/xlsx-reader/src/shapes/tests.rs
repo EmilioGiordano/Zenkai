@@ -20,6 +20,7 @@ enum Atom {
     Range(i32, i32, i32, i32),
     FixedStartRange(i32, i32),
     OtherSheet(i32, i32),
+    OnSheet(&'static str, Box<Atom>),
     Columns(i32, bool, i32),
     Literal(&'static str),
     Function(&'static str, Vec<Atom>),
@@ -59,9 +60,9 @@ const LITERALS: [&str; 31] = [
     "-",
 ];
 
-fn atom() -> impl Strategy<Value = Atom> {
+fn reference() -> impl Strategy<Value = Atom> {
     let offset = -3..4i32;
-    let leaf = prop_oneof![
+    prop_oneof![
         (offset.clone(), offset.clone()).prop_map(|(r, c)| Atom::Relative(r, c)),
         (1..9i32, 1..9i32).prop_map(|(r, c)| Atom::Absolute(r, c)),
         (1..9i32, offset.clone()).prop_map(|(r, c)| Atom::MixedRow(r, c)),
@@ -73,10 +74,22 @@ fn atom() -> impl Strategy<Value = Atom> {
         )
             .prop_map(|(a, b, c, d)| Atom::Range(a, b, c, d)),
         (1..20i32, offset.clone()).prop_map(|(r, c)| Atom::FixedStartRange(r, c)),
-        (offset.clone(), offset.clone()).prop_map(|(r, c)| Atom::OtherSheet(r, c)),
         (offset.clone(), any::<bool>(), offset)
             .prop_map(|(a, fixed, b)| Atom::Columns(a, fixed, b)),
-        prop::sample::select(LITERALS.to_vec()).prop_map(Atom::Literal),
+    ]
+}
+
+fn atom() -> impl Strategy<Value = Atom> {
+    let offset = -3..4i32;
+    let leaf = prop_oneof![
+        6 => reference(),
+        1 => (offset.clone(), offset).prop_map(|(r, c)| Atom::OtherSheet(r, c)),
+        2 => (
+            prop::sample::select(vec!["'Other Sheet'", "Sheet1"]),
+            reference()
+        )
+            .prop_map(|(sheet, inner)| Atom::OnSheet(sheet, Box::new(inner))),
+        1 => prop::sample::select(LITERALS.to_vec()).prop_map(Atom::Literal),
     ];
     leaf.prop_recursive(3, 12, 3, |inner| {
         (
@@ -111,6 +124,7 @@ fn render(atom: &Atom, row: i32, column: i32) -> Option<String> {
         }
         Atom::FixedStartRange(r, c) => format!("$A${r}:{}", cell(row, column + c)?),
         Atom::OtherSheet(r, c) => format!("'Other Sheet'!{}", cell(row + r, column + c)?),
+        Atom::OnSheet(sheet, inner) => format!("{sheet}!{}", render(inner, row, column)?),
         Atom::Columns(a, fixed, b) => {
             let left = number_to_column(column + a)?;
             let dollar = if *fixed { "$" } else { "" };
@@ -349,6 +363,41 @@ fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading(
         assert_eq!(expected[0], "'Other Sheet'!R[0]C[-2]");
         assert_eq!(expected[1], "'Other Sheet'!R[-1]C[-1]");
         assert_eq!(converted_texts(&sheet, &book), expected, "{rows_per_piece}");
+    }
+}
+
+// After a sheet name the lexer reads a reference from the start of the word, whatever
+// marks or range end follow it and wherever the sheet stands in the formula.
+#[test]
+fn glued_words_after_any_reference_on_a_sheet_keep_each_cells_reading() {
+    let book = Book::new();
+    for text in [
+        "'Other Sheet'!$D$5D5+1",
+        "'Other Sheet'!D$5D5+1",
+        "'Other Sheet'!$D5D5+1",
+        "'Other Sheet'!D5:E6E6+1",
+        "'Other Sheet'!A:B2+1",
+        "'Other Sheet'!$A$5:B6B6+1",
+        "'Other Sheet'!$A:B2+1",
+        "Sheet1!D5D5+1",
+        "1+'Other Sheet'!D5D5",
+    ] {
+        let cells: BTreeMap<(i32, i32), (String, bool)> = [(5, 6), (6, 5), (7, 7)]
+            .into_iter()
+            .map(|place| (place, (text.to_string(), false)))
+            .collect();
+        for rows_per_piece in [1, 3] {
+            let sheet = scanned(&pieces(&cells, rows_per_piece), book.names());
+            let expected: Vec<String> = cells
+                .keys()
+                .map(|(row, column)| fresh_text(&book, text, *row, *column, false))
+                .collect();
+            assert_eq!(
+                converted_texts(&sheet, &book),
+                expected,
+                "{text} {rows_per_piece}"
+            );
+        }
     }
 }
 

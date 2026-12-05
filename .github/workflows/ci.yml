@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     paths-ignore:
       - "docs/**"
-      - "scripts/**"
+      - "scripts/pr/**"
       - "**.md"
       - ".claude/**"
       - ".agents/**"
@@ -13,7 +13,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "docs/**"
-      - "scripts/**"
+      - "scripts/pr/**"
       - "**.md"
       - ".claude/**"
       - ".agents/**"
@@ -23,8 +23,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Every push to next gets its own group, so a later push never replaces a pending run.
+  group: ci-${{ github.ref == 'refs/heads/next' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/next' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -33,9 +34,9 @@ env:
 
 jobs:
   check:
-    # Manual run: macOS, everything. Draft PR: fmt and clippy on Linux. Ready PR: everything on
-    # Linux, Windows and macOS. Push to main: clippy and the test artifacts on all three, to warm
-    # the cache.
+    # Manual run: macOS, everything. Draft PR: fmt and clippy on Linux. Ready PR and push to next:
+    # everything on Linux, Windows and macOS. Push to main: clippy and the test artifacts on all
+    # three, to warm the cache.
     name: Check (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -75,10 +76,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
 
       - name: Format
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref == 'refs/heads/next'
         run: cargo fmt --check
 
       - name: Clippy
@@ -94,12 +95,23 @@ jobs:
             exit 1
           fi
 
+      - name: Install cargo-nextest
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref == 'refs/heads/next'
+        uses: taiki-e/install-action@v2.90.12
+        with:
+          tool: cargo-nextest
+
+      # nextest runs every test in its own process but skips doctests, so those run apart. bash
+      # stops at the first failure; pwsh on Windows would report only the last command's code.
       - name: Test
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
-        run: cargo test
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref == 'refs/heads/next'
+        shell: bash
+        run: |
+          cargo nextest run
+          cargo test --doc
 
       - name: Build the test artifacts to warm the cache (main)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: cargo test --workspace --no-run
 
   # The vendored IronCalc crates are cargo projects of their own, so they build in parallel with
@@ -117,14 +129,26 @@ jobs:
           # Two commits so a PR can diff its merge commit against the base.
           fetch-depth: 2
 
+      # A push to next compares with the tip it replaced, which can be several commits back. When
+      # that tip cannot be fetched the range is unknown, so the suites run.
       - name: Find whether vendor/ changed
         id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ] || ! git diff --quiet HEAD^1 HEAD -- vendor/; then
-            echo "vendor=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "vendor=false" >> "$GITHUB_OUTPUT"
-          fi
+          vendor=true
+          case "$GITHUB_REF" in
+            refs/heads/main) ;;
+            refs/heads/next)
+              if git fetch --depth=1 origin "$BEFORE" && git diff --quiet "$BEFORE" HEAD -- vendor/; then
+                vendor=false
+              fi
+              ;;
+            *)
+              if git diff --quiet HEAD^1 HEAD -- vendor/; then vendor=false; fi
+              ;;
+          esac
+          echo "vendor=$vendor" >> "$GITHUB_OUTPUT"
 
       - name: Install the toolchain from rust-toolchain.toml
         if: steps.changed.outputs.vendor == 'true'
@@ -137,13 +161,13 @@ jobs:
           workspaces: |
             vendor/ironcalc_base -> target
             vendor/ironcalc -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
 
       - name: Test the vendored crates (build only on main, to warm the cache)
         if: steps.changed.outputs.vendor == 'true'
         run: |
           flags=""
-          if [ "$GITHUB_EVENT_NAME" = push ]; then flags="--no-run"; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then flags="--no-run"; fi
           for manifest in vendor/ironcalc_base/Cargo.toml vendor/ironcalc/Cargo.toml; do
             if [ -f "$manifest" ]; then
               cargo test --manifest-path "$manifest" $flags

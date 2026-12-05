@@ -13,7 +13,7 @@ use crate::user_model::history::{Diff, DiffList, RowChange};
 
 impl<'a> UserModel<'a> {
     pub(super) fn apply_undo_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
-        self.pending_recalculation.add(diff_list, &self.model);
+        self.pending_recalculation.add(diff_list);
         let mut needs_evaluation = false;
         for diff in diff_list.iter().rev() {
             match diff {
@@ -123,6 +123,30 @@ impl<'a> UserModel<'a> {
                             width: *width,
                             height: *height,
                         },
+                        old_cells,
+                        empty_rows,
+                    )?;
+                }
+                Diff::ReorderRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    moves,
+                    old_cells,
+                    empty_rows,
+                } => {
+                    needs_evaluation = true;
+                    self.restore_rows_in(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        moves.iter().map(|(_, target)| *target),
                         old_cells,
                         empty_rows,
                     )?;
@@ -331,14 +355,17 @@ impl<'a> UserModel<'a> {
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     for (i, row_data) in old_data.iter().enumerate() {
                         let r = *row + i as i32;
-                        if let Some(row_style) = row_data.row.clone() {
-                            worksheet.rows.push(row_style);
-                        }
                         worksheet.sheet_data.insert_row(
                             r,
                             row_data.data.iter().map(|(c, cell)| (*c, cell.clone())),
                         );
                     }
+                    worksheet.insert_row_entries(
+                        old_data
+                            .iter()
+                            .filter_map(|row_data| row_data.row.clone())
+                            .collect(),
+                    );
                 }
                 Diff::InsertColumns {
                     sheet,
@@ -553,6 +580,8 @@ impl<'a> UserModel<'a> {
                         worksheet.update_cell(row, column, cell.clone())?;
                     }
                     worksheet.rows = old_data.rows.clone();
+                    // A step read from bytes may list them in any order.
+                    worksheet.sort_row_entries();
                     worksheet.cols = old_data.cols.clone();
                     worksheet.show_grid_lines = old_data.show_grid_lines;
                     worksheet.default_sizes = old_data.default_sizes;
@@ -756,7 +785,7 @@ impl<'a> UserModel<'a> {
 
     /// Applies diff list
     pub(super) fn apply_diff_list(&mut self, diff_list: &DiffList) -> Result<(), String> {
-        self.pending_recalculation.add(diff_list, &self.model);
+        self.pending_recalculation.add(diff_list);
         let mut needs_evaluation = false;
         for diff in diff_list {
             match diff {
@@ -829,6 +858,27 @@ impl<'a> UserModel<'a> {
                             height: *height,
                         },
                         removed_rows,
+                    )?;
+                }
+                Diff::ReorderRows {
+                    sheet,
+                    row,
+                    column,
+                    width,
+                    height,
+                    moves,
+                    ..
+                } => {
+                    needs_evaluation = true;
+                    self.permute_rows(
+                        &Area {
+                            sheet: *sheet,
+                            row: *row,
+                            column: *column,
+                            width: *width,
+                            height: *height,
+                        },
+                        moves,
                     )?;
                 }
                 Diff::FillStyle {

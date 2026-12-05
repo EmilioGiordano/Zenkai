@@ -1,17 +1,20 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::scroll::ScrollbarAxis;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::Rgb;
 
 use super::Workspace;
+use super::dialog_controls::dialog_panel;
 use crate::actions::{
     ApplyTabColor, CloseTabColor, FocusNextControl, FocusPreviousControl, TabColorDown,
     TabColorEnd, TabColorHome, TabColorLeft, TabColorRight, TabColorUp,
 };
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::document::Document;
-use crate::focus_ring::focus_ring;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
 use crate::scroll_thumb;
 use crate::sheet_tabs;
@@ -26,8 +29,7 @@ const CARD_TOP: f32 = 96.0;
 const CARD_BOTTOM_MARGIN: f32 = 16.0;
 const NONE_ROW_HEIGHT: f32 = 28.0;
 // Everything in the card outside the swatch region: title, caption, No color, hint, padding, gaps.
-const CARD_CHROME_HEIGHT: f32 = 172.0;
-const CHECK: &str = "✓";
+const CARD_CHROME_HEIGHT: f32 = 196.0;
 
 fn paint(color: Rgb) -> Hsla {
     rgb(color.0).into()
@@ -39,6 +41,9 @@ fn spacer(height: f32) -> Div {
 
 impl Workspace {
     pub(super) fn open_tab_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fill_series_is_open() || self.condfmt_sheet_locked() {
+            return;
+        }
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -228,12 +233,12 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let color = swatch.rgb();
         let marked = card.state.marked() == Some(swatch);
         let focused = card
             .handle_of(swatch)
-            .is_some_and(|handle| handle.is_focused(window));
+            .is_some_and(|handle| keyboard_focus(handle, window, cx));
         let mut element =
             div()
                 .id(("tab-swatch", swatch.index()))
@@ -248,10 +253,10 @@ impl Workspace {
                 .rounded_sm()
                 .bg(paint(color))
                 .border_1()
-                .border_color(theme.muted_foreground)
+                .border_color(calm.control_border)
                 .cursor_pointer()
-                .when(marked, |el| el.border_2().border_color(theme.foreground))
-                .when(focused, |el| el.shadow(focus_ring(theme)))
+                .when(marked, |el| el.border_2().border_color(calm.ink))
+                .when(focused, |el| el.shadow(calm.gap_focus(calm.dialog_bg)))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     this.hover_swatch(swatch, *hovered, cx)
                 }))
@@ -260,10 +265,9 @@ impl Workspace {
                 }))
                 .when(marked, |el| {
                     el.child(
-                        div()
-                            .text_xs()
-                            .text_color(paint(glyph_color(color)))
-                            .child(CHECK),
+                        Icon::new(IconName::Check)
+                            .size_3()
+                            .text_color(paint(glyph_color(color))),
                     )
                 });
         if let Some(handle) = card.handle_of(swatch) {
@@ -297,14 +301,16 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let calm = Calm::of(cx);
         let label = |text: &'static str| {
             div()
                 .h(rem_px(LABEL_HEIGHT))
                 .flex_none()
                 .flex()
                 .items_center()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(calm.muted_text)
                 .child(text)
         };
         let mut region = v_flex()
@@ -318,7 +324,7 @@ impl Workspace {
             .when(scrolls, |el| el.pr(rem_px(REGION_PADDING + SCROLL_GUTTER)))
             .child(label(t!("tab_color.theme")))
             .child(spacer(LABEL_GAP));
-        let thumb = cx.theme().muted_foreground;
+        let thumb = calm.muted_text;
         for row in 0..THEME_ROWS {
             if row == 1 {
                 region = region.child(spacer(SWATCH_GAP + TINT_GAP));
@@ -346,6 +352,7 @@ impl Workspace {
             .child(scroll_thumb::overlay(
                 &card.scroll,
                 "tab-color-scrollbar",
+                ScrollbarAxis::Vertical,
                 thumb,
             ))
     }
@@ -363,7 +370,7 @@ impl Workspace {
         let scrolls =
             region_scrolls(cap_units, CARD_CHROME_HEIGHT) || card.scroll.max_offset().y > px(0.0);
         let region = self.render_swatch_region(card, scrolls, window, cx);
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         let caption = match card.state.caption() {
             Caption::Swatch(swatch) => card.state.name_of(swatch),
             Caption::Outside(color) => {
@@ -371,62 +378,63 @@ impl Workspace {
             }
             Caption::Blank => SharedString::default(),
         };
-        let none_focused = card.focus.none.is_focused(window);
-        let none_row = h_flex()
-            .id("tab-color-none")
-            .track_focus(&card.focus.none)
-            .role(Role::Button)
-            .aria_label(t!("tab_color.none"))
-            .h(rem_px(NONE_ROW_HEIGHT))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .cursor_pointer()
-            .when(none_focused, |row| row.shadow(focus_ring(theme)))
-            .on_click(cx.listener(|this, _, window, cx| this.apply_tab_color(None, window, cx)))
-            .child(
-                div()
-                    .w(rem_px(SWATCH_SIZE * 0.8))
-                    .child(if card.state.no_color_marked() {
-                        CHECK
-                    } else {
-                        ""
-                    }),
-            )
-            .child(div().text_sm().child(t!("tab_color.none")));
-        let panel = v_flex()
+        let none_focused = keyboard_focus(&card.focus.none, window, cx);
+        let none_row = field_surface(
+            h_flex()
+                .id("tab-color-none")
+                .track_focus(&card.focus.none)
+                .role(Role::Button)
+                .aria_label(t!("tab_color.none"))
+                .h(rem_px(NONE_ROW_HEIGHT))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .items_center()
+                .cursor_pointer(),
+            &calm,
+            if none_focused {
+                FieldMode::KeyboardFocused
+            } else {
+                FieldMode::Rest
+            },
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.apply_tab_color(None, window, cx)))
+        .child(
+            div()
+                .w(rem_px(SWATCH_SIZE * 0.8))
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(
+                    card.state
+                        .no_color_marked()
+                        .then(|| Icon::new(IconName::Check).size_3p5().text_color(calm.ink)),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(calm.ink)
+                .child(t!("tab_color.none")),
+        );
+        let panel = dialog_panel(&calm, card_width(scrolls))
             .id("tab-color-card")
             .key_context("TabColorCard")
             .track_focus(&card.focus.card)
             .role(Role::Dialog)
             .aria_label(t!("tab_color.title"))
-            .occlude()
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_tab_color_focus(window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_tab_color_focus(window, cx)
             }))
-            .w(rem_px(card_width(scrolls)))
             .max_h(cap)
-            .p_4()
-            .gap_3()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(calm.ink)
                     .child(t!("tab_color.title")),
             )
             .child(region)
@@ -439,14 +447,14 @@ impl Workspace {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(caption),
             )
             .child(none_row)
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(t!("tab_color.hint")),
             );
         Some(

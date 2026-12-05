@@ -278,17 +278,23 @@ fn hiding_and_showing_follow_the_first_entry_of_a_row_that_has_two() {
     assert_eq!(rows_of(&model), hidden);
 }
 
-#[test]
-fn an_edit_on_a_row_keeps_the_other_rows_where_they_were() {
+// The entries as a file can list them, read the way a file is.
+fn loaded(rows: Vec<Row>) -> UserModel<'static> {
     let mut model = new_empty_user_model();
-    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+    model.model.workbook.worksheet_mut(0).unwrap().rows = rows;
+    UserModel::from_bytes(&model.to_bytes(), "en").unwrap()
+}
+
+#[test]
+fn a_new_row_entry_takes_its_place_in_row_order() {
+    let mut model = loaded(vec![
         row(9, 10.0, false),
         row(2, 10.0, false),
         row(5, 10.0, false),
-    ];
+    ]);
     model.set_row_heights(0, &[(2, 62.5), (7, 62.5)]).unwrap();
     let order: Vec<i32> = rows_of(&model).iter().map(|row| row.r).collect();
-    assert_eq!(order, [9, 2, 5, 7]);
+    assert_eq!(order, [2, 5, 7, 9]);
 }
 
 #[test]
@@ -326,14 +332,22 @@ fn hostile_overlapping_entries_are_resolved_without_visiting_every_column_of_eac
 }
 
 #[test]
-fn a_duplicate_row_that_is_not_next_to_its_first_stays_where_it_is() {
-    let mut model = new_empty_user_model();
-    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+fn a_duplicate_row_read_after_another_row_moves_behind_its_first_on_load() {
+    let mut model = loaded(vec![
         row(3, 10.0, false),
         row(5, 10.0, false),
         row(3, 20.0, false),
-    ];
+    ]);
     let before = rows_of(&model);
+    assert_eq!(
+        before,
+        [
+            row(3, 10.0, false),
+            row(3, 20.0, false),
+            row(5, 10.0, false)
+        ]
+    );
+    assert_eq!(model.get_row_height(0, 3).unwrap(), 15.625);
     model.set_row_heights(0, &[(3, 62.5)]).unwrap();
     let after = rows_of(&model);
     assert_eq!(after[1..], before[1..]);
@@ -345,21 +359,22 @@ fn a_duplicate_row_that_is_not_next_to_its_first_stays_where_it_is() {
     assert_eq!(rows_of(&model), after);
     model.undo().unwrap();
     model.set_rows_hidden_in_bulk(0, 3, 3, true).unwrap();
-    assert_eq!(rows_of(&model)[2], before[2]);
+    assert_eq!(rows_of(&model)[1..], before[1..]);
     model.undo().unwrap();
     assert_eq!(rows_of(&model), before);
 }
 
 #[test]
 fn a_row_that_got_an_entry_loses_it_and_the_others_do_not_move_on_undo() {
-    let mut model = new_empty_user_model();
-    model.model.workbook.worksheet_mut(0).unwrap().rows = vec![
+    let mut model = loaded(vec![
         row(3, 10.0, false),
         row(5, 10.0, false),
         row(3, 20.0, false),
-    ];
+    ]);
     let before = rows_of(&model);
     model.set_row_heights(0, &[(4, 62.5)]).unwrap();
+    let order: Vec<i32> = rows_of(&model).iter().map(|row| row.r).collect();
+    assert_eq!(order, [3, 3, 4, 5]);
     model.undo().unwrap();
     assert_eq!(rows_of(&model), before);
 }

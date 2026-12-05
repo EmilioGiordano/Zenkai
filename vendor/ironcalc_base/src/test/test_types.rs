@@ -10,7 +10,9 @@ fn alignment_default() {
         Alignment {
             horizontal: HorizontalAlignment::General,
             vertical: VerticalAlignment::Bottom,
-            wrap_text: false
+            wrap_text: false,
+            shrink_to_fit: false,
+            text_rotation: None
         }
     );
 

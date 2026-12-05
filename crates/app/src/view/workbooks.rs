@@ -376,13 +376,20 @@ impl Workspace {
             document.view = view;
         }
         self.clipboard_source = None;
+        self.error_menu = None;
+        self.error_state = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         self.format_dialog = None;
         self.tab_color = None;
         self.unhide = None;
         self.size_dialog = None;
+        self.paste_special = None;
+        self.reset_paste_special_run(cx);
         self.duplicates = Duplicates::Idle;
+        self.close_condfmt_dialog();
+        self.reset_text_columns();
+        self.reset_goal_seek(cx);
         self.chart = None;
         self.rename = None;
         self.go_to = None;
@@ -855,7 +862,12 @@ impl Workspace {
             }
             let update = this.update(cx, |this, cx| {
                 if adopted && let Some(document) = this.documents.get_mut(id) {
-                    document.mark_recovery_adopted();
+                    // A save that ran meanwhile removed the copy and the document no longer
+                    // stands on it; a copy moved after that is replaced or removed by the next
+                    // autosave.
+                    if document.restored {
+                        document.mark_recovery_adopted();
+                    }
                 }
                 this.persist_session(cx)
             });

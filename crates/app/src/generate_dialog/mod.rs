@@ -56,17 +56,28 @@ struct Ready {
 struct ColumnInputs {
     header: Entity<InputState>,
     blanks: Entity<InputState>,
+    unique_focus: FocusHandle,
 }
 
 struct OptionsPanel {
     column: usize,
+    trigger: FocusHandle,
     inputs: Vec<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
 
 enum Panel {
-    Type(usize),
+    Type { column: usize, trigger: FocusHandle },
     Options(OptionsPanel),
+}
+
+impl Panel {
+    fn trigger(&self) -> &FocusHandle {
+        match self {
+            Panel::Type { trigger, .. } => trigger,
+            Panel::Options(panel) => &panel.trigger,
+        }
+    }
 }
 
 pub struct GenerateDialog {
@@ -85,6 +96,10 @@ pub struct GenerateDialog {
     problem: Option<WriteIssue>,
     outgoing: Option<Write>,
     focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    add_focus: FocusHandle,
+    headers_focus: FocusHandle,
+    run_focus: FocusHandle,
     _fields: Vec<Subscription>,
     _column_fields: Vec<Subscription>,
 }
@@ -152,6 +167,10 @@ impl GenerateDialog {
             problem: None,
             outgoing: None,
             focus: cx.focus_handle(),
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            add_focus: cx.focus_handle().tab_stop(true),
+            headers_focus: cx.focus_handle().tab_stop(true),
+            run_focus: cx.focus_handle().tab_stop(true),
             _fields: fields,
             _column_fields: Vec::new(),
         };
@@ -162,6 +181,11 @@ impl GenerateDialog {
 
     pub fn target(&self) -> Target {
         self.target
+    }
+
+    #[cfg(test)]
+    pub(crate) fn range_text(&self) -> String {
+        self.draft.range_text()
     }
 
     pub fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,7 +236,11 @@ impl GenerateDialog {
                     }
                 },
             ));
-            self.columns.push(ColumnInputs { header, blanks });
+            self.columns.push(ColumnInputs {
+                header,
+                blanks,
+                unique_focus: cx.focus_handle().tab_stop(true),
+            });
         }
     }
 
@@ -251,27 +279,44 @@ impl GenerateDialog {
     }
 
     // Escape closes the open dropdown or popover first, then the dialog.
-    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.panel.take().is_some() {
-            cx.notify();
-        } else {
+    pub(crate) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dismiss_panel(window, cx) {
             cx.emit(DialogEvent::Close);
         }
     }
 
     // A click outside a panel closes it before the click reaches its trigger, so a trigger
     // always opens and never has to tell whether its own panel is showing.
-    fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.panel = None;
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_panel(window, cx);
+    }
+
+    // The focus was inside the panel that leaves, and a focus that leaves the tree would take
+    // Escape with it: it goes back to the trigger that opened the panel.
+    fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.panel.take() else {
+            return false;
+        };
+        window.focus(panel.trigger(), cx);
+        cx.notify();
+        true
+    }
+
+    fn open_type_menu(&mut self, column: usize, trigger: &FocusHandle, cx: &mut Context<Self>) {
+        self.panel = Some(Panel::Type {
+            column,
+            trigger: trigger.clone(),
+        });
         cx.notify();
     }
 
-    fn open_type_menu(&mut self, column: usize, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Type(column));
-        cx.notify();
-    }
-
-    fn open_options(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_options(
+        &mut self,
+        column: usize,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let values = options::fields(&self.draft.columns()[column].kind);
         let inputs: Vec<Entity<InputState>> = values
             .iter()
@@ -293,6 +338,7 @@ impl GenerateDialog {
         }
         self.panel = Some(Panel::Options(OptionsPanel {
             column,
+            trigger: trigger.clone(),
             inputs,
             _subscriptions: subscriptions,
         }));
@@ -312,9 +358,15 @@ impl GenerateDialog {
         self.changed(cx);
     }
 
-    fn choose_kind(&mut self, column: usize, choice: KindChoice, cx: &mut Context<Self>) {
+    fn choose_kind(
+        &mut self,
+        column: usize,
+        choice: KindChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.draft.set_kind_choice(column, choice);
-        self.panel = None;
+        self.dismiss_panel(window, cx);
         self.changed(cx);
     }
 
@@ -342,9 +394,10 @@ impl GenerateDialog {
     fn discard_header(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.draft.discard(column);
         let original = self.draft.columns()[column].header.clone();
-        self.columns[column]
-            .header
-            .update(cx, |input, cx| input.set_value(original, window, cx));
+        let header = self.columns[column].header.clone();
+        header.update(cx, |input, cx| input.set_value(original, window, cx));
+        let handle = header.focus_handle(cx);
+        window.focus(&handle, cx);
         self.changed(cx);
     }
 
@@ -369,6 +422,7 @@ impl GenerateDialog {
     fn remove_column(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.draft.remove_added_column(column);
         self.rebuild_columns(window, cx);
+        window.focus(&self.add_focus, cx);
         self.changed(cx);
     }
 }

@@ -195,6 +195,8 @@ pub struct WorksheetView {
 pub struct Worksheet {
     pub dimension: String,
     pub cols: Vec<Col>,
+    /// Sorted by row. The entries of a row keep the order the file gave them, and the
+    /// first is the one in force; [Worksheet::row_entry] finds it by binary search.
     pub rows: Vec<Row>,
     pub name: String,
     pub sheet_data: CellStore,
@@ -720,21 +722,52 @@ impl Display for FontScheme {
     }
 }
 
+// ST_UnderlineValues simple type (§18.18.85).
+#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone, Copy, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FontUnderline {
+    #[default]
+    None,
+    Single,
+    Double,
+    SingleAccounting,
+    DoubleAccounting,
+}
+
+impl FontUnderline {
+    pub fn is_none(&self) -> bool {
+        *self == FontUnderline::None
+    }
+}
+
+impl Display for FontUnderline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            FontUnderline::None => write!(formatter, "none"),
+            FontUnderline::Single => write!(formatter, "single"),
+            FontUnderline::Double => write!(formatter, "double"),
+            FontUnderline::SingleAccounting => write!(formatter, "singleAccounting"),
+            FontUnderline::DoubleAccounting => write!(formatter, "doubleAccounting"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Clone)]
 pub struct Font {
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub strike: bool,
-    #[serde(default = "default_as_false")]
-    #[serde(skip_serializing_if = "is_false")]
-    pub u: bool, // seems that Excel supports a bit more - double underline / account underline etc.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "FontUnderline::is_none")]
+    pub u: FontUnderline,
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub b: bool,
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub i: bool,
-    pub sz: i32,
+    // In points; Excel allows fractional sizes such as 10.5.
+    pub sz: f64,
     #[serde(skip_serializing_if = "Color::is_none")]
     #[serde(default)]
     pub color: Color,
@@ -752,10 +785,10 @@ impl Default for Font {
     fn default() -> Self {
         Font {
             strike: false,
-            u: false,
+            u: FontUnderline::None,
             b: false,
             i: false,
-            sz: 12,
+            sz: 12.0,
             color: Color::None,
             name: "Inter".to_string(),
             family: 2,
@@ -852,6 +885,14 @@ pub struct Alignment {
     #[serde(default = "default_as_false")]
     #[serde(skip_serializing_if = "is_false")]
     pub wrap_text: bool,
+    #[serde(default = "default_as_false")]
+    #[serde(skip_serializing_if = "is_false")]
+    pub shrink_to_fit: bool,
+    // The file's raw `textRotation`: 0 or absent is flat, 255 is stacked. Kept as read,
+    // including the out-of-range 181..254 seen in the wild, so a save never loses data.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_rotation: Option<u16>,
 }
 
 #[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]

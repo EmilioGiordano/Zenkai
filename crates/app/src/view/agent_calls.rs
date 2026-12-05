@@ -202,7 +202,7 @@ impl Workspace {
             .map(|info| info.name.clone())
             .ok_or_else(|| ToolError::UnknownSheet(format!("#{}", document.sheet.0 + 1)))?;
         let range = if self.documents.active_id() == Some(id) {
-            self.selection(cx)
+            self.primary_area(cx)
         } else {
             document.view.selection.range()
         };

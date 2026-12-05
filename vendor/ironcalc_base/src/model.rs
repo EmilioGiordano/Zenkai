@@ -38,7 +38,7 @@ use crate::{
 };
 
 use crate::arithmetic::{BYTES_PER_ELEMENT, MAX_TEXT_ARRAY_BYTES};
-use crate::cf_runs::CfRun;
+use crate::cf_runs::CfSheet;
 use crate::criteria_ranges::CriteriaRanges;
 use crate::incremental::{circular_cells_fit, Dependencies, Recalculation};
 use crate::lookup_indexes::LookupIndexes;
@@ -235,7 +235,7 @@ pub struct Model<'a> {
     /// What each conditional formatting rule gave to its cells, per sheet in priority
     /// order. Rebuilt by evaluate_conditional_formatting(), and updated for the cells an
     /// incremental recalculation changed.
-    pub(crate) cf_runs: Vec<Vec<CfRun>>,
+    pub(crate) cf_runs: Vec<CfSheet>,
     /// Results of the rule being evaluated: (row, column, result, stops the rules below).
     pub(crate) cf_sink: Vec<(i32, i32, CfCellResult, bool)>,
     /// Which formulas refer to which cells, for incremental recalculation.
@@ -567,6 +567,20 @@ impl<'a> Model<'a> {
     /// Assumes the workbook has already been evaluated (cell values are up-to-date).
     /// Returns `None` if the formula is invalid or does not produce a number.
     pub(crate) fn evaluate_formula(&mut self, formula: &str, sheet: u32) -> Option<f64> {
+        match self.evaluate_formula_value(formula, sheet)? {
+            CalcResult::Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a formula string on a sheet as [Model::evaluate_formula] does, returning
+    /// whatever value it gives. Returns `None` if the formula is empty or the sheet does
+    /// not exist.
+    pub(crate) fn evaluate_formula_value(
+        &mut self,
+        formula: &str,
+        sheet: u32,
+    ) -> Option<CalcResult> {
         let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
         if body.is_empty() {
             return None;
@@ -583,10 +597,7 @@ impl<'a> Model<'a> {
             row: 1,
             column: 1,
         };
-        match self.evaluate_node_in_context(&node, context_index) {
-            CalcResult::Number(n) => Some(n),
-            _ => None,
-        }
+        Some(self.evaluate_node_in_context(&node, context_index))
     }
 
     // Only the ordering of spill cells in `evaluate` reads what supports a cell; recording
@@ -1809,7 +1820,7 @@ impl<'a> Model<'a> {
     }
 
     fn from_workbook_with_open(
-        workbook: Workbook,
+        mut workbook: Workbook,
         language_id: &str,
         budget_bytes: u64,
         open: crate::unknown_functions::UnknownFunctionOpen,
@@ -1827,6 +1838,9 @@ impl<'a> Model<'a> {
                 "Error parsing workbook: the AutoFilter of sheet '{}' lies outside it",
                 sheet.name
             ));
+        }
+        for worksheet in &mut workbook.worksheets {
+            worksheet.sort_row_entries();
         }
         let parsed_formulas = Vec::new();
         let worksheets = &workbook.worksheets;
@@ -3104,7 +3118,7 @@ impl<'a> Model<'a> {
     }
 
     // Helper function that returns a defined name given the name and scope
-    fn get_parsed_defined_name(
+    pub(crate) fn get_parsed_defined_name(
         &self,
         name: &str,
         scope: Option<u32>,
@@ -3848,31 +3862,7 @@ impl<'a> Model<'a> {
     /// Returns the style index for cell (`sheet`, `row`, `column`)
     pub fn get_cell_style_index(&self, sheet: u32, row: i32, column: i32) -> Result<i32, String> {
         // First check the cell, then row, the column
-        let cell = self.workbook.worksheet(sheet)?.cell(row, column);
-
-        match cell {
-            Some(cell) => Ok(cell.get_style()),
-            None => {
-                let rows = &self.workbook.worksheet(sheet)?.rows;
-                for r in rows {
-                    if r.r == row {
-                        if r.custom_format {
-                            return Ok(r.s);
-                        }
-                        break;
-                    }
-                }
-                let cols = &self.workbook.worksheet(sheet)?.cols;
-                for c in cols.iter() {
-                    let min = c.min;
-                    let max = c.max;
-                    if column >= min && column <= max {
-                        return Ok(c.style.unwrap_or(0));
-                    }
-                }
-                Ok(0)
-            }
-        }
+        Ok(self.workbook.worksheet(sheet)?.get_style(row, column))
     }
 
     /// Returns the style for cell (`sheet`, `row`, `column`)
@@ -4296,14 +4286,10 @@ impl<'a> Model<'a> {
     /// Returns the style object of a row, if any
     pub fn get_row_style(&self, sheet: u32, row: i32) -> Result<Option<Style>, String> {
         if let Some(worksheet) = self.workbook.worksheets.get(sheet as usize) {
-            let rows = &worksheet.rows;
-            for r in rows {
-                if row == r.r {
-                    let style = self.workbook.styles.get_style(r.s)?;
-                    return Ok(Some(style));
-                }
+            match worksheet.row_entry(row) {
+                Some(r) => Ok(Some(self.workbook.styles.get_style(r.s)?)),
+                None => Ok(None),
             }
-            Ok(None)
         } else {
             Err("Invalid sheet".to_string())
         }

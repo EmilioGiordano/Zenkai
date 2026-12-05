@@ -5,12 +5,17 @@ use crate::formatter::dates::{convert_to_serial_number, from_excel_date};
 use crate::{
     calc_result::CalcResult,
     cell::CellValue,
+    cf_runs::cell_with_value,
     cf_types::{
         CfCellResult, CfDataBar, CfIcon, CfRating, CfRule, CfRuleInput, Cfvo, ColorScaleThreshold,
         ConditionalFormatting, ConditionalFormattingView, ExtendedStyle, Icon, IconThreshold,
         PeriodType, TextOperator, ValueOperator,
     },
-    expressions::types::{CellReferenceIndex, CellReferenceRC},
+    expressions::{
+        parser::{stringify::to_english_string, Node},
+        types::{CellReferenceIndex, CellReferenceRC},
+    },
+    functions::util::compare_values,
     types::{Color, DateSystem, Dxf},
     Model,
 };
@@ -118,6 +123,83 @@ fn parse_cf_date_bound(value: &str, date_system: DateSystem) -> Option<f64> {
     }
     let serial = trimmed.parse::<f64>().ok()?.floor();
     Some(date_system.to_1900(serial as i64) as f64)
+}
+
+// The top-left cell of the box around `areas`, which the formulas of a rule are relative
+// to, as `parse_cf_rule_formula` reads them.
+fn top_left(areas: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+    areas
+        .iter()
+        .map(|&(row, column, _, _)| (row, column))
+        .reduce(|(top, left), (row, column)| (top.min(row), left.min(column)))
+}
+
+// A range or an array as a bound compares with nothing; an empty cell compares as Excel
+// compares it with the cell's value.
+fn scalar_bound(value: CalcResult) -> Option<CalcResult> {
+    match value {
+        CalcResult::EmptyArg => Some(CalcResult::EmptyCell),
+        CalcResult::Number(_)
+        | CalcResult::String(_)
+        | CalcResult::Boolean(_)
+        | CalcResult::EmptyCell => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether `value` passes a cellIs rule, compared as Excel's comparison operators compare:
+/// text above every number and booleans above text, text without case, and a blank as 0,
+/// "" or FALSE, so Less Than 5 formats empty cells as Excel does. An error passes nothing.
+/// Between takes its two bounds in either order.
+fn cell_is_matches(
+    operator: &ValueOperator,
+    value: &CalcResult,
+    (first, second): &(CalcResult, CalcResult),
+) -> bool {
+    if matches!(value, CalcResult::Error { .. }) {
+        return false;
+    }
+    let order = |bound: &CalcResult| compare_values(value, bound);
+    match operator {
+        ValueOperator::Equal => order(first) == 0,
+        ValueOperator::NotEqual => order(first) != 0,
+        ValueOperator::GreaterThan => order(first) > 0,
+        ValueOperator::GreaterThanOrEqual => order(first) >= 0,
+        ValueOperator::LessThan => order(first) < 0,
+        ValueOperator::LessThanOrEqual => order(first) <= 0,
+        ValueOperator::Between | ValueOperator::NotBetween => {
+            let (low, high) = if compare_values(first, second) > 0 {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let inside = order(low) >= 0 && order(high) <= 0;
+            inside == matches!(operator, ValueOperator::Between)
+        }
+    }
+}
+
+/// Whether `value` passes a text rule as the formula Excel writes for it decides:
+/// SEARCH, LEFT and RIGHT read a number or a boolean as its text and a blank as "", and an
+/// error makes the formula an error, which only "does not contain" (ISERROR) turns into a
+/// match. Equals compares text alone, as `A1="text"` does. `search` is lowercase.
+fn text_rule_matches(operator: &TextOperator, value: &CalcResult, search: &str) -> bool {
+    let text = match (operator, value) {
+        (_, CalcResult::Error { .. }) => return *operator == TextOperator::DoesNotContain,
+        (_, CalcResult::String(text)) => text.to_lowercase(),
+        (_, CalcResult::EmptyCell) => String::new(),
+        (TextOperator::Equals, _) => return false,
+        (_, CalcResult::Number(number)) => format!("{number}"),
+        (_, CalcResult::Boolean(boolean)) => boolean.to_string(),
+        _ => return false,
+    };
+    match operator {
+        TextOperator::Contains => text.contains(search),
+        TextOperator::DoesNotContain => !text.contains(search),
+        TextOperator::BeginsWith => text.starts_with(search),
+        TextOperator::EndsWith => text.ends_with(search),
+        TextOperator::Equals => text == search,
+    }
 }
 
 /// Stable string key for a CellValue, used for duplicate detection.
@@ -563,44 +645,88 @@ impl<'a> Model<'a> {
         stop_if_true: bool,
         ranges: &[(i32, i32, i32, i32)],
     ) {
-        let threshold = match self.evaluate_formula(formula, sheet) {
-            Some(v) => v,
-            None => return,
+        let Some(bounds) = self.cell_is_bounds(sheet, formula, formula2) else {
+            return;
         };
-        let threshold2 = formula2.and_then(|f| self.evaluate_formula(f, sheet));
-
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
-                for col in c1..=c2 {
-                    if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
+                for column in c1..=c2 {
+                    // A position without a value takes the result the whole rule keeps for
+                    // blanks (`cf_blank_results`), so a rule over whole columns does not
+                    // keep one per row.
+                    let value = match self
+                        .workbook
+                        .worksheets
+                        .get(sheet as usize)
+                        .and_then(|worksheet| cell_with_value(&worksheet.sheet_data, row, column))
                     {
-                        let matches = match operator {
-                            ValueOperator::Equal => (v - threshold).abs() < f64::EPSILON,
-                            ValueOperator::GreaterThan => v > threshold,
-                            ValueOperator::GreaterThanOrEqual => v >= threshold,
-                            ValueOperator::LessThan => v < threshold,
-                            ValueOperator::LessThanOrEqual => v <= threshold,
-                            ValueOperator::NotEqual => (v - threshold).abs() >= f64::EPSILON,
-                            ValueOperator::Between => {
-                                let t2 = threshold2.unwrap_or(threshold);
-                                v >= threshold.min(t2) && v <= threshold.max(t2)
-                            }
-                            ValueOperator::NotBetween => {
-                                let t2 = threshold2.unwrap_or(threshold);
-                                v < threshold.min(t2) || v > threshold.max(t2)
-                            }
-                        };
-                        if matches {
-                            self.record_cf_result(
-                                row,
-                                col,
-                                CfCellResult::Dxf(dxf_id),
-                                stop_if_true,
-                            );
+                        Some(cell) => {
+                            self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
                         }
+                        None => continue,
+                    };
+                    if cell_is_matches(operator, &value, &bounds) {
+                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
                     }
                 }
             }
+        }
+    }
+
+    // The values a cellIs rule compares with, `None` when one is an error, which formats
+    // no cell, as the comparison in Excel gives an error.
+    fn cell_is_bounds(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+        formula2: Option<&str>,
+    ) -> Option<(CalcResult, CalcResult)> {
+        let first = scalar_bound(self.evaluate_formula_value(formula, sheet)?)?;
+        let second = match formula2 {
+            Some(formula2) => scalar_bound(self.evaluate_formula_value(formula2, sheet)?)?,
+            None => first.clone(),
+        };
+        Some((first, second))
+    }
+
+    /// What a rule gives to the positions of its range that hold no cell, which it does
+    /// not record one by one. Only cellIs and text rules format a blank: Excel compares it
+    /// as 0, as "" or as FALSE, and searches in it as "".
+    pub(crate) fn cf_blank_results(
+        &mut self,
+        sheet: u32,
+        rule: &CfRule,
+    ) -> Vec<(CfCellResult, bool)> {
+        let blank = CalcResult::EmptyCell;
+        let (formats_blank, dxf_id, stop_if_true) = match rule {
+            CfRule::CellIs {
+                operator,
+                formula,
+                formula2,
+                dxf_id,
+                stop_if_true,
+            } => (
+                self.cell_is_bounds(sheet, formula, formula2.as_deref())
+                    .is_some_and(|bounds| cell_is_matches(operator, &blank, &bounds)),
+                dxf_id,
+                stop_if_true,
+            ),
+            CfRule::Text {
+                operator,
+                value,
+                dxf_id,
+                stop_if_true,
+            } => (
+                text_rule_matches(operator, &blank, &value.to_lowercase()),
+                dxf_id,
+                stop_if_true,
+            ),
+            _ => return Vec::new(),
+        };
+        if formats_blank {
+            vec![(CfCellResult::Dxf(*dxf_id), *stop_if_true)]
+        } else {
+            Vec::new()
         }
     }
 
@@ -703,25 +829,21 @@ impl<'a> Model<'a> {
         let search = value.to_lowercase();
         for &(r1, c1, r2, c2) in ranges {
             for row in r1..=r2 {
-                for col in c1..=c2 {
-                    if let Ok(CellValue::String(s)) = self.get_cell_value_by_index(sheet, row, col)
+                for column in c1..=c2 {
+                    // A position without a value takes the rule's result for blanks.
+                    let cell_value = match self
+                        .workbook
+                        .worksheets
+                        .get(sheet as usize)
+                        .and_then(|worksheet| cell_with_value(&worksheet.sheet_data, row, column))
                     {
-                        let cell_lower = s.to_lowercase();
-                        let matches = match operator {
-                            TextOperator::Contains => cell_lower.contains(search.as_str()),
-                            TextOperator::DoesNotContain => !cell_lower.contains(search.as_str()),
-                            TextOperator::BeginsWith => cell_lower.starts_with(search.as_str()),
-                            TextOperator::EndsWith => cell_lower.ends_with(search.as_str()),
-                            TextOperator::Equals => cell_lower == search.as_str(),
-                        };
-                        if matches {
-                            self.record_cf_result(
-                                row,
-                                col,
-                                CfCellResult::Dxf(dxf_id),
-                                stop_if_true,
-                            );
+                        Some(cell) => {
+                            self.get_cell_value(cell, CellReferenceIndex { sheet, row, column })
                         }
+                        None => continue,
+                    };
+                    if text_rule_matches(operator, &cell_value, &search) {
+                        self.record_cf_result(row, column, CfCellResult::Dxf(dxf_id), stop_if_true);
                     }
                 }
             }
@@ -1040,6 +1162,12 @@ impl<'a> Model<'a> {
     }
 
     // -----------------------------------------------------------------------
+
+    /// Whether a conditional formatting rule gave something to (`sheet`, `row`, `column`) in
+    /// the last evaluation. Without it the cell shows its own style.
+    pub fn is_conditionally_formatted(&self, sheet: u32, row: i32, column: i32) -> bool {
+        !self.cf_results(sheet, row, column).is_empty()
+    }
 
     /// Returns the extended cell style for (`sheet`, `row`, `column`), including
     /// any conditional-formatting overlay computed by the last evaluate() call.
@@ -1504,6 +1632,19 @@ impl<'a> Model<'a> {
         Ok(self.workbook.styles.dxfs.get(dxf_id as usize).cloned())
     }
 
+    /// Translates a formula of a CF rule as typed by the user (in the active language and
+    /// locale) into the internal English form the stored rules hold, as
+    /// [Self::add_conditional_formatting] does, or returns an error if it does not parse.
+    pub fn conditional_formatting_formula_to_internal(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+    ) -> Result<String, String> {
+        self.workbook.worksheet(sheet)?;
+        let context = self.cf_formula_context(sheet);
+        self.user_formula_to_internal(formula, &context)
+    }
+
     /// Adds a new CF rule to `sheet`, appended with priority = 1 + current max.
     /// Returns the assigned priority.
     pub fn add_conditional_formatting(
@@ -1652,6 +1793,78 @@ impl<'a> Model<'a> {
             ws.conditional_formatting[index].priority = other;
         }
         Ok(())
+    }
+
+    /// Sets the range the CF rule at `index` on `sheet` applies to, keeping its kind, format
+    /// and priority. The relative references of its formulas are relative to the top-left
+    /// cell of its areas, so they move with that cell and every cell keeps reading what it
+    /// read. Returns the previous entry.
+    pub fn set_conditional_formatting_range(
+        &mut self,
+        sheet: u32,
+        index: usize,
+        range: &str,
+    ) -> Result<ConditionalFormatting, String> {
+        let Some(to) = top_left(&parse_sqref(range)) else {
+            return Err(format!("Invalid conditional formatting range: '{range}'"));
+        };
+        let old = self
+            .workbook
+            .worksheet(sheet)?
+            .conditional_formatting
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("Conditional formatting index {index} out of bounds"))?;
+        let mut rule = old.cf_rule.clone();
+        if let Some(from) = top_left(&parse_sqref(&old.range)).filter(|from| *from != to) {
+            let sheet_name = self.workbook.worksheet(sheet)?.get_name();
+            let mut move_formula = |formula: &mut String| {
+                *formula = self.cf_formula_moved(&sheet_name, formula, from, to);
+            };
+            match &mut rule {
+                CfRule::Formula { formula, .. } => move_formula(formula),
+                CfRule::CellIs {
+                    formula, formula2, ..
+                } => {
+                    move_formula(formula);
+                    if let Some(formula2) = formula2 {
+                        move_formula(formula2);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let entry = &mut self.workbook.worksheet_mut(sheet)?.conditional_formatting[index];
+        entry.range = range.to_string();
+        entry.cf_rule = rule;
+        Ok(old)
+    }
+
+    // `formula` read at `from` written at `to`; one that does not parse is kept as it is.
+    fn cf_formula_moved(
+        &mut self,
+        sheet_name: &str,
+        formula: &str,
+        (from_row, from_column): (i32, i32),
+        (to_row, to_column): (i32, i32),
+    ) -> String {
+        let trimmed = formula.trim();
+        let body = trimmed.strip_prefix('=').unwrap_or(trimmed);
+        let at = |row, column| CellReferenceRC {
+            sheet: sheet_name.to_string(),
+            row,
+            column,
+        };
+        let node = self.parse_internal_formula(body, &at(from_row, from_column));
+        if let Node::ParseErrorKind { .. } = node {
+            return formula.to_string();
+        }
+        let moved = to_english_string(&node, &at(to_row, to_column));
+        if trimmed.starts_with('=') {
+            format!("={moved}")
+        } else {
+            moved
+        }
     }
 
     /// Inserts a CF entry at `index` without modifying priority (used for undo/redo).

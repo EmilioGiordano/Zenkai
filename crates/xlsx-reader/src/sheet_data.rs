@@ -10,6 +10,7 @@ use ironcalc::base::open_budget::cell_text_bytes;
 use ironcalc::base::types::{Cell, Row};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use zenkai_types::MAX_ROW_POINTS;
 
 mod merge;
 mod values;
@@ -270,7 +271,13 @@ impl<'a> Scanner<'a, '_> {
             return Err(unreadable("a row index outside the sheet"));
         }
         let (has_height, height) = match ht {
-            Some(ht) => (true, ht.parse::<f64>().unwrap_or(DEFAULT_ROW_HEIGHT)),
+            Some(ht) => (
+                true,
+                match ht.parse::<f64>() {
+                    Ok(ht) if ht.is_finite() && ht >= 0.0 => ht.min(MAX_ROW_POINTS),
+                    _ => DEFAULT_ROW_HEIGHT,
+                },
+            ),
             None => (false, DEFAULT_ROW_HEIGHT),
         };
         let custom_height = parse_bool_false(custom_height.as_deref());
@@ -686,6 +693,37 @@ mod tests {
                 "{rows}"
             );
         }
+    }
+
+    #[test]
+    fn row_heights_outside_excels_range_are_bounded() {
+        let rows: String = ["inf", "-inf", "NaN", "-5", "1e300", "409.5", "15"]
+            .iter()
+            .enumerate()
+            .map(|(index, ht)| format!(r#"<row r="{}" ht="{ht}" customHeight="1"/>"#, index + 1))
+            .collect();
+        let cells = scan(&rows).unwrap();
+        let heights: Vec<f64> = cells.rows.iter().map(|row| row.height).collect();
+        assert_eq!(
+            heights,
+            [
+                DEFAULT_ROW_HEIGHT,
+                DEFAULT_ROW_HEIGHT,
+                DEFAULT_ROW_HEIGHT,
+                DEFAULT_ROW_HEIGHT,
+                MAX_ROW_POINTS,
+                MAX_ROW_POINTS,
+                15.0
+            ]
+        );
+    }
+
+    #[test]
+    fn a_zero_height_hidden_row_stays_hidden() {
+        let cells = scan(r#"<row r="1" ht="0" hidden="1"/>"#).unwrap();
+        assert_eq!(cells.rows.len(), 1);
+        assert_eq!(cells.rows[0].height, 0.0);
+        assert!(cells.rows[0].hidden);
     }
 
     #[test]

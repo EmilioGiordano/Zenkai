@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use zenkai_datagen::GenerationSpec;
-use zenkai_types::{BorderPreset, HAlign, NumberFormat, Rgb, StyleChange, WorkbookId};
+use zenkai_types::{BorderPreset, HAlign, NumberFormat, Rgb, StyleChange, VAlign, WorkbookId};
 
 use crate::tools::create::NewWorkbook;
 use crate::tools::folder::InsidePath;
@@ -140,9 +140,11 @@ pub enum FormatChange {
     Underline(bool),
     Strikethrough(bool),
     Wrap(bool),
+    ShrinkToFit(bool),
     FontSize(FontSize),
     NumberFormat(NumberFormatName),
     Align(Alignment),
+    VerticalAlign(VerticalAlignment),
     Borders(Borders),
     Fill(Option<HexColor>),
     FontColor(Option<HexColor>),
@@ -201,6 +203,15 @@ pub enum Alignment {
     Left,
     Center,
     Right,
+    CenterContinuous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalAlignment {
+    Top,
+    Middle,
+    Bottom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -220,7 +231,10 @@ impl FormatChange {
             FormatChange::Underline(on) => StyleChange::Underline(on),
             FormatChange::Strikethrough(on) => StyleChange::Strike(on),
             FormatChange::Wrap(on) => StyleChange::Wrap(on),
-            FormatChange::FontSize(FontSize(points)) => StyleChange::FontSize(points),
+            FormatChange::ShrinkToFit(on) => StyleChange::ShrinkToFit(on),
+            FormatChange::FontSize(FontSize(points)) => {
+                StyleChange::FontSize(zenkai_types::FontSize::from_whole_points(points))
+            }
             FormatChange::NumberFormat(name) => StyleChange::NumberFormat(match name {
                 NumberFormatName::General => NumberFormat::General,
                 NumberFormatName::Number => NumberFormat::Number,
@@ -234,6 +248,12 @@ impl FormatChange {
                 Alignment::Left => HAlign::Left,
                 Alignment::Center => HAlign::Center,
                 Alignment::Right => HAlign::Right,
+                Alignment::CenterContinuous => HAlign::CenterContinuous,
+            }),
+            FormatChange::VerticalAlign(alignment) => StyleChange::VAlign(match alignment {
+                VerticalAlignment::Top => VAlign::Top,
+                VerticalAlignment::Middle => VAlign::Center,
+                VerticalAlignment::Bottom => VAlign::Bottom,
             }),
             FormatChange::Borders(borders) => StyleChange::Borders(match borders {
                 Borders::All => BorderPreset::All,
@@ -336,6 +356,11 @@ mod tests {
         );
         let none: FormatChange = serde_json::from_str(r#"{ "fill": null }"#).unwrap();
         assert_eq!(none.style_change(), StyleChange::Fill(None));
+        let middle: FormatChange =
+            serde_json::from_str(r#"{ "vertical_align": "middle" }"#).unwrap();
+        assert_eq!(middle.style_change(), StyleChange::VAlign(VAlign::Center));
+        let shrink: FormatChange = serde_json::from_str(r#"{ "shrink_to_fit": true }"#).unwrap();
+        assert_eq!(shrink.style_change(), StyleChange::ShrinkToFit(true));
         for bad in [
             r#"{ "fill": "red" }"#,
             r#"{ "font_size": 0 }"#,

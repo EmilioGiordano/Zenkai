@@ -39,6 +39,15 @@ pub(crate) const MINIMUM_DATE_SERIAL_NUMBER: i32 = 1;
 /// 2958465 is the number of days from 1900-01-01 to 9999-12-31
 pub(crate) const MAXIMUM_DATE_SERIAL_NUMBER: i32 = 2_958_465;
 
+/// Excel's smallest font size, in points
+pub(crate) const MIN_FONT_SIZE: f64 = 1.0;
+
+/// Excel's largest font size, in points
+pub(crate) const MAX_FONT_SIZE: f64 = 409.0;
+
+/// Excel's tallest row, in points: an automatic row height never grows past it.
+pub const MAX_ROW_HEIGHT: f64 = 409.5;
+
 #[cfg(test)]
 mod tests {
     use super::*;

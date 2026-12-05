@@ -43,7 +43,7 @@ Hard rules for the whole run:
    intents. If it needs a design choice, abort with `git merge --abort`, skip
    the branch and report it.
 4. Then once, in this order: `cargo fmt --check`,
-   `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+   `cargo clippy --all-targets -- -D warnings`, `cargo nextest run`, `cargo test --doc`,
    `cargo deny check`, `cargo build --release`, then the vendor suites the workspace
    excludes, for each crate present under `vendor/` (`ironcalc_base`, and `ironcalc` once
    it exists): `cargo test --manifest-path vendor/<crate>/Cargo.toml`. Plus the benchmark in

@@ -11,6 +11,7 @@ pub struct Entry {
     pub label: &'static str,
     pub action: Box<dyn Action>,
     pub availability: Availability,
+    pub keywords: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +19,18 @@ pub enum Availability {
     Always,
     Toggle(Toggle),
     FormatPainterActive,
+    PasteSpecialRunning,
     Filter(Applies),
+    Rotation,
+    CancelFill,
+    Converting,
+}
+
+// The rotation command that only makes sense while a background rotation runs;
+// the palette shows it disabled the rest of the time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RotationCommands {
+    pub cancel: bool,
 }
 
 // The filter commands that only make sense in some states; the palette shows them disabled
@@ -63,7 +75,11 @@ pub struct Toggles {
     pub headings: Option<bool>,
     pub formula_bar: bool,
     pub format_painter_active: bool,
+    pub paste_special_running: bool,
     pub filter: FilterCommands,
+    pub rotation: RotationCommands,
+    pub cancel_fill: bool,
+    pub converting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +109,11 @@ impl Toggles {
             Availability::Always => true,
             Availability::Toggle(toggle) => self.row(toggle).enabled,
             Availability::FormatPainterActive => self.format_painter_active,
+            Availability::PasteSpecialRunning => self.paste_special_running,
             Availability::Filter(applies) => self.filter.enabled(applies),
+            Availability::Rotation => self.rotation.cancel,
+            Availability::CancelFill => self.cancel_fill,
+            Availability::Converting => self.converting,
         }
     }
 }
@@ -118,12 +138,27 @@ fn item(label: &'static str, action: impl Action) -> Entry {
         label,
         action: Box::new(action),
         availability: Availability::Always,
+        keywords: None,
+    }
+}
+
+fn keyword_item(label: &'static str, action: impl Action, keywords: &'static str) -> Entry {
+    Entry {
+        keywords: Some(keywords),
+        ..item(label, action)
     }
 }
 
 fn applies_item(label: &'static str, action: impl Action, applies: Applies) -> Entry {
     Entry {
         availability: Availability::Filter(applies),
+        ..item(label, action)
+    }
+}
+
+fn cancel_fill_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::CancelFill,
         ..item(label, action)
     }
 }
@@ -138,6 +173,20 @@ fn toggle_item(label: &'static str, action: impl Action, toggle: Toggle) -> Entr
 fn painter_active_item(label: &'static str, action: impl Action) -> Entry {
     Entry {
         availability: Availability::FormatPainterActive,
+        ..item(label, action)
+    }
+}
+
+fn rotation_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::Rotation,
+        ..item(label, action)
+    }
+}
+
+fn converting_item(label: &'static str, action: impl Action) -> Entry {
+    Entry {
+        availability: Availability::Converting,
         ..item(label, action)
     }
 }
@@ -180,6 +229,10 @@ pub fn groups(recent: &[std::path::PathBuf], toggles: Toggles) -> Vec<CommandGro
 
 fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
     let command = CommandItem::new().label(entry.label);
+    let command = match entry.keywords {
+        Some(keywords) => command.keywords(keywords.split(',').map(str::trim)),
+        None => command,
+    };
     let enabled = toggles.enabled(entry.availability);
     let command = match entry.availability {
         Availability::Toggle(toggle) => {
@@ -189,7 +242,12 @@ fn command_item(entry: Entry, toggles: Toggles) -> CommandItem {
                 .checked(row.checked)
                 .disabled(!enabled)
         }
-        Availability::FormatPainterActive | Availability::Filter(_) => command.disabled(!enabled),
+        Availability::FormatPainterActive
+        | Availability::PasteSpecialRunning
+        | Availability::Filter(_)
+        | Availability::Rotation
+        | Availability::CancelFill
+        | Availability::Converting => command.disabled(!enabled),
         Availability::Always => command,
     };
     command.action(entry.action)
@@ -233,10 +291,18 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.cut"), Cut),
                 item(t!("palette.paste"), Paste),
                 item(t!("palette.paste_values"), PasteValues),
+                item(t!("palette.paste_special"), PasteSpecial),
+                Entry {
+                    availability: Availability::PasteSpecialRunning,
+                    ..item(t!("palette.cancel_paste_special"), CancelPasteSpecial)
+                },
                 item(t!("palette.find"), Find),
                 item(t!("palette.replace"), Replace),
                 item(t!("palette.fill_down"), FillDown),
                 item(t!("palette.fill_right"), FillRight),
+                item(t!("palette.fill_series"), FillSeries),
+                item(t!("palette.fill_down_to_data"), FillDownToData),
+                cancel_fill_item(t!("palette.cancel_fill"), CancelFillSeries),
                 item(t!("palette.clear_formats"), ClearFormats),
                 item(t!("palette.clear_all"), ClearAll),
                 item(t!("palette.sort_ascending"), SortAscending),
@@ -246,6 +312,10 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.autosum_count"), AutoSumCountNumbers),
                 item(t!("palette.autosum_max"), AutoSumMax),
                 item(t!("palette.autosum_min"), AutoSumMin),
+                item(t!("palette.open_error_options"), OpenErrorOptions),
+                item(t!("palette.convert_to_number"), ConvertToNumber),
+                item(t!("palette.ignore_error"), IgnoreError),
+                converting_item(t!("palette.cancel_convert"), CancelConvert),
                 item(t!("palette.insert_date"), InsertDate),
                 item(t!("palette.insert_time"), InsertTime),
                 item(t!("palette.go_to"), GoTo),
@@ -257,6 +327,8 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.insert_line_break"), InsertLineBreak),
                 item(t!("palette.select_region"), SelectCurrentRegion),
                 item(t!("palette.select_visible_cells"), SelectVisibleCells),
+                item(t!("palette.select_precedents"), SelectPrecedents),
+                item(t!("palette.select_dependents"), SelectDependents),
                 item(t!("palette.pdf_select_page"), SelectPdfPage),
             ],
         ),
@@ -281,13 +353,69 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.align_left"), AlignLeft),
                 item(t!("palette.align_center"), AlignCenter),
                 item(t!("palette.align_right"), AlignRight),
+                item(
+                    t!("palette.align_center_across_selection"),
+                    AlignCenterAcrossSelection,
+                ),
+                item(t!("palette.align_top"), AlignTop),
+                item(t!("palette.align_middle"), AlignMiddle),
+                item(t!("palette.align_bottom"), AlignBottom),
                 item(t!("palette.wrap_text"), ToggleWrapText),
+                item(t!("palette.shrink_to_fit"), ToggleShrinkToFit),
+                item(t!("palette.rotate_ccw"), RotateCCW),
+                item(t!("palette.rotate_cw"), RotateCW),
+                item(t!("palette.rotate_vertical"), RotateVerticalText),
+                item(t!("palette.rotate_up"), RotateUp),
+                item(t!("palette.rotate_down"), RotateDown),
+                item(t!("palette.format_cells_alignment"), FormatCellsAlignment),
+                rotation_item(t!("palette.cancel_rotation"), CancelRotation),
                 item(t!("palette.format_general"), FormatGeneral),
                 item(t!("palette.format_number"), FormatNumber),
                 item(t!("palette.format_currency"), FormatCurrency),
                 item(t!("palette.format_percent"), FormatPercent),
                 item(t!("palette.format_date"), FormatDate),
                 item(t!("palette.format_cells"), FormatCells),
+                item(t!("palette.format_cells_font"), FormatCellsFont),
+                keyword_item(
+                    t!("palette.cond_greater"),
+                    CondGreaterThan,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_less"),
+                    CondLessThan,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_between"),
+                    CondBetween,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_equal"),
+                    CondEqual,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_text"),
+                    CondTextContains,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cond_duplicates"),
+                    CondDuplicates,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.clear_cond_rules"),
+                    ClearCondRules,
+                    t!("palette.keywords.cond"),
+                ),
+                keyword_item(
+                    t!("palette.cancel_cond"),
+                    CancelCondFmt,
+                    t!("palette.keywords.cond"),
+                ),
                 item(t!("palette.row_height"), RowHeight),
                 item(t!("palette.column_width"), ColumnWidth),
                 item(t!("palette.autofit_row_height"), AutoFitRowHeight),
@@ -348,6 +476,9 @@ pub fn table() -> Vec<Group> {
                     Applies::CancelFilter,
                 ),
                 item(t!("palette.remove_duplicates"), RemoveDuplicates),
+                item(t!("palette.text_to_columns"), TextToColumns),
+                item(t!("palette.cancel_text_to_columns"), CancelTextToColumns),
+                item(t!("palette.goal_seek"), GoalSeek),
             ],
         ),
         group(
@@ -509,12 +640,15 @@ mod tests {
     use gpui_kit::Action;
     use zenkai_i18n::t;
 
-    use super::{Applies, Availability, FilterCommands, Toggle, Toggles, table};
+    use super::{Applies, Availability, FilterCommands, RotationCommands, Toggle, Toggles, table};
     use crate::actions::{
-        AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin, CancelFilter,
-        ClearAllFilters, DeleteSheet, DuplicateSheet, FormatPainter, HideSheet, LockFormatPainter,
-        OpenFilterList, PaintFormat, RemoveDuplicates, RenameSheet, TabColor, ToggleAutoFilter,
-        ToggleFormulaBar, ToggleFormulas, ToggleGridlines, ToggleHeadings, UnhideSheet,
+        AlignCenterAcrossSelection, AlignRight, AutoSum, AutoSumAverage, AutoSumCountNumbers,
+        AutoSumMax, AutoSumMin, CancelFilter, CancelTextToColumns, ClearAllFilters, DeleteSheet,
+        DuplicateSheet, FormatPainter, GoalSeek, HideSheet, LockFormatPainter, OpenFilterList,
+        PaintFormat, PasteSpecial, PasteValues, RemoveDuplicates, RenameSheet, RotateCCW, RotateCW,
+        RotateDown, RotateUp, RotateVerticalText, SelectDependents, SelectPrecedents, TabColor,
+        TextToColumns, ToggleAutoFilter, ToggleFormulaBar, ToggleFormulas, ToggleGridlines,
+        ToggleHeadings, ToggleShrinkToFit, UnhideSheet,
     };
 
     fn group_of(name: &str) -> Option<&'static str> {
@@ -549,11 +683,15 @@ mod tests {
         headings: Some(true),
         formula_bar: true,
         format_painter_active: false,
+        paste_special_running: false,
         filter: FilterCommands {
             clear_all: false,
             open_list: false,
             cancel: false,
         },
+        rotation: RotationCommands { cancel: false },
+        cancel_fill: false,
+        converting: false,
     };
 
     #[test]
@@ -563,7 +701,11 @@ mod tests {
             headings: Some(true),
             formula_bar: false,
             format_painter_active: false,
+            paste_special_running: false,
             filter: FilterCommands::default(),
+            rotation: RotationCommands::default(),
+            cancel_fill: false,
+            converting: false,
         };
         assert!(!mixed.row(Toggle::Gridlines).checked);
         assert!(mixed.row(Toggle::Headings).checked);
@@ -572,6 +714,71 @@ mod tests {
         for toggle in [Toggle::Gridlines, Toggle::Headings, Toggle::FormulaBar] {
             assert!(mixed.row(toggle).enabled && SHOWN.row(toggle).enabled);
         }
+    }
+
+    #[test]
+    fn center_across_selection_sits_in_format_after_align_right() {
+        let format = table()
+            .into_iter()
+            .find(|group| {
+                group
+                    .entries
+                    .iter()
+                    .any(|entry| entry.action.name() == <AlignRight as Action>::name_for_type())
+            })
+            .expect("align right marks the format group");
+        let names: Vec<&str> = format
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == <AlignRight as Action>::name_for_type())
+            .unwrap();
+        assert_eq!(
+            names[at + 1],
+            <AlignCenterAcrossSelection as Action>::name_for_type()
+        );
+        assert_eq!(format.entries[at + 1].label, "Center Across Selection");
+    }
+
+    #[test]
+    fn the_rotation_presets_sit_in_format_after_shrink_to_fit() {
+        let format = table()
+            .into_iter()
+            .find(|group| group.label == t!("palette.group.format"))
+            .expect("rotation presets sit in the format group");
+        let names: Vec<&str> = format
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == <ToggleShrinkToFit as Action>::name_for_type())
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 6],
+            [
+                <RotateCCW as Action>::name_for_type(),
+                <RotateCW as Action>::name_for_type(),
+                <RotateVerticalText as Action>::name_for_type(),
+                <RotateUp as Action>::name_for_type(),
+                <RotateDown as Action>::name_for_type(),
+            ]
+        );
+        assert_eq!(format.entries[at + 6].label, "Format cells: Alignment…");
+        assert_eq!(format.entries[at + 7].label, "Cancel background rotation");
+    }
+
+    #[test]
+    fn cancel_rotation_is_enabled_only_while_a_rotation_runs() {
+        let idle = RotationCommands { cancel: false };
+        let running = RotationCommands { cancel: true };
+        let toggles = |rotation| Toggles { rotation, ..SHOWN };
+        assert!(!toggles(idle).enabled(Availability::Rotation));
+        assert!(toggles(running).enabled(Availability::Rotation));
     }
 
     #[test]
@@ -604,7 +811,11 @@ mod tests {
             headings: None,
             formula_bar: false,
             format_painter_active: false,
+            paste_special_running: false,
             filter: FilterCommands::default(),
+            rotation: RotationCommands::default(),
+            cancel_fill: false,
+            converting: false,
         };
         for toggle in [Toggle::Gridlines, Toggle::Headings] {
             let row = none.row(toggle);
@@ -612,6 +823,26 @@ mod tests {
         }
         let row = none.row(Toggle::FormulaBar);
         assert!(row.enabled && !row.checked);
+    }
+
+    #[test]
+    fn paste_special_follows_paste_values_in_the_edit_group() {
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let values = names
+            .iter()
+            .position(|name| *name == PasteValues.name())
+            .unwrap();
+        assert_eq!(names[values + 1], PasteSpecial.name());
+        assert_eq!(edit.entries[values + 1].label, "Paste special…");
     }
 
     #[test]
@@ -733,6 +964,50 @@ mod tests {
     }
 
     #[test]
+    fn error_options_follow_autosum_in_the_edit_group() {
+        use crate::actions::{CancelConvert, ConvertToNumber, IgnoreError, OpenErrorOptions};
+        let table = table();
+        let edit = table
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        let at = names
+            .iter()
+            .position(|name| *name == AutoSumMin.name())
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 5],
+            [
+                OpenErrorOptions.name(),
+                ConvertToNumber.name(),
+                IgnoreError.name(),
+                CancelConvert.name(),
+            ]
+        );
+        let converting = Toggles {
+            converting: true,
+            ..SHOWN
+        };
+        let idle = Toggles {
+            converting: false,
+            ..SHOWN
+        };
+        let cancel = edit
+            .entries
+            .iter()
+            .find(|entry| entry.action.name() == CancelConvert.name())
+            .unwrap();
+        assert_eq!(cancel.availability, Availability::Converting);
+        assert!(converting.enabled(cancel.availability));
+        assert!(!idle.enabled(cancel.availability));
+    }
+
+    #[test]
     fn the_autosum_commands_are_found_by_their_function_names() {
         let label_of = |name: &str| {
             table()
@@ -786,7 +1061,33 @@ mod tests {
             .position(|(_, name)| *name == "zenkai::FormatCells")
             .unwrap();
         assert_eq!(
-            entries[at + 1..at + 5],
+            entries[at + 1..at + 10],
+            [
+                ("Format cells: Font…", "zenkai::FormatCellsFont"),
+                (
+                    "Conditional formatting: Greater than…",
+                    "zenkai::CondGreaterThan"
+                ),
+                ("Conditional formatting: Less than…", "zenkai::CondLessThan"),
+                ("Conditional formatting: Between…", "zenkai::CondBetween"),
+                ("Conditional formatting: Equal to…", "zenkai::CondEqual"),
+                (
+                    "Conditional formatting: Text contains…",
+                    "zenkai::CondTextContains"
+                ),
+                (
+                    "Conditional formatting: Duplicate values…",
+                    "zenkai::CondDuplicates"
+                ),
+                (
+                    "Clear conditional formatting from selected cells",
+                    "zenkai::ClearCondRules"
+                ),
+                ("Cancel conditional formatting", "zenkai::CancelCondFmt"),
+            ]
+        );
+        assert_eq!(
+            entries[at + 10..at + 14],
             [
                 ("Row height…", "zenkai::RowHeight"),
                 ("Column width…", "zenkai::ColumnWidth"),
@@ -835,10 +1136,12 @@ mod tests {
 
         let off = Toggles {
             format_painter_active: false,
+            paste_special_running: false,
             ..SHOWN
         };
         let on = Toggles {
             format_painter_active: true,
+            paste_special_running: false,
             ..SHOWN
         };
         assert!(!off.enabled(paint.availability));
@@ -857,7 +1160,8 @@ mod tests {
     }
 
     #[test]
-    fn the_data_group_ends_with_remove_duplicates_after_the_filter_commands_and_before_view() {
+    fn the_data_group_ends_with_remove_duplicates_and_goal_seek_after_the_filter_commands_and_before_view()
+     {
         let groups = table();
         let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
         let at = |label: &str| labels.iter().position(|found| *found == label).unwrap();
@@ -879,10 +1183,23 @@ mod tests {
             .map(|entry| entry.action.name())
             .collect();
         let last = names.len() - 1;
-        assert_eq!(names[last], RemoveDuplicates.name());
+        assert_eq!(names[last - 3], RemoveDuplicates.name());
+        assert_eq!(names[last - 2], TextToColumns.name());
+        assert_eq!(names[last - 1], CancelTextToColumns.name());
+        assert_eq!(names[last], GoalSeek.name());
         assert_eq!(names[0], ToggleAutoFilter.name());
-        assert_eq!(data.entries[last].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 3].label, "Remove duplicates…");
+        assert_eq!(data.entries[last - 2].label, "Text to columns…");
+        assert_eq!(data.entries[last].label, "Goal Seek…");
         assert_eq!(data.entries[last].availability, Availability::Always);
+    }
+
+    #[test]
+    fn goal_seek_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        let command = model.command(GoalSeek.name()).unwrap();
+        assert!(model.default_keys(command).is_empty());
+        assert!(command.home().is_some());
     }
 
     #[test]
@@ -891,5 +1208,46 @@ mod tests {
         let command = model.command(RemoveDuplicates.name()).unwrap();
         assert!(model.default_keys(command).is_empty());
         assert!(command.home().is_some());
+    }
+
+    #[test]
+    fn text_to_columns_has_no_default_shortcut_and_can_be_bound_in_settings() {
+        let model = crate::keymap::Model::build();
+        for name in [TextToColumns.name(), CancelTextToColumns.name()] {
+            let command = model.command(name).unwrap();
+            assert!(model.default_keys(command).is_empty());
+            assert!(command.home().is_some());
+        }
+    }
+
+    #[test]
+    fn trace_jumps_appear_in_the_edit_group_with_their_default_shortcuts() {
+        let groups = table();
+        let edit = groups
+            .iter()
+            .find(|group| group.label == t!("palette.group.edit"))
+            .unwrap();
+        let names: Vec<&str> = edit
+            .entries
+            .iter()
+            .map(|entry| entry.action.name())
+            .collect();
+        assert!(names.contains(&SelectPrecedents.name()));
+        assert!(names.contains(&SelectDependents.name()));
+        let model = crate::keymap::Model::build();
+        let precedents = model.command(SelectPrecedents.name()).unwrap();
+        let dependents = model.command(SelectDependents.name()).unwrap();
+        let precedent_keys: Vec<String> = model
+            .default_keys(precedents)
+            .into_iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        let dependent_keys: Vec<String> = model
+            .default_keys(dependents)
+            .into_iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        assert_eq!(precedent_keys, ["ctrl-["]);
+        assert_eq!(dependent_keys, ["ctrl-]"]);
     }
 }

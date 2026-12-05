@@ -7,17 +7,20 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auto_filter::{FilterFrames, FlippedRows, LineMove},
     cf_types::ExtendedStyle,
-    constants::{LAST_COLUMN, LAST_ROW},
+    constants::{
+        LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
+    },
     expressions::{
         parser::CompletionContext,
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
+    incremental::Recalculation,
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        HorizontalAlignment, SheetProperties, SheetState, Style, Theme, VerticalAlignment,
-        Workbook,
+        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
+        VerticalAlignment, Workbook,
     },
 };
 
@@ -73,6 +76,18 @@ fn boolean(value: &str) -> Result<bool, String> {
     }
 }
 
+// "true" and "false" stand for a single underline and none.
+fn underline(value: &str) -> Result<FontUnderline, String> {
+    match value {
+        "true" | "single" => Ok(FontUnderline::Single),
+        "false" | "none" => Ok(FontUnderline::None),
+        "double" => Ok(FontUnderline::Double),
+        "singleAccounting" => Ok(FontUnderline::SingleAccounting),
+        "doubleAccounting" => Ok(FontUnderline::DoubleAccounting),
+        _ => Err(format!("Invalid value for underline: '{value}'.")),
+    }
+}
+
 fn horizontal(value: &str) -> Result<HorizontalAlignment, String> {
     match value {
         "center" => Ok(HorizontalAlignment::Center),
@@ -110,7 +125,7 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             style.font.i = boolean(value)?;
         }
         "font.u" => {
-            style.font.u = boolean(value)?;
+            style.font.u = underline(value)?;
         }
         "font.strike" => {
             style.font.strike = boolean(value)?;
@@ -118,11 +133,19 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
         "font.color" => {
             style.font.color = Color::from_param(value)?;
         }
+        "font.name" => {
+            if value.is_empty() {
+                return Err("Invalid value for font name: ''.".to_string());
+            }
+            value.clone_into(&mut style.font.name);
+            // A font of the theme's scheme is drawn in the theme's typeface, whatever its name.
+            style.font.scheme = FontScheme::None;
+        }
         "font.size" => {
-            let new_size: i32 = value
+            let new_size: f64 = value
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
-            if new_size < 1 {
+            if !new_size.is_finite() || !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&new_size) {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
             style.font.sz = new_size;
@@ -132,11 +155,12 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let size_delta: i32 = value
                 .parse()
                 .map_err(|_| format!("Invalid value for font size: '{value}'."))?;
-            let new_size = style.font.sz + size_delta;
-            if new_size < 1 {
+            let new_size = style.font.sz + f64::from(size_delta);
+            if new_size.is_nan() {
                 return Err(format!("Invalid value for font size: '{new_size}'."));
             }
-            style.font.sz = new_size;
+            // As Excel's grow and shrink font buttons, a step past the range stops at its end.
+            style.font.sz = new_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         }
         "fill.color" | "fill.bg_color" | "fill.fg_color" => {
             style.fill.color = Color::from_param(value)?;
@@ -180,6 +204,36 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
                 style.alignment = Some(alignment)
             }
         },
+        "alignment.shrink_to_fit" => match style.alignment {
+            Some(ref mut s) => s.shrink_to_fit = boolean(value)?,
+            None => {
+                let alignment = Alignment {
+                    shrink_to_fit: boolean(value)?,
+                    ..Default::default()
+                };
+                style.alignment = Some(alignment)
+            }
+        },
+        // The raw `textRotation`: empty clears it to flat, otherwise 0..=65535 is kept as is.
+        "alignment.text_rotation" => {
+            let rotation = if value.is_empty() {
+                None
+            } else {
+                Some(value.parse::<u16>().map_err(|_| {
+                    format!("Invalid value for text rotation: '{value}'.")
+                })?)
+            };
+            match style.alignment {
+                Some(ref mut s) => s.text_rotation = rotation,
+                None => {
+                    let alignment = Alignment {
+                        text_rotation: rotation,
+                        ..Default::default()
+                    };
+                    style.alignment = Some(alignment)
+                }
+            }
+        }
         _ => {
             return Err(format!("Invalid style path: '{style_path}'."));
         }
@@ -216,7 +270,8 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
 pub struct UserModel<'a> {
     pub(crate) model: Model<'a>,
     history: History,
-    send_queue: Vec<QueueDiffs>,
+    // `None` after `disable_send_queue`: no change is queued.
+    send_queue: Option<Vec<QueueDiffs>>,
     pause_evaluation: bool,
     edit_group: Option<EditGroup>,
     pub(crate) pending_recalculation: PendingRecalculation,
@@ -260,7 +315,7 @@ impl<'a> UserModel<'a> {
         UserModel {
             model,
             history: History::default(),
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -281,7 +336,7 @@ impl<'a> UserModel<'a> {
         Ok(UserModel {
             model,
             history: History::default(),
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -297,7 +352,7 @@ impl<'a> UserModel<'a> {
         Ok(UserModel {
             model,
             history: History::default(),
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -455,7 +510,7 @@ impl<'a> UserModel<'a> {
                 undo_stack,
                 redo_stack,
             },
-            send_queue: vec![],
+            send_queue: Some(vec![]),
             pause_evaluation: false,
             edit_group: None,
             pending_recalculation: PendingRecalculation::Workbook,
@@ -510,10 +565,7 @@ impl<'a> UserModel<'a> {
     pub fn undo(&mut self) -> Result<(), String> {
         if let Some(diff_list) = self.history.undo() {
             self.apply_undo_diff_list(&diff_list)?;
-            self.send_queue.push(QueueDiffs {
-                r#type: DiffType::Undo,
-                list: diff_list.clone(),
-            });
+            self.queue_diff_list(DiffType::Undo, &diff_list);
         };
         Ok(())
     }
@@ -525,10 +577,7 @@ impl<'a> UserModel<'a> {
     pub fn redo(&mut self) -> Result<(), String> {
         if let Some(diff_list) = self.history.redo() {
             self.apply_diff_list(&diff_list)?;
-            self.send_queue.push(QueueDiffs {
-                r#type: DiffType::Redo,
-                list: diff_list.clone(),
-            });
+            self.queue_diff_list(DiffType::Redo, &diff_list);
         };
         Ok(())
     }
@@ -559,6 +608,16 @@ impl<'a> UserModel<'a> {
     /// Returns true if there are items to be redone
     pub fn can_redo(&self) -> bool {
         !self.history.redo_stack.is_empty()
+    }
+
+    /// Forgets the steps [UserModel::redo] could take, for a change kept outside the history
+    pub fn clear_redo(&mut self) {
+        self.history.redo_stack.clear();
+    }
+
+    /// Returns how many steps [UserModel::undo] can take
+    pub fn undo_depth(&self) -> usize {
+        self.history.undo_stack.len()
     }
 
     /// Returns the cells the next [UserModel::undo] can change, or `None` when it adds,
@@ -610,10 +669,7 @@ impl<'a> UserModel<'a> {
         };
         self.pause_evaluation = group.was_paused;
         if !group.diffs.is_empty() {
-            self.send_queue.push(QueueDiffs {
-                r#type: DiffType::Redo,
-                list: group.diffs.clone(),
-            });
+            self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
         self.evaluate_if_not_paused();
@@ -656,7 +712,18 @@ impl<'a> UserModel<'a> {
             PendingRecalculation::nothing(),
         ) {
             PendingRecalculation::Workbook => self.model.evaluate_indexed(),
-            PendingRecalculation::Cells(cells) => self.model.evaluate_incremental(&cells),
+            PendingRecalculation::Cells(edits) => self
+                .model
+                .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden),
+            PendingRecalculation::CellsAndRules(edits) => {
+                self.model
+                    .evaluate_incremental(&edits.cells, &edits.sheets_with_rows_shown_or_hidden);
+                // A full evaluation, which the incremental one may fall back to, already
+                // applied every rule.
+                if self.model.last_recalculation() == Recalculation::Incremental {
+                    self.model.evaluate_conditional_formatting();
+                }
+            }
         }
     }
 
@@ -674,10 +741,23 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::apply_external_diffs]
     pub fn flush_send_queue(&mut self) -> Vec<u8> {
+        let queue = self
+            .send_queue
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
         // This can never fail :O:
-        let q = bitcode::encode(&self.send_queue);
-        self.send_queue = vec![];
-        q
+        bitcode::encode(&queue)
+    }
+
+    /// Stops queueing changes for [flush_send_queue](UserModel::flush_send_queue) and drops
+    /// those not flushed yet. For a model no other model is kept in sync with: each change
+    /// is then held once, in the undo history, instead of also in the queue.
+    ///
+    /// See also:
+    /// * [UserModel::flush_send_queue]
+    pub fn disable_send_queue(&mut self) {
+        self.send_queue = None;
     }
 
     /// This are external diffs that need to be applied to the model
@@ -753,11 +833,18 @@ impl<'a> UserModel<'a> {
         let line_count = value.split('\n').count() as f64;
         let row_height = self.model.get_row_height(sheet, row)?;
         // This is in sync with the front-end auto fit row
-        let font_size = style.font.sz as f64;
+        let font_size = style.font.sz;
         let line_height = font_size * 1.5;
-        let cell_height = (line_count - 1.0) * line_height + 8.0 + font_size;
+        // `get_row_height` reports points times the factor, so the cap is in those units.
+        let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
+            .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
-            let old_row = self.model.workbook.worksheet(sheet)?.row_entry(row);
+            let old_row = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .row_entry(row)
+                .cloned();
             diff_list.push(Diff::SetRowHeight {
                 sheet,
                 row,
@@ -1496,13 +1583,7 @@ impl<'a> UserModel<'a> {
         let mut old_data = Vec::new();
         // Collect data for all rows to be deleted
         for r in row..row + row_count {
-            let mut row_data = None;
-            for rd in &worksheet.rows {
-                if rd.r == r {
-                    row_data = Some(rd.clone());
-                    break;
-                }
-            }
+            let row_data = worksheet.row_entry(r).cloned();
             let data = worksheet
                 .sheet_data
                 .row_cells(r)
@@ -1863,7 +1944,12 @@ impl<'a> UserModel<'a> {
     ) -> Result<(), String> {
         let mut diff_list = Vec::new();
         for row in row_start..=row_end {
-            let old_value = self.model.workbook.worksheet(sheet)?.row_entry(row);
+            let old_value = self
+                .model
+                .workbook
+                .worksheet(sheet)?
+                .row_entry(row)
+                .cloned();
             diff_list.push(Diff::SetRowHeight {
                 sheet,
                 row,
@@ -2970,16 +3056,22 @@ impl<'a> UserModel<'a> {
     // **** Private methods ****** //
 
     pub(crate) fn push_diff_list(&mut self, diff_list: DiffList) {
-        self.pending_recalculation.add(&diff_list, &self.model);
+        self.pending_recalculation.add(&diff_list);
         if let Some(group) = &mut self.edit_group {
             group.diffs.extend(diff_list);
             return;
         }
-        self.send_queue.push(QueueDiffs {
-            r#type: DiffType::Redo,
-            list: diff_list.clone(),
-        });
+        self.queue_diff_list(DiffType::Redo, &diff_list);
         self.history.push(diff_list);
+    }
+
+    fn queue_diff_list(&mut self, r#type: DiffType, list: &DiffList) {
+        if let Some(queue) = &mut self.send_queue {
+            queue.push(QueueDiffs {
+                r#type,
+                list: list.clone(),
+            });
+        }
     }
 
     pub(super) fn evaluate_if_not_paused(&mut self) {

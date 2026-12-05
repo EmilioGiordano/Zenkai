@@ -12,6 +12,7 @@ pub struct Row {
     pub text: String,
     pub blank: bool,
     pub checked: bool,
+    shown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,7 @@ impl ListState {
             text: item.text,
             blank,
             checked: searching || item.shown,
+            shown: item.shown,
         };
         self.rows = list
             .items
@@ -151,17 +153,26 @@ impl ListState {
 
     // With a search only the checked results stay. A truncated list cannot name the values
     // it does not show, so any change hides them and no change leaves the column alone.
-    pub fn outcome(&self) -> Outcome {
+    // A list left as it opened leaves the column alone too, as in Excel. Once the user
+    // changed a check, everything checked on a column with criteria removes them, even when
+    // every listed value was already shown (another column hides the rest).
+    pub fn outcome(&self, filtered: bool) -> Outcome {
         if !self.ok_enabled() {
             return Outcome::Unchanged;
         }
         let everything = self.select_all_state() == CheckState::Checked;
         if !self.searching() {
-            if self.truncated && !self.touched {
+            if !self.touched {
                 return Outcome::Unchanged;
             }
-            if everything && !self.truncated {
-                return Outcome::Clear;
+            if !self.truncated {
+                let as_opened = self.rows.iter().all(|row| row.checked == row.shown);
+                if everything && (filtered || !as_opened) {
+                    return Outcome::Clear;
+                }
+                if as_opened {
+                    return Outcome::Unchanged;
+                }
             }
         }
         let checked: Vec<&Row> = self.rows.iter().filter(|row| row.checked).collect();
@@ -239,15 +250,55 @@ mod tests {
     fn ok_is_disabled_until_something_is_checked() {
         let mut state = loaded(list(&[false, false, false], None));
         assert!(!state.ok_enabled());
-        assert_eq!(state.outcome(), Outcome::Unchanged);
+        assert_eq!(state.outcome(false), Outcome::Unchanged);
         state.toggle(2);
         assert!(state.ok_enabled());
     }
 
     #[test]
     fn everything_checked_without_a_search_removes_the_criteria() {
-        let state = loaded(list(&[true, true, true], Some(true)));
-        assert_eq!(state.outcome(), Outcome::Clear);
+        let mut state = loaded(list(&[true, false, true], Some(true)));
+        state.toggle(1);
+        assert_eq!(state.outcome(false), Outcome::Clear);
+    }
+
+    #[test]
+    fn ok_with_the_checks_the_list_opened_with_changes_nothing() {
+        for shown in [[true, true, true], [false, true, false]] {
+            let mut state = loaded(list(&shown, Some(false)));
+            assert_eq!(state.outcome(false), Outcome::Unchanged);
+            state.toggle(0);
+            assert_ne!(state.outcome(false), Outcome::Unchanged);
+            state.toggle(0);
+            assert_eq!(state.outcome(false), Outcome::Unchanged);
+        }
+    }
+
+    #[test]
+    fn everything_checked_on_a_column_with_criteria_clears_them_even_when_all_were_shown() {
+        let mut state = loaded(list(&[true, true, true], Some(true)));
+        assert_eq!(state.outcome(true), Outcome::Unchanged);
+        state.toggle_select_all();
+        state.toggle_select_all();
+        assert_eq!(state.outcome(true), Outcome::Clear);
+        assert_eq!(state.outcome(false), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn select_all_after_unchecking_everything_clears_a_column_with_criteria() {
+        let mut state = loaded(list(&[true, true, true], None));
+        state.toggle_select_all();
+        assert_eq!(state.outcome(true), Outcome::Unchanged);
+        state.toggle_select_all();
+        assert_eq!(state.outcome(true), Outcome::Clear);
+    }
+
+    #[test]
+    fn ok_on_a_list_left_as_it_opened_changes_nothing_on_a_column_with_criteria() {
+        for shown in [[true, true, true], [false, true, false]] {
+            let state = loaded(list(&shown, Some(true)));
+            assert_eq!(state.outcome(true), Outcome::Unchanged);
+        }
     }
 
     #[test]
@@ -256,7 +307,7 @@ mod tests {
         state.toggle(0);
         state.toggle(3);
         assert_eq!(
-            state.outcome(),
+            state.outcome(false),
             Outcome::Set(ShownValues {
                 values: vec!["North".into(), "West".into()],
                 blanks: false
@@ -269,7 +320,7 @@ mod tests {
         let mut state = loaded(list(&[false, false, false], Some(false)));
         state.toggle(3);
         assert_eq!(
-            state.outcome(),
+            state.outcome(false),
             Outcome::Set(ShownValues {
                 values: Vec::new(),
                 blanks: true
@@ -286,7 +337,7 @@ mod tests {
         assert!(state.rows().iter().all(|row| row.checked));
         assert_eq!(state.select_all_state(), CheckState::Checked);
         state.toggle(0);
-        match state.outcome() {
+        match state.outcome(false) {
             Outcome::Set(shown) => assert_eq!(shown.values, ["North", "West"]),
             other => panic!("{other:?}"),
         }
@@ -297,7 +348,7 @@ mod tests {
         let mut state = ListState::loading();
         state.set_search("o");
         state.load(list(&[true, true, true], None));
-        assert!(matches!(state.outcome(), Outcome::Set(_)));
+        assert!(matches!(state.outcome(false), Outcome::Set(_)));
     }
 
     #[test]
@@ -315,10 +366,10 @@ mod tests {
         truncated.truncated = true;
         let mut state = loaded(truncated);
         assert!(state.truncated());
-        assert_eq!(state.outcome(), Outcome::Unchanged);
+        assert_eq!(state.outcome(false), Outcome::Unchanged);
         state.toggle(1);
         state.toggle(1);
-        match state.outcome() {
+        match state.outcome(false) {
             Outcome::Set(shown) => assert_eq!(shown.values.len(), 3),
             other => panic!("{other:?}"),
         }

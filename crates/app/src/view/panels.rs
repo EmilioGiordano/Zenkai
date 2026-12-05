@@ -64,6 +64,21 @@ impl Workspace {
         }
     }
 
+    // The sidebar is drawn in rems, so it grows with the interface scale; the chat dock does not.
+    pub(super) fn toolbar_side_panels_px(&self, interface_factor: f32, window: &Window) -> f32 {
+        let sidebar = if self.sidebar.visible {
+            self.panel_width(Panel::Sidebar, window) * interface_factor
+        } else {
+            0.0
+        };
+        let chat = if self.chat_open() && self.chat_layout() != ChatLayout::FullWindow {
+            self.panel_width(Panel::Chat, window)
+        } else {
+            0.0
+        };
+        sidebar + chat
+    }
+
     fn side_by_side_room(&self, window: &Window) -> f32 {
         let sidebar = if self.sidebar.visible {
             self.panel_width(Panel::Sidebar, window)

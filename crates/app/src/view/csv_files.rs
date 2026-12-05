@@ -15,6 +15,7 @@ use crate::document::{ChangedFile, Document, FileJob};
 use crate::failure::{offer_another_location, save_failure};
 use crate::job_pill::LongJob;
 use crate::pending_save::{AfterJob, JobEnd};
+use crate::recovery;
 use crate::sidebar_item::human_size;
 
 // Windows makes the first answer the default button, so Cancel goes first.
@@ -103,6 +104,10 @@ impl Workspace {
             large,
             guard: document.file_guard(),
         };
+        let obsolete_copy = self
+            .recovery_dir
+            .as_deref()
+            .map(|directory| recovery::document_file(directory, id));
         let cancel = Arc::new(AtomicBool::new(false));
         self.export_cancels.insert(id, Arc::clone(&cancel));
         self.busy = Some(t!("busy.saving").into());
@@ -110,7 +115,13 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { save_csv_file(&shared, &request, &cancel) })
+                .spawn(async move {
+                    let saved = save_csv_file(&shared, &request, &cancel);
+                    if let (Ok(CsvSave::Written(..)), Some(copy)) = (&saved, &obsolete_copy) {
+                        recovery::remove(copy);
+                    }
+                    saved
+                })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.export_cancels.remove(&id);
@@ -177,6 +188,7 @@ impl Workspace {
                 if shown {
                     window.set_window_title(&self.documents.shown_title());
                 }
+                self.retire_recovery_copy(id, cx);
                 if sheets > 1 {
                     let text = t!("notice.saved_active_sheet_only", path = path.display());
                     self.notify(Severity::Warning, text, cx);

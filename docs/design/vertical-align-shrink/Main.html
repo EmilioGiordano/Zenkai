@@ -1,0 +1,194 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Vertical alignment and Shrink to fit, toolbar and grid, Zenkai Dark</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+:root{--mono:'IBM Plex Mono',ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#0c0c0d;font-family:'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;font-size:13px;color:#d6d6d8}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:22px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 16px;color:#a3a5ab;font-size:12px;max-width:1060px}
+ol.legend,ul.legend{margin:14px 0 0;padding-left:20px;color:#c4c5c9;font-size:12.5px;line-height:1.6;max-width:1060px}
+code,.k{font-family:var(--mono);font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6}
+/* Tokens are the code's real values: gpui-component Default Dark / Default Light, apply_high_contrast, secondary_active as derived in the UX review (#212121 dark, #d4d4d4 light, #212121 high contrast). bg=background, bar=title_bar, selected=secondary_active, text=foreground, line=border, accent=selection_accent. */
+.t-dark{--bg:#0a0a0a;--bar:#171717;--panel:#0a0a0a;--selected:#212121;--text:#fafafa;--muted:#a3a3a3;--faint:#737373;--line:#262626;--grid:#1b1b1b;--field:#171717;--accent:#4caf7a;--ring:#737373;--hover:#262626;--danger:#d96868}
+.t-light{--bg:#ffffff;--bar:#f8f8f8;--panel:#ffffff;--selected:#d4d4d4;--text:#0a0a0a;--muted:#737373;--faint:#737373;--line:#e5e5e5;--grid:#efefef;--field:#f5f5f5;--accent:#217346;--ring:#a3a3a3;--hover:#f5f5f5;--danger:#b3261e}
+.t-hc{--bg:#000000;--bar:#000000;--panel:#000000;--selected:#212121;--text:#ffffff;--muted:#ffffff;--faint:#ffffff;--line:#ffffff;--grid:#999999;--field:#000000;--accent:#ffff00;--ring:#ffff00;--hover:#333333;--danger:#ff6b6b}
+.win{position:relative;width:1280px;overflow:hidden;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--bar);border-bottom:1px solid var(--line)}
+.btn{position:relative;flex:none;width:32px;height:32px;border-radius:6px;border:1px solid transparent;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.btn.half{width:24px}
+.btn.sel{background:var(--selected)}
+.btn.hover{background:var(--hover)}
+.btn.dis{opacity:.4}
+.btn.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--text)}
+.sep{flex:none;width:1px;height:18px;margin:0 4px;background:var(--line)}
+.flex1{flex:1}
+.fb{height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+.fb .name{width:80px;height:22px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;padding:0 8px;font-size:12px}
+.fb .fx{color:var(--muted);font-style:italic;font-size:12px}
+.grid{position:absolute;left:0;top:67px;right:0}
+.cell,.hdr{position:absolute;overflow:hidden;white-space:nowrap;display:flex;align-items:center;padding:0 6px;font-size:12px}
+.hdr{background:var(--bar);color:var(--muted);justify-content:center;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.hdr.on{background:var(--line);color:var(--accent)}
+.cell{border-right:1px solid var(--grid);border-bottom:1px solid var(--grid);color:var(--text)}
+.cell.wrap{white-space:normal;line-height:1.3}
+.cell.spill{overflow:visible;z-index:2}
+.ov{position:absolute;pointer-events:none}
+.tabs{position:absolute;left:0;right:0;bottom:24px;height:28px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;padding:0 8px;gap:12px;font-size:12px;color:var(--muted)}
+.tabs .tab{padding:2px 10px;border-radius:4px;background:var(--selected);color:var(--text)}
+.status{position:absolute;left:0;right:0;bottom:0;height:24px;border-top:1px solid var(--line);background:var(--bar);display:flex;align-items:center;justify-content:space-between;padding:0 10px;font-size:12px;color:var(--text)}
+.status .m{color:var(--muted)}
+.tip{position:absolute;padding:5px 9px;border-radius:6px;background:var(--panel);border:1px solid var(--line);color:var(--text);font-size:12px;white-space:nowrap;z-index:6}
+.note{font-size:11.5px;color:#a3a5ab}
+.row{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.card{border:1px solid #3a3b3f;border-radius:8px;overflow:hidden}
+.sw{display:flex;flex-direction:column;align-items:center;gap:6px;width:92px;padding:14px 0 8px;color:var(--text);font-size:11px;text-align:center}
+.swrow{display:flex;gap:4px;background:var(--bg);padding:6px 10px;border-radius:8px;border:1px solid var(--line)}
+.cap{font-size:11px;color:var(--muted)}
+.mini{position:relative;background:var(--bg);border:1px solid var(--line)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:7}
+.pal{width:600px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:6px;color:var(--text)}
+.pal .q{padding:6px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.pal .g{padding:4px 10px;font-size:11px;color:var(--muted)}
+.pal .it{display:flex;justify-content:space-between;padding:6px 10px;border-radius:6px}
+.pal .it.on{background:var(--selected);outline:1px solid var(--text)}
+.pal .it.dim{opacity:.4}
+.notice{width:640px;border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:10px 14px;display:flex;gap:10px;align-items:flex-start;color:var(--text)}
+table.str{border-collapse:collapse;font-size:12px;max-width:1100px;margin-top:8px}
+table.str th,table.str td{border:1px solid #3a3b3f;padding:4px 10px;text-align:left;vertical-align:top}
+table.str th{color:#a3a5ab;font-weight:500;background:#141416}
+table.str td{color:#d6d6d8}
+.pane{padding:10px 12px;background:var(--panel);color:var(--text)}
+</style></head><body><h1>Vertical alignment and Shrink to fit, toolbar and grid, Zenkai Dark</h1><p class="sub">Window crop 1280 wide at 100%% interface scale. B3 is the active cell. Grid text is 12 px.Shrink sizes are illustrative: the real value is computed at paint time from the shaped line.</p><div class="row"><div class="win t-dark" style="height:380px"><div class="tb" data-token="title_bar / border"><div class="btn" data-id="new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="M9 15h6" />
+  <path d="M12 18v-6" />
+</svg></div><div class="btn" data-id="open"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+</svg></div><div class="btn" data-id="save"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+  <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+  <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+</svg></div><div class="sep"></div><div class="btn" data-id="undo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M9 14 4 9l5-5" />
+  <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+</svg></div><div class="btn" data-id="redo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m15 14 5-5-5-5" />
+  <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />
+</svg></div><div class="sep"></div><div class="btn" data-id="painter"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m14.622 17.897-10.68-2.913" />
+  <path d="M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z" />
+  <path d="M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15" />
+</svg></div><div class="sep"></div><div class="btn" data-id="bold"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8" />
+</svg></div><div class="btn" data-id="italic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="19" x2="10" y1="4" y2="4" />
+  <line x1="14" x2="5" y1="20" y2="20" />
+  <line x1="15" x2="9" y1="4" y2="20" />
+</svg></div><div class="btn" data-id="underline"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M6 4v6a6 6 0 0 0 12 0V4" />
+  <line x1="4" x2="20" y1="20" y2="20" />
+</svg></div><div class="sep"></div><div class="btn" data-id="font-color"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4 20h16" />
+  <path d="m6 16 6-12 6 12" />
+  <path d="M8 12h8" />
+</svg></div><div class="btn" data-id="fill-color"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M11 7 6 2" />
+  <path d="M18.992 12H2.041" />
+  <path d="M21.145 18.38A3.34 3.34 0 0 1 20 16.5a3.3 3.3 0 0 1-1.145 1.88c-.575.46-.855 1.02-.855 1.595A2 2 0 0 0 20 22a2 2 0 0 0 2-2.025c0-.58-.285-1.13-.855-1.595" />
+  <path d="m8.5 4.5 2.148-2.148a1.205 1.205 0 0 1 1.704 0l7.296 7.296a1.205 1.205 0 0 1 0 1.704l-7.592 7.592a3.615 3.615 0 0 1-5.112 0l-3.888-3.888a3.615 3.615 0 0 1 0-5.112L5.67 7.33" />
+</svg></div><div class="btn" data-id="borders"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 3v18" />
+  <path d="M3 12h18" />
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+</svg></div><div class="sep"></div><div class="btn" data-id="align-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M21 5H3" />
+  <path d="M15 12H3" />
+  <path d="M17 19H3" />
+</svg></div><div class="btn" data-id="align-center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M21 5H3" />
+  <path d="M17 12H7" />
+  <path d="M19 19H5" />
+</svg></div><div class="btn" data-id="align-right"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M21 5H3" />
+  <path d="M21 12H9" />
+  <path d="M21 19H7" />
+</svg></div><div class="sep"></div><div class="btn" data-id="align-top"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="6" rx="2" />
+  <path d="M2 2h20" />
+</svg></div><div class="btn sel" data-id="align-middle"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="16" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 12h20" />
+</svg></div><div class="btn" data-id="align-bottom"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="14" height="6" x="5" y="12" rx="2" />
+  <rect width="10" height="6" x="7" y="2" rx="2" />
+  <path d="M2 22h20" />
+</svg></div><div class="sep"></div><div class="btn" data-id="wrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg></div><div class="btn" data-id="shrink"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m15 15 6 6m-6-6v4.8m0-4.8h4.8" />
+  <path d="M9 19.8V15m0 0H4.2M9 15l-6 6" />
+  <path d="M15 4.2V9m0 0h4.8M15 9l6-6" />
+  <path d="M9 4.2V9m0 0H4.2M9 9 3 3" />
+</svg></div><div class="sep"></div><div class="btn" data-id="general"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16" />
+  <path d="M22 9v7" />
+  <path d="M3.304 13h6.392" />
+  <circle cx="18.5" cy="12.5" r="3.5" />
+</svg></div><div class="btn" data-id="more-decimals"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M10 18h10" />
+  <path d="m17 21 3-3-3-3" />
+  <path d="M3 11h.01" />
+  <rect x="15" y="3" width="5" height="8" rx="2.5" />
+  <rect x="6" y="3" width="5" height="8" rx="2.5" />
+</svg></div><div class="btn" data-id="fewer-decimals"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m13 21-3-3 3-3" />
+  <path d="M20 18H10" />
+  <path d="M3 11h.01" />
+  <rect x="6" y="3" width="5" height="8" rx="2.5" />
+</svg></div><div class="btn" data-id="number"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="4" x2="20" y1="9" y2="9" />
+  <line x1="4" x2="20" y1="15" y2="15" />
+  <line x1="10" x2="8" y1="3" y2="21" />
+  <line x1="16" x2="14" y1="3" y2="21" />
+</svg></div><div class="btn" data-id="currency"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="12" x2="12" y1="2" y2="22" />
+  <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+</svg></div><div class="btn" data-id="percent"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="19" x2="5" y1="5" y2="19" />
+  <circle cx="6.5" cy="6.5" r="2.5" />
+  <circle cx="17.5" cy="17.5" r="2.5" />
+</svg></div><div class="btn" data-id="date"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M8 2v3" />
+  <path d="M16 2v3" />
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path d="M3 9h18" />
+</svg></div><div class="sep"></div><div class="btn" data-id="filter"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" />
+</svg></div><div class="btn" data-id="autosum"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2" />
+</svg></div><div class="btn half" data-id="autosum-menu"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m6 9 6 6 6-6" />
+</svg></div><div class="btn" data-id="chart"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 3v16a2 2 0 0 0 2 2h16" />
+  <path d="M18 17V9" />
+  <path d="M13 17V5" />
+  <path d="M8 17v-3" />
+</svg></div><div class="sep"></div><div class="btn" data-id="zoom-out"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="11" cy="11" r="8" />
+  <line x1="21" x2="16.65" y1="21" y2="16.65" />
+  <line x1="8" x2="14" y1="11" y2="11" />
+</svg></div><div class="btn" data-id="zoom-in"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="11" cy="11" r="8" />
+  <line x1="21" x2="16.65" y1="21" y2="16.65" />
+  <line x1="11" x2="11" y1="8" y2="14" />
+  <line x1="8" x2="14" y1="11" y2="11" />
+</svg></div><div class="flex1"></div></div><div class="fb"><div class="name">B3</div><span class="fx">fx</span><span style="font-size:12px">Quarterly</span></div><div class="grid" style="top:67px"><div class="hdr" style="left:0;top:0;width:44.0px;height:24.0px"></div><div class="hdr " style="left:44.0px;top:0;width:100.0px;height:24.0px;font-size:12.0px">A</div><div class="hdr on" style="left:144.0px;top:0;width:100.0px;height:24.0px;font-size:12.0px">B</div><div class="hdr " style="left:244.0px;top:0;width:100.0px;height:24.0px;font-size:12.0px">C</div><div class="hdr " style="left:344.0px;top:0;width:150.0px;height:24.0px;font-size:12.0px">D</div><div class="hdr " style="left:494.0px;top:0;width:80.0px;height:24.0px;font-size:12.0px">E</div><div class="hdr " style="left:574.0px;top:0;width:150.0px;height:24.0px;font-size:12.0px">F</div><div class="hdr " style="left:724.0px;top:0;width:120.0px;height:24.0px;font-size:12.0px">G</div><div class="hdr " style="left:844.0px;top:0;width:120.0px;height:24.0px;font-size:12.0px">H</div><div class="hdr " style="left:0;top:24.0px;width:44.0px;height:24.0px;font-size:12.0px">1</div><div class="hdr " style="left:0;top:48.0px;width:44.0px;height:24.0px;font-size:12.0px">2</div><div class="hdr on" style="left:0;top:72.0px;width:44.0px;height:64.0px;font-size:12.0px">3</div><div class="hdr " style="left:0;top:136.0px;width:44.0px;height:24.0px;font-size:12.0px">4</div><div class="hdr " style="left:0;top:160.0px;width:44.0px;height:24.0px;font-size:12.0px">5</div><div class="hdr " style="left:0;top:184.0px;width:44.0px;height:24.0px;font-size:12.0px">6</div><div class="cell" style="left:44.0px;top:24.0px;width:300.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Alignment sampler</div><div class="cell" style="left:344.0px;top:24.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:494.0px;top:24.0px;width:80.0px;height:24.0px"></div><div class="cell" style="left:574.0px;top:24.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:724.0px;top:24.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:844.0px;top:24.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:44.0px;top:48.0px;width:100.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Top</div><div class="cell" style="left:144.0px;top:48.0px;width:100.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Middle</div><div class="cell" style="left:244.0px;top:48.0px;width:100.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Bottom</div><div class="cell" style="left:344.0px;top:48.0px;width:150.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Shrink to fit</div><div class="cell" style="left:494.0px;top:48.0px;width:80.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Number</div><div class="cell" style="left:574.0px;top:48.0px;width:150.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-weight:600">Wrap + middle</div><div class="cell" style="left:724.0px;top:48.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:844.0px;top:48.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:44.0px;top:72.0px;width:100.0px;height:64.0px;font-size:12.00px;align-items:flex-start;padding-top:1.0px;justify-content:flex-start">Quarterly</div><div class="cell" style="left:144.0px;top:72.0px;width:100.0px;height:64.0px;font-size:12.00px;align-items:center;justify-content:flex-start">Quarterly</div><div class="cell" style="left:244.0px;top:72.0px;width:100.0px;height:64.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start">Quarterly</div><div class="cell" style="left:344.0px;top:72.0px;width:150.0px;height:64.0px;font-size:8.76px;align-items:center;justify-content:flex-start">Quarterly revenue forecast 2026</div><div class="cell" style="left:494.0px;top:72.0px;width:80.0px;height:64.0px;font-size:8.36px;align-items:center;justify-content:flex-end">1,234,567,890.12</div><div class="cell wrap" style="left:574.0px;top:72.0px;width:150.0px;height:64.0px;font-size:12.00px;align-items:center;justify-content:flex-start">Notes for the board meeting</div><div class="cell" style="left:724.0px;top:72.0px;width:120.0px;height:64.0px"></div><div class="cell" style="left:844.0px;top:72.0px;width:120.0px;height:64.0px"></div><div class="cell" style="left:44.0px;top:136.0px;width:100.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start;font-style:italic;color:var(--muted)">Shrink off:</div><div class="cell" style="left:144.0px;top:136.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:244.0px;top:136.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:344.0px;top:136.0px;width:150.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-start">Quarterly revenue forecast 2026</div><div class="cell" style="left:494.0px;top:136.0px;width:80.0px;height:24.0px;font-size:12.00px;align-items:flex-end;padding-bottom:2.0px;justify-content:flex-end">########</div><div class="cell" style="left:574.0px;top:136.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:724.0px;top:136.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:844.0px;top:136.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:44.0px;top:160.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:144.0px;top:160.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:244.0px;top:160.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:344.0px;top:160.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:494.0px;top:160.0px;width:80.0px;height:24.0px"></div><div class="cell" style="left:574.0px;top:160.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:724.0px;top:160.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:844.0px;top:160.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:44.0px;top:184.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:144.0px;top:184.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:244.0px;top:184.0px;width:100.0px;height:24.0px"></div><div class="cell" style="left:344.0px;top:184.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:494.0px;top:184.0px;width:80.0px;height:24.0px"></div><div class="cell" style="left:574.0px;top:184.0px;width:150.0px;height:24.0px"></div><div class="cell" style="left:724.0px;top:184.0px;width:120.0px;height:24.0px"></div><div class="cell" style="left:844.0px;top:184.0px;width:120.0px;height:24.0px"></div><div class="ov" data-token="accent" style="left:144.0px;top:72.0px;width:100.0px;height:64.0px;border:2px solid var(--accent)"></div></div><span class="num" style="left:591px;top:8px">1</span><span class="num" style="left:738px;top:8px">2</span><div class="tip" style="left:614px;top:40px">Align middle</div><div class="tabs"><span class="tab">Sheet1</span><span>Sheet2</span></div><div class="status"><span>Ready</span><span class="m"></span></div></div></div><ol class="legend"><li><b>Toolbar:</b> three new buttons (1), a radio group named Vertical alignment, sit right after Align left / Center / Right, behind their own separator: <b>Align top</b>, <b>Align middle</b>, <b>Align bottom</b> (Lucide <code>align-vertical-justify-start / -center / -end</code>, 16 px, 32 x 32). <b>Shrink to fit</b> (2, Lucide <code>shrink</code>) follows Wrap text in the same group. Pressed = the existing fill-only look of the align buttons (<code>secondary_active</code> fill, no border change), the same as Align left / Center / Right and Wrap text; no existing button changes.</li><li><b>Pressed state follows the active cell, B3 here</b>: Align middle is pressed. A cell with no explicit vertical alignment is Bottom, as in Excel, so Align bottom is selected on a fresh sheet and exactly one of the three is always selected (a radio group). The one exception is a Justify or Distributed value from a file: then none of the three is selected (Notices.html).</li><li><b>Grid, row 3 (64 px tall):</b> the same word at the top, middle and bottom edge of the cell; text uses the existing 1 px top and 2 px bottom inset. D3 and E3 are Shrink to fit: the font is scaled down until the line fits the cell width, never up, and nothing spills into the neighbour. Row 4 is the same content with Shrink off for comparison: D4 is clipped at the cell edge by the filled neighbour, E4 shows the Excel overflow marks.</li><li><b>Status bar:</b> unchanged, <code>Ready</code>. Formatting never writes to it. Orange badges and the tooltip are annotations of the hover state; they are not UI.</li></ol><h2>Strings shown</h2><table class="str"><tr><th>Key</th><th>English</th><th>Spanish</th></tr><tr><td>toolbar.vertical_alignment</td><td>Vertical alignment (group name)</td><td>Alineación vertical</td></tr><tr><td>toolbar.align_top</td><td>Align top</td><td>Alinear en la parte superior</td></tr><tr><td>toolbar.align_middle</td><td>Align middle</td><td>Alinear en el medio</td></tr><tr><td>toolbar.align_bottom</td><td>Align bottom</td><td>Alinear en la parte inferior</td></tr></table></body></html>

@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
-    ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, RowIdx, SheetId, SheetSizes, ValueKind,
+    CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, RowIdx, SheetId, SheetSizes,
+    ValueKind,
 };
 
 use crate::line_size::Lines;
@@ -75,13 +76,42 @@ impl Measures {
     }
 }
 
-// Each column of the range gets the width of its longest displayed text. A column with no
-// cells or hidden stays as it is. Only the first MAX_AUTOFIT_CELLS cells of the range are
-// read.
-pub fn fit_columns(wb: &mut Workbook, sheet: SheetId, columns: Lines) -> Result<(), EngineError> {
+pub fn fit_lines(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    axis: LineAxis,
+    lines: &[Lines],
+) -> Result<(), EngineError> {
+    match axis {
+        LineAxis::Row => fit_rows(wb, sheet, lines),
+        LineAxis::Column => fit_columns(wb, sheet, lines),
+    }
+}
+
+// The cells holding something in `lines`, which must not overlap. The first
+// MAX_AUTOFIT_CELLS of all of them are read, however many separate runs there are.
+fn filled_cells_in(wb: &Workbook, sheet: SheetId, lines: &[Lines]) -> Vec<CellPos> {
+    let mut cells = Vec::new();
+    for run in lines {
+        let room = MAX_AUTOFIT_CELLS - cells.len();
+        if room == 0 {
+            break;
+        }
+        cells.extend(wb.filled_cells_within(sheet, run.range(), room));
+    }
+    cells
+}
+
+// Each column of the runs gets the width of its longest displayed text. A column with no
+// cells or hidden stays as it is. Only the first MAX_AUTOFIT_CELLS cells are read.
+pub fn fit_columns(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    columns: &[Lines],
+) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
     let mut longest: BTreeMap<ColIdx, usize> = BTreeMap::new();
-    for pos in wb.filled_cells_within(sheet, columns.range(), MAX_AUTOFIT_CELLS) {
+    for pos in filled_cells_in(wb, sheet, columns) {
         let characters = wb.cell(sheet, pos).text.chars().count();
         let entry = longest.entry(pos.col).or_insert(0);
         *entry = (*entry).max(characters);
@@ -94,13 +124,13 @@ pub fn fit_columns(wb: &mut Workbook, sheet: SheetId, columns: Lines) -> Result<
     wb.set_column_widths(sheet, &runs)
 }
 
-// Each row of the range gets the height of its tallest wrapped cell, or the sheet's own
+// Each row of the runs gets the height of its tallest wrapped cell, or the sheet's own
 // row height when nothing wraps. A row with no cells or hidden stays as it is, and a cell
 // in a hidden column does not count.
-pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: Lines) -> Result<(), EngineError> {
+pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
     let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
-    for pos in wb.filled_cells_within(sheet, rows.range(), MAX_AUTOFIT_CELLS) {
+    for pos in filled_cells_in(wb, sheet, rows) {
         let width = measures.width(pos.col);
         if width <= 0.0 {
             continue;
@@ -188,7 +218,7 @@ mod tests {
     #[test]
     fn each_column_fits_its_own_longest_text() {
         let mut book = book_with(&[("A1", "abcd"), ("A2", "ab"), ("B1", "abcdefghij")]);
-        fit_columns(&mut book, SHEET, lines(LineAxis::Column, 0, 1)).unwrap();
+        fit_columns(&mut book, SHEET, &[lines(LineAxis::Column, 0, 1)]).unwrap();
         assert_eq!(
             widths(&book),
             [
@@ -204,7 +234,7 @@ mod tests {
         let mut book = book_with(&[("A1", "abcdefghij")]);
         book.set_column_width(SHEET, ColIdx::clamped(2), 200.0)
             .unwrap();
-        fit_columns(&mut book, SHEET, lines(LineAxis::Column, 0, 3)).unwrap();
+        fit_columns(&mut book, SHEET, &[lines(LineAxis::Column, 0, 3)]).unwrap();
         let widths = widths(&book);
         assert!(widths.contains(&(2, 200.0)), "{widths:?}");
         assert_eq!(widths.len(), 2);
@@ -215,22 +245,35 @@ mod tests {
         let mut book = book_with(&[("B1", "abcdefghij")]);
         let range = Range::parse_a1("B1:B1048576").unwrap();
         book.set_columns_hidden(SHEET, range, true).unwrap();
-        fit_columns(&mut book, SHEET, lines(LineAxis::Column, 0, 3)).unwrap();
+        fit_columns(&mut book, SHEET, &[lines(LineAxis::Column, 0, 3)]).unwrap();
         assert_eq!(widths(&book), [(1, 0.0)]);
     }
 
     #[test]
     fn only_the_columns_of_the_range_are_fitted() {
         let mut book = book_with(&[("A1", "abcdefghij"), ("C1", "abcdefghij")]);
-        fit_columns(&mut book, SHEET, lines(LineAxis::Column, 2, 2)).unwrap();
+        fit_columns(&mut book, SHEET, &[lines(LineAxis::Column, 2, 2)]).unwrap();
         let fitted: Vec<u16> = widths(&book).iter().map(|(col, _)| *col).collect();
         assert_eq!(fitted, [2]);
     }
 
     #[test]
+    fn separate_runs_of_columns_are_each_fitted_and_the_others_left() {
+        let mut book = book_with(&[
+            ("A1", "abcdefghij"),
+            ("B1", "abcdefghij"),
+            ("C1", "abcdefghij"),
+        ]);
+        let runs = [lines(LineAxis::Column, 0, 0), lines(LineAxis::Column, 2, 2)];
+        fit_columns(&mut book, SHEET, &runs).unwrap();
+        let fitted: Vec<u16> = widths(&book).iter().map(|(col, _)| *col).collect();
+        assert_eq!(fitted, [0, 2]);
+    }
+
+    #[test]
     fn a_column_of_numbers_fits_the_text_shown() {
         let mut book = book_with(&[("A1", "1234567")]);
-        fit_columns(&mut book, SHEET, lines(LineAxis::Column, 0, 0)).unwrap();
+        fit_columns(&mut book, SHEET, &[lines(LineAxis::Column, 0, 0)]).unwrap();
         assert_eq!(widths(&book), [(0, column_width_of(7).round())]);
     }
 
@@ -244,7 +287,7 @@ mod tests {
     fn a_wrapped_cell_makes_its_row_as_tall_as_its_lines() {
         let mut book = book_with(&[("A1", "one\ntwo\nthree")]);
         wrapped(&mut book, "A1");
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
         assert_eq!(heights(&book), [(0, height_of_lines(3.0).round())]);
     }
 
@@ -253,19 +296,19 @@ mod tests {
         let mut book = book_with(&[("A1", "one")]);
         book.set_row_height(SHEET, RowIdx::clamped(0), 90.0)
             .unwrap();
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
         assert_eq!(heights(&book), [(0, DEFAULT_ROW_HEIGHT)]);
         book.set_default_row_height(SHEET, 30.0).unwrap();
         book.set_row_height(SHEET, RowIdx::clamped(0), 90.0)
             .unwrap();
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
         assert_eq!(heights(&book), [(0, 30.0)]);
     }
 
     #[test]
     fn a_row_that_already_fits_gets_no_entry() {
         let mut book = book_with(&[("A1", "one"), ("A2", "two")]);
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 1)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 1)]).unwrap();
         assert!(heights(&book).is_empty());
     }
 
@@ -278,7 +321,7 @@ mod tests {
             .unwrap();
         let hidden = Range::parse_a1("A3:A3").unwrap();
         book.set_rows_hidden(SHEET, hidden, true).unwrap();
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 5)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 5)]).unwrap();
         assert_eq!(
             heights(&book),
             [(0, height_of_lines(2.0).round()), (2, 0.0), (3, 80.0)]
@@ -291,7 +334,7 @@ mod tests {
         wrapped(&mut book, "A1");
         let column = Range::parse_a1("A1:A1048576").unwrap();
         book.set_columns_hidden(SHEET, column, true).unwrap();
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
         assert_eq!(heights(&book), [(0, DEFAULT_ROW_HEIGHT)]);
     }
 
@@ -300,7 +343,7 @@ mod tests {
     #[test]
     fn text_that_does_not_wrap_never_makes_a_row_taller() {
         let mut book = book_with(&[("A1", "one\ntwo")]);
-        fit_rows(&mut book, SHEET, lines(LineAxis::Row, 0, 0)).unwrap();
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
         assert_eq!(heights(&book), [(0, DEFAULT_ROW_HEIGHT)]);
     }
 
@@ -310,7 +353,7 @@ mod tests {
         wrapped(&mut book, "A1");
         wrapped(&mut book, "A2");
         let before = book.sizes(SHEET);
-        book.as_one_undo_step(|book| fit_rows(book, SHEET, lines(LineAxis::Row, 0, 1)))
+        book.as_one_undo_step(|book| fit_rows(book, SHEET, &[lines(LineAxis::Row, 0, 1)]))
             .unwrap();
         assert_eq!(heights(&book).len(), 2);
         book.undo().unwrap();
@@ -322,7 +365,7 @@ mod tests {
         let mut book = book_with(&[("A1", "one\ntwo")]);
         wrapped(&mut book, "A1");
         let all = lines(LineAxis::Row, 0, zenkai_types::MAX_ROWS - 1);
-        fit_rows(&mut book, SHEET, all).unwrap();
+        fit_rows(&mut book, SHEET, &[all]).unwrap();
         assert_eq!(heights(&book).len(), 1);
     }
 

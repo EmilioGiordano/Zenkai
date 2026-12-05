@@ -5,6 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
+use crate::scale_filter::{self, Criterion};
 use crate::scale_hibernate;
 use crate::scale_memory as mem;
 
@@ -26,6 +27,18 @@ pub fn run(args: &[&str]) -> Result<()> {
         ["edit-save", file, "--out", out] => edit_save_stage(Path::new(file), Path::new(out)),
         ["move-save", file, "--out", out] => move_save_stage(Path::new(file), Path::new(out)),
         ["save", file, "--out", out] => save_stage(Path::new(file), Path::new(out)),
+        [
+            "filter",
+            file,
+            first_column,
+            first_value,
+            second_column,
+            second_value,
+        ] => scale_filter::run(
+            Path::new(file),
+            &Criterion::parse(first_column, first_value)?,
+            &Criterion::parse(second_column, second_value)?,
+        ),
         ["hibernate", "--rows", rows, "--out", out] => scale_hibernate::run(
             rows.parse().map_err(|e| anyhow!("bad rows: {e}"))?,
             Path::new(out),
@@ -34,6 +47,7 @@ pub fn run(args: &[&str]) -> Result<()> {
             "usage: scale-stage open <file> | steady <file> | fill --rows <n> | \
              edit-save <file> --out <file> | move-save <file> --out <file> | \
              save <file> --out <file> | \
+             filter <file> <col> <value> <col> <value> | \
              hibernate --rows <n> --out <dump file>"
         ),
     }

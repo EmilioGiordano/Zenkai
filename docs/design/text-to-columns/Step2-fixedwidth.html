@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, Step 2 fixed width (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:560px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:200px;top:48px;width:580px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 2px;font-size:13px}.dlg .step{margin:0 0 8px;font-size:12px;color:var(--muted)}
+.rule{position:relative;height:22px;border-bottom:1px solid var(--border);margin:0 0 4px;font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--muted)}
+.rule span{position:absolute;top:2px}
+.fw{position:relative;border:1px solid var(--border);border-radius:6px;padding:8px 10px 8px 22px;margin-top:4px;font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.8;color:var(--fg);white-space:pre}
+.fw .bl{position:absolute;top:6px;bottom:6px;width:2px;background:var(--sheet-accent);cursor:ew-resize}
+.fw .bl::before{content:"";position:absolute;left:-6px;top:0;bottom:0;width:14px}
+.fw .bl.pick{box-shadow:0 0 0 1px var(--bg),0 0 0 3px var(--fg)}.fw .bl.pick::after{content:"BC";position:absolute;left:-4px;top:-10px;font-size:9px;line-height:1;color:var(--fg)}
+.fw .caret{position:absolute;top:6px;bottom:6px;width:0;border-left:2px dashed var(--fg);opacity:.7}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
+.fw .hit{position:absolute;top:6px;bottom:6px;width:14px;background:rgba(76,175,122,.22);border-left:1px dashed var(--sheet-accent);border-right:1px dashed var(--sheet-accent)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+ol.legend{color:#c4c5c9;line-height:1.65;max-width:1000px}
+</style></head><body>
+<h1>Text to Columns — Step 2 of 3, fixed width (dark)</h1>
+<p class="sub">Excel proposed two break lines for the fixed-width records below; the second one is selected (ring). The ruler uses the same 12 px mono cell as the preview text and runs to 25, covering the full record width, so each label sits on its character column and the lines land between fields, not inside <span style="color:#e8e8e8">042</span> or the date. Each line is a 2 px visual with a 14 px hit area — the shaded 14 px band drawn around the selected line below — exposed as <span style="color:#e8e8e8">separator</span> with its column, min 0 and max 25. The caption sits above the preview box, so no line crosses it. The dashed marker is the keyboard caret (column 12). <kbd>Tab</kbd> reaches the preview first (focus ring drawn on it), then only the <b>selected</b> break line (roving tabindex: the unselected line is tabindex -1, so it is not a stop); the selected line wears a ▼ marker and a ring, so selection is not ring alone, and <kbd>←</kbd><kbd>→</kbd> picks another line; arrows move the caret, <kbd>Insert</kbd> or <kbd>Space</kbd> adds a line at the caret, <kbd>Delete</kbd> removes the selected line, <kbd>Shift</kbd>+arrows move the selected line; <kbd>Enter</kbd> is the default button <b>Next &gt;</b> (drawn with the ring), never a break. <kbd>Finish</kbd> is never dimmed: with every break line deleted (second board) it writes each row unsplit, as Excel does. Column, overwrite and General-loss counts come from a full-selection scan when Finish is pressed (an alertdialog lists them with Cancel focused when not zero, Overwrite.html); the preview shows the first 100 rows and no count. With every line deleted the preview is the only stop before the buttons: Tab stops are the preview, Cancel, Back, Next and Finish (5, Keyboard.html).</p>
+<div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A4 selected</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set field widths (column breaks).</p>
+<p class="step">To create a break line, click at the desired position. To delete a break line, double click on the line. To move a break line, click and drag it.</p>
+<div class="rule" aria-hidden="true"><span style="left:22px">0</span><span style="left:58px">5</span><span style="left:94px">10</span><span style="left:130px">15</span><span style="left:166px">20</span><span style="left:202px">25</span></div>
+<div style="font-size:12px;color:var(--muted);margin-bottom:4px">Preview of the first 100 rows:</div>
+<div class="fw focus" role="group" tabindex="0" aria-label="Fixed-width preview. Caret at column 12.">Alice    042   2024-03-02<span class="bl" style="left:87px" role="separator" aria-valuenow="9" aria-valuemin="0" aria-valuemax="25" aria-label="Column break at 9" tabindex="-1"></span><span class="hit" style="left:123px" aria-hidden="true"></span><span class="bl pick" style="left:130px" role="separator" aria-valuenow="15" aria-valuemin="0" aria-valuemax="25" aria-label="Column break at 15, selected" tabindex="0"></span><span class="caret" style="left:108px" aria-hidden="true"></span>
+Bob      117   2024-03-05
+Cecilia  203   2024-03-09
+Dan      315   2024-03-11</div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A4</span></div></div>
+<div class="win t-dark" style="height:420px;margin-top:12px"><div class="tb"><span>Every break line deleted — Finish still enabled, writes each row unsplit</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set field widths (column breaks).</p>
+<div class="rule" aria-hidden="true"><span style="left:22px">0</span><span style="left:58px">5</span><span style="left:94px">10</span><span style="left:130px">15</span><span style="left:166px">20</span><span style="left:202px">25</span></div>
+<div style="font-size:12px;color:var(--muted);margin-bottom:4px">Preview of the first 100 rows (no break lines: Finish writes each row unsplit):</div>
+<div class="fw focus" role="group" tabindex="0" aria-label="Fixed-width preview. Caret at column 12. No break lines.">Alice    042   2024-03-02<span class="caret" style="left:108px" aria-hidden="true"></span>
+Bob      117   2024-03-05</div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A2</span></div></div>
+<ol class="legend"><li>Click on empty preview space creates a break line; double click on a line deletes it; drag moves it. Lines never overlap: a dragged line stops at its neighbours. Hit area is 14 px around the 2 px visual.</li><li>Keyboard: <kbd>Tab</kbd> reaches the preview, then the selected break line; <kbd>←</kbd><kbd>→</kbd> move the caret one column, or pick another break line when a line is focused; <kbd>Insert</kbd> or <kbd>Space</kbd> adds a line at the caret, <kbd>Delete</kbd> removes the selected line, <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> moves the selected line, <kbd>Enter</kbd> activates the default button, <kbd>Esc</kbd> cancels the wizard.</li></ol>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.preview.fixed_no_lines</td><td>Preview of the first 100 rows (no break lines: Finish writes each row unsplit):</td><td>Vista previa de las primeras 100 filas (sin líneas de corte: Finalizar escribe cada fila sin dividir):</td></tr>
+<tr><td>ttc.step2.set_widths</td><td>This screen lets you set field widths (column breaks).</td><td>Esta pantalla te permite establecer el ancho de campo (saltos de columna).</td></tr>
+<tr><td>ttc.step2.ruler_help</td><td>To create a break line, click at the desired position. To delete a break line, double click on the line. To move a break line, click and drag it.</td><td>Para crear un salto de columna, haz clic en la posición deseada. Para eliminarlo, haz doble clic en la línea. Para moverlo, haz clic y arrastra.</td></tr></table>
+</body></html>

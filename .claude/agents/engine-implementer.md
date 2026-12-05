@@ -39,16 +39,24 @@ internals. Read `AGENTS.md`, `MAINTAINERS.md`, the engine sections of `docs/SPEC
   on another patch.
 - Upstream code style applies inside `vendor/`; Zenkai's rules apply everywhere else.
 
-## Builds
+## Checks
 
-Work branches are never compiled: no `cargo`, no benchmark. Never override `CARGO_TARGET_DIR`.
+- Before handing back, run `scripts/dev/check.sh quick` until it is green, and
+  `scripts/dev/check.sh test -- <your new tests>` for the tests you wrote. Never call `cargo`
+  directly and never override `CARGO_TARGET_DIR`. Report the `==` result lines.
+- When the task changes the workbook, deliver a test of the feature's main user path too: the
+  command that changes the workbook, end to end as far as the app allows today, through the
+  real entry function that queues the edit, not only the inner function.
+- When `vendor/` changed, run `scripts/dev/check.sh full` once before handing back: it adds the
+  vendor suites.
+- No benchmark on the branch; name what to measure in staging.
 
-Validate statically; never run `cargo`. At most `rustfmt --check` on the touched files. The
-build is the PR's CI and the full gate runs once in staging (see `MAINTAINERS.md`). List in the
-report what you could not verify without compiling. Name the vendor
-test commands staging must run when `vendor/` changed, and what to measure in staging.
+## Commits
+
+Small logical commits with imperative English subjects and no attribution, each with explicit
+paths (`git commit -- <paths>`). Never push.
 
 ## Report
 
-Commits, the correctness evidence (tests and their results), what to measure in staging, and
-anything left open. Never push or merge.
+Commits, the correctness evidence (tests and the check result lines), what to measure in
+staging, and anything left open. Never push or merge.

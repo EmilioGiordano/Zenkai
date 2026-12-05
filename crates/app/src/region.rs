@@ -1,62 +1,111 @@
+use std::cell::Cell;
+
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
-// Generous for a data block, small enough that the scan never stalls the UI thread.
-pub(crate) const MAX_REGION_CELLS: u64 = 2_000_000;
+// The scan reads cells, not area: a dense table costs a few reads per row and column of its
+// used area, while a staircase of cells costs the square of that.
+const PROBES_PER_USED_LINE: u64 = 64;
+
+struct Grown {
+    range: Range,
+    complete: bool,
+}
 
 /// Excel's current region: the block around `active` bounded by empty rows and columns
-/// (diagonal neighbours count, as in Excel).
-pub fn current_region(active: CellPos, filled: impl Fn(CellPos) -> bool) -> Range {
+/// (diagonal neighbours count, as in Excel), looked for inside the used area only. `None`
+/// when the scan spent its budget of reads, so a caller never acts on a region that stopped
+/// short.
+pub fn used_region(
+    active: CellPos,
+    used_end: CellPos,
+    filled: impl Fn(CellPos) -> bool,
+) -> Option<Range> {
+    let budget =
+        PROBES_PER_USED_LINE * (u64::from(used_end.row.get()) + u64::from(used_end.col.get()) + 2);
+    let grown = grow(active, used_end, budget, filled);
+    grown.complete.then_some(grown.range)
+}
+
+pub fn any_filled_around(active: CellPos, filled: impl Fn(CellPos) -> bool) -> bool {
+    let (row, col) = (i64::from(active.row.get()), i64::from(active.col.get()));
+    (row - 1..=row + 1).any(|r| {
+        (col - 1..=col + 1).any(|c| {
+            (0..i64::from(MAX_ROWS)).contains(&r)
+                && (0..i64::from(MAX_COLS)).contains(&c)
+                && filled(CellPos::new(RowIdx::clamped(r), ColIdx::clamped(c)))
+        })
+    })
+}
+
+fn grow(active: CellPos, last: CellPos, budget: u64, filled: impl Fn(CellPos) -> bool) -> Grown {
     let (mut top, mut left) = (i64::from(active.row.get()), i64::from(active.col.get()));
     let (mut bottom, mut right) = (top, left);
-    let last_row = i64::from(MAX_ROWS) - 1;
-    let last_col = i64::from(MAX_COLS) - 1;
+    let last_row = i64::from(last.row.get());
+    let last_col = i64::from(last.col.get());
+    let probes = Cell::new(0_u64);
     let at = |row: i64, col: i64| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+    let probe = |pos: CellPos| {
+        probes.set(probes.get() + 1);
+        filled(pos)
+    };
     let any_in_row = |row: i64, from: i64, to: i64| {
         (0..=last_row).contains(&row)
-            && (from.max(0)..=to.min(last_col)).any(|col| filled(at(row, col)))
+            && (from.max(0)..=to.min(last_col)).any(|col| probe(at(row, col)))
     };
     let any_in_col = |col: i64, from: i64, to: i64| {
         (0..=last_col).contains(&col)
-            && (from.max(0)..=to.min(last_row)).any(|row| filled(at(row, col)))
+            && (from.max(0)..=to.min(last_row)).any(|row| probe(at(row, col)))
     };
-    // Checked at every step, so even one dense edge cannot run past the cap.
-    let within = |top: i64, left: i64, bottom: i64, right: i64| {
-        ((bottom - top + 1) as u64) * ((right - left + 1) as u64) <= MAX_REGION_CELLS
-    };
+    // Checked at every step, so even one dense edge cannot run past the budget.
+    let within = || probes.get() <= budget;
     loop {
         let mut grew = false;
         // Each edge runs to its end before the others are checked, so a tall block costs
         // one pass per edge rather than one pass per row.
-        while within(top, left, bottom, right) && any_in_row(top - 1, left - 1, right + 1) {
+        while within() && any_in_row(top - 1, left - 1, right + 1) {
             top -= 1;
             grew = true;
         }
-        while within(top, left, bottom, right) && any_in_row(bottom + 1, left - 1, right + 1) {
+        while within() && any_in_row(bottom + 1, left - 1, right + 1) {
             bottom += 1;
             grew = true;
         }
-        while within(top, left, bottom, right) && any_in_col(left - 1, top - 1, bottom + 1) {
+        while within() && any_in_col(left - 1, top - 1, bottom + 1) {
             left -= 1;
             grew = true;
         }
-        while within(top, left, bottom, right) && any_in_col(right + 1, top - 1, bottom + 1) {
+        while within() && any_in_col(right + 1, top - 1, bottom + 1) {
             right += 1;
             grew = true;
         }
-        if !grew || !within(top, left, bottom, right) {
+        if !grew || !within() {
             break;
         }
     }
-    Range::new(at(top, left), at(bottom, right))
+    Grown {
+        range: Range::new(at(top, left), at(bottom, right)),
+        complete: within(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REGION_CELLS, current_region};
+    use super::{any_filled_around, used_region};
     use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
     fn pos(a1: &str) -> CellPos {
         CellPos::parse_a1(a1).unwrap()
+    }
+
+    fn sheet_end() -> CellPos {
+        CellPos::new(
+            RowIdx::clamped(i64::from(MAX_ROWS) - 1),
+            ColIdx::clamped(i64::from(MAX_COLS) - 1),
+        )
+    }
+
+    fn current_region(active: CellPos, filled: impl Fn(CellPos) -> bool) -> Range {
+        used_region(active, sheet_end(), filled).unwrap()
     }
 
     #[test]
@@ -91,10 +140,62 @@ mod tests {
         assert_eq!(region, Range::new(above, last));
     }
 
+    // The shape of the sales sheet of issue 459: past 1M rows the old area cap stopped the
+    // scan after the first column, whatever the types of the columns were.
+    const TABLE_ROWS: u32 = 1_000_001;
+    const TABLE_COLS: u16 = 8;
+
+    fn in_table(p: CellPos) -> bool {
+        p.row.get() < TABLE_ROWS && p.col.get() < TABLE_COLS
+    }
+
+    fn table_end() -> CellPos {
+        CellPos::new(
+            RowIdx::clamped(i64::from(TABLE_ROWS) - 1),
+            ColIdx::clamped(i64::from(TABLE_COLS) - 1),
+        )
+    }
+
     #[test]
-    fn a_fully_filled_sheet_stops_growing_at_the_cap() {
+    fn a_table_of_a_million_rows_is_whole_from_any_of_its_columns() {
+        for start in ["A1", "D1", "H1", "D500000", "H1000001"] {
+            let region = used_region(pos(start), table_end(), in_table);
+            assert_eq!(
+                region,
+                Some(Range::new(pos("A1"), table_end())),
+                "from {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cell_outside_the_used_area_has_no_region() {
+        let region = used_region(pos("K20"), table_end(), in_table);
+        assert_eq!(region, Some(Range::single(pos("K20"))));
+    }
+
+    #[test]
+    fn a_scan_past_the_probe_limit_gives_no_region() {
+        // A staircase makes every pass of the scan grow by one row and one column.
+        let stairs = |p: CellPos| p.row.get() == u32::from(p.col.get());
+        let end = CellPos::new(RowIdx::clamped(19_999), ColIdx::clamped(19_999));
+        assert_eq!(used_region(pos("A1"), end, stairs), None);
+    }
+
+    #[test]
+    fn a_fully_filled_sheet_is_one_region_within_the_budget() {
         let region = current_region(pos("A1"), |_| true);
-        assert!(region.cell_count() <= MAX_REGION_CELLS + u64::from(MAX_ROWS));
-        assert!(region.cell_count() < u64::from(MAX_ROWS) * u64::from(MAX_COLS));
+        assert_eq!(region, Range::new(pos("A1"), sheet_end()));
+    }
+
+    #[test]
+    fn a_cell_is_filled_around_when_it_or_a_neighbour_has_contents() {
+        let filled = ["B2", "H8"].map(pos);
+        let around = |a1: &str| any_filled_around(pos(a1), |p| filled.contains(&p));
+        assert!(around("B2"));
+        assert!(around("A1"));
+        assert!(around("C3"));
+        assert!(!around("D4"));
+        assert!(!around("F20"));
     }
 }

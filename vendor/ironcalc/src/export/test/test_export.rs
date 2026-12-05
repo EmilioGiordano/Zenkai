@@ -1,6 +1,6 @@
 use std::fs;
 
-use ironcalc_base::types::{Style, StyleIncludes};
+use ironcalc_base::types::{FontUnderline, Style, StyleIncludes};
 use ironcalc_base::Model;
 
 use crate::error::XlsxError;
@@ -430,7 +430,7 @@ fn test_named_styles() {
     // The cell is still linked to the named style: updating it restyles the cell
     let mut style = model.get_named_style("bold & italics").unwrap();
     assert!(style.font.b);
-    style.font.u = true;
+    style.font.u = FontUnderline::Single;
     model
         .update_named_style(
             "bold & italics",
@@ -439,7 +439,10 @@ fn test_named_styles() {
             StyleIncludes::default(),
         )
         .unwrap();
-    assert!(model.get_style_for_cell(0, 1, 1).unwrap().font.u);
+    assert_eq!(
+        model.get_style_for_cell(0, 1, 1).unwrap().font.u,
+        FontUnderline::Single
+    );
     fs::remove_file(temp_file_name).unwrap();
 }
 
@@ -1022,5 +1025,177 @@ fn the_1904_date_system_round_trips_and_the_1900_one_writes_nothing() {
             CellValue::Number(serial)
         );
         assert_eq!(model.get_formatted_cell_value(0, 1, 1).unwrap(), "1/1/2020");
+    }
+}
+
+#[test]
+fn shrink_to_fit_and_every_vertical_alignment_round_trip() {
+    use ironcalc_base::expressions::types::Area;
+    use ironcalc_base::types::{Alignment, HorizontalAlignment, VerticalAlignment};
+    use ironcalc_base::UserModel;
+
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    let verticals = [
+        VerticalAlignment::Top,
+        VerticalAlignment::Center,
+        VerticalAlignment::Bottom,
+        VerticalAlignment::Justify,
+        VerticalAlignment::Distributed,
+    ];
+    for (index, vertical) in verticals.iter().enumerate() {
+        let column = index as i32 + 1;
+        let area = Area { sheet: 0, row: 1, column, width: 1, height: 1 };
+        model.update_range_style(&area, "alignment.vertical", &vertical.to_string()).unwrap();
+    }
+    let shrink = Area {
+        sheet: 0,
+        row: 1,
+        column: 6,
+        width: 1,
+        height: 1,
+    };
+    model
+        .update_range_style(&shrink, "alignment.shrink_to_fit", "true")
+        .unwrap();
+    let both = Area {
+        sheet: 0,
+        row: 1,
+        column: 7,
+        width: 1,
+        height: 1,
+    };
+    model
+        .update_range_style(&both, "alignment.wrap_text", "true")
+        .unwrap();
+    model
+        .update_range_style(&both, "alignment.shrink_to_fit", "true")
+        .unwrap();
+
+    let bytes = crate::export::save_xlsx_to_writer(
+        model.get_model(),
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap()
+    .into_inner();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    let mut part = String::new();
+    use std::io::Read as _;
+    archive
+        .by_name("xl/styles.xml")
+        .unwrap()
+        .read_to_string(&mut part)
+        .unwrap();
+    assert!(part.contains("shrinkToFit=\"1\""), "{part}");
+    assert!(part.contains("vertical=\"justify\""), "{part}");
+    assert!(part.contains("vertical=\"distributed\""), "{part}");
+
+    let reopened = crate::import::load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+    let model = Model::from_workbook(reopened, "en").unwrap();
+    for (index, vertical) in verticals.iter().enumerate() {
+        let style = model.get_style_for_cell(0, 1, index as i32 + 1).unwrap();
+        assert_eq!(
+            style.alignment,
+            Some(Alignment {
+                horizontal: HorizontalAlignment::General,
+                vertical: vertical.clone(),
+                wrap_text: false,
+                shrink_to_fit: false,
+                text_rotation: None
+            })
+        );
+    }
+    let style = model.get_style_for_cell(0, 1, 6).unwrap();
+    assert_eq!(
+        style.alignment,
+        Some(Alignment {
+            horizontal: HorizontalAlignment::General,
+            vertical: VerticalAlignment::Bottom,
+            wrap_text: false,
+            shrink_to_fit: true,
+            text_rotation: None
+        })
+    );
+    let style = model.get_style_for_cell(0, 1, 7).unwrap();
+    assert_eq!(
+        style.alignment,
+        Some(Alignment {
+            horizontal: HorizontalAlignment::General,
+            vertical: VerticalAlignment::Bottom,
+            wrap_text: true,
+            shrink_to_fit: true,
+            text_rotation: None
+        })
+    );
+}
+
+#[test]
+fn text_rotation_round_trip() {
+    use ironcalc_base::expressions::types::Area;
+    use ironcalc_base::types::Alignment;
+    use ironcalc_base::UserModel;
+
+    let mut model = UserModel::new_empty("model", "en", "UTC", "en").unwrap();
+    // 45 as-is, -45 as 135, up 90, down -90 as 180, stacked 255, kept 200.
+    for (index, raw) in ["45", "135", "90", "180", "255", "200"]
+        .iter()
+        .enumerate()
+    {
+        let area = Area {
+            sheet: 0,
+            row: 1,
+            column: index as i32 + 1,
+            width: 1,
+            height: 1,
+        };
+        model
+            .update_range_style(&area, "alignment.text_rotation", raw)
+            .unwrap();
+    }
+    assert_eq!(
+        model.update_range_style(
+            &Area {
+                sheet: 0,
+                row: 1,
+                column: 7,
+                width: 1,
+                height: 1
+            },
+            "alignment.text_rotation",
+            "sideways"
+        ),
+        Err("Invalid value for text rotation: 'sideways'.".to_string())
+    );
+
+    let bytes = crate::export::save_xlsx_to_writer(
+        model.get_model(),
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap()
+    .into_inner();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    let mut part = String::new();
+    use std::io::Read as _;
+    archive
+        .by_name("xl/styles.xml")
+        .unwrap()
+        .read_to_string(&mut part)
+        .unwrap();
+    for raw in ["45", "135", "90", "180", "255", "200"] {
+        assert!(part.contains(&format!("textRotation=\"{raw}\"")), "{part}");
+    }
+
+    let reopened = crate::import::load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+    let model = Model::from_workbook(reopened, "en").unwrap();
+    for (index, raw) in [45u16, 135, 90, 180, 255, 200].iter().enumerate() {
+        let style = model.get_style_for_cell(0, 1, index as i32 + 1).unwrap();
+        assert_eq!(
+            style.alignment,
+            Some(Alignment {
+                text_rotation: Some(*raw),
+                ..Default::default()
+            }),
+            "column {}",
+            index + 1
+        );
     }
 }

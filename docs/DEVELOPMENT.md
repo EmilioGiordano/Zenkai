@@ -110,8 +110,37 @@ Release builds cover Windows x64, Linux x64 and macOS on Apple silicon (arm64) o
 ## Tests and checks
 
 Setup, `cargo fmt`, `clippy` and `test` are in [CONTRIBUTING.md](../CONTRIBUTING.md). Also run
-`cargo deny check` (`cargo install cargo-deny --locked`). These run in staging and in CI, not
-on work branches (see `MAINTAINERS.md`, Validation).
+`cargo deny check` (`cargo install cargo-deny --locked`) when dependencies change.
+
+### check.sh
+
+`scripts/dev/check.sh` (bash; Git Bash on Windows) checks a worktree without building in it:
+
+```bash
+scripts/dev/check.sh quick                        # fmt --check, clippy -D warnings
+scripts/dev/check.sh test -- <nextest filter>     # quick, then the matching tests, no doctests
+scripts/dev/check.sh full                         # quick, every test, doctests, vendor suites
+scripts/dev/check.sh quick --worktree <path> --crates zenkai-engine,zenkai
+```
+
+- Crates: the workspace members changed since `git merge-base HEAD origin/next` (or
+  `origin/main`), plus the members that depend on them. A changed path outside every member
+  that is not documentation (`*.md`, `docs/`, `.github/`, `scripts/pr/`) selects all of them.
+  `--crates` overrides. With no crate selected, `test` and `full` print `== no crates selected`.
+- Vendor suites run in `full` only, and only when `vendor/` changed, with `--crates` too.
+- It builds a snapshot: the worktree's tree with uncommitted and untracked files, loaded into
+  one build checkout. Only the files that differ are rewritten, so cargo rebuilds only what
+  changed. The real index is untouched; the worktree can keep changing while it waits.
+- Build root: `ZENKAI_BUILD_ROOT`, default `C:/yien-compiled/zenkai/src` on Windows and
+  `~/.cache/zenkai-check` elsewhere. It holds `tree/` (a detached `git worktree`), `target/`,
+  `logs/<branch>-<step>.log` and `lock/`. Never inside OneDrive.
+- One check at a time per machine: the script takes `lock/` and waits while another check
+  holds it. A lock is taken over when its process is gone, when it is older than 3 hours
+  (Windows reuses pids), or when it has no owner after 5 minutes. Do not run `cargo` beside it.
+- Output: one `==` line per step, the first 40 error lines and the log path on failure; exit
+  code 1 on any failure, 2 on a usage or setup error.
+- Needs `jq` and, for `test` and `full`, cargo-nextest: `cargo install cargo-nextest --locked`.
+  `ZENKAI_CHECK_JOBS` sets the parallel jobs (default 16).
 
 The calculation engine is IronCalc's `ironcalc_base` 0.8.3, vendored in
 `vendor/ironcalc_base` with Zenkai's changes (incremental recalculation) and built in
@@ -162,17 +191,31 @@ xlsx readers (IronCalc's and the fast one, which the Settings switch "Fast xlsx 
 $env:ZENKAI_READER_CORPUS = "C:\files;D:\big.xlsx"; cargo test -p zenkai-engine --test reader_differential
 ```
 
+Where the time and heap of AutoFilter commands go on a large file: it opens the file, filters
+the first sheet by one value of a column, clears, filters by another, copies the visible
+cells, undoes and turns the filter off. Each stage prints its time and heap growth, the
+engine's `filter_*` and `copy_*` spans inside it, and the UI-thread view rebuild that follows
+each edit. After the first filter, `wheel_top` and `wheel_middle` replay 200 wheel notches from
+the top and from row 500,000: the rows the grid finds, the cells the app reads and the grid's
+cache merge per notch, with `per_step_ms`, `merge_ms`, `cells_per_step` and `ranges_per_step`. The stage fails if a notch rebuilds
+the hidden row index or runs a filter span:
+
+```powershell
+.\target\release\zenkai-bench.exe scale-stage filter big.xlsx B City03 C P-00012
+```
+
 ## CI
 
 GitHub Actions, in `.github/workflows/`:
 
-- `ci.yml` (pull requests and pushes to `main`, skipped when only docs, scripts, Markdown,
-  `.claude` or `.agents` change): draft PRs run `cargo fmt --check` and `cargo clippy
-  --all-targets -- -D warnings` on Linux; ready PRs add `cargo test` and also run on Windows,
-  plus the `vendor/` crates' own tests when the PR touches `vendor/`. A push to
-  `main` only warms the cache on Linux and Windows: it runs clippy and builds the test artifacts
-  (`cargo test --workspace --no-run`) for ready PRs to reuse; runs on `main` are never
-  cancelled. Jobs time out after 30 minutes. macOS runs only from a manual dispatch.
+- `ci.yml` (pull requests and pushes to `main` and `next`, skipped when only docs, `scripts/pr`,
+  Markdown, `.claude` or `.agents` change; each push to `next` runs to the end): draft PRs run `cargo fmt --check` and `cargo clippy
+  --all-targets -- -D warnings` on Linux. Ready PRs and pushes to `next` add `cargo nextest
+  run` and `cargo test --doc` and run on Linux, Windows and macOS, plus the `vendor/` crates'
+  own tests when `vendor/` changed. A push to `main` only warms the cache on all three: it runs
+  clippy and builds the test artifacts (`cargo test --workspace --no-run`); runs on `main` are
+  never cancelled. The cache is saved on `main` and `next`. A manual dispatch runs everything
+  on macOS. Jobs time out after 30 minutes.
 - `deny.yml` (PRs that change `Cargo.toml`, `Cargo.lock` or `deny.toml`, weekly, and manual
   runs): `cargo deny check` on Linux.
 - `bench.yml` (manual runs only): builds the benchmark in release on Windows and runs the
@@ -190,3 +233,8 @@ artifact of any `bench.yml` run (the artifact is uploaded even when the check fa
 
 The scripts in `scripts/pr` (bash, `gh`, `jq`) open draft PRs, post reviews and reply in
 threads; the standards are in `AGENTS.md`. `scripts/pr/test.sh` checks them in dry-run.
+
+`.gitattributes` merges `CHANGELOG.md`, the locale catalogs and `vendor/README.md` by union,
+keeping the lines of both sides. A key changed on both sides of a catalog comes out twice and
+the i18n test `both_catalogs_parse` fails on it. After a union merge, the lead reads the
+`CHANGELOG.md` diff.

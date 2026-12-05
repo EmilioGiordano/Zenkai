@@ -1,7 +1,7 @@
 use std::panic::catch_unwind;
 use std::path::Path;
 
-use calamine::{Data, DataRef, Reader, Sheets, open_workbook_auto};
+use calamine::{CellErrorType, Data, DataRef, Reader, Sheets, open_workbook_auto};
 
 pub const MAX_CELLS: usize = 20_000_000;
 // Rows are cut into runs wherever more than MAX_GAP empty cells separate two values,
@@ -42,6 +42,15 @@ fn text(s: &str) -> String {
     format!("'{s}")
 }
 
+// An error code the reader does not know comes back as the file's own text, which could be
+// a formula; it stays text like any other text from the file.
+fn error_input(error: &CellErrorType) -> String {
+    match error {
+        CellErrorType::Other(raw) => text(raw),
+        known => known.to_string(),
+    }
+}
+
 fn data_input(cell: &Data) -> String {
     match cell {
         Data::Empty => String::new(),
@@ -49,7 +58,7 @@ fn data_input(cell: &Data) -> String {
         Data::Float(f) => f.to_string(),
         Data::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         Data::DateTime(dt) => dt.as_f64().to_string(),
-        Data::Error(e) => e.to_string(),
+        Data::Error(e) => error_input(e),
         Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => text(s),
     }
 }
@@ -61,7 +70,7 @@ fn data_ref_input(cell: &DataRef<'_>) -> String {
         DataRef::Float(f) => f.to_string(),
         DataRef::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         DataRef::DateTime(dt) => dt.as_f64().to_string(),
-        DataRef::Error(e) => e.to_string(),
+        DataRef::Error(e) => error_input(e),
         DataRef::SharedString(s) => text(s),
         DataRef::String(s) | DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => text(s),
     }
@@ -227,6 +236,14 @@ mod tests {
             cells.push(0, 0, "x".to_string()),
             Err(ValuesError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn an_unknown_error_code_stays_text() {
+        let planted = CellErrorType::Other("=SUM(A1:A9)".to_string());
+        assert_eq!(data_input(&Data::Error(planted.clone())), "'=SUM(A1:A9)");
+        assert_eq!(data_ref_input(&DataRef::Error(planted)), "'=SUM(A1:A9)");
+        assert_eq!(data_input(&Data::Error(CellErrorType::Div0)), "#DIV/0!");
     }
 
     #[test]

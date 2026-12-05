@@ -1,18 +1,19 @@
-use gpui_kit::base::{Disableable, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, dialog_button, disabled_dialog_button};
+use super::dialog_controls::dialog_panel;
+use super::text_columns_widgets::footer;
 use crate::actions::{
     CancelCloseDialog, ConfirmCloseDialog, DiscardCloseDialog, FocusNextControl,
     FocusPreviousControl,
 };
+use crate::calm::Calm;
 use crate::close_prompt::{Choices, CloseGoal, ClosePlan, Departure, Purpose};
 use crate::dialog_focus;
 use crate::document::Document;
-use crate::interface_scale::rem_px;
 
 mod app;
 mod tab;
@@ -26,6 +27,12 @@ pub(super) struct CloseDialog {
     // The edit count of the workbook when its tab was asked about, to notice later edits.
     edits: Option<u64>,
     focus: FocusHandle,
+    discard_focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    save_focus: FocusHandle,
+    select_all_focus: FocusHandle,
+    row_focuses: Vec<FocusHandle>,
+    reopen_focus: FocusHandle,
 }
 
 impl CloseDialog {
@@ -48,36 +55,46 @@ impl CloseDialog {
     }
 }
 
-fn dispatch_on_click(
-    id: &'static str,
-    label: String,
-    action: impl Fn() -> Box<dyn Action> + 'static,
-) -> Button {
-    Button::new(id)
-        .label(label)
-        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-}
-
 // Cancel and Don't Save sit in a `CloseButton` context so Enter activates them, not Save.
-fn button_row(save_label: String, save_enabled: bool) -> Div {
-    h_flex()
-        .gap_2()
+fn button_row(
+    dialog: &CloseDialog,
+    save_label: String,
+    save_enabled: bool,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let calm = Calm::of(cx);
+    let save = if save_enabled {
+        dialog_button(
+            "close-save",
+            save_label,
+            &dialog.save_focus,
+            ButtonLook::Primary,
+            (window, cx),
+            || Box::new(ConfirmCloseDialog),
+        )
+    } else {
+        disabled_dialog_button("close-save", save_label, ButtonLook::Standard, cx)
+    };
+    footer(&calm)
         .justify_end()
-        .child(div().key_context("CloseButton").child(dispatch_on_click(
+        .child(div().key_context("CloseButton").child(dialog_button(
             "close-discard",
-            t!("close.dont_save").to_string(),
+            t!("close.dont_save"),
+            &dialog.discard_focus,
+            ButtonLook::Standard,
+            (window, cx),
             || Box::new(DiscardCloseDialog),
         )))
-        .child(div().key_context("CloseButton").child(dispatch_on_click(
+        .child(div().key_context("CloseButton").child(dialog_button(
             "close-cancel",
-            t!("button.cancel").to_string(),
+            t!("button.cancel"),
+            &dialog.cancel_focus,
+            ButtonLook::Standard,
+            (window, cx),
             || Box::new(CancelCloseDialog),
         )))
-        .child(
-            dispatch_on_click("close-save", save_label, || Box::new(ConfirmCloseDialog))
-                .primary()
-                .disabled(!save_enabled),
-        )
+        .child(save)
 }
 
 impl Workspace {
@@ -90,12 +107,26 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let focus = cx.focus_handle();
+        let discard_focus = cx.focus_handle().tab_stop(true);
+        let cancel_focus = cx.focus_handle().tab_stop(true);
+        let save_focus = cx.focus_handle().tab_stop(true);
+        let select_all_focus = cx.focus_handle().tab_stop(true);
+        let row_focuses = (0..choices.items().len())
+            .map(|_| cx.focus_handle().tab_stop(true))
+            .collect();
+        let reopen_focus = cx.focus_handle().tab_stop(true);
         window.focus(&focus, cx);
         self.close_dialog = Some(CloseDialog {
             purpose,
             choices,
             edits,
             focus,
+            discard_focus,
+            cancel_focus,
+            save_focus,
+            select_all_focus,
+            row_focuses,
+            reopen_focus,
         });
         cx.notify();
     }
@@ -191,32 +222,26 @@ impl Workspace {
         dialog_focus::cycle(&dialog.focus, dialog.tab_stops(), forward, window, cx);
     }
 
-    pub(super) fn render_close_dialog(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_close_dialog(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
         let dialog = self.close_dialog.as_ref()?;
-        let theme = cx.theme();
-        let panel = v_flex()
+        let calm = Calm::of(cx);
+        let panel = dialog_panel(&calm, PANEL_WIDTH)
+            .max_w_full()
             .key_context("CloseDialog")
             .track_focus(&dialog.focus)
-            .occlude()
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_close_focus(true, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.cycle_close_focus(false, window, cx)
-            }))
-            .w(rem_px(PANEL_WIDTH))
-            .max_w_full()
-            .p_5()
-            .gap_4()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg();
+            }));
         let panel = match dialog.purpose {
-            Purpose::Tab(_) => self.tab_content(panel, dialog, cx),
-            Purpose::App => self.app_content(panel, dialog, cx),
+            Purpose::Tab(_) => self.tab_content(panel, dialog, window, cx),
+            Purpose::App => self.app_content(panel, dialog, window, cx),
         };
         Some(
             div()
@@ -227,7 +252,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme.overlay)
+                .bg(cx.theme().overlay)
                 .occlude()
                 .child(panel),
         )

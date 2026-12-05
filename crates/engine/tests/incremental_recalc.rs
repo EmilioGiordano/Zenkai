@@ -3,6 +3,8 @@
 // compares every cell against a fresh model evaluated from scratch after each step.
 #![allow(clippy::unwrap_used)]
 
+use std::io::Write;
+
 use ironcalc::base::cell::CellValue;
 use ironcalc::base::cf_types::{
     CfRuleInput, Cfvo, ColorScaleThreshold, TextOperator, ValueOperator,
@@ -20,6 +22,7 @@ const ROWS: i32 = 6;
 const COLUMNS: i32 = 4;
 // Inserted rows push contents down, so the comparison looks past the edited grid.
 const COMPARED_ROWS: i32 = ROWS + 4;
+const RULE_KINDS: u8 = 18;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -36,17 +39,32 @@ enum Op {
     // Deleting the filter's column drops its criteria and shows the rows they hid.
     DeleteColumn(u32, i32),
     HideRow(u32, i32, bool),
+    // A run of rows hidden or shown as one diff, as the Hide and Unhide commands do.
+    HideRows(u32, i32, i32, bool),
+    // Any set of rows hidden or shown as one diff, as a filter does.
+    HideScattered(u32, Vec<(i32, bool)>),
     // A filter whose header is the given row over the rest of the grid, hiding the data
     // rows flagged; SUBTOTAL leaves filtered rows out even with 1 to 11.
     Filter(u32, i32, Vec<bool>),
     Unfilter(u32),
     DefineName(String),
     AddRule(u32, u8),
+    // Sets the range of the sheet's first rule, as clearing the rules of a selection does.
+    TrimRule(u32, u8),
     RemoveDuplicates {
         area: (u32, i32, i32, i32, i32),
         key: i32,
         header_rows: i32,
     },
+    // The rows of the area ordered by `keys`, ties keeping their order, the rows flagged in
+    // `stay` left where they are, as a sort over a filter moves its rows.
+    ReorderRows {
+        area: (u32, i32, i32, i32, i32),
+        keys: Vec<u8>,
+        stay: Vec<bool>,
+    },
+    // Pastes in one edit group, evaluated once when it ends, as Text to Columns writes.
+    GroupedPastes(Vec<(u32, i32, i32, Vec<Vec<String>>)>),
     Undo,
     Redo,
 }
@@ -97,10 +115,15 @@ fn formula() -> impl Strategy<Value = String> {
         3 => cell().prop_map(|a| format!("=INDIRECT(\"B2\")+{a}")),
         3 => cell().prop_map(|a| format!("=OFFSET({a},1,0)")),
         1 => Just("=SEQUENCE(2)".to_string()),
+        // Spills across columns, past the area of a row reorder that moves it.
+        1 => Just("=SEQUENCE(1,2)".to_string()),
         1 => cell().prop_map(|a| format!("=SEQUENCE(MAX(1,MIN(3,{a})))")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(109,{r})")),
         2 => range().prop_map(|r| format!("=SUBTOTAL(9,{r})")),
         1 => range().prop_map(|r| format!("=SUBTOTAL(103,{r})")),
+        1 => (range(), cell()).prop_map(|(r, a)| format!("=1+SUBTOTAL(109,{r})*{a}")),
+        // Over both sheets at once, hiding rows on either changes it.
+        1 => (range(), range()).prop_map(|(a, b)| format!("=SUBTOTAL(109,{a},{b})")),
         2 => Just("=SUM(total)*2".to_string()),
         1 => Just("=SUM(A1:T3)".to_string()),
         1 => Just("=SUM(Sheet2!B:B)".to_string()),
@@ -208,6 +231,18 @@ fn op() -> impl Strategy<Value = Op> {
             })
         )
             .prop_map(|(s, r, c, rows)| Op::Paste(s, r, c, rows)),
+        1 => prop::collection::vec(
+            (
+                0..SHEETS,
+                row.clone(),
+                column.clone(),
+                (1..3usize, 1..3usize).prop_flat_map(|(height, width)| {
+                    prop::collection::vec(prop::collection::vec(input(), width), height)
+                })
+            ),
+            1..4
+        )
+        .prop_map(Op::GroupedPastes),
         2 => (0..SHEETS, row.clone(), column.clone(), 0..3i32, 0..3i32)
             .prop_map(|(s, r, c, h, w)| Op::Clear(s, r, c, h + 1, w + 1)),
         1 => (
@@ -219,12 +254,18 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::InsertRow(s, r)),
         1 => (0..SHEETS, row.clone()).prop_map(|(s, r)| Op::DeleteRow(s, r)),
         1 => (0..SHEETS, column.clone()).prop_map(|(s, c)| Op::DeleteColumn(s, c)),
-        1 => (0..SHEETS, row, any::<bool>()).prop_map(|(s, r, hidden)| Op::HideRow(s, r, hidden)),
+        1 => (0..SHEETS, row.clone(), any::<bool>())
+            .prop_map(|(s, r, hidden)| Op::HideRow(s, r, hidden)),
+        1 => (0..SHEETS, row, 0..3i32, any::<bool>())
+            .prop_map(|(s, r, more, hidden)| Op::HideRows(s, r, r + more, hidden)),
+        1 => (0..SHEETS, prop::collection::vec((1..=ROWS, any::<bool>()), 1..5))
+            .prop_map(|(s, rows)| Op::HideScattered(s, rows)),
         1 => (0..SHEETS, 1..ROWS, prop::collection::vec(any::<bool>(), ROWS as usize))
             .prop_map(|(s, header, hides)| Op::Filter(s, header, hides)),
         1 => (0..SHEETS).prop_map(Op::Unfilter),
         1 => range().prop_map(Op::DefineName),
-        2 => (0..SHEETS, 0..10u8).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        2 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::AddRule(s, kind)),
+        1 => (0..SHEETS, 0..RULE_KINDS).prop_map(|(s, kind)| Op::TrimRule(s, kind)),
         // Inside the grid, so a removal never takes away the totals beside it.
         1 => (
             (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
@@ -237,9 +278,30 @@ fn op() -> impl Strategy<Value = Op> {
                 key,
                 header_rows,
             }),
+        2 => (
+            (0..SHEETS, 1..=ROWS, 1..=COLUMNS, 1..=ROWS)
+                .prop_flat_map(|(s, r, c, h)| (Just((s, r, c, h)), 1..=COLUMNS + 1 - c)),
+            prop::collection::vec(0..4u8, ROWS as usize),
+            prop::collection::vec(prop::bool::weighted(0.2), ROWS as usize)
+        )
+            .prop_map(|(((s, r, c, h), w), keys, stay)| Op::ReorderRows {
+                area: (s, r, c, h, w),
+                keys,
+                stay,
+            }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
+}
+
+// Each row of `area` that does not stay, paired with the row its key sends it to.
+fn row_moves(area: &Area, keys: &[u8], stay: &[bool]) -> Vec<(i32, i32)> {
+    let rows: Vec<i32> = (area.row..area.row + area.height)
+        .filter(|row| !stay[usize::try_from(row - area.row).unwrap()])
+        .collect();
+    let mut sources = rows.clone();
+    sources.sort_by_key(|row| keys[usize::try_from(row - area.row).unwrap()]);
+    sources.into_iter().zip(rows).collect()
 }
 
 fn red_format() -> Dxf {
@@ -264,7 +326,7 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
         format: red_format(),
         stop_if_true: kind.is_multiple_of(2),
     };
-    match kind % 10 {
+    match kind % RULE_KINDS {
         0 => (
             "A1:D6",
             CfRuleInput::ColorScale {
@@ -333,6 +395,56 @@ fn rule(kind: u8) -> (&'static str, CfRuleInput) {
                 stop_if_true: false,
             },
         ),
+        // Blanks count as 0, so the rule formats the empty cells of its range.
+        10 => ("A1:D6", cell_is(ValueOperator::LessThan, "5", None)),
+        // Text is above every number.
+        11 => ("A1:D6", cell_is(ValueOperator::GreaterThan, "\"b\"", None)),
+        // A blank does not contain the text, so it is formatted.
+        12 => (
+            "B1:C6",
+            CfRuleInput::Text {
+                operator: TextOperator::DoesNotContain,
+                value: "a".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        13 => ("A1:D6", cell_is(ValueOperator::Equal, "=Sheet1!$E$1", None)),
+        // Hiding a row changes what these give without changing any cell.
+        14 => (
+            "B1:C6",
+            CfRuleInput::Formula {
+                formula: "=SUBTOTAL(109,$A$1:$A$6)>4".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        15 => (
+            "A1:D6",
+            cell_is(
+                ValueOperator::GreaterThan,
+                "=SUBTOTAL(109,$A$1:$D$6)/8",
+                None,
+            ),
+        ),
+        // Rows hidden on the sheet these read, on either sheet, change them; other rows do
+        // not.
+        16 => (
+            "A1:D6",
+            CfRuleInput::Formula {
+                formula: "=SUBTOTAL(109,Sheet2!$A$1:$A$6)>4".to_string(),
+                format: red_format(),
+                stop_if_true: false,
+            },
+        ),
+        17 => (
+            "A1:D6",
+            cell_is(
+                ValueOperator::Between,
+                "=SUBTOTAL(109,Sheet2!$A$1:$B$6)/8",
+                Some("=SUBTOTAL(109,$A$1:$D$6)/2"),
+            ),
+        ),
         _ => (
             "A1:D6",
             CfRuleInput::Blanks {
@@ -359,6 +471,38 @@ fn select(model: &mut UserModel, sheet: u32, row: i32, column: i32, height: i32,
     model
         .set_selected_range(row, column, row + height - 1, column + width - 1)
         .unwrap();
+}
+
+fn paste(
+    model: &mut UserModel,
+    sheet: u32,
+    row: i32,
+    column: i32,
+    rows: &[Vec<String>],
+) -> Result<(), String> {
+    let height = i32::try_from(rows.len()).unwrap();
+    let width = i32::try_from(rows[0].len()).unwrap();
+    select(model, sheet, row, column, height, width);
+    let area = Area {
+        sheet,
+        row,
+        column,
+        width,
+        height,
+    };
+    model.paste_csv_string(&area, &tsv(rows))
+}
+
+fn grouped_pastes(
+    model: &mut UserModel,
+    pastes: &[(u32, i32, i32, Vec<Vec<String>>)],
+) -> Result<(), String> {
+    model.begin_edit_group()?;
+    let pasted = pastes
+        .iter()
+        .try_for_each(|(sheet, row, column, rows)| paste(model, *sheet, *row, *column, rows));
+    model.end_edit_group()?;
+    pasted
 }
 
 fn copy_paste(
@@ -450,19 +594,8 @@ fn unfilter(model: &mut UserModel, sheet: u32) -> Result<(), String> {
 fn apply(model: &mut UserModel, op: &Op) -> bool {
     let result = match op {
         Op::Set(sheet, row, column, value) => model.set_user_input(*sheet, *row, *column, value),
-        Op::Paste(sheet, row, column, rows) => {
-            let height = i32::try_from(rows.len()).unwrap();
-            let width = i32::try_from(rows[0].len()).unwrap();
-            select(model, *sheet, *row, *column, height, width);
-            let area = Area {
-                sheet: *sheet,
-                row: *row,
-                column: *column,
-                width,
-                height,
-            };
-            model.paste_csv_string(&area, &tsv(rows))
-        }
+        Op::Paste(sheet, row, column, rows) => paste(model, *sheet, *row, *column, rows),
+        Op::GroupedPastes(pastes) => grouped_pastes(model, pastes),
         Op::Clear(sheet, row, column, height, width) => model.range_clear_contents(&Area {
             sheet: *sheet,
             row: *row,
@@ -475,12 +608,28 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
         Op::DeleteRow(sheet, row) => model.delete_rows(*sheet, *row, 1),
         Op::DeleteColumn(sheet, column) => model.delete_columns(*sheet, *column, 1),
         Op::HideRow(sheet, row, hidden) => model.set_rows_hidden(*sheet, *row, *row, *hidden),
+        Op::HideRows(sheet, first, last, hidden) => {
+            model.set_rows_hidden_in_bulk(*sheet, *first, *last, *hidden)
+        }
+        Op::HideScattered(sheet, rows) => model.set_scattered_rows_hidden(*sheet, rows),
         Op::Filter(sheet, header, hides) => filter(model, *sheet, *header, hides),
         Op::Unfilter(sheet) => unfilter(model, *sheet),
         Op::DefineName(range) => define_name(model, range),
         Op::AddRule(sheet, kind) => {
             let (range, rule) = rule(*kind);
             model.add_conditional_formatting(*sheet, range, rule)
+        }
+        // A sheet without a rule gets one, so the step is never refused.
+        Op::TrimRule(sheet, kind) => {
+            let rules = model.get_conditional_formatting_list(*sheet).unwrap();
+            if rules.is_empty() {
+                let (range, rule) = rule(*kind);
+                model.add_conditional_formatting(*sheet, range, rule)
+            } else {
+                let ranges = ["B2:C5", "A3:D6 A1", "D1:D6"];
+                let range = ranges[usize::from(*kind) % ranges.len()];
+                model.set_conditional_formatting_range(*sheet, 0, range)
+            }
         }
         Op::RemoveDuplicates {
             area: (sheet, row, column, height, width),
@@ -500,6 +649,20 @@ fn apply(model: &mut UserModel, op: &Op) -> bool {
             )
             .map(|_| ())
             .map_err(|error| error.to_string()),
+        Op::ReorderRows {
+            area: (sheet, row, column, height, width),
+            keys,
+            stay,
+        } => {
+            let area = Area {
+                sheet: *sheet,
+                row: *row,
+                column: *column,
+                width: *width,
+                height: *height,
+            };
+            model.reorder_rows(&area, &row_moves(&area, keys, stay))
+        }
         Op::Undo => model.undo(),
         Op::Redo => model.redo(),
     };
@@ -565,22 +728,17 @@ fn incremental_recalculation_matches_a_full_evaluation() {
     let steps = std::cell::Cell::new(0u32);
     let accepted = std::cell::Cell::new(0u32);
     let incremental = std::cell::Cell::new(0u32);
-    let deltas = std::cell::Cell::new(0u32);
     let date_system = prop::sample::select(vec![DateSystem::Date1900, DateSystem::Date1904]);
     let cases = (prop::collection::vec(op(), 1..25), date_system);
     let result = runner.run(&cases, |(ops, date_system)| {
         let mut model = two_sheets(date_system);
         for op in &ops {
-            let deltas_before = model.get_model().criteria_deltas();
             if apply(&mut model, op) {
                 accepted.set(accepted.get() + 1);
             }
             steps.set(steps.get() + 1);
             if model.get_model().last_recalculation() == Recalculation::Incremental {
                 incremental.set(incremental.get() + 1);
-            }
-            if model.get_model().criteria_deltas() > deltas_before {
-                deltas.set(deltas.get() + 1);
             }
             let fresh = evaluated_from_scratch(&model);
             prop_assert_eq!(values(&model), values(&fresh), "after {:?}", op);
@@ -591,24 +749,336 @@ fn incremental_recalculation_matches_a_full_evaluation() {
     if let Err(failure) = result {
         panic!("{failure}");
     }
+    // Stderr is not captured by libtest, so the margins of the checks below show on every run.
+    writeln!(
+        std::io::stderr(),
+        "accepted {} of {} operations; incremental {} of {} steps",
+        accepted.get(),
+        steps.get(),
+        incremental.get(),
+        steps.get()
+    )
+    .unwrap();
+    // Measured: 12489 of 12489, so 80% leaves a margin for new operations.
     assert!(
-        accepted.get() * 10 > steps.get() * 9,
+        accepted.get() * 5 > steps.get() * 4,
         "only {} of {} operations were accepted",
         accepted.get(),
         steps.get()
     );
-    // The fast path must be what is under test, not the fallback.
+    // The fast path must be what is under test, not the fallback. Measured: 7759 of 12489
+    // (62%), so half leaves the same margin.
     assert!(
         incremental.get() * 2 > steps.get(),
         "only {} of {} steps were incremental",
         incremental.get(),
         steps.get()
     );
-    // Criteria totals updated by delta must be under test too.
+}
+
+// A criteria total is kept from 1024 cells, and a delta from at most an eighth of its cells
+// changing, so one edit at a time over this many rows always qualifies.
+const DELTA_ROWS: i32 = 1100;
+const DELTA_TOTALS_COLUMN: i32 = 5;
+const FORMULA_INPUT: &str = "=B*2";
+
+const DELTA_TOTALS: [&str; 7] = [
+    "=SUMIF($A$1:$A$1100,\"a\",$B$1:$B$1100)",
+    "=SUMIF($A$1:$A$1100,\">2\",$C$1:$C$1100)",
+    "=COUNTIF($A$1:$A$1100,F1)",
+    "=COUNTIF($B$1:$B$1100,\"<>\")",
+    "=SUMIFS($C$1:$C$1100,$A$1:$A$1100,\"<5\",$B$1:$B$1100,\">=0\")",
+    "=COUNTIFS($A$1:$A$1100,\"a*\",$B$1:$B$1100,\"\")",
+    "=SUMIFS($B$1:$B$1100,$A$1:$A$1100,\"<>b\")",
+];
+
+const CRITERION_COLUMN: i32 = 6;
+
+#[derive(Clone, Debug)]
+struct DeltaEdit {
+    row: i32,
+    column: i32,
+    value: String,
+}
+
+// Values that make a cell start or stop matching the criteria above, and none that a
+// total cannot keep: no error, and no sum that overflows the exact accumulator.
+fn delta_value() -> impl Strategy<Value = String> {
+    prop_oneof![
+        4 => (-3i32..9).prop_map(|n| n.to_string()),
+        2 => prop::sample::select(vec!["0.1", "0.2", "-0.3", "679.8711"]).prop_map(str::to_string),
+        4 => prop::sample::select(vec!["a", "ab", "b", "A", "a1"]).prop_map(str::to_string),
+        1 => Just(String::new()),
+        1 => Just(FORMULA_INPUT.to_string()),
+    ]
+}
+
+// A formula reads the cell to its left, so it only goes in C and no cycle can form.
+fn delta_cell_edit() -> impl Strategy<Value = DeltaEdit> {
+    (1..=DELTA_ROWS, 1..=3, delta_value()).prop_map(|(row, column, value)| {
+        let value = match (value.as_str(), column) {
+            (FORMULA_INPUT, 3) => format!("=B{row}*2"),
+            (FORMULA_INPUT, _) => "7".to_string(),
+            _ => value,
+        };
+        DeltaEdit { row, column, value }
+    })
+}
+
+// The error makes the criterion of a total unkeyable, so it is read in full every time.
+fn criterion_edit() -> impl Strategy<Value = DeltaEdit> {
+    prop::sample::select(vec![
+        "a", "b", "ab", "a*", "*b", ">2", "<=3", "<>a", "3", "0", "", "=1/0",
+    ])
+    .prop_map(|value| DeltaEdit {
+        row: 1,
+        column: CRITERION_COLUMN,
+        value: value.to_string(),
+    })
+}
+
+fn delta_edit() -> impl Strategy<Value = DeltaEdit> {
+    prop_oneof![
+        8 => delta_cell_edit(),
+        2 => criterion_edit(),
+    ]
+}
+
+fn delta_workbook() -> UserModel<'static> {
+    let mut model = UserModel::new_empty("book", "en", "UTC", "en").unwrap();
+    model.pause_evaluation();
+    for row in 1..=DELTA_ROWS {
+        let label = match row % 4 {
+            0 => "a".to_string(),
+            1 => "b".to_string(),
+            2 => (row % 7).to_string(),
+            _ => "ab".to_string(),
+        };
+        model.set_user_input(0, row, 1, &label).unwrap();
+        let amount = format!("{}.{}", row % 97, row % 13);
+        model.set_user_input(0, row, 2, &amount).unwrap();
+        model
+            .set_user_input(0, row, 3, &format!("=B{row}*2"))
+            .unwrap();
+    }
+    model.set_user_input(0, 1, CRITERION_COLUMN, "a").unwrap();
+    for (row, formula) in (1..).zip(DELTA_TOTALS) {
+        model
+            .set_user_input(0, row, DELTA_TOTALS_COLUMN, formula)
+            .unwrap();
+    }
+    model.resume_evaluation();
+    model.evaluate();
+    model
+}
+
+fn delta_totals(model: &UserModel) -> Vec<CellValue> {
+    (1..)
+        .take(DELTA_TOTALS.len())
+        .map(|row| {
+            model
+                .get_model()
+                .get_cell_value_by_index(0, row, DELTA_TOTALS_COLUMN)
+                .unwrap()
+        })
+        .collect()
+}
+
+// A changed cell of an area updates every kept total that reads it by delta. A changed
+// criterion cell keys a different total, which is read in full and shifts no delta.
+#[test]
+fn criteria_totals_updated_by_delta_match_a_full_evaluation() {
+    let config = Config {
+        cases: 40,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let cell_edits = std::cell::Cell::new(0u32);
+    let criterion_edits = std::cell::Cell::new(0u32);
+    let cases = prop::collection::vec(delta_edit(), 1..8);
+    let result = runner.run(&cases, |edits| {
+        let mut model = delta_workbook();
+        for edit in &edits {
+            let before = model.get_model().criteria_deltas();
+            let unchanged = model.get_cell_content(0, edit.row, edit.column).unwrap() == edit.value;
+            model
+                .set_user_input(0, edit.row, edit.column, &edit.value)
+                .unwrap();
+            if !unchanged {
+                prop_assert_eq!(
+                    model.get_model().last_recalculation(),
+                    Recalculation::Incremental,
+                    "after {:?}",
+                    edit
+                );
+                let after = model.get_model().criteria_deltas();
+                if edit.column == CRITERION_COLUMN {
+                    criterion_edits.set(criterion_edits.get() + 1);
+                    prop_assert_eq!(after, before, "a delta after {:?}", edit);
+                } else {
+                    cell_edits.set(cell_edits.get() + 1);
+                    prop_assert!(after > before, "no delta after {:?}", edit);
+                }
+            }
+            let fresh = evaluated_from_scratch(&model);
+            prop_assert_eq!(
+                delta_totals(&model),
+                delta_totals(&fresh),
+                "after {:?}",
+                edit
+            );
+        }
+        Ok(())
+    });
+    if let Err(failure) = result {
+        panic!("{failure}");
+    }
+    writeln!(
+        std::io::stderr(),
+        "{} cell edits updated criteria totals by delta; {} criterion edits did not",
+        cell_edits.get(),
+        criterion_edits.get()
+    )
+    .unwrap();
+    // Measured: 129 and 35, so 80% leaves a margin for new values.
     assert!(
-        deltas.get() * 20 > steps.get(),
-        "only {} of {} steps updated a criteria total by delta",
-        deltas.get(),
-        steps.get()
+        cell_edits.get() >= 103,
+        "only {} cell edits",
+        cell_edits.get()
     );
+    assert!(
+        criterion_edits.get() >= 28,
+        "only {} criterion edits",
+        criterion_edits.get()
+    );
+}
+
+const FALLBACK_ROWS: i32 = 6;
+const FALLBACK_TOTAL: &str = "=SUMIF($A$1:$A$1100,\"a\",$C$1:$C$1100)";
+const HUGE: &str = "1.7e308";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Amount {
+    Number,
+    Huge,
+    Error,
+    Other,
+}
+
+impl Amount {
+    fn of(input: &str) -> Amount {
+        match input {
+            HUGE => Amount::Huge,
+            "x" | "" => Amount::Other,
+            _ if input.starts_with('=') => Amount::Error,
+            _ => Amount::Number,
+        }
+    }
+}
+
+// Every row matches the criterion, so each edit of C reaches the one total. An error in the
+// sum area, or two values whose sum overflows, cannot be kept in a total.
+fn keeps_a_total(amounts: &[Amount]) -> bool {
+    let huge = amounts
+        .iter()
+        .filter(|&&amount| amount == Amount::Huge)
+        .count();
+    huge < 2 && !amounts.contains(&Amount::Error)
+}
+
+fn fallback_value() -> impl Strategy<Value = (i32, String)> {
+    let value = prop_oneof![
+        4 => prop::sample::select(vec!["0.1", "-0.3", "679.8711", "5"]),
+        3 => Just(HUGE),
+        3 => prop::sample::select(vec!["=1/0", "=NA()"]),
+        1 => prop::sample::select(vec!["x", ""]),
+    ];
+    (1..=FALLBACK_ROWS, value).prop_map(|(row, value)| (row, value.to_string()))
+}
+
+fn fallback_workbook() -> UserModel<'static> {
+    let mut model = UserModel::new_empty("book", "en", "UTC", "en").unwrap();
+    model.pause_evaluation();
+    for row in 1..=DELTA_ROWS {
+        model.set_user_input(0, row, 1, "a").unwrap();
+        model.set_user_input(0, row, 3, "1.5").unwrap();
+    }
+    model.set_user_input(0, 1, 5, FALLBACK_TOTAL).unwrap();
+    model.resume_evaluation();
+    model.evaluate();
+    model
+}
+
+fn fallback_total(model: &UserModel) -> CellValue {
+    model.get_model().get_cell_value_by_index(0, 1, 5).unwrap()
+}
+
+#[test]
+fn criteria_totals_that_cannot_be_kept_are_read_in_full_and_match_a_full_evaluation() {
+    let config = Config {
+        cases: 100,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let by_delta = std::cell::Cell::new(0u32);
+    let in_full = std::cell::Cell::new(0u32);
+    let cases = prop::collection::vec(fallback_value(), 1..16);
+    let result = runner.run(&cases, |edits| {
+        let mut model = fallback_workbook();
+        let mut amounts = vec![Amount::Number; FALLBACK_ROWS as usize];
+        for (row, value) in &edits {
+            let before = model.get_model().criteria_deltas();
+            let unchanged = model.get_cell_content(0, *row, 3).unwrap() == *value;
+            let kept_before = keeps_a_total(&amounts);
+            model.set_user_input(0, *row, 3, value).unwrap();
+            amounts[*row as usize - 1] = Amount::of(value);
+            if !unchanged {
+                prop_assert_eq!(
+                    model.get_model().last_recalculation(),
+                    Recalculation::Incremental,
+                    "after {} in C{}",
+                    value,
+                    row
+                );
+                let by_delta_now = kept_before && keeps_a_total(&amounts);
+                let expected = before + u64::from(by_delta_now);
+                prop_assert_eq!(
+                    model.get_model().criteria_deltas(),
+                    expected,
+                    "after {} in C{}, expecting a delta: {}",
+                    value,
+                    row,
+                    by_delta_now
+                );
+                let counter = if by_delta_now { &by_delta } else { &in_full };
+                counter.set(counter.get() + 1);
+            }
+            let fresh = evaluated_from_scratch(&model);
+            prop_assert_eq!(
+                fallback_total(&model),
+                fallback_total(&fresh),
+                "after {} in C{}",
+                value,
+                row
+            );
+        }
+        Ok(())
+    });
+    if let Err(failure) = result {
+        panic!("{failure}");
+    }
+    writeln!(
+        std::io::stderr(),
+        "{} edits updated the total by delta; {} read it in full",
+        by_delta.get(),
+        in_full.get()
+    )
+    .unwrap();
+    // Measured: 186 and 538, so 80% leaves a margin for new values.
+    assert!(by_delta.get() >= 148, "only {} by delta", by_delta.get());
+    assert!(in_full.get() >= 430, "only {} in full", in_full.get());
 }

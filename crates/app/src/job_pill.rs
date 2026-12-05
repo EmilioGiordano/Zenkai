@@ -8,15 +8,29 @@ pub enum LongJob {
     Autosaving,
     Calculating,
     Filtering,
+    FindingData,
+    Rotating,
     RemovingDuplicates,
+    PastingSpecial,
+    SplittingColumns,
+    ConvertingNumbers,
+    CondFmt,
+    ClearingRules,
     Saving,
 }
 
-const JOBS: [LongJob; 5] = [
+const JOBS: [LongJob; 12] = [
     LongJob::Autosaving,
     LongJob::Calculating,
     LongJob::Filtering,
+    LongJob::FindingData,
+    LongJob::Rotating,
     LongJob::RemovingDuplicates,
+    LongJob::PastingSpecial,
+    LongJob::SplittingColumns,
+    LongJob::ConvertingNumbers,
+    LongJob::CondFmt,
+    LongJob::ClearingRules,
     LongJob::Saving,
 ];
 
@@ -28,7 +42,7 @@ struct Running {
 
 #[derive(Default)]
 pub struct JobPill {
-    running: [Running; 5],
+    running: [Running; JOBS.len()],
 }
 
 impl JobPill {
@@ -114,6 +128,22 @@ mod tests {
     }
 
     #[test]
+    fn rotating_outranks_filtering_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::Calculating, start);
+        pill.start(LongJob::Filtering, start);
+        pill.start(LongJob::Rotating, start);
+        let later = after(start, 500);
+        assert_eq!(pill.shown(later), Some(LongJob::Rotating));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::Rotating);
+        assert_eq!(pill.shown(later), Some(LongJob::Filtering));
+    }
+
+    #[test]
     fn removing_duplicates_outranks_the_recalculation_it_causes_and_yields_to_saving() {
         let start = Instant::now();
         let mut pill = JobPill::default();
@@ -125,6 +155,50 @@ mod tests {
         assert_eq!(pill.shown(later), Some(LongJob::Saving));
         pill.end(LongJob::Saving);
         pill.end(LongJob::RemovingDuplicates);
+        assert_eq!(pill.shown(later), Some(LongJob::Calculating));
+    }
+
+    #[test]
+    fn every_job_has_a_slot_so_saving_never_runs_past_the_array() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        for job in JOBS {
+            pill.start(job, start);
+        }
+        for job in JOBS.into_iter().rev() {
+            assert_eq!(pill.shown(after(start, 400)), Some(job));
+            pill.end(job);
+        }
+        assert_eq!(pill.shown(after(start, 400)), None);
+    }
+
+    #[test]
+    fn converting_numbers_outranks_duplicates_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::RemovingDuplicates, start);
+        pill.start(LongJob::ConvertingNumbers, start);
+        let later = after(start, 400);
+        assert_eq!(pill.shown(later), Some(LongJob::ConvertingNumbers));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::ConvertingNumbers);
+        assert_eq!(pill.shown(later), Some(LongJob::RemovingDuplicates));
+    }
+
+    #[test]
+    fn a_paste_special_outranks_the_recalculation_it_causes_and_yields_to_saving() {
+        let start = Instant::now();
+        let mut pill = JobPill::default();
+        pill.start(LongJob::Calculating, start);
+        pill.start(LongJob::PastingSpecial, start);
+        let later = after(start, 400);
+        assert_eq!(pill.shown(later), Some(LongJob::PastingSpecial));
+        pill.start(LongJob::Saving, start);
+        assert_eq!(pill.shown(later), Some(LongJob::Saving));
+        pill.end(LongJob::Saving);
+        pill.end(LongJob::PastingSpecial);
         assert_eq!(pill.shown(later), Some(LongJob::Calculating));
     }
 

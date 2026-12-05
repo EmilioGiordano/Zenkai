@@ -153,6 +153,74 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
+  the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
+  byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
+  value reads as no colour, like the other invalid colours (`src/import/util.rs`,
+  `src/import/styles.rs`, and the theme `srgbClr`/`sysClr` values in
+  `src/import/theme.rs`). Stands on its own. Tests:
+  `parse_rgb_accepts_hex_and_rejects_the_rest` in `src/import/util.rs`,
+  `get_color_indexed_precedence_and_guards` in `src/import/styles.rs`,
+  `format_hex_rejects_multibyte_and_non_hex` in `src/import/theme.rs` and
+  `test_multibyte_rgb_color_is_absent` in `tests/test.rs`.
+- The xlsx import reads a fractional font size (`<sz val="10.5"/>`) instead of reading it
+  as 11, and one that is not a positive finite number as 11; the export writes it as read
+  (`src/import/styles.rs`). Needs the fractional font size patch in `ironcalc_base`. Test:
+  `test_fractional_font_sizes_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads the kind of an underline (`<u val="double"/>`, `singleAccounting`,
+  `doubleAccounting`, `none`) instead of reading every `<u>`, `val="none"` included, as a
+  single underline, and the export writes the kind back (`src/import/styles.rs`,
+  `src/export/styles.rs`). Needs the underline kind patch in `ironcalc_base`. Test:
+  `test_underline_kinds_survive_a_round_trip` in `tests/test.rs`.
+- The xlsx import reads a font without `<scheme>` as no theme font (`FontScheme::None`),
+  as the schema says, instead of the minor theme font, which the export then wrote and Excel
+  draws in the theme's typeface whatever the font's name (`src/import/styles.rs`). Stands on
+  its own. Test: `test_a_font_without_scheme_is_not_a_theme_font` in `tests/test.rs`.
+- The xlsx import reads a font size outside Excel's range, 1 to 409 points, as the nearest
+  end of it, so a size such as `1e308` no longer overflows the automatic row height to
+  infinity (`src/import/styles.rs`). Needs the fractional font size import patch. Test:
+  `test_font_sizes_outside_excels_range_read_as_its_nearest_end` in `tests/test.rs`.
+- The xlsx import reads a row height (`ht`) that is not finite or is negative as the
+  default height, and one past Excel's tallest row as 409.5 points, so a file that makes
+  one up no longer stores a height Excel repairs (`src/import/worksheets.rs`, sharing the
+  `ironcalc_base` `MAX_ROW_HEIGHT`). Tests:
+  `test_row_heights_outside_excels_range_are_bounded` and
+  `a_zero_height_hidden_row_stays_hidden` in `tests/test.rs`.
+- The xlsx import drops an empty `<row>` whose `r` is outside the sheet (1 to 1048576) and
+  returns an error for one that holds cells, instead of opening its cells and row entry
+  under that number (`src/import/worksheets.rs`). Uses the public `is_valid_row` of
+  `ironcalc_base`. Cell references outside the sheet were already an error through
+  `parse_reference_a1`. Tests: `test_row_indexes_outside_the_sheet_are_an_error` and
+  `test_empty_rows_outside_the_sheet_are_dropped` in `tests/test.rs`.
+- The xlsx import and export read and write `shrinkToFit` on a cell format's `<alignment>`,
+  which both dropped, so a file with it lost it on open and save (`src/import/styles.rs`,
+  `src/export/styles_util.rs`; the per-item style writer shares the alignment writer, as does
+  the conditional formatting one). Needs the `shrink_to_fit` patch in `ironcalc_base`. Test:
+  `shrink_to_fit_and_every_vertical_alignment_round_trip` in
+  `src/export/test/test_export.rs`.
+- The xlsx import and export read and write `textRotation` on a cell format's `<alignment>`,
+  which both dropped: the raw value is kept as read, 255 (stacked) and the out-of-range
+  181..254 included, and 0 or absent writes nothing (`src/import/styles.rs`,
+  `src/export/styles_util.rs`). Needs the `text_rotation` patch in `ironcalc_base`. Test:
+  `text_rotation_round_trip` in `src/export/test/test_export.rs`.
+- The export doubles a quote in the text of every text rule's formula (contains, does not
+  contain, begins with, ends with), as it already did for equals, so a text such as
+  `say "hi"` writes a formula Excel parses instead of one it repairs
+  (`src/export/conditional_formatting.rs`). Stands on its own. Test:
+  `quotes_in_the_text_are_doubled_in_every_text_formula` there.
+- The export writes the formulas of a cellIs rule without the leading `=` a rule added
+  through the API may hold, as it already did for a formula rule, since a `<formula>` with
+  one does not parse in Excel (`src/export/conditional_formatting.rs`). Stands on its own.
+  Test: `a_cell_is_formula_is_written_without_its_equals_sign` there.
+- The xlsx import refuses an array or dynamic array formula whose `ref` covers more than
+  1,000,000 cells, and a sheet whose array formulas together claim more than 4,000,000
+  cells, instead of inserting one map entry per cell, which a whole-sheet `ref` turned into
+  about 17 billion inserts (`src/import/worksheets.rs`). The caps duplicate
+  `crates/xlsx-reader/src/limits.rs`; the two must change together. Stands on its
+  own. Tests: `test_array_formula_covering_the_whole_sheet_is_refused`,
+  `test_array_formula_of_exactly_one_million_cells_is_accepted`,
+  `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
+  `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -219,9 +287,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_full_evaluation_cells.rs`.
 - `Model::support` recorded only when the workbook has spills (`src/model.rs`,
   `record_support`).
-- Hiding or showing rows recalculates what reads them, for SUBTOTAL
-  (`src/user_model/common.rs`, `src/user_model/undo_redo.rs`). Needs the incremental
-  recalculation: it records the row's cells as edited.
+- Hiding or showing rows records the sheet instead of every cell of the rows, and the next
+  evaluation starts at the formulas calling SUBTOTAL over that sheet, which the dependency
+  index lists with the sheets they name, as it does at volatile ones, so no formula is
+  indexed again; a conditional formatting rule calling SUBTOTAL keeps what it reads and is
+  evaluated again in full only when rows of the sheets it names were shown or hidden
+  (`src/user_model/recalculation.rs`, `src/dependency_index.rs`, `src/incremental.rs`,
+  `src/cf_runs.rs`). Needs the incremental recalculation and its conditional formatting
+  patch. Tests: `src/test/test_hidden_rows_recalculation.rs`, `src/incremental.rs`,
+  `src/cf_runs.rs`.
 - A sheet's AutoFilter in the model (`Worksheet::auto_filter`: range, per-column criteria,
   sort state, extension lists, the rows it hides listed apart from rows hidden by hand,
   and apart again the rows its kept rules hide), set through `UserModel::set_auto_filter`
@@ -238,7 +312,7 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `MoveRows` and `MoveColumns` do not move it yet. A filter, or its sort, outside the sheet
   is refused by `set_auto_filter` and by `Model::from_workbook`, and a decoded history
   whose steps put one back is refused, so a workbook decoded from bytes cannot carry one. Needs the incremental recalculation and the hidden rows patch
-  above: both diffs record the rows whose cells SUBTOTAL must read again
+  above: both diffs recalculate the formulas calling SUBTOTAL
   (`src/user_model/recalculation.rs`). Tests: `src/test/user_model/test_auto_filter.rs`.
 - SUBTOTAL 1 to 11 leave out rows an AutoFilter hides, as Excel does, while still counting
   rows hidden by hand (`src/functions/subtotal.rs`). Needs the AutoFilter model above. Test:
@@ -334,6 +408,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The answers are the ones the scan gave, as styles are only appended while a fill runs.
   Depends on the `fill_formula` patch above (`src/model.rs` `UnitsStyles`,
   `apply_formula_units`). Tests: `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::can_fill_formula` says, changing nothing, whether `fill_formula` would fill an
+  area by sharing, so a caller can build the texts of an area it has to fill as text before
+  it starts writing (`src/user_model/fill_formula.rs`). Depends on the `fill_formula` patch
+  above. Test: `can_fill_formula_answers_as_fill_formula_does_and_changes_nothing` in
+  `src/test/user_model/test_fill_formula.rs`.
 - The full evaluation lists the cells holding a formula instead of every cell, so a
   workbook of millions of values no longer builds a 12-byte index of each one first
   (`src/model.rs`, `get_formula_cells`). Stands on its own. Tests:
@@ -512,6 +591,26 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `get_row_height` reported (`Diff::SetRowHeight` in `src/user_model/history.rs`,
   `Worksheet::restore_row_height`). The bitcode encoding of the history changes. Stands on
   its own. Tests: `src/test/test_row_height.rs`.
+- `Worksheet::rows` is kept sorted by row, the entries of a row in the order the file gave
+  them, so `Worksheet::row_entry` finds the first one, the entry IronCalc reads, by binary
+  search, without walking the others however many times a file repeats the row, and
+  `Worksheet::row_entries_in` gives the entries of a range of rows as a slice.
+  The style of a cell without its own (`get_cell_style_index`, `Worksheet::get_style`),
+  row heights, hidden rows, `get_row_style`, SUBTOTAL's hidden check and the row setters
+  read through it; they walked every entry, so a filter that gave a million hidden rows an
+  entry made each read of an empty cell a scan of all of them. `Model::from_workbook`
+  sorts the entries of every sheet (stable, so the first stays in force and a save writes
+  the same rows), as does undoing a sheet's deletion; new entries are inserted in order and
+  moving a row sorts the entries it renumbers; a step decoded from bytes whose entry names
+  another row puts it with that row's entries. Undoing a row deletion now puts the entries
+  back where they were instead of at the end (`src/worksheet.rs`, `src/model.rs`,
+  `src/actions.rs`, `src/auto_filter.rs`, `src/line_entries.rs`,
+  `src/functions/subtotal.rs`, `src/user_model/{common,undo_redo,remove_duplicates}.rs`).
+  Needs the bulk row and column entry edits and the AutoFilter patch, whose helpers it
+  changes. Tests: `src/test/test_row_entries.rs` (lookups and ranges against a scan over
+  entries read in any order, after random edits with undo and redo, after undoing a sheet
+  deletion read from bytes, and over a row repeated 20,000 times),
+  `src/test/user_model/test_line_entries.rs`.
 
 - The number format lexer reads a locale-only section such as `[$-409]` as no token, so a format like `[$-409]d-mmm-yy` is a date format instead of an error (`src/formatter/lexer.rs`). Stands on its own. Tests: `src/formatter/test/test_special_dollar.rs`.
 - `to_excel_precision` and `to_precision` return a number whose shortest decimal already has
@@ -783,6 +882,23 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `Cell::set_formula`) patches, and builds on the bulk row/column line-entries patch and the
   `paint_format` patch, which adds `Worksheet::row_styles`. Tests:
   `src/test/user_model/test_remove_duplicates.rs` and the module's own.
+- `UserModel::reorder_rows` permutes rows of an area, given as `(source, target)` pairs, as
+  Excel's sort moves them: values and formats move together, formulas are rewritten for
+  their new row, and rows left out of the pairs stay where they are, as the rows a filter
+  hides do. One `Diff::ReorderRows` undo step keeps the cells of the rows that move; undo
+  puts them back, redo permutes again from the pairs, a write that fails puts the cells
+  back, and the incremental recalculation reads where each recorded cell was and where it
+  landed. Nothing is written when no row moves. It refuses, changing nothing, pairs that
+  are not a permutation of distinct rows inside the area, an array of more than one cell in
+  the moving rows that evaluation does not spill again, the spill of an array anchored
+  outside them, and more than 4,000,000 empty cells to write for the moved styles; a
+  dynamic array anchored in them is folded and spills again where its anchor lands. It
+  shares the row moving of `remove_duplicate_rows`, split into reading every moving row
+  before writing any (`prepare_row_move`, `apply_row_move`) and narrowed to the rows that
+  move (`rows_cells`, `restore_rows_in`, `fold_spills_in`, `restyled_slots_for`)
+  (`src/user_model/remove_duplicates.rs`, `src/user_model/history.rs`,
+  `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`). Needs the
+  `remove_duplicate_rows` patch. Tests: `src/test/user_model/test_reorder_rows.rs`.
 - `UserModel::paint_format` copies the full cell style of a source range onto a target range by Excel's tiling rule in a single `Diff::PaintFormat` undo step, returning `Some(Area)` when a diff was recorded or `None` when nothing changed, leaving values, formulas, conditional formatting, merges, sizes and hidden flags untouched, refusing, with a typed `PaintFormatError` (`PastSheetEdge`, `PatternNotSupported`, `TooManyCells`), blocks past the sheet edge, patterns that cannot cover whole columns or the whole sheet, more than a million changes (a cell style or a row entry each, counted as planned so memory follows the cap) and plans that would look at more than 2^24 positions, snapshotting the source before writing when ranges overlap, using row and column styles (`plan_column_styles`, `plan_row_styles` with a change limit, `Worksheet::row_styles` and `Worksheet::column_styles` read from the first entries) for whole-row, whole-column and whole-sheet ranges, walking only source columns while keeping only cells whose style differs from the covering row or column style, skipping rows outside 1 to 1,048,576 that IronCalc's own reader can leave, checking every cell change before writing so a paint, undo or redo applies whole or not at all, and keeping the first of a row's repeated entries in place when it clears its style (`src/user_model/paint_format.rs`, `src/line_entries.rs`, `src/user_model/history.rs`, `src/user_model/undo_redo.rs`, `src/user_model/recalculation.rs`, `src/user_model/mod.rs`, `src/lib.rs`). Keeps its own `extent` tiling helper in `src/user_model/paint_format.rs` because `ironcalc_base` cannot depend on Zenkai crates (Zenkai shares `zenkai_engine::tiled_extent` and `tiled_range`). `Area` derives `Debug` and `PartialEq` so the tests can compare painted areas (`src/expressions/types.rs`). Builds on the bulk row/column line-entries patch. Tests: `src/test/user_model/test_paint_format.rs`.
 - Excel's 1904 date system: `WorkbookSettings::date_system` (`DateSystem::Date1900` or
   `Date1904`, `src/types.rs`), set by the xlsx import. Every conversion in
@@ -802,6 +918,126 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/test/test_date_system.rs`, `a_date_criterion_reads_the_serial_of_the_workbook_date_system`
   in `src/test/test_criteria.rs` and the 1904 tests at the end of
   `src/test/conditional_formatting/time_period.rs`.
+- `Font::sz` is an `f64`, so a size such as 10.5 points is kept; the `font.size` style path
+  takes one and refuses a size outside Excel's 1 to 409 points, as the other font size paths
+  do (`src/types.rs`, `src/user_model/common.rs`, `src/builtin_styles.rs`). Stands on its own.
+  Tests: `fractional_font_size` and `font_size_errors` in `src/test/user_model/test_styles.rs`.
+- `Font::u` is a `FontUnderline` (none, single, double, single accounting, double
+  accounting) instead of a flag, so a style change that does not touch the underline keeps
+  its kind; the `font.u` style path takes the kind names, and `true` and `false` still mean
+  single and none (`src/types.rs`, `src/user_model/common.rs`, `src/styles.rs`). Stands on
+  its own; the serde form of `u` is now the kind name. Test: `underline_kinds` in
+  `src/test/user_model/test_styles.rs`.
+- The `font.name` style path sets a font's typeface and drops its theme scheme, which would
+  otherwise make Excel draw the theme's font (`src/user_model/common.rs`). Stands on its
+  own. Test: `font_name` in `src/test/user_model/test_styles.rs`.
+- The `font.size_delta` style path stops at Excel's range, 1 to 409 points, as Excel's grow
+  and shrink font buttons do, instead of refusing a size below 1 and taking any size above
+  409, which overflowed the automatic row height (`src/constants.rs`,
+  `src/user_model/common.rs`). Needs the fractional font size patch. Test:
+  `font_size_delta_stops_at_the_ends_of_the_range` in `src/test/user_model/test_styles.rs`.
+- Typing a multi-line cell in a huge font grows its row to Excel's tallest row, 409.5
+  points, and no further, instead of a height Excel repairs (`src/user_model/common.rs`,
+  `set_user_input`, capped at `MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR` in the units
+  `get_row_height` reports; `MAX_ROW_HEIGHT` in `src/constants.rs`). Test:
+  `an_automatic_height_never_passes_excels_tallest_row` in `crates/engine/src/workbook.rs`.
+- `Worksheet::set_row_height` refuses a height that is not finite, as it refuses a negative
+  one, so no infinite or NaN height is stored and saved (`src/worksheet.rs`). Stands on its
+  own. Test: `test_set_row_height` in `src/test/test_general.rs`.
+- `UserModel::disable_send_queue` stops queueing diffs for `flush_send_queue` and drops
+  those not flushed, so a model no other model is kept in sync with holds each undo step
+  once, in its history, instead of a second copy in the queue for as long as it lives; a
+  model starts with the queue on, as upstream (`src/user_model/common.rs`). Stands on its
+  own; it also covers `end_edit_group`, which comes from the edit group patch. Tests in
+  `src/test/user_model/test_diff_queue.rs` (they use the edit group and `paint_format`
+  patches).
+- `Alignment` gains `shrink_to_fit` (Excel's Shrink to fit), set through `update_range_style`
+  with `alignment.shrink_to_fit` and omitted when false (`src/types.rs`,
+  `src/user_model/common.rs`). Stands on its own. Tests: `basic_shrink_to_fit` in
+  `src/test/user_model/test_styles.rs`, `alignment_default` in `src/test/test_types.rs`.
+- `Alignment` gains `text_rotation`, the file's raw `textRotation` (Excel's Orientation), set
+  through `update_range_style` with `alignment.text_rotation`, an empty value clearing it
+  (`src/types.rs`, `src/user_model/common.rs`). Stands on its own. Tests:
+  `text_rotation_sets_clears_and_keeps_its_raw_value` in `src/test/user_model/test_styles.rs`,
+  `alignment_default` in `src/test/test_types.rs`.
+- A cellIs rule compares as Excel's comparison operators: text is above every number and
+  booleans above text, text compares without case, a blank is 0, "" or FALSE (so Less Than
+  5 formats empty cells), an error in the cell or in a bound formats nothing, and a bound
+  may be text or a boolean; Between takes its bounds in either order, as before. A position
+  of the range without a cell, or with one kept only for its style, is not recorded one by
+  one: each rule keeps one result for its blanks (`CfRun::blanks`, `cf_blank_results`),
+  which `cf_results` gives to an empty position inside its areas, so a rule over whole
+  columns keeps no entry per row, and a style change (a cut leaves one at its source),
+  which an incremental update does not see, changes no result. A rule
+  past `MAX_CHECKED_RANGES` areas formats no blank (`src/conditional_formatting.rs`,
+  `src/cf_runs.rs`, `Model::evaluate_formula_value` in `src/model.rs`). Needs the
+  conditional formatting runs patch. Tests: the end of
+  `src/test/conditional_formatting/cell_is.rs`.
+- A text rule reads cells as the formula Excel writes for it does: contains, does not
+  contain, begins with and ends with read a number or a boolean as its text, every text rule
+  reads a blank as "" (so does not contain formats empty cells, through the rule's blank
+  result), an error matches only does not contain (ISERROR), and equals compares text only
+  (`text_rule_matches` in `src/conditional_formatting.rs`). Needs the cellIs comparison
+  patch above for the blank results. Tests: the end of
+  `src/test/conditional_formatting/text.rs`.
+- Adding, removing, changing or reordering a conditional formatting rule, and undoing or
+  redoing it, evaluates the edited cells incrementally and then every rule
+  (`PendingRecalculation::CellsAndRules`), instead of the whole workbook, since a rule
+  changes no value (`src/user_model/recalculation.rs`, `UserModel::evaluate` in
+  `src/user_model/common.rs`). Needs the incremental recalculation. Tests:
+  `conditional_formatting_rules` and
+  `a_rule_change_evaluates_the_rules_without_the_formulas` in
+  `src/test/test_recalculation_fallbacks.rs`.
+- `conditional_formatting_matches` (on `Model` and `UserModel`) returns the cells inside a
+  shown rectangle that a rule would format over a range, without storing the rule or
+  touching the stored results, for a live preview: a rule that looks at one cell at a time
+  visits only the shown cells, one that compares with the whole range (duplicates, top 10,
+  averages, scales) reads all of it. `conditional_formatting_formula_to_internal` puts a
+  typed formula in the stored form, so a caller can build a `CfRule` to preview or compare
+  with the stored ones (`src/cf_runs.rs`, `src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Needs the conditional formatting runs patch
+  and the cellIs comparison patch (blank results). Tests:
+  `src/test/conditional_formatting/preview.rs`.
+- `set_conditional_formatting_range` (on `Model` and `UserModel`, one
+  `UpdateConditionalFormatting` undo step) changes only the range of a rule, keeping its
+  format (no new dxf, unlike `update_conditional_formatting`) and priority; the relative
+  references of a formula or cellIs rule move with the top-left cell of its areas, so
+  every cell keeps reading what it read, for trimming a rule to the cells outside a
+  selection (`src/conditional_formatting.rs`,
+  `src/user_model/conditional_formatting.rs`). Stands on its own. Tests:
+  `src/test/conditional_formatting/range.rs`.
+- The rules that format a cell are found through an index instead of looking at every rule
+  of the sheet: by cell for the rules with a result there, and through a tree of boxes over
+  the areas of the rules that format blanks, so a lookup follows the rules that reach the
+  cell. The index is kept with the results (`CfSheet`, `CfIndex`): each change of a rule's
+  results updates its cells, and the tree is built again only when a rule starts or stops
+  formatting blanks. It holds four bytes per result plus a map entry of about 70 to 110
+  bytes per formatted cell, against about 400 for a result, and 24 to 48 bytes per area that
+  formats blanks, against 16 for the area (`src/cf_index.rs`, `src/cf_runs.rs`). Needs the
+  conditional formatting runs patch and the cellIs comparison patch (blank results). Tests:
+  the end of `src/cf_runs.rs`.
+- `Model::is_conditionally_formatted` tells whether a rule gave something to a cell, so a
+  caller that already read the cell's own style reads no other for a cell no rule formats
+  (`src/conditional_formatting.rs`). Needs the rule index above to be cheap. Test:
+  `a_cell_is_conditionally_formatted_where_a_rule_gave_something` in `src/cf_runs.rs`.
+- `UserModel::undo_depth` returns how many steps undo can take and `UserModel::clear_redo`
+  forgets those redo could take, so a caller that keeps a change outside the history can
+  order it among the steps and end the redo side as an edit would
+  (`src/user_model/common.rs`). Stands on its own. Tests:
+  `undo_after_a_persistent_ignore_and_an_edit_goes_in_strict_order` and
+  `an_ignore_after_an_undone_edit_leaves_nothing_to_redo` in
+  `crates/engine/tests/number_text.rs`.
+- A Text number format (`@`) gives no units, so a formula that reads a Text cell keeps
+  General instead of taking `@` (`src/units.rs`). Stands on its own. Test:
+  `a_formula_reading_a_text_cell_does_not_take_the_text_format` in
+  `src/test/test_set_user_input.rs`.
+- `UserModel::copy_to_clipboard_within` copies the selection cut at a last row and column
+  the caller gives, so a caller that tracks the sheet's dimension copies many small areas
+  without walking every cell of the sheet once per copy; `copy_to_clipboard` passes the
+  walked dimension and copies as before (`src/user_model/clipboard.rs`). Stands on its
+  own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
+  `copy_within_stops_at_the_given_last_row_and_column` in
+  `src/test/user_model/test_cut_n_paste.rs`.
 
 Zenkai-only, not for upstream:
 
