@@ -715,15 +715,11 @@ impl Workspace {
                     .any(|text| text.needs_recovery() && plan.keeps(text.id)))
     }
 
+    // The save task already removed the copy while it held the file job, so no autosave or close
+    // write of the same path can be deleted by it.
     pub(super) fn retire_recovery_copy(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
         if let Some(document) = self.documents.get_mut(id) {
             document.recovery_superseded_by_save();
-        }
-        if let Some(directory) = self.recovery_dir.as_deref() {
-            let copy = recovery::document_file(directory, id);
-            cx.background_executor()
-                .spawn(async move { recovery::remove(&copy) })
-                .detach();
         }
         self.persist_session(cx);
     }
