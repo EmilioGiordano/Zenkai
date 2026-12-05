@@ -1631,6 +1631,43 @@ mod tests {
         assert!(document.recovery_stale_for().is_some());
     }
 
+    fn autosaved_document() -> Document {
+        let mut document = document();
+        document.path = Some(PathBuf::from("book.xlsx"));
+        document.queue(noop());
+        document.dirty = true;
+        document.recovery_written(document.edit_count());
+        assert!(document.has_recovery_copy());
+        document
+    }
+
+    #[test]
+    fn a_save_retires_the_recovery_copy_and_a_clean_document_owes_none() {
+        let mut document = autosaved_document();
+        document.dirty = false;
+        document.recovery_superseded_by_save();
+        assert!(!document.has_recovery_copy());
+        assert!(!document.recovery_is_current());
+        assert_eq!(document.recovery_stale_for(), None);
+        assert!(document.since_last_autosave_attempt() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_edit_made_during_a_save_waits_one_interval_for_its_first_copy() {
+        let mut document = autosaved_document();
+        document.queue(noop());
+        document.recovery_superseded_by_save();
+        assert!(!document.has_recovery_copy());
+        assert!(document.recovery_stale_for().is_some());
+        let every = Duration::from_secs(60);
+        let due = |waited: Duration, idle: Duration| {
+            crate::autosave::due(Some(idle), waited, document.recovery_stale_for(), every)
+        };
+        let paused = crate::autosave::AUTOSAVE_IDLE;
+        assert_eq!(due(Duration::ZERO, paused), crate::autosave::Due::No);
+        assert_eq!(due(every, paused), crate::autosave::Due::AfterPause);
+    }
+
     #[test]
     fn the_first_edit_after_a_save_restarts_the_staleness_clock() {
         let mut document = document();

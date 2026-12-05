@@ -133,6 +133,24 @@ fn an_edit_after_a_save_is_not_recorded_with_the_copy_from_before_the_save(
 }
 
 #[gpui_kit::test]
+fn an_edit_queued_while_the_save_runs_is_recorded_dirty_without_the_old_copy(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a temp folder");
+    let mut app = open_book(cx, directory.path());
+    let copy = autosaved_edit(&mut app, directory.path());
+
+    app.dispatch_unsettled(actions::Save);
+    app.commit_to_selection("3");
+    persist(&mut app);
+
+    let after = recorded_tab(&mut app);
+    assert!(after.dirty);
+    assert_eq!(after.recovery, None);
+    assert!(!copy.exists());
+}
+
+#[gpui_kit::test]
 fn saving_a_csv_records_the_tab_clean_and_removes_its_recovery_copy(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("a temp folder");
     let mut app = open_csv(cx, directory.path());
