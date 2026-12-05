@@ -37,6 +37,13 @@ pub(super) enum Lifecycle {
     Closing,
 }
 
+// A Workspace that did not start from `new` has no right to the user's session and recent files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Persistence {
+    UserFiles,
+    Off,
+}
+
 struct RecoveryBatch {
     writes: Vec<RecoveryWrite>,
     texts: Vec<TextRecoveryWrite>,
@@ -747,6 +754,9 @@ impl Workspace {
     // Written when something changed, so a crash leaves the spaces and files as they were a
     // minute ago instead of as they were at the last clean close.
     pub(super) fn persist_session(&mut self, cx: &mut Context<Self>) {
+        if self.persistence == Persistence::Off {
+            return;
+        }
         let Some(directory) = recovery::session_directory() else {
             return;
         };
@@ -805,7 +815,10 @@ impl Workspace {
         let plan = self.with_pending_goal(plan);
         let session = self.snapshot_session_leaving(&plan, cx);
         let order = session::SaveOrder::next();
-        let session_directory = recovery::session_directory();
+        let session_directory = match self.persistence {
+            Persistence::UserFiles => recovery::session_directory(),
+            Persistence::Off => None,
+        };
         let dumps_directory = self.recovery_dir.clone();
         let mut clean: Vec<PathBuf> = self
             .documents

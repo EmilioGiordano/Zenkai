@@ -7,10 +7,13 @@ use zenkai_i18n::t;
 
 use zenkai_agent::protected_view::FileOrigin;
 use zenkai_engine::{
-    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Stamp, Unsupported, Workbook,
+    Engine, EngineError, FormatEdits, Kept, SaveSnapshot, SaveTarget, Separators, Stamp,
+    Unsupported, Workbook,
 };
 use zenkai_grid::{GridCell, ViewState};
-use zenkai_types::{CellPos, Contents, LoggedChange, Range, SheetId, SheetInfo, WorkbookId};
+use zenkai_types::{
+    CellPos, CellStyle, Contents, HAlign, LoggedChange, Range, SheetId, SheetInfo, WorkbookId,
+};
 
 use crate::agent_review::Review;
 use crate::csv_options::{CsvBinding, CsvOptions};
@@ -184,10 +187,12 @@ impl Document {
         id: WorkbookId,
         space: SpaceId,
         untitled: u32,
-        workbook: Workbook,
+        mut workbook: Workbook,
         path: Option<PathBuf>,
         unsupported: Vec<Unsupported>,
     ) -> Document {
+        // Error flags follow the interface language; a restart applies a new one.
+        workbook.set_number_separators(Separators::of(zenkai_i18n::active().language()));
         let sheets = workbook.sheets();
         let sheet = sheet_tabs::first_shown(&sheets);
         let strip = sheet_tabs::strip(&sheets);
@@ -301,6 +306,16 @@ impl Document {
         }
         self.queue(edit);
         self.dirty = true;
+        Ok(())
+    }
+
+    // A session-only ignore changes no file content, so it marks nothing modified
+    // and leaves no recovery trace beyond the workbook itself.
+    pub fn queue_transient(&mut self, edit: Edit) -> Result<(), ReadOnlyRefusal> {
+        if self.read_only {
+            return Err(ReadOnlyRefusal);
+        }
+        self.pending.push(edit);
         Ok(())
     }
 
@@ -702,7 +717,19 @@ impl Document {
     // With `formulas`, cells holding a formula show it instead of its value (Ctrl+`).
     pub fn cells(&self, ranges: &[Range], formulas: bool) -> Option<HashMap<CellPos, GridCell>> {
         let workbook = self.workbook()?;
-        Some(read_cells(&workbook, self.sheet, ranges, formulas))
+        let mut unread = None;
+        let mut cells = read_cells_noting(&workbook, self.sheet, ranges, formulas, &mut unread);
+        add_rule_blanks(&workbook, self.sheet, ranges, &mut cells, &mut unread);
+        note_unread_styles(self.sheet, unread);
+        Some(cells)
+    }
+}
+
+// The first rule style the engine could not read in one refresh, logged once per sheet and
+// refresh instead of once per cell.
+fn note_unread_styles(sheet: SheetId, unread: Option<EngineError>) {
+    if let Some(error) = unread {
+        tracing::warn!(%error, sheet = sheet.0, "conditional styles unread; showing the cells' own styles");
     }
 }
 
@@ -711,6 +738,19 @@ pub fn read_cells(
     sheet: SheetId,
     ranges: &[Range],
     formulas: bool,
+) -> HashMap<CellPos, GridCell> {
+    let mut unread = None;
+    let cells = read_cells_noting(workbook, sheet, ranges, formulas, &mut unread);
+    note_unread_styles(sheet, unread);
+    cells
+}
+
+fn read_cells_noting(
+    workbook: &Workbook,
+    sheet: SheetId,
+    ranges: &[Range],
+    formulas: bool,
+    unread: &mut Option<EngineError>,
 ) -> HashMap<CellPos, GridCell> {
     let end = workbook.used_end(sheet);
     let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
@@ -722,33 +762,111 @@ pub fn read_cells(
         .iter()
         .flat_map(Range::positions)
         .filter_map(|pos| {
-            let view = workbook.cell(sheet, pos);
-            let blank = view.text.is_empty()
-                && view.style.fill.is_none()
-                && !view.style.border_top
-                && !view.style.border_left
-                && !view.style.border_bottom
-                && !view.style.border_right;
-            (!blank).then(|| {
-                let formula = formulas
-                    .then(|| workbook.input(sheet, pos))
-                    .filter(|input| input.starts_with('='));
-                let cell = match formula {
-                    Some(formula) => GridCell {
-                        text: formula.into(),
-                        kind: zenkai_types::ValueKind::Text,
-                        style: view.style,
-                    },
-                    None => GridCell {
-                        text: view.text.into(),
-                        kind: view.kind,
-                        style: view.style,
-                    },
-                };
-                (pos, cell)
-            })
+            Some((
+                pos,
+                read_cell_noting(workbook, sheet, pos, formulas, unread)?,
+            ))
         })
         .collect()
+}
+
+// A rule over a whole column formats the blank cells below the used range too, and
+// `read_cells` stops one row and column past it. Only the cells of the ranges asked for are
+// asked, so the work follows what is on screen.
+fn add_rule_blanks(
+    workbook: &Workbook,
+    sheet: SheetId,
+    ranges: &[Range],
+    cells: &mut HashMap<CellPos, GridCell>,
+    unread: &mut Option<EngineError>,
+) {
+    let end = workbook.used_end(sheet);
+    let limit = CellPos::new(end.row.offset(1), end.col.offset(1));
+    let beyond = ranges
+        .iter()
+        .flat_map(Range::positions)
+        .filter(|pos| pos.row > limit.row || pos.col > limit.col);
+    for pos in beyond {
+        match workbook.rule_style(sheet, pos) {
+            Ok(Some(style)) if !draws_nothing(&style) => {
+                cells.insert(
+                    pos,
+                    GridCell {
+                        text: "".into(),
+                        kind: zenkai_types::ValueKind::Empty,
+                        style,
+                        number_as_text: false,
+                    },
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                unread.get_or_insert(error);
+            }
+        }
+    }
+}
+
+fn draws_nothing(style: &CellStyle) -> bool {
+    style.fill.is_none()
+        && !style.border_top
+        && !style.border_left
+        && !style.border_bottom
+        && !style.border_right
+        && style.align != HAlign::CenterContinuous
+}
+
+// `None` for a cell the grid draws nothing for. A blank cell with Center Across Selection
+// is kept: a run's text can cross it, and run building reads it from the cache.
+pub fn read_cell(
+    workbook: &Workbook,
+    sheet: SheetId,
+    pos: CellPos,
+    formulas: bool,
+) -> Option<GridCell> {
+    let mut unread = None;
+    let cell = read_cell_noting(workbook, sheet, pos, formulas, &mut unread);
+    note_unread_styles(sheet, unread);
+    cell
+}
+
+fn read_cell_noting(
+    workbook: &Workbook,
+    sheet: SheetId,
+    pos: CellPos,
+    formulas: bool,
+    unread: &mut Option<EngineError>,
+) -> Option<GridCell> {
+    let view = workbook.cell(sheet, pos);
+    let shown = match workbook.rule_style(sheet, pos) {
+        Ok(Some(shown)) => shown,
+        Ok(None) => view.style,
+        Err(error) => {
+            unread.get_or_insert(error);
+            view.style
+        }
+    };
+    if view.text.is_empty() && draws_nothing(&shown) {
+        return None;
+    }
+    let formula = formulas
+        .then(|| workbook.input(sheet, pos))
+        .filter(|input| input.starts_with('='));
+    let number_as_text = formula.is_none() && workbook.number_text_flag(sheet, pos);
+    Some(match formula {
+        Some(formula) => GridCell {
+            text: formula.into(),
+            kind: zenkai_types::ValueKind::Text,
+            style: shown,
+            number_as_text: false,
+        },
+        None => GridCell {
+            text: view.text.into(),
+            kind: view.kind,
+            style: shown,
+            number_as_text,
+        },
+    })
 }
 
 pub fn contents_of(
@@ -1041,6 +1159,7 @@ pub fn run_batch_serving(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zenkai_engine::HighlightRule;
 
     #[test]
     fn formula_view_shows_formulas_and_keeps_values() {
@@ -1060,6 +1179,72 @@ mod tests {
         let formulas = document.cells(&[range], true).unwrap();
         assert_eq!(formulas[&b1].text.as_ref(), "=A1*3");
         assert_eq!(formulas[&CellPos::default()].text.as_ref(), "2");
+    }
+
+    fn with_rule(values: &[&str], rule: HighlightRule, selection: Range) -> Document {
+        use zenkai_engine::{Engine, Preset};
+        let mut workbook = Workbook::new_empty().unwrap();
+        let rows: Vec<Vec<String>> = values.iter().map(|value| vec![value.to_string()]).collect();
+        workbook
+            .set_inputs(SheetId(0), CellPos::default(), &rows)
+            .unwrap();
+        workbook
+            .add_highlight_rule(
+                SheetId(0),
+                &[selection],
+                &rule,
+                Preset::LightRedFillDarkRedText,
+            )
+            .unwrap();
+        Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new())
+    }
+
+    const RULE_FILL: Option<zenkai_types::Rgb> = Some(zenkai_types::Rgb(0xFF_C7_CE));
+
+    #[test]
+    fn cells_show_the_format_their_rule_gives_and_the_others_their_own() {
+        let selection = Range::parse_a1("A1:A3").unwrap();
+        let document = with_rule(
+            &["1", "9", "20"],
+            HighlightRule::GreaterThan("5".into()),
+            selection,
+        );
+        let cells = document.cells(&[selection], false).unwrap();
+        let at = |a1: &str| &cells[&CellPos::parse_a1(a1).unwrap()];
+        assert_eq!(at("A1").style.fill, None);
+        assert_eq!(at("A2").style.fill, RULE_FILL);
+        assert_eq!(at("A3").style.fill, RULE_FILL);
+    }
+
+    #[test]
+    fn a_rule_over_a_whole_column_formats_the_blanks_below_the_used_range() {
+        let whole_column = Range::new(CellPos::default(), CellPos::parse_a1("A1048576").unwrap());
+        let document = with_rule(
+            &["20", "1"],
+            HighlightRule::LessThan("10".into()),
+            whole_column,
+        );
+        let viewport = Range::parse_a1("A1:A12").unwrap();
+        let cells = document.cells(&[viewport], false).unwrap();
+        let blank = &cells[&CellPos::parse_a1("A12").unwrap()];
+        assert!(blank.text.is_empty());
+        assert_eq!(blank.style.fill, RULE_FILL);
+        assert_eq!(cells[&CellPos::parse_a1("A1").unwrap()].style.fill, None);
+    }
+
+    #[test]
+    fn blank_cells_no_rule_formats_stay_out_of_the_cache() {
+        let selection = Range::parse_a1("A1:A2").unwrap();
+        let document = with_rule(
+            &["1", "9"],
+            HighlightRule::GreaterThan("5".into()),
+            selection,
+        );
+        let cells = document
+            .cells(&[Range::parse_a1("A1:C20").unwrap()], false)
+            .unwrap();
+        assert!(!cells.contains_key(&CellPos::parse_a1("C20").unwrap()));
+        assert!(!cells.contains_key(&CellPos::parse_a1("A10").unwrap()));
     }
 
     fn document() -> Document {
@@ -1145,6 +1330,17 @@ mod tests {
         assert_eq!(document.queue_user_edit(noop()), Ok(()));
         assert!(document.dirty);
         assert!(document.take_batch().is_some());
+    }
+
+    #[test]
+    fn a_transient_edit_queues_without_marking_the_document() {
+        let mut document = document();
+        assert_eq!(document.queue_transient(noop()), Ok(()));
+        assert!(!document.dirty);
+        assert_eq!(document.edit_count(), 0);
+        assert!(document.has_pending());
+        document.read_only = true;
+        assert_eq!(document.queue_transient(noop()), Err(ReadOnlyRefusal));
     }
 
     #[test]

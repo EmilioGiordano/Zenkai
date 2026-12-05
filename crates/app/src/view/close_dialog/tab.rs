@@ -1,10 +1,10 @@
 use gpui_kit::base::v_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::WorkbookId;
 
 use super::{CloseDialog, button_row};
+use crate::calm::Calm;
 use crate::close_prompt::{Choices, Purpose};
 use crate::document::Document;
 use crate::view::Workspace;
@@ -35,8 +35,14 @@ impl Workspace {
         );
     }
 
-    pub(super) fn tab_content(&self, panel: Div, dialog: &CloseDialog, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
+    pub(super) fn tab_content(
+        &self,
+        panel: Div,
+        dialog: &CloseDialog,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let calm = Calm::of(cx);
         let name = dialog
             .choices
             .items()
@@ -51,20 +57,27 @@ impl Workspace {
                         div()
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(calm.ink)
                             .child(t!("close.tab_title", name = name)),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_color(calm.muted_text)
                             .child(t!("close.tab_detail")),
                     ),
             )
-            .child(button_row(t!("close.save").to_string(), true))
+            .child(button_row(
+                dialog,
+                t!("close.save").to_string(),
+                true,
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(calm.muted_text)
                     .child(t!("close.tab_hint")),
             )
     }

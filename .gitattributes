@@ -5,3 +5,6 @@
 *.ods binary
 *.ico binary
 *.zip binary
+CHANGELOG.md merge=union
+crates/i18n/locales/*.properties merge=union
+vendor/README.md merge=union

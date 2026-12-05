@@ -842,7 +842,15 @@ mod tests {
             "<top10>".repeat(500),
             "</top10>".repeat(500)
         );
-        assert_eq!(filter_of(&deep).unwrap().columns.len(), 1);
+        // roxmltree recurses once per nesting level; a debug build needs more than the
+        // default 2 MiB test thread for 500 levels, while the engine imports on a 256 MiB stack.
+        let columns = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || filter_of(&deep).unwrap().columns.len())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(columns, 1);
         let nested = r#"<autoFilter ref="A1:B2"><filterColumn colId="0"><top10><autoFilter/></top10></filterColumn></autoFilter>"#;
         assert_eq!(
             filter_of(nested).unwrap().columns[0].criteria,

@@ -9,6 +9,130 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
+  All, every formatting command (font, fill, borders, number format, alignment, rotation),
+  Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
+  commands Excel refuses on multiple selections (Cut, Copy, Paste, Fill Down and Right, Fill
+  Series, Sort, Filter, Remove Duplicates, Text to Columns, Insert and Delete, Paste Special,
+  Row Height and Column Width, conditional formatting and a few more) say "This action won't
+  work on multiple selections." instead of acting on the first area alone. A right click
+  inside any selected area keeps the selection
+  ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
+- Select Current Region (Ctrl+*), Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
+  region of a table of more than a million rows instead of stopping at 2,000,000 cells. A large
+  sheet is read in the background with a "Finding the data" pill; when the data is too scattered
+  for its edges to be found, the command says so and does nothing instead of acting on part of
+  the table ([#464](https://github.com/EmilioGiordano/Zenkai/issues/464)). Sorting more than
+  1,000,000 cells at once is still refused by the engine, with the real count.
+- The Text to Columns wizard is laid out as designed: a one-line header with the step on the
+  right and a 520 px width, one primary button per step (Next, then Finish) with Back and Next
+  dimmed and out of the Tab order when they do nothing, descriptions that wrap inside a group
+  box, delimiters in two columns with Other: shown once, the text qualifier and the date order
+  as comboboxes (Alt+Down or Down opens, Esc closes only the list), previews as tables with
+  real columns, the result columns as one Tab stop (Left, Right, Home and End pick a column, Up
+  and Down scroll) with a "Column n of m" line under them, and Advanced at the left of the
+  footer. Step 3 now tabs through the data format first, then the result columns
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
+- The focus ring in dialogs and the toolbar is a thin line, a 1 px gap and a 1 px line in the
+  theme's ring colour, and it shows only after a key press, not after a click. A text field
+  turns its border to the ring colour while it has focus, 2 px in High Contrast
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
+- Dialogs have a calmer look: neutral hairline borders on fields, comboboxes and buttons, a
+  soft halo instead of a saturated outline on focus, a neutral primary button and neutral
+  checked marks, muted secondary text, and sections that sit straight on the dialog with a
+  hairline between them, in Text to Columns, Series, Goal Seek, Paste Special, Remove Duplicates
+  (the other dialogs get the new buttons for now). The keyboard focus ring on a radio or a checkbox
+  is a ring set off by a gap over a washed row, and it still shows only after a key press. The
+  keyboard-highlighted row of a list has a bar at its left edge. High Contrast keeps white lines,
+  yellow focus and boxed sections
+  ([#473](https://github.com/EmilioGiordano/Zenkai/issues/473)).
+- Choosing the checked Orientation option again (Angle Counterclockwise, Angle Clockwise,
+  Vertical Text, Rotate Text Up, Rotate Text Down), from the More menu or the command palette,
+  turns the text back to 0 degrees in one undo step, as Excel does
+  ([#457](https://github.com/EmilioGiordano/Zenkai/issues/457)).
+- Quick Sort moves each cell's formatting (number and date formats, fills, borders, fonts and
+  alignment) with its row and restores both values and formats in one undo step, and leaves
+  a detected header row in place as Excel's "My data has headers" guess does
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424)).
+- `Ctrl+[` selects the active cell's direct precedents and `Ctrl+]` selects its direct
+  dependents on the active sheet, switching sheets when the first precedent lives on another
+  sheet; both commands appear in the Edit group of the command palette. The dependents are
+  looked up in the background, and a notice says so when the search stopped at its limit
+  ([#423](https://github.com/EmilioGiordano/Zenkai/issues/423)).
+- The toolbar moves the controls that do not fit into a More menu, so nothing is clipped
+  with the sidebar open at 1280 px or at a larger interface scale
+  ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)).
+- Cells show the format their conditional formatting rules give them, with Excel's dark
+  red text lifted on a dark sheet
+  ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
+- The engine splits one column into several as Excel's Convert Text to Columns does: by Tab,
+  Semicolon, Comma, Space or another character (consecutive ones as one, `"` or `'` as text
+  qualifier) or by fixed widths, each piece General, Text, a date in one of six orders, or
+  skipped, with Excel's decimal, thousands and trailing minus options. It counts the cells
+  it would overwrite and the formulas it would turn into values over the whole selection,
+  writes static values as one undo step and can be cancelled with nothing written; the dialog
+  follows ([#413](https://github.com/EmilioGiordano/Zenkai/issues/413)).
+- Text orientation: a toolbar Orientation menu after Shrink to fit and command palette
+  entries in the Format group set Angle Counterclockwise (45 degrees), Angle Clockwise
+  (minus 45), Vertical Text (one upright character per line), Rotate Text Up (90) and Rotate
+  Text Down (minus 90), and a new Alignment tab in Format Cells (Ctrl+1) adds an
+  Orientation dial, a Degrees field from minus 90 to 90 and Vertical text, next to the
+  horizontal and vertical alignment, Wrap text and Shrink to fit. Text at an angle is drawn
+  at that angle, clipped to its cell, and wrapped text turns as one block; the rotation
+  is read from and written to `.xlsx` (`textRotation`), and values the grid cannot draw are
+  kept as they are on save. Ranges over 200,000 cells run in the background and can be
+  cancelled with Esc
+  ([#418](https://github.com/EmilioGiordano/Zenkai/issues/418)).
+- Fill Series (palette, Edit group) fills rows or columns from the cells of the selection as
+  Excel's Home, Fill, Series does: Linear, Growth, Date and AutoFill, Date unit, Step
+  value and Stop value. It asks before replacing cells, shows the busy pill on large fills,
+  which Esc or Cancel filling stops, and is one undo step
+  ([#420](https://github.com/EmilioGiordano/Zenkai/issues/420)).
+- Numbers stored as text show a green triangle, and Alt+Shift+F10 or the cell's error button
+  offers Convert to Number and Ignore Error, also in the palette. Conversion keeps as text
+  the numbers that would lose digits, and ignored errors are saved in xlsx as Excel does
+  ([#422](https://github.com/EmilioGiordano/Zenkai/issues/422)).
+- Conditional Formatting, Highlight Cells Rules: Greater Than, Less Than, Between, Equal To,
+  Text that Contains and Duplicate Values, with a live preview of the visible cells, and
+  Clear Rules from Selected Cells, from the toolbar and the palette. Rules are
+  saved in xlsx and rules Zenkai does not support are kept
+  ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
+- Center Across Selection paints OOXML `centerContinuous` as Excel does: the text is
+  centred over the adjacent empty cells that share the alignment, with a toolbar button
+  after Align right and a command palette entry in the Format group (no default chord),
+  saved and reopened as itself
+  ([#385](https://github.com/EmilioGiordano/Zenkai/issues/385)).
+- Format Cells has a Font tab (Ctrl+Shift+F, or Ctrl+1 once it was the last tab used) with
+  the installed font names, Regular, Italic, Bold and Bold Italic, sizes from 1 to 409 in
+  half points, underline, strikethrough, font colour and a preview. OK applies only what was
+  changed, on both tabs, so a selection with mixed fonts or number formats keeps them, and
+  one OK is one undo step; a double or accounting underline from the file is kept
+  ([#384](https://github.com/EmilioGiordano/Zenkai/issues/384)).
+- Goal Seek (palette, Data group) finds the value of one number that brings a formula to a
+  target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
+  changing cell, then a status with the target and the current value. It tries up to 100
+  values with Excel's 0.001 tolerance without touching the workbook, so Cancel leaves it
+  as it was and OK writes the value as one undo step
+  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381)).
+- Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells
+  copied in Zenkai as All, Formulas, Values or Formats, optionally Transposed, as one undo
+  step. Formulas keep the target's formats, Formats keep the target's contents, Values paste
+  the computed values only, and a transposed formula reads the cells its original read with
+  the row and column offsets swapped. After a Cut only All is offered. A paste past the sheet
+  edge or a transposed one over its own source or merged cells is refused with a notice
+  ([#383](https://github.com/EmilioGiordano/Zenkai/issues/383)).
+- Paste Special also has Operation (None, Add, Subtract, Multiply, Divide) and Skip blanks.
+  The operation uses the computed value of each copied cell and rewrites a destination
+  formula as Excel does (`=(C2*49)+10`) instead of freezing it; text destinations are left
+  alone and counted, blank ones count as 0. A copied cell fills any selection, and a block
+  fills a selection that holds it whole times. A paste that would turn cells into errors or
+  zeros asks first, Continue checks the sheet again, large pastes show the busy pill and
+  Esc or Cancel paste special stops them
+  ([#419](https://github.com/EmilioGiordano/Zenkai/issues/419)).
+- A workbook whose protection locks nothing, such as the empty one openpyxl writes in every
+  file, saves in place with Ctrl+S instead of warning that workbook protection would be lost;
+  a protection that locks the structure, the windows or the revisions, or holds a password,
+  still warns ([#368](https://github.com/EmilioGiordano/Zenkai/issues/368)).
 - Double-clicking the fill handle fills down to the end of the neighbouring column's data
   (the left column, else the right one), stopping above any cell that already holds data
   and skipping rows an AutoFilter hides; the same command is Fill down to the neighbouring
@@ -89,6 +213,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A dialog picks the columns and whether the first row is a header, data next to a
   selection asks first, and it is one undo step that says how many rows went and how many
   remain ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362)).
+- Running Row height… or Column width… (and every other dialog-opening command) from the
+  command palette closes the palette as the dialog opens, so the dialog keeps the
+  focus and Esc or the next click no longer lands on a stale palette
+  ([#370](https://github.com/EmilioGiordano/Zenkai/issues/370),
+  [#387](https://github.com/EmilioGiordano/Zenkai/issues/387)).
+- Every edit's undo step is kept in memory once instead of twice, so a large Format Painter
+  paint or Remove Duplicates no longer holds a second copy of its changes for as long as the
+  workbook is open ([#376](https://github.com/EmilioGiordano/Zenkai/issues/376)).
+- Align top, Align middle and Align bottom join the toolbar next to the horizontal ones,
+  and Shrink to fit scales the text down to the cell width instead of overflowing into the
+  neighbour or showing `####`. Both save to the file, undo in one step and repeat with F4;
+  Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
+  working with no button pressed
+  ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
 
 ### Safety
 
@@ -102,6 +240,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A sheet tab colour or style colour with a multibyte character, such as `rgb="aéaaaaa"`,
   opens with no colour instead of failing the open
   ([#354](https://github.com/EmilioGiordano/Zenkai/issues/354)).
+- A damaged `.xlsx` with a row index outside the sheet (`<row r="0">`, `r="-3"` or past
+  row 1048576) that holds cells is refused instead of opening with cells outside the sheet,
+  and an empty row there is dropped. This covers the fallback reader; the fast reader already
+  did both ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)).
+- A row height a file makes up (`ht` of infinity, NaN, a negative number or past 409.5
+  points) opens bounded to Excel's tallest row instead of storing what Excel repairs (one
+  that is not finite or is negative opens at the default height, the rest at 0 to 409.5
+  points), typing a multi-line cell in a huge font grows its row to 409.5 points at most,
+  and a font size past 409 points is refused on every path
+  ([#407](https://github.com/EmilioGiordano/Zenkai/issues/407)).
+- An array formula over a huge range, such as the whole sheet, is refused by the fallback
+  reader instead of hanging while it fills one map entry per cell: like the streaming reader,
+  a formula past 1,000,000 cells and a sheet past 4,000,000 array cells are refused
+  ([#411](https://github.com/EmilioGiordano/Zenkai/issues/411)).
+
+### Settings
+
+- A setting in `settings.json` that this version does not know, such as one written by a
+  newer Zenkai or a mistyped name, no longer locks Settings. The known settings load and
+  can be changed, Settings shows a warning naming the unknown one, and it stays in the file
+  when Zenkai writes it. A real syntax error still keeps the last valid settings and leaves
+  the file untouched ([#415](https://github.com/EmilioGiordano/Zenkai/issues/415)).
 
 ## [0.1.2]
 

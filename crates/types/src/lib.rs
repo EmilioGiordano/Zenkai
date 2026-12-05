@@ -2,11 +2,13 @@
 
 pub mod aside;
 mod filter;
+mod font;
 mod go_to;
 
 pub use filter::{
     ColumnCriteria, FilterItem, FilterList, FilterView, MAX_FILTER_ITEMS, ShownValues,
 };
+pub use font::{FontName, FontSize, FontSummary, MAX_FONT_NAME_CHARS, Underline, Uniform};
 pub use go_to::{DefinedName, GoToTarget, parse_go_to};
 
 use std::fmt;
@@ -235,13 +237,16 @@ impl fmt::Display for Range {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u32);
 
-// Excel's default is bottom.
+// Excel's default is bottom. Justify and Distributed only arrive from a file;
+// the toolbar has no button for them and shows none pressed while they hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VAlign {
     Top,
     Center,
     #[default]
     Bottom,
+    Justify,
+    Distributed,
 }
 
 impl Rgb {
@@ -261,6 +266,7 @@ pub enum HAlign {
     Left,
     Center,
     Right,
+    CenterContinuous,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -271,6 +277,18 @@ pub enum ValueKind {
     Text,
     Bool,
     Error,
+}
+
+// How far cell text turns: flat, an Excel angle of -90 to 90 degrees, or one
+// upright character per line. `Kept` is a file value outside the drawable range
+// (181 to 254), drawn flat and kept byte-identical until the user changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Rotation {
+    #[default]
+    Off,
+    Degrees(i16),
+    Stacked,
+    Kept(u16),
 }
 
 // What a cell holds, without the formatting work of a full read.
@@ -287,18 +305,31 @@ impl Contents {
     }
 }
 
+// The alignment settings of a selection, for Format Cells to open with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignmentSummary {
+    pub horizontal: Uniform<HAlign>,
+    pub vertical: Uniform<VAlign>,
+    pub wrap: Uniform<bool>,
+    pub shrink: Uniform<bool>,
+    pub rotation: Uniform<Rotation>,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CellStyle {
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Underline,
     pub strike: bool,
+    pub font_name: String,
     pub font_size: Option<f32>,
     pub font_color: Option<Rgb>,
     pub fill: Option<Rgb>,
     pub align: HAlign,
     pub valign: VAlign,
     pub wrap: bool,
+    pub shrink: bool,
+    pub rotation: Rotation,
     pub border_top: bool,
     pub border_left: bool,
     pub border_bottom: bool,
@@ -404,18 +435,23 @@ pub enum BorderPreset {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// `Underline(true)` sets a single underline, replacing any other kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StyleChange {
     Bold(bool),
     Italic(bool),
     Underline(bool),
     Strike(bool),
-    FontSize(u16),
+    FontName(FontName),
+    FontSize(FontSize),
     Align(HAlign),
+    VAlign(VAlign),
     NumberFormat(NumberFormat),
     FontColor(Option<Rgb>),
     Borders(BorderPreset),
     Wrap(bool),
+    ShrinkToFit(bool),
+    Rotation(Rotation),
     Fill(Option<Rgb>),
 }
 

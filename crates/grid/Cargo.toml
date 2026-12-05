@@ -11,6 +11,7 @@ zenkai-types = { path = "../types" }
 tracing = "0.1"
 
 [dev-dependencies]
+gpui-kit = { version = "=0.7.1", features = ["test-support"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [lints]

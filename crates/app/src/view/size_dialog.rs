@@ -1,26 +1,27 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, IconName, Sizable, Theme};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::{LineAxis, SheetId};
 
-use super::{Severity, Workspace, activates_button};
+use super::dialog_button::{ButtonLook, dialog_button};
+use super::dialog_controls::SECTION_GAP;
+use super::{Severity, Workspace};
 use crate::actions::{ApplyLineSize, CloseLineSizeDialog, FocusNextControl, FocusPreviousControl};
 use crate::autofit;
+use crate::calm::{Calm, FieldMode, field_surface};
 use crate::contrast::readable;
 use crate::dialog_focus;
-use crate::focus_ring::focus_ring;
 use crate::interface_scale::rem_px;
 use crate::line_size::{Lines, Outcome, Prefill, Refusal, Separator, Slot, outcome};
 use crate::line_size_apply;
 use crate::line_size_text;
 
 const DIALOG_WIDTH: f32 = 380.0;
-const FIELD_HEIGHT: f32 = 32.0;
+const FIELD_HEIGHT: f32 = 30.0;
 const SLOT_HEIGHT: f32 = 36.0;
 const SLOT_LINE_HEIGHT: f32 = 17.0;
 // The field, Cancel and OK.
@@ -68,9 +69,17 @@ impl Workspace {
             Some(_) => self.close_size_dialog(window, cx),
             None => {}
         }
-        if self.format_dialog.is_some() || self.user_is_editing(cx) {
+        if self.format_dialog.is_some()
+            || self.paste_special.is_some()
+            || self.condfmt_sheet_locked()
+            || self.fill_series_is_open()
+            || self.user_is_editing(cx)
+        {
             return;
         }
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -80,7 +89,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let lines = Lines::of(axis, self.selection(cx));
+        let lines = Lines::of(axis, selection);
         let separator = Separator::of(zenkai_i18n::active().language());
         let prefill = Prefill::of(lines, &sizes);
         let prefill_text = prefill.text(axis, separator);
@@ -180,9 +189,8 @@ impl Workspace {
             return;
         };
         self.edit(window, cx, move |workbook| {
-            workbook.as_one_undo_step(|workbook| match lines.axis {
-                LineAxis::Row => autofit::fit_rows(workbook, sheet, lines),
-                LineAxis::Column => autofit::fit_columns(workbook, sheet, lines),
+            workbook.as_one_undo_step(|workbook| {
+                autofit::fit_lines(workbook, sheet, lines.axis, &[lines])
             })
         });
     }
@@ -193,8 +201,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lines = Lines::of(axis, self.selection(cx));
-        self.auto_fit(lines, window, cx);
+        let Some(sheet) = self.active_sheet() else {
+            return;
+        };
+        let lines = Lines::union_of(axis, &self.selected_areas(cx));
+        self.edit(window, cx, move |workbook| {
+            workbook.as_one_undo_step(|workbook| autofit::fit_lines(workbook, sheet, axis, &lines))
+        });
     }
 
     pub(super) fn render_size_dialog(
@@ -204,6 +217,7 @@ impl Workspace {
     ) -> Option<impl IntoElement> {
         let dialog = self.size_dialog.as_ref()?;
         let theme = cx.theme();
+        let calm = Calm::of(cx);
         let axis = dialog.lines.axis;
         let text = dialog.input.read(cx).value().to_string();
         let slot = Slot::of(
@@ -226,44 +240,40 @@ impl Workspace {
             ERROR_ICON_CONTRAST,
         );
         let (icon, icon_color, slot_color) = match slot {
-            Slot::ZeroNote | Slot::HiddenNote => (
-                Some(IconName::EyeOff),
-                theme.muted_foreground,
-                theme.muted_foreground,
-            ),
-            Slot::Refusal(_) => (Some(IconName::CircleX), error_icon, error_text),
-            Slot::Hint | Slot::EveryLineHiddenNote => {
-                (None, theme.muted_foreground, theme.muted_foreground)
+            Slot::ZeroNote | Slot::HiddenNote => {
+                (Some(IconName::EyeOff), calm.muted_text, calm.muted_text)
             }
+            Slot::Refusal(_) => (Some(IconName::CircleX), error_icon, error_text),
+            Slot::Hint | Slot::EveryLineHiddenNote => (None, calm.muted_text, calm.muted_text),
         };
         let field_focused = dialog.input.focus_handle(cx).is_focused(window);
-        let field = h_flex()
-            .items_center()
-            .gap_2()
-            .h(rem_px(FIELD_HEIGHT))
-            .px(rem_px(10.0))
-            .rounded_md()
-            .border_1()
-            .border_color(theme.muted_foreground)
-            .bg(theme.popover)
-            .when(field_focused, |field| field.shadow(focus_ring(theme)))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&dialog.input)
-                        .px_0()
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .focus_ring(false)
-                        .aria_label(line_size_text::field_label(axis)),
-                ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(line_size_text::unit(axis)),
-            );
+        let field = field_surface(
+            h_flex()
+                .id("line-size-field")
+                .items_center()
+                .gap_2()
+                .h(rem_px(FIELD_HEIGHT))
+                .px(rem_px(10.0)),
+            &calm,
+            FieldMode::of(field_focused, false),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(&dialog.input)
+                    .px_0()
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .focus_ring(false)
+                    .aria_label(line_size_text::field_label(axis)),
+            ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(calm.muted_text)
+                .child(line_size_text::unit(axis)),
+        );
         let slot_row = h_flex()
             .id("line-size-slot")
             .h(rem_px(SLOT_HEIGHT))
@@ -293,22 +303,23 @@ impl Workspace {
             .py(rem_px(4.0))
             .pr(rem_px(5.0))
             .child(dialog_button(
-                ("line-size-cancel", "line-size-cancel-button"),
+                "line-size-cancel",
                 t!("button.cancel"),
                 &dialog.cancel_focus,
                 ButtonLook::Standard,
-                (window, theme),
+                (window, cx),
                 || Box::new(CloseLineSizeDialog),
             ))
             .child(dialog_button(
-                ("line-size-ok", "line-size-ok-button"),
+                "line-size-ok",
                 t!("button.ok"),
                 &dialog.ok_focus,
                 ButtonLook::Primary,
-                (window, theme),
+                (window, cx),
                 || Box::new(ApplyLineSize),
             ));
-        let panel = v_flex()
+        let panel = calm
+            .shell(v_flex())
             .id("line-size-dialog")
             .key_context("LineSizeDialog")
             .track_focus(&dialog.focus)
@@ -323,13 +334,7 @@ impl Workspace {
                 this.cycle_size_focus(false, window, cx)
             }))
             .w(rem_px(DIALOG_WIDTH))
-            .p_4()
-            .gap_3()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .shadow_lg()
+            .gap(rem_px(SECTION_GAP))
             .child(
                 v_flex()
                     .gap_2()
@@ -337,13 +342,13 @@ impl Workspace {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
+                            .text_color(calm.ink)
                             .child(line_size_text::title(axis)),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_color(calm.muted_text)
                             .child(line_size_text::scope(dialog.lines, dialog.prefill)),
                     ),
             )
@@ -353,7 +358,7 @@ impl Workspace {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_color(calm.muted_text)
                             .child(line_size_text::label(axis)),
                     )
                     .child(field)
@@ -371,47 +376,4 @@ impl Workspace {
                 .child(panel),
         )
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum ButtonLook {
-    Standard,
-    Primary,
-    Compact,
-}
-
-// The button keeps the stock look; the wrapper owns the focus so Tab, Enter and Space
-// reach it and the ring can be drawn around it.
-pub(super) fn dialog_button(
-    (id, button_id): (&'static str, &'static str),
-    label: &'static str,
-    focus: &FocusHandle,
-    look: ButtonLook,
-    (window, theme): (&Window, &Theme),
-    action: fn() -> Box<dyn Action>,
-) -> Stateful<Div> {
-    let button = Button::new(button_id)
-        .label(label)
-        .tab_stop(false)
-        .focus_ring(false)
-        .on_click(move |_, window, cx| window.dispatch_action(action(), cx));
-    let button = match look {
-        ButtonLook::Standard => button,
-        ButtonLook::Primary => button.primary(),
-        ButtonLook::Compact => button.small(),
-    };
-    div()
-        .id(id)
-        .track_focus(focus)
-        .rounded_md()
-        .when(focus.is_focused(window), |wrapper| {
-            wrapper.shadow(focus_ring(theme))
-        })
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if activates_button(event) {
-                window.dispatch_action(action(), cx);
-                cx.stop_propagation();
-            }
-        })
-        .child(button)
 }

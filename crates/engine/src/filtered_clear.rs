@@ -15,10 +15,10 @@ use crate::error::EngineError;
 use crate::workbook::{Engine, Workbook, area, col_i32};
 
 // A cell the clear gives a style costs its place in the sheet, a `Cell` and its column in row
-// vectors that can hold twice what they use, and its old style, an `Option<i32>` that the undo
-// step and the queue of diffs sent out each keep (`FillStyle`).
+// vectors that can hold twice what they use, and its old style, an `Option<i32>` the undo step
+// keeps (`FillStyle`).
 const WRITTEN_CELL_BYTES: u64 =
-    (2 * (size_of::<Cell>() + size_of::<i32>()) + 2 * size_of::<Option<i32>>()) as u64;
+    (2 * (size_of::<Cell>() + size_of::<i32>()) + size_of::<Option<i32>>()) as u64;
 const WRITTEN_CELLS_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_WRITTEN_CELLS: u64 = WRITTEN_CELLS_BUDGET_BYTES / WRITTEN_CELL_BYTES;
 
@@ -63,7 +63,7 @@ fn is_spill(cell: &Cell) -> bool {
 
 // The style the first entry of each row gives its cells. A row marked as formatted gives its
 // style even when it is 0, and then its columns' styles never show (`Worksheet::get_style`).
-fn row_styles(ws: &Worksheet) -> HashMap<i32, Option<i32>> {
+pub(crate) fn row_styles(ws: &Worksheet) -> HashMap<i32, Option<i32>> {
     let mut styles = HashMap::new();
     for row in &ws.rows {
         styles

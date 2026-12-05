@@ -25,6 +25,11 @@ pub(crate) fn get_alignment(alignment: &Alignment) -> String {
     } else {
         ""
     };
+    let shrink_to_fit = if alignment.shrink_to_fit {
+        " shrinkToFit=\"1\""
+    } else {
+        ""
+    };
     let horizontal = if alignment.horizontal != HorizontalAlignment::default() {
         format!(" horizontal=\"{}\"", alignment.horizontal)
     } else {
@@ -35,7 +40,12 @@ pub(crate) fn get_alignment(alignment: &Alignment) -> String {
     } else {
         "".to_string()
     };
-    format!("<alignment{wrap_text}{horizontal}{vertical}/>")
+    // Flat (None) writes no attribute, so open + save with no edits leaves the record alone.
+    let rotation = match alignment.text_rotation {
+        None | Some(0) => "".to_string(),
+        Some(raw) => format!(" textRotation=\"{raw}\""),
+    };
+    format!("<alignment{wrap_text}{shrink_to_fit}{horizontal}{vertical}{rotation}/>")
 }
 
 fn get_border_xml_inner(border: &Option<BorderItem>, name: &str) -> String {

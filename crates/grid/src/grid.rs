@@ -13,6 +13,7 @@ use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
 use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
+use crate::center_runs::{RunRows, RunsWindow, StartedRun};
 use crate::fill_handle::{self, FillFeedback, FillGesture};
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
@@ -93,6 +94,8 @@ pub struct GridCell {
     pub text: SharedString,
     pub kind: ValueKind,
     pub style: CellStyle,
+    // A number stored as text, read from the visible-range cache: never the engine.
+    pub number_as_text: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +184,7 @@ pub enum GridEvent {
         direction: Direction,
         extend: bool,
     },
-    ClearRequested(Range),
+    ClearRequested(Vec<Range>),
     EndRequested {
         extend: bool,
     },
@@ -206,7 +209,7 @@ pub enum GridEvent {
     CommitToSelection {
         pos: CellPos,
         text: String,
-        range: Range,
+        ranges: Vec<Range>,
     },
     AutoFitRequested(ColIdx),
     FilterButton(ColIdx),
@@ -301,12 +304,14 @@ pub struct Grid {
     focus: FocusHandle,
     layout: Rc<Layout>,
     cells: Rc<HashMap<CellPos, GridCell>>,
+    center_runs: Rc<RunRows>,
     top: RowIdx,
     left: ColIdx,
     shown_rows: Vec<RowIdx>,
     shown_cols: Vec<ColIdx>,
     bounds: Bounds<Pixels>,
     selection: Selection,
+    extra_ranges: Arc<[Range]>,
     editor: Option<Editor>,
     zoom: f32,
     dragging: bool,
@@ -372,6 +377,7 @@ impl Grid {
             focus: cx.focus_handle(),
             layout: Rc::new(Layout::default()),
             cells: Rc::new(HashMap::new()),
+            center_runs: Rc::new(RunRows::default()),
             top: RowIdx::default(),
             left: ColIdx::default(),
             shown_rows: (0..40).map(RowIdx::clamped).collect(),
@@ -381,6 +387,7 @@ impl Grid {
                 active: CellPos::default(),
                 corner: CellPos::default(),
             },
+            extra_ranges: Arc::default(),
             editor: None,
             zoom: 1.0,
             dragging: false,
@@ -440,6 +447,13 @@ impl Grid {
         self.selection
     }
 
+    // Every selected area, the one holding the active cell first.
+    pub fn selected_areas(&self) -> Vec<Range> {
+        std::iter::once(self.selection.range())
+            .chain(self.extra_ranges.iter().copied())
+            .collect()
+    }
+
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
@@ -480,13 +494,19 @@ impl Grid {
 
     fn scroll_origin(&self) -> CellPos {
         CellPos::new(
-            self.top.max(RowIdx::clamped(i64::from(self.frozen_rows))),
-            self.left.max(ColIdx::clamped(i64::from(self.frozen_cols))),
+            self.top.max(self.first_scrolled_row()),
+            self.left.max(self.first_scrolled_col()),
         )
     }
 
     pub fn is_on_screen(&self, pos: CellPos) -> bool {
         shown_contains(&self.shown_rows, &self.shown_cols, pos)
+    }
+
+    // Whether the visible-range cache flags `pos` as a number stored as text.
+    // Render and menus read this; the engine is never queried per frame.
+    pub fn number_as_text_at(&self, pos: CellPos) -> bool {
+        self.cells.get(&pos).is_some_and(|cell| cell.number_as_text)
     }
 
     pub fn cached_ranges(&self) -> Vec<Range> {
@@ -496,7 +516,7 @@ impl Grid {
             self.visible_rows()
         };
         let origin = self.scroll_origin();
-        let floor = RowIdx::clamped(i64::from(self.frozen_rows));
+        let floor = self.first_scrolled_row();
         let mut rows = self.layout.rows_before(origin.row, margin, floor);
         rows.extend(&self.shown_rows);
         if let Some(last) = self.shown_rows.last() {
@@ -514,6 +534,7 @@ impl Grid {
 
     fn apply_view(&mut self, view: SheetView) {
         self.layout = Rc::new(view.layout);
+        Rc::make_mut(&mut self.center_runs).lay_out(&self.layout);
         (self.frozen_rows, self.frozen_cols) = capped_frozen(view.frozen_rows, view.frozen_cols);
         self.hidden = view.hidden;
         self.merges = Rc::new(view.merges);
@@ -532,6 +553,7 @@ impl Grid {
         self.apply_view(view);
         self.filter_open = None;
         self.cells = Rc::new(HashMap::new());
+        self.center_runs = Rc::new(RunRows::default());
         self.top = self.layout.row_from(RowIdx::default());
         self.left = self.layout.col_from(ColIdx::default());
         self.editor = None;
@@ -542,6 +564,7 @@ impl Grid {
             active: CellPos::default(),
             corner: CellPos::default(),
         };
+        self.clear_extra_ranges();
         self.viewport_changed(cx);
         cx.emit(GridEvent::SelectionChanged);
     }
@@ -556,6 +579,7 @@ impl Grid {
 
     pub fn restore_view(&mut self, state: ViewState, cx: &mut Context<Self>) {
         self.selection = state.selection;
+        self.clear_extra_ranges();
         self.top = self.layout.row_from(state.top);
         self.left = self.layout.col_from(state.left);
         self.tab_start = None;
@@ -582,6 +606,33 @@ impl Grid {
         let old = std::mem::take(&mut self.cells);
         self.cells = Rc::new(cell_cache::merge(old, fresh, covered));
         cx.notify();
+    }
+
+    pub fn set_center_runs(&mut self, runs: Vec<StartedRun>, cx: &mut Context<Self>) {
+        self.center_runs = Rc::new(RunRows::new(runs, &self.layout));
+        cx.notify();
+    }
+
+    // The rows the grid paints and the column window they are painted in. Run building
+    // reads only through this window, never the engine per frame.
+    pub fn runs_window(&self) -> RunsWindow {
+        let mut rows: Vec<RowIdx> = (0..self.frozen_rows)
+            .map(|row| RowIdx::clamped(i64::from(row)))
+            .collect();
+        rows.extend(&self.shown_rows);
+        let (scroll_left, scroll_right) = self
+            .shown_cols
+            .first()
+            .zip(self.shown_cols.last())
+            .map_or((ColIdx::default(), ColIdx::default()), |(left, right)| {
+                (*left, *right)
+            });
+        RunsWindow {
+            rows,
+            frozen_cols: self.frozen_cols,
+            scroll_left,
+            scroll_right,
+        }
     }
 
     pub fn update_cells(
@@ -646,7 +697,12 @@ impl Grid {
     // Bottom-left corner of the active cell relative to the grid, or `None` when it is
     // scrolled out of view.
     pub fn active_cell_corner(&self) -> Option<Point<Pixels>> {
-        let pos = self.selection.active;
+        self.cell_corner(self.selection.active)
+    }
+
+    // Bottom-left corner of `pos` relative to the grid, or `None` when it is scrolled
+    // out of view.
+    pub fn cell_corner(&self, pos: CellPos) -> Option<Point<Pixels>> {
         let (frozen_w, frozen_h) = self.frozen_size();
         let x = if pos.col.get() < self.frozen_cols {
             (0..=pos.col.get())
@@ -691,7 +747,23 @@ impl Grid {
             active: range.start,
             corner: range.end,
         };
+        self.clear_extra_ranges();
         self.scroll_into_view(range.start, cx);
+        cx.emit(GridEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    pub fn select_ranges(&mut self, ranges: &[Range], cx: &mut Context<Self>) {
+        let Some((first, rest)) = ranges.split_first() else {
+            return;
+        };
+        self.tab_start = None;
+        self.selection = Selection {
+            active: first.start,
+            corner: first.end,
+        };
+        self.extra_ranges = Arc::from(rest);
+        self.scroll_into_view(first.start, cx);
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -699,6 +771,7 @@ impl Grid {
     pub fn select(&mut self, active: CellPos, corner: CellPos, cx: &mut Context<Self>) {
         self.tab_start = None;
         self.selection = Selection { active, corner };
+        self.clear_extra_ranges();
         let (row, col) = reveal_axes(active, corner);
         self.reveal(row, col, cx);
         cx.emit(GridEvent::SelectionChanged);
@@ -709,8 +782,16 @@ impl Grid {
     pub fn select_in_place(&mut self, active: CellPos, corner: CellPos, cx: &mut Context<Self>) {
         self.tab_start = None;
         self.selection = Selection { active, corner };
+        self.clear_extra_ranges();
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
+    }
+
+    // The extra areas only live as long as the selection that came with them.
+    fn clear_extra_ranges(&mut self) {
+        if !self.extra_ranges.is_empty() {
+            self.extra_ranges = Arc::default();
+        }
     }
 
     pub fn begin_edit(
@@ -906,7 +987,7 @@ impl Grid {
                     .last()
                     .is_none_or(|last| row > *last)
                 {
-                    let floor = RowIdx::clamped(i64::from(self.frozen_rows));
+                    let floor = self.first_scrolled_row();
                     top = self.layout.row_ending_at(row, height, floor);
                 }
             }
@@ -920,7 +1001,7 @@ impl Grid {
                     .last()
                     .is_none_or(|last| col > *last)
                 {
-                    let floor = ColIdx::clamped(i64::from(self.frozen_cols));
+                    let floor = self.first_scrolled_col();
                     left = self.layout.col_ending_at(col, width, floor);
                 }
             }
@@ -958,21 +1039,41 @@ impl Grid {
         self.shown_rows = self.layout.shown_rows(origin.row, height);
     }
 
+    // Positions on a scrollbar count shown lines past the frozen panes, so a filter that
+    // leaves few rows gives a bar over those rows and not over the row numbers.
     fn scroll_of(&self, axis: Axis) -> Scroll {
         let origin = self.scroll_origin();
+        let layout = &self.layout;
         match axis {
-            Axis::Vertical => Scroll {
-                first: origin.row.get() - self.frozen_rows,
-                visible: self.visible_rows(),
-                used: (self.used_end.row.get() + 1).saturating_sub(self.frozen_rows),
-            },
-            Axis::Horizontal => Scroll {
-                first: u32::from(origin.col.get() - self.frozen_cols),
-                visible: u32::from(self.visible_cols()),
-                used: (u32::from(self.used_end.col.get()) + 1)
-                    .saturating_sub(u32::from(self.frozen_cols)),
-            },
+            Axis::Vertical => {
+                let frozen = layout.row_ordinal(self.first_scrolled_row());
+                Scroll {
+                    first: layout.row_ordinal(origin.row).saturating_sub(frozen),
+                    visible: self.visible_rows(),
+                    used: layout
+                        .shown_rows_through(self.used_end.row)
+                        .saturating_sub(frozen),
+                }
+            }
+            Axis::Horizontal => {
+                let frozen = layout.col_ordinal(self.first_scrolled_col());
+                Scroll {
+                    first: layout.col_ordinal(origin.col).saturating_sub(frozen),
+                    visible: u32::from(self.visible_cols()),
+                    used: layout
+                        .shown_cols_through(self.used_end.col)
+                        .saturating_sub(frozen),
+                }
+            }
         }
+    }
+
+    fn first_scrolled_row(&self) -> RowIdx {
+        RowIdx::clamped(i64::from(self.frozen_rows))
+    }
+
+    fn first_scrolled_col(&self) -> ColIdx {
+        ColIdx::clamped(i64::from(self.frozen_cols))
     }
 
     fn track_of(&self, axis: Axis) -> Track {
@@ -999,12 +1100,16 @@ impl Grid {
     fn scroll_to(&mut self, axis: Axis, first: u32, cx: &mut Context<Self>) {
         match axis {
             Axis::Vertical => {
-                let top = RowIdx::clamped(i64::from(first) + i64::from(self.frozen_rows));
-                self.top = self.layout.row_from(top);
+                let frozen = self.layout.row_ordinal(self.first_scrolled_row());
+                if let Some(top) = self.layout.row_at_ordinal(frozen.saturating_add(first)) {
+                    self.top = top;
+                }
             }
             Axis::Horizontal => {
-                let left = ColIdx::clamped(i64::from(first) + i64::from(self.frozen_cols));
-                self.left = self.layout.col_from(left);
+                let frozen = self.layout.col_ordinal(self.first_scrolled_col());
+                if let Some(left) = self.layout.col_at_ordinal(frozen.saturating_add(first)) {
+                    self.left = left;
+                }
             }
         }
         self.viewport_changed(cx);
@@ -1172,7 +1277,10 @@ impl Grid {
 
     // The fill handle: the small square at the bottom-right corner of the selection.
     fn on_fill_handle(&self, position: Point<Pixels>) -> bool {
-        if self.editor.is_some() || self.painter != PainterMode::Off {
+        if self.editor.is_some()
+            || self.painter != PainterMode::Off
+            || !self.extra_ranges.is_empty()
+        {
             return false;
         }
         let end = self.selection.range().end;
@@ -1225,7 +1333,10 @@ impl Grid {
     fn set_edge_size(&mut self, edge: Edge, size: f32) {
         let layout = Rc::make_mut(&mut self.layout);
         match edge {
-            Edge::Column(col) => layout.set_col_width(col, size.max(MIN_COLUMN_WIDTH)),
+            Edge::Column(col) => {
+                layout.set_col_width(col, size.max(MIN_COLUMN_WIDTH));
+                Rc::make_mut(&mut self.center_runs).lay_out(layout);
+            }
             Edge::Row(row) => layout.set_row_height(row, size.max(MIN_ROW_HEIGHT)),
         }
     }
@@ -1245,6 +1356,28 @@ impl Grid {
             });
         }
         self.viewport_changed(cx);
+    }
+
+    // The cell a click at this window position would select; None on headers and scrollbars.
+    pub fn cell_at(&self, position: Point<Pixels>) -> Option<CellPos> {
+        if !self.bounds.contains(&position) || self.over_scrollbar(position) {
+            return None;
+        }
+        cell_of(&self.hit(position))
+    }
+
+    fn over_scrollbar(&self, position: Point<Pixels>) -> bool {
+        let local = (
+            f32::from(position.x - self.bounds.origin.x),
+            f32::from(position.y - self.bounds.origin.y),
+        );
+        let size = (
+            f32::from(self.bounds.size.width),
+            f32::from(self.bounds.size.height),
+        );
+        [Axis::Vertical, Axis::Horizontal].into_iter().any(|axis| {
+            scrollbar::hit(axis, local, size, self.track_of(axis), self.scroll_of(axis)).is_some()
+        })
     }
 
     fn hit(&self, position: Point<Pixels>) -> Hit {
@@ -1408,32 +1541,12 @@ impl Grid {
         if self.editor.is_some() {
             self.commit_edit(cx);
         }
-        let range = self.selection.range();
-        let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
-        let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
         let hit = self.hit(event.position);
         self.menu_target = menu_target_of(&hit);
-        match hit {
-            Hit::Cell(pos) if !range.contains(pos) => self.select(pos, pos, cx),
-            Hit::RowHeader(row)
-                if !(whole_rows && (range.start.row..=range.end.row).contains(&row)) =>
-            {
-                self.select(
-                    CellPos::new(row, ColIdx::default()),
-                    CellPos::new(row, ColIdx::LAST),
-                    cx,
-                )
-            }
-            Hit::ColHeader(col)
-                if !(whole_cols && (range.start.col..=range.end.col).contains(&col)) =>
-            {
-                self.select(
-                    CellPos::new(RowIdx::default(), col),
-                    CellPos::new(RowIdx::LAST, col),
-                    cx,
-                )
-            }
-            _ => {}
+        if let Some((active, corner)) =
+            right_click_selection(&hit, self.selection.range(), &self.extra_ranges)
+        {
+            self.select(active, corner, cx);
         }
     }
 
@@ -1522,6 +1635,7 @@ impl Grid {
                     let corner = CellPos::new(row, ColIdx::LAST);
                     if self.selection.active != active || self.selection.corner != corner {
                         self.selection = Selection { active, corner };
+                        self.clear_extra_ranges();
                         cx.emit(GridEvent::SelectionChanged);
                         cx.notify();
                     }
@@ -1538,6 +1652,7 @@ impl Grid {
                     let corner = CellPos::new(RowIdx::LAST, col);
                     if self.selection.active != active || self.selection.corner != corner {
                         self.selection = Selection { active, corner };
+                        self.clear_extra_ranges();
                         cx.emit(GridEvent::SelectionChanged);
                         cx.notify();
                     }
@@ -1548,6 +1663,7 @@ impl Grid {
                     && pos != self.selection.corner
                 {
                     self.selection.corner = pos;
+                    self.clear_extra_ranges();
                     cx.emit(GridEvent::SelectionChanged);
                     cx.notify();
                 }
@@ -1842,6 +1958,7 @@ impl Grid {
             active: CellPos::new(RowIdx::default(), ColIdx::default()),
             corner: CellPos::new(RowIdx::LAST, ColIdx::LAST),
         };
+        self.clear_extra_ranges();
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -1851,6 +1968,7 @@ impl Grid {
         if range.cell_count() > 1 && range.contains(self.selection.active) {
             let next = cycle_within(range, self.selection.active, direction);
             self.selection.active = next;
+            self.clear_extra_ranges();
             self.scroll_into_view(next, cx);
             cx.emit(GridEvent::SelectionChanged);
             cx.notify();
@@ -1865,6 +1983,48 @@ enum Hit {
     RowHeader(RowIdx),
     ColHeader(ColIdx),
     Cell(CellPos),
+}
+
+// What a right click selects first, so the menu acts on what it was opened over. A cell
+// inside any selected area keeps the whole selection; headers only look at the first area.
+fn right_click_selection(
+    hit: &Hit,
+    range: Range,
+    extra_areas: &[Range],
+) -> Option<(CellPos, CellPos)> {
+    let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
+    let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
+    match *hit {
+        Hit::Cell(pos)
+            if !range.contains(pos) && !extra_areas.iter().any(|area| area.contains(pos)) =>
+        {
+            Some((pos, pos))
+        }
+        Hit::RowHeader(row)
+            if !(whole_rows && (range.start.row..=range.end.row).contains(&row)) =>
+        {
+            Some((
+                CellPos::new(row, ColIdx::default()),
+                CellPos::new(row, ColIdx::LAST),
+            ))
+        }
+        Hit::ColHeader(col)
+            if !(whole_cols && (range.start.col..=range.end.col).contains(&col)) =>
+        {
+            Some((
+                CellPos::new(RowIdx::default(), col),
+                CellPos::new(RowIdx::LAST, col),
+            ))
+        }
+        Hit::Corner | Hit::Cell(_) | Hit::RowHeader(_) | Hit::ColHeader(_) => None,
+    }
+}
+
+fn cell_of(hit: &Hit) -> Option<CellPos> {
+    match hit {
+        Hit::Cell(pos) => Some(*pos),
+        Hit::Corner | Hit::RowHeader(_) | Hit::ColHeader(_) => None,
+    }
 }
 
 fn menu_target_of(hit: &Hit) -> MenuTarget {
@@ -1945,9 +2105,11 @@ impl Render for Grid {
         let frame = Frame {
             layout: self.layout.clone(),
             cells: self.cells.clone(),
+            center_runs: self.center_runs.clone(),
             shown_rows: self.shown_rows.clone(),
             shown_cols: self.shown_cols.clone(),
             selection: self.selection.range(),
+            extra_selections: Arc::clone(&self.extra_ranges),
             active: self.selection.active,
             editor: self.editor.clone(),
             marquee: self.marquee,
@@ -2077,6 +2239,7 @@ impl Render for Grid {
                     active: CellPos::new(RowIdx::default(), col),
                     corner: CellPos::new(RowIdx::LAST, g.selection.corner.col),
                 };
+                g.clear_extra_ranges();
                 cx.emit(GridEvent::SelectionChanged);
                 cx.notify();
             }))
@@ -2086,6 +2249,7 @@ impl Render for Grid {
                     active: CellPos::new(row, ColIdx::default()),
                     corner: CellPos::new(g.selection.corner.row, ColIdx::LAST),
                 };
+                g.clear_extra_ranges();
                 cx.emit(GridEvent::SelectionChanged);
                 cx.notify();
             }))
@@ -2100,7 +2264,7 @@ impl Render for Grid {
                 cx.emit(GridEvent::CommitToSelection {
                     pos: editor.pos,
                     text: editor.text,
-                    range: g.selection.range(),
+                    ranges: g.selected_areas(),
                 });
                 cx.emit(GridEvent::EditChanged);
                 cx.notify();
@@ -2176,7 +2340,7 @@ impl Render for Grid {
                         cx.emit(GridEvent::EditChanged);
                         cx.notify();
                     }
-                    None => cx.emit(GridEvent::ClearRequested(g.selection.range())),
+                    None => cx.emit(GridEvent::ClearRequested(g.selected_areas())),
                 }),
             )
             .on_action(cx.listener(|g, _: &DeleteBackward, _, cx| {
@@ -2236,6 +2400,7 @@ impl Render for Grid {
                 }
             }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .debug_selector(|| "grid".to_string())
             .when(
                 painter_cursor || self.fill_hover || self.fill_target.is_some(),
                 |grid| grid.cursor(fill_cursor),
@@ -2499,12 +2664,13 @@ pub fn typed_preview(existing: Option<&GridCell>, text: &SharedString) -> Option
         text: text.clone(),
         kind,
         style: existing.map(|cell| cell.style.clone()).unwrap_or_default(),
+        number_as_text: false,
     })
 }
 
 // `rows` carries a margin above and below the viewport, so a short scroll while the
 // workbook is busy still lands on cached values. Hidden lines split the ranges.
-fn cached_ranges(
+pub fn cached_ranges(
     rows: &[RowIdx],
     cols: &[ColIdx],
     frozen_rows: u32,
@@ -2551,15 +2717,13 @@ fn cached_ranges(
     ranges
 }
 
-// Runs closer than MAX_GAP hidden lines are read as one, so interleaved hidden lines do
-// not fan the cache out into one range per gap.
-const MAX_GAP: u32 = 32;
-
+// Only consecutive lines share a range. Reading a hidden row costs more than one more
+// range does, and a filter that leaves one row in twenty would read twenty times the rows.
 fn runs(indices: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for index in indices {
         match runs.last_mut() {
-            Some((_, last)) if index - *last <= MAX_GAP => *last = index,
+            Some((_, last)) if last.checked_add(1) == Some(index) => *last = index,
             _ => runs.push((index, index)),
         }
     }
@@ -2583,12 +2747,16 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 }
 
 #[cfg(test)]
+mod scroll_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
-        PainterMode, Region, Selection, cached_ranges, capped_frozen, cycle_within, menu_target_of,
-        moved_selection, next_boundary, painter_badge_origin, pane_extent, prev_boundary,
-        region_at, reveal_axes, row_header_width, shown_contains, typed_preview,
+        PainterMode, Region, Selection, cached_ranges, capped_frozen, cell_of, cycle_within,
+        menu_target_of, moved_selection, next_boundary, painter_badge_origin, pane_extent,
+        prev_boundary, region_at, reveal_axes, right_click_selection, row_header_width,
+        shown_contains, typed_preview,
     };
     use super::{Hit, MenuTarget};
     use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
@@ -2601,6 +2769,60 @@ mod tests {
         gridlines: false,
         headings: true,
     };
+
+    #[test]
+    fn a_right_click_outside_the_first_area_selects_the_cell_under_it() {
+        let first = Range::new(pos("A1"), pos("B2"));
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("D4")), first, &[]),
+            Some((pos("D4"), pos("D4")))
+        );
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("B2")), first, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_right_click_inside_an_extra_area_keeps_every_area_selected() {
+        let first = Range::new(pos("A1"), pos("B2"));
+        let extra = [Range::new(pos("D4"), pos("E5"))];
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("E5")), first, &extra),
+            None
+        );
+        assert_eq!(
+            right_click_selection(&Hit::Cell(pos("G7")), first, &extra),
+            Some((pos("G7"), pos("G7")))
+        );
+    }
+
+    #[test]
+    fn a_right_click_on_a_header_outside_the_selected_rows_or_columns_selects_it() {
+        let rows = Range::new(
+            CellPos::new(RowIdx::clamped(0), ColIdx::default()),
+            CellPos::new(RowIdx::clamped(1), ColIdx::LAST),
+        );
+        assert_eq!(
+            right_click_selection(&Hit::RowHeader(RowIdx::clamped(1)), rows, &[]),
+            None
+        );
+        assert_eq!(
+            right_click_selection(&Hit::RowHeader(RowIdx::clamped(5)), rows, &[]),
+            Some((
+                CellPos::new(RowIdx::clamped(5), ColIdx::default()),
+                CellPos::new(RowIdx::clamped(5), ColIdx::LAST)
+            ))
+        );
+        assert_eq!(
+            right_click_selection(&Hit::ColHeader(ColIdx::clamped(2)), rows, &[]),
+            Some((
+                CellPos::new(RowIdx::default(), ColIdx::clamped(2)),
+                CellPos::new(RowIdx::LAST, ColIdx::clamped(2))
+            ))
+        );
+        assert_eq!(right_click_selection(&Hit::Corner, rows, &[]), None);
+    }
 
     #[test]
     fn shown_headings_take_their_room() {
@@ -2666,6 +2888,14 @@ mod tests {
         assert_eq!(menu_target_of(&col), MenuTarget::ColumnHeader);
         assert_eq!(menu_target_of(&Hit::Corner), MenuTarget::Cells);
         assert_eq!(menu_target_of(&Hit::Cell(pos("B2"))), MenuTarget::Cells);
+    }
+
+    #[test]
+    fn only_a_cell_hit_names_a_cell() {
+        assert_eq!(cell_of(&Hit::Cell(pos("B2"))), Some(pos("B2")));
+        assert_eq!(cell_of(&Hit::Corner), None);
+        assert_eq!(cell_of(&Hit::RowHeader(RowIdx::default())), None);
+        assert_eq!(cell_of(&Hit::ColHeader(ColIdx::default())), None);
     }
 
     #[test]
@@ -2802,12 +3032,18 @@ mod tests {
     }
 
     #[test]
-    fn cache_merges_runs_split_by_a_few_hidden_lines() {
-        let alternating: Vec<RowIdx> = (0..40)
-            .map(|row| RowIdx::clamped(i64::from(row) * 2))
+    fn cache_reads_no_hidden_row_between_shown_ones() {
+        let filtered: Vec<RowIdx> = (0..40)
+            .map(|row| RowIdx::clamped(i64::from(row) * 20))
             .collect();
-        let ranges = cached_ranges(&alternating, &cols(0, 9), 0, 0);
-        assert_eq!(ranges, vec![Range::new(pos("A1"), pos("J79"))]);
+        let ranges = cached_ranges(&filtered, &cols(0, 5), 0, 0);
+        assert_eq!(ranges.len(), 40);
+        let rows_read: u32 = ranges
+            .iter()
+            .map(|r| r.end.row.get() - r.start.row.get() + 1)
+            .sum();
+        assert_eq!(rows_read, 40);
+        assert_eq!(ranges[1], Range::new(pos("A21"), pos("F21")));
     }
 
     #[test]
@@ -2834,6 +3070,7 @@ mod tests {
             text: "Cliente 2301".into(),
             kind: ValueKind::Text,
             style: CellStyle::default(),
+            number_as_text: false,
         };
         existing.style.bold = true;
         let preview = typed_preview(Some(&existing), &"a".into()).unwrap();

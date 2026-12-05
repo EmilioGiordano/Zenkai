@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text to Columns, Step 2 delimited (Zenkai Dark)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+.t-dark{--bg:#0a0a0a;--fg:#fafafa;--border:#262626;--muted:#a3a3a3;--accent:#262626;--primary:#fafafa;--on-primary:#171717;--secondary:#262626;--on-secondary:#fafafa;--ring:#737373;--header:#171717;--sheet-accent:#4caf7a;--shadow:0 10px 15px -3px rgba(0,0,0,.5)}
+*{box-sizing:border-box}body{margin:0;background:#050505;color:#a3a3a3;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif;padding:24px}
+h1{font-size:15px;color:#e8e8e8;margin:0 0 4px}p.sub{margin:0 0 12px;max-width:1000px;line-height:1.55}
+.win{position:relative;overflow:hidden;background:var(--bg);color:var(--fg);border:1px solid #3a3b3f;border-radius:10px;width:980px;height:560px;font-size:13px}
+.tb{height:36px;display:flex;align-items:center;padding:0 10px;background:var(--header);border-bottom:1px solid var(--border);color:var(--muted);font-size:12px}
+.dlg{position:absolute;left:200px;top:48px;width:580px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:14px 16px 12px}
+.dlg h3{margin:0 0 2px;font-size:13px}.dlg .step{margin:0 0 8px;font-size:12px;color:var(--muted)}
+.grp{font-size:12px;color:var(--muted);margin:8px 0 2px}
+.check{display:flex;align-items:center;gap:8px;height:28px}
+.box{width:14px;height:14px;border-radius:3px;border:1.5px solid var(--muted);flex:none;display:flex;align-items:center;justify-content:center;color:var(--bg);font-size:11px}
+.box.on{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.other{width:36px;height:24px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--muted);text-align:center;font:inherit}
+.other.full{color:var(--fg)}
+.qual{width:120px;height:26px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit;padding:0 6px}
+.prev{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:8px}.prev .t{font-size:12px;color:var(--muted);margin-bottom:6px}
+.prev .mono{font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1.7;white-space:pre;color:var(--fg)}
+.prev .brk{color:var(--sheet-accent);font-weight:600}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.btn{min-width:76px;height:28px;padding:0 14px;border-radius:6px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--secondary);color:var(--on-secondary)}
+.btn.pri{background:var(--primary);color:var(--on-primary);font-weight:600}
+.btn.def{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--fg)}
+.focus{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ring),0 0 0 5px var(--fg);border-radius:6px}
+.status{position:absolute;left:0;right:0;bottom:0;height:26px;border-top:1px solid var(--border);background:var(--header);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}
+table.str{border-collapse:collapse;margin-top:8px;max-width:1000px;background:#0a0a0a}.str th,.str td{border:1px solid #333;padding:5px 10px;font-size:12px;color:#d6d6d8;text-align:left}.str th{color:#a3a3a3}
+kbd{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:1px 6px;border:1px solid #555;border-radius:4px;background:#1d1e21;color:#eee}
+</style></head><body>
+<h1>Text to Columns — Step 2 of 3, delimited (dark)</h1>
+<p class="sub">Step 1 always opens with Tab, as in Excel; pressing <kbd>Next</kbd> applies the sniffed guess, so Semicolon is checked here (reused from <i>csv_preview</i>). Going <kbd>Back</kbd> then <kbd>Next</kbd> again keeps your boxes — the sniffer never re-runs over your choices. Several boxes may be checked at once. <kbd>Tab</kbd> moves between the Delimiters group, the Other checkbox, the Other field, consecutive, qualifier, preview and buttons (two stops for Other); <kbd>↑</kbd><kbd>↓</kbd> only move focus inside the Delimiters group and <kbd>Space</kbd> toggles the focused box (Semicolon drawn focused below), as in any Windows dialog. The <b>Other</b> checkbox reads <b>Other:</b> and its field has no visible label (screen reader name "Other delimiter"). Typing in the field checks it at once and clearing the field unchecks it; <kbd>Space</kbd> in the field types a space and <kbd>Enter</kbd> inside the Other box does nothing — <kbd>Enter</kbd> elsewhere is the default button <b>Next &gt;</b> (drawn with the ring). There are no Alt mnemonics and no tooltips naming them. <b>Treat consecutive delimiters as one</b> is unchecked. Checked boxes are white with a dark tick (about 15:1, the remove-duplicates shape); the green is only the split lines in the preview, about 7:1 on the dark ground. Text qualifier is a closed drop-down, a combobox with a listbox popup like the date order (its three options <b>"</b>, <b>'</b>, <b>{none}</b> are drawn open in the last board); a delimiter inside a qualified value does not split, and the qualifier is stripped in the preview. The preview — the first 100 rows — redraws a split line <span style="color:#4caf7a">|</span> at every split as the options change: the row <span style="color:#e8e8e8">"a;;b";c</span> renders as <span style="color:#e8e8e8">a;;b | c</span>, two fields, because the quoted <span style="color:#e8e8e8">;;</span> stays together. Column, overwrite and General-loss counts come from a full-selection scan when Finish is pressed, not the preview. Four states are drawn: the sniffed Semicolon (A1:A6, all six rows in the preview, as the selection holds only six), the ambiguous guess with Tab checked, Other: checked by typing, and the qualifier list open.</p>
+<div class="win t-dark"><div class="tb"><span>Convert Text to Columns Wizard — A1:A6 selected</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set the delimiters your data contains.</p>
+<div class="grp">Delimiters</div>
+<div style="display:flex;gap:18px" role="group" aria-label="Delimiters"><div>
+<div class="check"><span class="box"></span><span>Tab</span></div>
+<div class="check focus" style="padding:0 8px;margin:0 -8px"><span class="box on">✓</span><span>Semicolon</span></div>
+<div class="check"><span class="box"></span><span>Comma</span></div></div><div>
+<div class="check"><span class="box"></span><span>Space</span></div>
+<div class="check"><span class="box"></span><span>Other:</span></div>
+<div class="check"><span style="margin-left:22px"></span><span class="other" role="textbox" aria-label="Other delimiter">&nbsp;</span><span style="font-size:11px;color:var(--muted)">(own stop; typing checks Other:, clearing unchecks it; Space types a space, Enter does nothing)</span></div></div></div>
+<div class="check" style="margin-top:4px"><span class="box"></span><span>Treat consecutive delimiters as one</span></div>
+<div class="check"><span>Text qualifier:</span><span class="qual" role="combobox" aria-label="Text qualifier" aria-expanded="false" style="display:flex;align-items:center;justify-content:space-between"><span>"</span><span aria-hidden="true">▾</span></span></div>
+<div class="prev" role="region" aria-label="Preview of the first 100 rows"><div class="t">Preview of the first 100 rows:</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
+d <span class="brk">|</span> e <span class="brk">|</span> f
+a;;b <span class="brk">|</span> c
+g <span class="brk">|</span> h <span class="brk">|</span> i
+j <span class="brk">|</span> k <span class="brk">|</span> l
+m <span class="brk">|</span> n <span class="brk">|</span> o</div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
+<div class="win t-dark" style="height:560px;margin-top:12px"><div class="tb"><span>Next pressed and the guess was ambiguous (no single delimiter wins): step 2 opens as Excel does, Tab checked and focused, nothing split, Next is the default (ring); Back keeps these boxes</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set the delimiters your data contains.</p>
+<div class="grp">Delimiters</div>
+<div style="display:flex;gap:18px" role="group" aria-label="Delimiters"><div>
+<div class="check focus" style="padding:0 8px;margin:0 -8px"><span class="box on">✓</span><span>Tab</span></div>
+<div class="check"><span class="box"></span><span>Semicolon</span></div>
+<div class="check"><span class="box"></span><span>Comma</span></div></div><div>
+<div class="check"><span class="box"></span><span>Space</span></div>
+<div class="check"><span class="box"></span><span>Other:</span></div>
+<div class="check"><span style="margin-left:22px"></span><span class="other" role="textbox" aria-label="Other delimiter">&nbsp;</span><span style="font-size:11px;color:var(--muted)">(own stop; typing checks Other:, clearing unchecks it; Space types a space, Enter does nothing)</span></div></div></div>
+<div class="check" style="margin-top:4px"><span class="box"></span><span>Treat consecutive delimiters as one</span></div>
+<div class="check"><span>Text qualifier:</span><span style="position:relative"><span class="qual" role="combobox" aria-label="Text qualifier" aria-expanded="false" style="display:flex;align-items:center;justify-content:space-between"><span>"</span><span aria-hidden="true">▾</span></span></span></div>
+<div class="prev" role="region" aria-label="Preview of the first 100 rows"><div class="t">Preview of the first 100 rows:</div><div class="mono">a;b;c
+d;e;f
+&quot;a;;b&quot;;c
+g;h;i
+j;k;l
+m;n;o</div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
+<div class="win t-dark" style="height:560px;margin-top:12px"><div class="tb"><span>Other: checked after typing a character in its field (here |): the box checked itself, the field has the focus ring, the preview splits on it; Semicolon is unchecked</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set the delimiters your data contains.</p>
+<div class="grp">Delimiters</div>
+<div style="display:flex;gap:18px" role="group" aria-label="Delimiters"><div>
+<div class="check"><span class="box"></span><span>Tab</span></div>
+<div class="check"><span class="box"></span><span>Semicolon</span></div>
+<div class="check"><span class="box"></span><span>Comma</span></div></div><div>
+<div class="check"><span class="box"></span><span>Space</span></div>
+<div class="check"><span class="box on">✓</span><span>Other:</span></div>
+<div class="check"><span style="margin-left:22px"></span><span class="other full focus" role="textbox" aria-label="Other delimiter">|</span><span style="font-size:11px;color:var(--muted)">(own stop; typing checks Other:, clearing unchecks it; Space types a space, Enter does nothing)</span></div></div></div>
+<div class="check" style="margin-top:4px"><span class="box"></span><span>Treat consecutive delimiters as one</span></div>
+<div class="check"><span>Text qualifier:</span><span style="position:relative"><span class="qual" role="combobox" aria-label="Text qualifier" aria-expanded="false" style="display:flex;align-items:center;justify-content:space-between"><span>"</span><span aria-hidden="true">▾</span></span></span></div>
+<div class="prev" role="region" aria-label="Preview of the first 100 rows"><div class="t">Preview of the first 100 rows:</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
+d <span class="brk">|</span> e <span class="brk">|</span> f
+a||b <span class="brk">|</span> c
+g <span class="brk">|</span> h <span class="brk">|</span> i
+j <span class="brk">|</span> k <span class="brk">|</span> l
+m <span class="brk">|</span> n <span class="brk">|</span> o</div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
+<div class="win t-dark" style="height:600px;margin-top:12px"><div class="tb"><span>Text qualifier list open on its three options: the double quote is highlighted and ticked; Enter picks and closes, Esc closes only the list (Enter on a closed list is Next)</span></div>
+<div class="dlg" role="dialog" aria-label="Convert Text to Columns Wizard"><h3>Convert Text to Columns Wizard - Step 2 of 3</h3>
+<p class="step">This screen lets you set the delimiters your data contains.</p>
+<div class="grp">Delimiters</div>
+<div style="display:flex;gap:18px" role="group" aria-label="Delimiters"><div>
+<div class="check"><span class="box"></span><span>Tab</span></div>
+<div class="check"><span class="box on">✓</span><span>Semicolon</span></div>
+<div class="check"><span class="box"></span><span>Comma</span></div></div><div>
+<div class="check"><span class="box"></span><span>Space</span></div>
+<div class="check"><span class="box"></span><span>Other:</span></div>
+<div class="check"><span style="margin-left:22px"></span><span class="other" role="textbox" aria-label="Other delimiter">&nbsp;</span><span style="font-size:11px;color:var(--muted)">(own stop; typing checks Other:, clearing unchecks it; Space types a space, Enter does nothing)</span></div></div></div>
+<div class="check" style="margin-top:4px"><span class="box"></span><span>Treat consecutive delimiters as one</span></div>
+<div class="check"><span>Text qualifier:</span><span style="position:relative"><span class="qual focus" role="combobox" aria-label="Text qualifier" aria-expanded="true" style="display:flex;align-items:center;justify-content:space-between"><span>"</span><span aria-hidden="true">▾</span></span><div role="listbox" aria-label="Text qualifier" style="position:absolute;left:0;top:30px;width:120px;z-index:5;background:var(--bg);border:1px solid var(--fg);border-radius:6px;box-shadow:var(--shadow);padding:3px"><div role="option" aria-selected="true" style="height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-radius:4px;background:var(--accent);font-weight:600;outline:1px solid var(--fg);outline-offset:-1px"><span>"</span><span>✓</span></div><div role="option" aria-selected="false" style="height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-radius:4px;"><span>'</span><span></span></div><div role="option" aria-selected="false" style="height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-radius:4px;"><span>{none}</span><span></span></div></div></span></div>
+<div class="prev" role="region" aria-label="Preview of the first 100 rows"><div class="t">Preview of the first 100 rows:</div><div class="mono">a <span class="brk">|</span> b <span class="brk">|</span> c
+d <span class="brk">|</span> e <span class="brk">|</span> f
+a;;b <span class="brk">|</span> c
+g <span class="brk">|</span> h <span class="brk">|</span> i
+j <span class="brk">|</span> k <span class="brk">|</span> l
+m <span class="brk">|</span> n <span class="brk">|</span> o</div></div>
+<div class="foot"><span class="btn">Cancel</span><span class="btn">&lt; Back</span><span class="btn def">Next &gt;</span><span class="btn pri">Finish</span></div></div>
+<div class="status"><span>Ready</span><span>Sheet1 &nbsp; A1:A6</span></div></div>
+<h2 style="font-size:13px;color:#e8e8e8">Strings in this state</h2>
+<table class="str"><tr><th>Key (proposed)</th><th>English</th><th>Español</th></tr>
+<tr><td>ttc.step2.set_delims</td><td>This screen lets you set the delimiters your data contains.</td><td>Esta pantalla te permite establecer los delimitadores que contienen tus datos.</td></tr>
+<tr><td>ttc.delimiters</td><td>Delimiters</td><td>Delimitadores</td></tr>
+<tr><td>ttc.delim.tab/semicolon/comma/space/other</td><td>Tab / Semicolon / Comma / Space / Other:</td><td>Tabulación / Punto y coma / Coma / Espacio / Otro:</td></tr>
+<tr><td>ttc.consecutive</td><td>Treat consecutive delimiters as one</td><td>Considerar delimitadores consecutivos como uno solo</td></tr>
+<tr><td>ttc.qualifier</td><td>Text qualifier:</td><td>Calificador de texto:</td></tr>
+<tr><td>ttc.qualifier.double/single/none</td><td>" / ' / {none}</td><td>" / ' / {ninguno}</td></tr>
+<tr><td>ttc.data_preview</td><td>Preview of the first 100 rows:</td><td>Vista previa de las primeras 100 filas:</td></tr></table>
+</body></html>

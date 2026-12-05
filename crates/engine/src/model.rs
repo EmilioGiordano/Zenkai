@@ -216,7 +216,10 @@ pub(crate) fn content_cells_within(sheet_data: &CellStore, area: Range) -> Vec<C
 }
 
 impl CachedModel {
-    pub fn new(model: UserModel<'static>) -> CachedModel {
+    pub fn new(mut model: UserModel<'static>) -> CachedModel {
+        // No other model is kept in sync with this one, and the queue would hold every undo
+        // step a second time for the life of the workbook.
+        model.disable_send_queue();
         CachedModel {
             model,
             extents: Mutex::new(HashMap::new()),
@@ -273,20 +276,24 @@ impl CachedModel {
         if let Some(rows) = cache.get(&sheet) {
             return Ok(read(rows));
         }
-        let ws = self
-            .model
-            .get_model()
-            .workbook
-            .worksheet(sheet.0)
-            .map_err(|_| EngineError::UnknownSheet(sheet))?;
-        let mut seen = HashSet::with_capacity(ws.rows.len());
-        let mut hidden = Vec::new();
-        for row in &ws.rows {
-            if seen.insert(row.r) && row.hidden {
-                hidden.push(row.r);
+        let hidden = {
+            let _span = tracing::info_span!("hidden_rows_index").entered();
+            let ws = self
+                .model
+                .get_model()
+                .workbook
+                .worksheet(sheet.0)
+                .map_err(|_| EngineError::UnknownSheet(sheet))?;
+            let mut seen = HashSet::with_capacity(ws.rows.len());
+            let mut hidden = Vec::new();
+            for row in &ws.rows {
+                if seen.insert(row.r) && row.hidden {
+                    hidden.push(row.r);
+                }
             }
-        }
-        hidden.sort_unstable();
+            hidden.sort_unstable();
+            hidden
+        };
         let answer = read(&hidden);
         cache.insert(sheet, hidden);
         Ok(answer)
@@ -382,9 +389,9 @@ impl CachedModel {
         extent.last.unwrap_or_default()
     }
 
-    // For edits that write only inside `area` of `sheet` and remove no cell, such as typing
-    // or styling a range. The cached end grows to the cells now there instead of walking
-    // the sheet again.
+    // For edits that write only inside `area` of `sheet` and remove no cell but the spill of
+    // a dynamic array anchored there, such as typing or styling a range. The cached end
+    // grows to the cells now there instead of walking the sheet again.
     pub(crate) fn write_within<T>(
         &mut self,
         sheet: SheetId,
@@ -392,8 +399,29 @@ impl CachedModel {
         edit: impl FnOnce(&mut UserModel<'static>) -> T,
     ) -> T {
         let evaluations = self.full_evaluations();
+        let rewalk = self.spill_anchored_in(sheet, area);
         let result = edit(&mut self.model);
-        self.keep_extents(&[(sheet, area)], CellChange::AddOnly, &[], evaluations);
+        self.keep_extents(
+            &[(sheet, area)],
+            CellChange::AddOnly,
+            rewalk.as_slice(),
+            evaluations,
+        );
+        result
+    }
+
+    // For clearing contents inside `area` of `sheet`: a cleared cell stays as an empty one,
+    // so no cell goes but the spill of a dynamic array anchored there.
+    pub(crate) fn clear_within<T>(
+        &mut self,
+        sheet: SheetId,
+        area: Range,
+        edit: impl FnOnce(&mut UserModel<'static>) -> T,
+    ) -> T {
+        let evaluations = self.full_evaluations();
+        let rewalk = self.spill_anchored_in(sheet, area);
+        let result = edit(&mut self.model);
+        self.keep_extents(&[], CellChange::AddOnly, rewalk.as_slice(), evaluations);
         result
     }
 
@@ -412,9 +440,8 @@ impl CachedModel {
         result
     }
 
-    // For edits that add or remove no cell, other than the spill of a cleared dynamic array,
-    // which a full evaluation follows: clearing values, row and column sizes, hidden lines,
-    // frozen panes.
+    // For edits that add or remove no cell themselves: row and column sizes, hidden lines,
+    // frozen panes, opening or closing an edit group.
     pub(crate) fn edit_keeping_cells<T>(
         &mut self,
         edit: impl FnOnce(&mut UserModel<'static>) -> T,
@@ -489,19 +516,19 @@ impl CachedModel {
     // being the count before it, left spills alone; no edit may leave evaluation paused.
     // After a full one every sheet holding a dynamic array is walked again, including one
     // the edit just gave its first. Every other sheet keeps its end unless the edit changed
-    // cells of it or, for `rebuilt`, moved its rows or columns.
+    // cells of it or it is in `rewalk`, as one whose rows or columns it moved.
     fn keep_extents(
         &mut self,
         changed: &[(SheetId, Range)],
         change: CellChange,
-        rebuilt: &[SheetId],
+        rewalk: &[SheetId],
         evaluations: u64,
     ) {
         let spills_unchanged = self.full_evaluations() == evaluations;
         let cached = std::mem::take(self.cache_mut());
         let kept: HashMap<SheetId, Extent> = cached
             .into_iter()
-            .filter(|(sheet, _)| !rebuilt.contains(sheet))
+            .filter(|(sheet, _)| !rewalk.contains(sheet))
             .filter_map(|(sheet, extent)| {
                 let areas: Vec<Range> = changed
                     .iter()
@@ -520,6 +547,26 @@ impl CachedModel {
             .filter(|(_, extent)| spills_unchanged || !extent.spills)
             .collect();
         *self.cache_mut() = kept;
+    }
+
+    // Clearing or replacing a dynamic array's anchor removes its spill, which may reach past
+    // `area`, and no full evaluation follows when the array keeps a file's cached value (a
+    // function IronCalc lacks), so `sheet` must be walked again. Read before the edit.
+    fn spill_anchored_in(&self, sheet: SheetId, area: Range) -> Option<SheetId> {
+        if !self.cache().get(&sheet).is_some_and(|extent| extent.spills) {
+            return None;
+        }
+        let ws = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
+        let mut anchored = false;
+        walk_within(&ws.sheet_data, area, false, |_, _, cell| {
+            anchored = cell.dynamic_range().is_some_and(|size| size != (1, 1));
+            if anchored {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        anchored.then_some(sheet)
     }
 
     // Removing a cell shrinks the end only when it sat on the last row or column, so the
@@ -572,6 +619,15 @@ impl CachedModel {
         let ws = self.model.get_model().workbook.worksheet(sheet.0).ok()?;
         let dimension = ws.dimension();
         Some(position(dimension.max_row, dimension.max_column))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pin_used_end(&self, sheet: SheetId, last: CellPos) {
+        let extent = Extent {
+            last: Some(last),
+            spills: false,
+        };
+        self.cache().insert(sheet, extent);
     }
 }
 

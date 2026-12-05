@@ -8,11 +8,13 @@
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use ironcalc::base::UserModel;
 
 use crate::error::EngineError;
 use crate::file::{Unsupported, remove_temp, temp_path};
+use crate::ignored_errors::IgnoredNumbers;
 use crate::preflight::run_with_engine_stack;
 use crate::saved::SavedSlot;
 use crate::sheet_settings::Carried;
@@ -30,13 +32,14 @@ const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
 const VERIFY_CHUNK_BYTES: usize = 1024 * 1024;
 
 // What a hibernated workbook still holds in memory: the settings its file carried, what the
-// file held when it was last read or written, and what the file lost. A few kilobytes
-// next to the cells.
+// file held when it was last read or written, what the file lost, and the ignored errors
+// with their side of the history. Small next to the cells.
 #[derive(Clone, Debug)]
 pub struct Kept {
     carried: Carried,
     saved: SavedSlot,
     opened: Vec<Unsupported>,
+    ignored: Arc<IgnoredNumbers>,
 }
 
 impl Workbook {
@@ -66,6 +69,7 @@ impl Workbook {
             carried: self.carried.clone(),
             saved: self.saved.clone(),
             opened: self.opened.clone(),
+            ignored: Arc::clone(&self.ignored),
         })
     }
 
@@ -88,12 +92,14 @@ impl Workbook {
                     EngineError::BadDump(error)
                 }
             })?;
-            Ok(evaluated_user_model(
+            let mut workbook = evaluated_user_model(
                 model,
                 kept.carried.clone(),
                 kept.saved.clone(),
                 kept.opened.clone(),
-            ))
+            );
+            workbook.ignored = Arc::clone(&kept.ignored);
+            Ok(workbook)
         })
     }
 }
@@ -273,6 +279,8 @@ fn verify_file(path: &Path, cap: u64) -> Result<(), EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbook::Engine;
+    use zenkai_types::{CellPos, SheetId};
 
     fn read_dump(path: &Path, cap: u64) -> Result<Vec<u8>, EngineError> {
         let (mut file, length) = open_verified(path, cap)?;
@@ -374,5 +382,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let error = read_dump(&dir.path().join("none.zkh"), MAX_DUMP_BYTES).unwrap_err();
         assert!(matches!(error, EngineError::Read { .. }), "{error}");
+    }
+
+    #[test]
+    fn the_ignored_errors_are_never_copied_to_rest_or_to_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.zkh");
+        let book = Workbook::new_empty().unwrap();
+        let kept = book.hibernate(&path).unwrap();
+        assert!(Arc::ptr_eq(&book.ignored, &kept.ignored));
+        let woken = Workbook::wake(&path, &kept).unwrap();
+        assert!(Arc::ptr_eq(&woken.ignored, &kept.ignored));
+    }
+
+    #[test]
+    fn a_woken_workbook_holds_its_history_once_and_queues_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.zkh");
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SheetId(0), CellPos::default(), "1").unwrap();
+        let kept = book.hibernate(&path).unwrap();
+        let mut woken = Workbook::wake(&path, &kept).unwrap();
+        woken.undo().unwrap();
+        assert_eq!(woken.input(SheetId(0), CellPos::default()), "");
+        woken.redo().unwrap();
+        assert_eq!(woken.input(SheetId(0), CellPos::default()), "1");
+        let flushed = woken.model.flush_send_queue();
+        assert_eq!(flushed, woken.model.flush_send_queue());
     }
 }

@@ -3,6 +3,8 @@
 mod actions;
 mod autocomplete;
 mod cell_cache;
+mod center_runs;
+mod extra_areas;
 mod fill_handle;
 mod filter_button;
 mod formula_refs;
@@ -11,18 +13,24 @@ mod grid;
 mod layout;
 mod paint;
 mod paint_failure;
+mod range_union;
+mod rotated_cache;
+mod rotated_text;
 mod scrollbar;
 mod suggestion_placement;
+mod svg_text;
 
 pub use actions::*;
 pub use autocomplete::function_names as autocomplete_function_names;
+pub use cell_cache::merge as merge_cached_cells;
+pub use center_runs::{CenterRun, RunCell, RunsWindow, StartedRun, window_runs};
 pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
 pub use grid::{
     Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
-    MenuTarget, PainterMode, Selection, SheetView, ViewState, step, typed_preview,
+    MenuTarget, PainterMode, Selection, SheetView, ViewState, cached_ranges, step, typed_preview,
 };
 pub use layout::Layout;
 pub use paint::{
-    HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
+    Colors, HighContrast, PENDING_COLOR, filter_blue, frozen_divider, hover_face, selection_accent,
 };

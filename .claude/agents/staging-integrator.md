@@ -43,7 +43,7 @@ You turn a batch of reviewed branches into one tested build. Read `AGENTS.md` an
    resolution needs a design choice, abort that merge with `git merge --abort`, skip the
    branch and report it.
 5. After all merges, once: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-   `cargo test`, `cargo deny check`, `cargo build --release`, then the vendor suites the
+   `cargo nextest run`, `cargo test --doc`, `cargo deny check`, `cargo build --release`, then the vendor suites the
    workspace excludes, for each crate present under `vendor/` (`ironcalc_base`, and
    `ironcalc` once it exists): `cargo test --manifest-path vendor/<crate>/Cargo.toml`.
 6. Run the benchmark in `bench/` (release) when any merged branch touched `crates/engine`,

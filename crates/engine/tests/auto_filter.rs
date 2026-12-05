@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use proptest::prelude::*;
 use zenkai_engine::{Engine, EngineError, FillMode, Workbook};
 use zenkai_types::{
-    CellPos, ColIdx, ColumnCriteria, FilterList, MAX_FILTER_ITEMS, Range, RowIdx, SheetId,
+    CellPos, ColIdx, ColumnCriteria, FilterList, MAX_FILTER_ITEMS, Range, Rgb, RowIdx, SheetId,
     ShownValues, StyleChange,
 };
 
@@ -423,13 +423,28 @@ fn excel_order(a: &str, b: &str, descending: bool) -> Ordering {
     }
 }
 
-fn table(book: &Workbook, last: u32) -> Vec<(String, String)> {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RowEntry {
+    key: String,
+    id: String,
+    bold: bool,
+    fill: Option<u32>,
+    num_fmt: String,
+}
+
+fn table(book: &Workbook, last: u32) -> Vec<RowEntry> {
     (2..=last)
         .map(|number| {
-            (
-                book.input(SHEET, CellPos::new(row(number), col('A'))),
-                book.input(SHEET, CellPos::new(row(number), col('B'))),
-            )
+            let key_pos = CellPos::new(row(number), col('A'));
+            let id_pos = CellPos::new(row(number), col('B'));
+            let key_style = book.cell(SHEET, key_pos).style;
+            RowEntry {
+                key: book.input(SHEET, key_pos),
+                id: book.input(SHEET, id_pos),
+                bold: key_style.bold,
+                fill: key_style.fill.map(|rgb| rgb.0),
+                num_fmt: key_style.num_fmt,
+            }
         })
         .collect()
 }
@@ -447,6 +462,14 @@ proptest! {
             ],
             1..15,
         ),
+        styles in prop::collection::vec(
+            (
+                any::<bool>(),
+                prop::sample::select(vec![None, Some(0xFFE0B2u32), Some(0xC8E6C9u32)]),
+                prop::sample::select(vec!["general", "0.00", "yyyy-mm-dd"]),
+            ),
+            15,
+        ),
         hide in prop::collection::vec(any::<bool>(), 15),
         descending in any::<bool>(),
     ) {
@@ -454,6 +477,18 @@ proptest! {
         let mut cells = vec![vec!["Key".to_string(), "Id".to_string()]];
         cells.extend(keys.iter().enumerate().map(|(at, key)| vec![key.clone(), format!("r{at}")]));
         book.set_inputs(SHEET, pos("A1"), &cells).unwrap();
+        for (at, &(bold, fill, num_fmt)) in styles.iter().take(keys.len()).enumerate() {
+            let cell_range = Range::single(CellPos::new(row(u32::try_from(at).unwrap() + 2), col('A')));
+            if bold {
+                book.apply_style(SHEET, cell_range, StyleChange::Bold(true)).unwrap();
+            }
+            if let Some(rgb) = fill {
+                book.apply_style(SHEET, cell_range, StyleChange::Fill(Some(Rgb(rgb)))).unwrap();
+            }
+            if num_fmt != "general" {
+                book.set_number_format(SHEET, cell_range, num_fmt).unwrap();
+            }
+        }
         let last = u32::try_from(keys.len() + 1).unwrap();
         book.toggle_auto_filter(SHEET, Range::new(pos("A1"), CellPos::new(row(last), col('B'))))
             .unwrap();
@@ -475,14 +510,16 @@ proptest! {
         prop_assert_eq!(was, now);
         prop_assert_eq!(hidden_rows(&book), hidden.clone());
         let is_hidden = |at: usize| hidden.contains(&(u32::try_from(at).unwrap() + 2));
-        let mut expected: Vec<(String, String)> = before
+        let mut expected: Vec<RowEntry> = before
             .iter()
             .enumerate()
             .filter(|(at, _)| !is_hidden(*at))
             .map(|(_, line)| line.clone())
             .collect();
-        expected.sort_by(|a, b| excel_order(&a.0, &b.0, descending));
-        let visible: Vec<(String, String)> = after
+        // Ordered by the typed key: a date format shows a number as a date, still a number.
+        let typed = |line: &RowEntry| keys[line.id[1..].parse::<usize>().unwrap()].as_str();
+        expected.sort_by(|a, b| excel_order(typed(a), typed(b), descending));
+        let visible: Vec<RowEntry> = after
             .iter()
             .enumerate()
             .filter(|(at, _)| !is_hidden(*at))

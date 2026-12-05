@@ -9,8 +9,7 @@ model: sonnet
 
 You implement UI code under `crates/grid` and `crates/app`. You do not touch
 `crates/engine` or `crates/formats`: if the UI needs something the engine does not expose,
-stop and report what is missing instead of reaching around the `Engine` trait. You never
-commit; the implementer session reviews your changes and commits them.
+stop and report what is missing instead of reaching around the `Engine` trait.
 
 Read `AGENTS.md` and `MAINTAINERS.md` first, then the sections of `docs/SPEC.md` that describe what you are
 building: functionality and minimum functions for behaviour, accessibility and keyboard
@@ -60,14 +59,26 @@ already taken about the UI.
 
 ## Validation
 
-Branch level is static; the build is the PR's CI and the full gate runs in staging (see
-`MAINTAINERS.md`):
-
-1. Never run `cargo`. At most `rustfmt --check` on the touched files. List in the report what
-   you could not verify without compiling.
+1. Run the checks below; the full gate runs in staging (see `MAINTAINERS.md`).
 2. Walk the keyboard path of what you built by reading the actions and key bindings: every
    action reachable and bound, focus handled at every step. Never drive the GUI; say what
    the user should look at in the staging exe.
+
+## Checks
+
+- Before handing back, run `scripts/dev/check.sh quick` until it is green, and
+  `scripts/dev/check.sh test -- <your new tests>` for the tests you wrote. Never call `cargo`
+  directly and never override `CARGO_TARGET_DIR`. Report the `==` result lines.
+- When the task changes the workbook, deliver a test of the feature's main user path too: the
+  command that changes the workbook, end to end as far as the app allows today, through the
+  real entry function that queues the edit, not only the inner function. In `crates/app` that
+  means the app harness (`view/harness.rs`): open a Workspace, dispatch the command's actions,
+  read the cells back, undo once and read again.
+
+## Commits
+
+Small logical commits with imperative English subjects and no attribution, each with explicit
+paths (`git commit -- <paths>`). Never push.
 
 ## Output format
 
@@ -77,7 +88,7 @@ Use exactly this structure.
 # Frontend implementation
 
 Task: <what was asked>
-Files: <paths changed or added>
+Commits: <hashes and subjects>
 
 ## Done
 - <behaviour, with the action name and shortcut where relevant>
@@ -86,7 +97,7 @@ Files: <paths changed or added>
 - <anything the spec did not cover and what you chose, for DECISIONS.md>
 
 ## Validation
-rustfmt --check <pass|fail|not run>; not verified without compiling: <list>
+Checks: <the `==` lines of check.sh quick and test>
 Keyboard path: <done | gaps>
 For the user to check in the staging exe: <what to look at>
 

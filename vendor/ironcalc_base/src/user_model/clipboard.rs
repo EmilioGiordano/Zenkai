@@ -81,15 +81,27 @@ pub struct Clipboard {
 impl<'a> UserModel<'a> {
     /// Returns a copy of the selected area
     pub fn copy_to_clipboard(&self) -> Result<Clipboard, String> {
+        let sheet = self.get_selected_view().sheet;
+        let dimension = self.model.workbook.worksheet(sheet)?.dimension();
+        self.copy_to_clipboard_within(dimension.max_row, dimension.max_column)
+    }
+
+    /// Returns a copy of the selected area, cut at `last_row` and `last_column`, which must
+    /// be those of the selected sheet's dimension. A caller that keeps them up to date
+    /// copies without walking every cell of the sheet, as computing the dimension does.
+    pub fn copy_to_clipboard_within(
+        &self,
+        last_row: i32,
+        last_column: i32,
+    ) -> Result<Clipboard, String> {
         let selected_area = self.get_selected_view();
         let sheet = selected_area.sheet;
         let mut wtr = WriterBuilder::new().delimiter(b'\t').from_writer(vec![]);
 
         let mut data = HashMap::new();
         let [row_start, column_start, row_end, column_end] = selected_area.range;
-        let dimension = self.model.workbook.worksheet(sheet)?.dimension();
-        let row_end = row_end.min(dimension.max_row).max(row_start);
-        let column_end = column_end.min(dimension.max_column).max(column_start);
+        let row_end = row_end.min(last_row).max(row_start);
+        let column_end = column_end.min(last_column).max(column_start);
         for row in row_start..=row_end {
             let mut data_row = HashMap::new();
             let mut text_row = Vec::new();

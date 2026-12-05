@@ -1,0 +1,38 @@
+[profile.default]
+# A run takes minutes: report every failing test at once instead of stopping at the first.
+fail-fast = false
+
+# These tests assert on wall-clock time, which cargo test kept true by running one binary at a
+# time; nextest runs binaries side by side, so they run alone.
+[[profile.default.overrides]]
+filter = """
+    binary(hostile_files) |
+    test(~long_hostile_input_is_scanned_in_linear_time) |
+    test(~a_sheet_ending_at_the_last_row_exports_every_row_quickly) |
+    test(~adversarial_notes_of_the_size_limit_are_parsed_in_reasonable_time) |
+    test(~deep_inline_nesting_across_lines_is_refused_fast_at_the_size_limit) |
+    test(~a_paragraph_of_emphasis_runs_is_turned_away_before_parsing_at_the_byte_cap) |
+    test(~totals_are_for_the_text_and_false_item_lines_do_not_reset_a_paragraph) |
+    test(~a_huge_line_of_unclosed_openers_is_scanned_in_bounded_time) |
+    test(~a_second_launch_hands_over_to_a_live_first_and_never_to_an_unproven_one) |
+    test(~a_slow_steady_transfer_is_not_cut_short) |
+    test(~a_cancel_is_seen_while_the_server_is_quiet) |
+    test(~hundred_thousand_rows_by_ten_columns_well_under_a_second) |
+    test(~whole_column_paint_on_million_row_sheet_uses_column_styles) |
+    test(~alternating_widths_store_only_the_fields_in_the_file) |
+    test(~a_whole_row_of_seeds_with_a_far_stop_is_refused_before_any_line_is_walked) |
+    test(~a_million_rows_by_six_columns_well_under_ten_seconds) |
+    test(~a_helper_of_the_previous_version_still_running_is_waited_for) |
+    test(~a_second_launcher_waits_and_then_gives_up) |
+    test(~a_damaged_message_decodes_or_is_refused) |
+    test(~a_child_that_hangs_is_stopped_at_the_deadline_and_killed) |
+    test(~a_hanging_host_exits_once_its_stdin_closes) |
+    test(~a_workbook_with_many_sheets_is_read_in_linear_time) |
+    test(~a_huge_unterminated_comment_after_sheet_data_is_capped) |
+    test(~a_huge_unfinished_end_tag_does_not_hang_the_scan) |
+    test(~an_unclosed_first_row_is_an_error_not_a_hang) |
+    test(~a_huge_configuration_is_refused_without_rescanning) |
+    test(~an_unclosed_comment_is_an_error_not_a_hang) |
+    test(~a_first_row_past_the_cap_goes_to_ironcalc)
+"""
+threads-required = "num-test-threads"

@@ -118,27 +118,77 @@ impl StaleView {
     }
 }
 
-// Every range grows by as many rows each way as the budget allows, then is cut at the
-// used area like a live read. Each entry is the viewport range and its window.
+// Every range grows by as many rows each way as the budget allows, then is cut at the used
+// area like a live read. Ranges of the same columns whose windows touch share one window, so
+// a view a filter splits into many ranges reads each row once and the budget counts the cells
+// really read. Each entry is the viewport of a window (its ranges' hull) and the window.
 fn window_around(viewport: &[Range], used_end: CellPos) -> Vec<(Range, Range)> {
-    let columns: u64 = viewport
-        .iter()
-        .map(|range| u64::from(range.cols()))
-        .sum::<u64>()
-        .max(1);
-    let margin = (STALE_CELL_BUDGET / columns / 2).min(i64::MAX as u64) as i64;
+    let mut sorted = viewport.to_vec();
+    sorted.sort_unstable_by_key(|range| (range.start.col, range.end.col, range.start.row));
+    let viewport_cells: u64 = sorted.iter().map(Range::cell_count).sum();
+    let read_beyond_viewport = |margin: i64| {
+        let cells: u64 = grown(&sorted, margin).iter().map(Block::cell_count).sum();
+        cells.saturating_sub(viewport_cells)
+    };
+    let (mut fits, mut widest) = (0, i64::try_from(STALE_CELL_BUDGET / 2).unwrap_or(i64::MAX));
+    while fits < widest {
+        let margin = fits + (widest - fits + 1) / 2;
+        if read_beyond_viewport(margin) <= STALE_CELL_BUDGET {
+            fits = margin;
+        } else {
+            widest = margin - 1;
+        }
+    }
     let limit = CellPos::new(used_end.row.offset(1), used_end.col.offset(1));
-    viewport
-        .iter()
-        .filter_map(|range| {
-            let window = Range::new(
-                CellPos::new(range.start.row.offset(-margin), range.start.col),
-                CellPos::new(range.end.row.offset(margin), range.end.col),
-            )
-            .clip_to(limit)?;
-            Some((*range, window))
-        })
+    grown(&sorted, fits)
+        .into_iter()
+        .filter_map(|block| Some((block.viewport, block.window().clip_to(limit)?)))
         .collect()
+}
+
+// The rows of a window before the cut at the used area; they may pass the sheet's edges.
+struct Block {
+    viewport: Range,
+    first_row: i64,
+    last_row: i64,
+}
+
+impl Block {
+    fn window(&self) -> Range {
+        Range::new(
+            CellPos::new(RowIdx::clamped(self.first_row), self.viewport.start.col),
+            CellPos::new(RowIdx::clamped(self.last_row), self.viewport.end.col),
+        )
+    }
+
+    fn cell_count(&self) -> u64 {
+        u64::from(self.viewport.cols()) * (self.last_row - self.first_row + 1).unsigned_abs()
+    }
+}
+
+// `sorted` is by columns, then first row.
+fn grown(sorted: &[Range], margin: i64) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    for range in sorted {
+        let first_row = i64::from(range.start.row.get()) - margin;
+        let last_row = i64::from(range.end.row.get()) + margin;
+        match blocks.last_mut() {
+            Some(block)
+                if block.viewport.start.col == range.start.col
+                    && block.viewport.end.col == range.end.col
+                    && first_row <= block.last_row + 1 =>
+            {
+                block.last_row = block.last_row.max(last_row);
+                block.viewport.end.row = block.viewport.end.row.max(range.end.row);
+            }
+            _ => blocks.push(Block {
+                viewport: *range,
+                first_row,
+                last_row,
+            }),
+        }
+    }
+    blocks
 }
 
 fn row_of(window: Range, row: u32) -> Range {
@@ -280,6 +330,125 @@ mod tests {
         let cells: u64 = window.iter().map(|(_, area)| area.cell_count()).sum();
         let viewport_cells: u64 = viewport.iter().map(Range::cell_count).sum();
         assert!(cells <= STALE_CELL_BUDGET + viewport_cells);
+    }
+
+    fn window_around_per_range(viewport: &[Range], used_end: CellPos) -> Vec<(Range, Range)> {
+        let columns: u64 = viewport
+            .iter()
+            .map(|range| u64::from(range.cols()))
+            .sum::<u64>()
+            .max(1);
+        let margin = (STALE_CELL_BUDGET / columns / 2).min(i64::MAX as u64) as i64;
+        let limit = CellPos::new(used_end.row.offset(1), used_end.col.offset(1));
+        viewport
+            .iter()
+            .filter_map(|range| {
+                let window = Range::new(
+                    CellPos::new(range.start.row.offset(-margin), range.start.col),
+                    CellPos::new(range.end.row.offset(margin), range.end.col),
+                )
+                .clip_to(limit)?;
+                Some((*range, window))
+            })
+            .collect()
+    }
+
+    fn same_columns(a: &Range, b: &Range) -> bool {
+        a.start.col == b.start.col && a.end.col == b.end.col
+    }
+
+    #[test]
+    fn a_view_split_in_many_ranges_gets_one_window_and_a_margin_by_distinct_columns() {
+        let rows: Vec<Range> = (0..150)
+            .map(|step| {
+                let row = 100_000 + step * 20;
+                range(&format!("A{row}:O{row}"))
+            })
+            .collect();
+        let windows = window_around(&rows, pos("O900000"));
+        assert_eq!(windows.len(), 1);
+        let (viewport, window) = windows[0];
+        assert_eq!(viewport, range("A100000:O102980"));
+        let old_margin = STALE_CELL_BUDGET / (150 * 15) / 2;
+        assert!(u64::from(viewport.start.row.get() - window.start.row.get()) > old_margin);
+        let shown: u64 = rows.iter().map(Range::cell_count).sum();
+        assert!(window.cell_count() <= STALE_CELL_BUDGET + shown);
+    }
+
+    #[test]
+    fn ranges_of_other_columns_keep_their_own_windows() {
+        let windows = window_around(&[range("A100:B110"), range("C100:F110")], pos("F900"));
+        assert_eq!(windows.len(), 2);
+        assert!(windows.iter().all(|(viewport, window)| {
+            same_columns(viewport, window) && window.contains(viewport.start)
+        }));
+    }
+
+    #[test]
+    fn windows_too_far_apart_to_touch_stay_apart_within_the_budget() {
+        let far = [range("A1000:Z1010"), range("A900000:Z900010")];
+        let windows = window_around(&far, pos("Z1000000"));
+        assert_eq!(windows.len(), 2);
+        let cells: u64 = windows.iter().map(|(_, window)| window.cell_count()).sum();
+        let viewport_cells: u64 = far.iter().map(Range::cell_count).sum();
+        assert!(cells <= STALE_CELL_BUDGET + viewport_cells);
+    }
+
+    // The ranges a view splits into share their columns or have none in common.
+    fn view_ranges() -> impl Strategy<Value = Vec<Range>> {
+        const SPANS: [(u16, u16); 4] = [(0, 1), (2, 2), (3, 5), (7, 8)];
+        proptest::collection::vec(
+            (0u32..200_000, 0u32..60, 0..SPANS.len()).prop_map(|(row, height, span)| {
+                let (first, last) = SPANS[span];
+                Range::new(at(row, first), at(row + height, last))
+            }),
+            0..14,
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn one_range_gets_the_window_it_always_got(
+            row in 0u32..1_000_000,
+            height in 0u32..200,
+            col in 0u16..30,
+            width in 0u16..30,
+            end_row in 0u32..1_048_000,
+            end_col in 0u16..60,
+        ) {
+            let viewport = [Range::new(at(row, col), at(row + height, col + width))];
+            let used_end = at(end_row, end_col);
+            prop_assert_eq!(
+                window_around(&viewport, used_end),
+                window_around_per_range(&viewport, used_end)
+            );
+        }
+
+        #[test]
+        fn merged_windows_cover_what_each_range_got_and_stay_in_the_budget(
+            viewport in view_ranges(),
+            end_row in 0u32..300_000,
+            end_col in 0u16..12,
+        ) {
+            let used_end = at(end_row, end_col);
+            let windows = window_around(&viewport, used_end);
+            for (_, old) in window_around_per_range(&viewport, used_end) {
+                let covered = windows.iter().any(|(_, new)| {
+                    same_columns(new, &old)
+                        && new.start.row <= old.start.row
+                        && new.end.row >= old.end.row
+                });
+                prop_assert!(covered);
+            }
+            for (index, (_, window)) in windows.iter().enumerate() {
+                for (_, other) in &windows[index + 1..] {
+                    prop_assert!(!same_columns(window, other) || !window.intersects(other));
+                }
+            }
+            let cells: u64 = windows.iter().map(|(_, window)| window.cell_count()).sum();
+            let viewport_cells: u64 = viewport.iter().map(Range::cell_count).sum();
+            prop_assert!(cells <= STALE_CELL_BUDGET + viewport_cells);
+        }
     }
 
     #[test]

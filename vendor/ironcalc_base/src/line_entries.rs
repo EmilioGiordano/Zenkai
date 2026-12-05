@@ -147,27 +147,31 @@ impl Worksheet {
 
     /// Sets each changed row to its new entry, or to its old one when `undo`. A row that
     /// has an entry changes it where it stands, so no entry moves; one that has none gets
-    /// it (or loses it) with the other rows in order when they are in order, else at the end.
+    /// it (or loses it) in row order.
     pub(crate) fn apply_row_changes(&mut self, changes: &[RowChange], undo: bool) {
-        let mut first_at: HashMap<i32, usize> = HashMap::new();
-        for (at, row) in self.rows.iter().enumerate() {
-            first_at.entry(row.r).or_insert(at);
-        }
         let mut removed: HashSet<usize> = HashSet::new();
-        let mut fresh: Vec<&Row> = Vec::new();
+        let mut fresh: Vec<Row> = Vec::new();
         for change in changes {
             let (from, to) = if undo {
                 (&change.new, &change.old)
             } else {
                 (&change.old, &change.new)
             };
-            let at = from.as_ref().and_then(|_| first_at.get(&change.row));
+            let at = from
+                .as_ref()
+                .and_then(|_| self.row_entry_position(change.row));
             match (at, to) {
-                (Some(at), Some(row)) => self.rows[*at] = row.clone(),
-                (Some(at), None) => {
-                    removed.insert(*at);
+                (Some(at), Some(row)) if row.r == change.row => self.rows[at] = row.clone(),
+                // A step decoded from bytes can give a row an entry naming another; it
+                // goes where that row's entries are, so the order holds.
+                (Some(at), Some(row)) => {
+                    removed.insert(at);
+                    fresh.push(row.clone());
                 }
-                (None, Some(row)) => fresh.push(row),
+                (Some(at), None) => {
+                    removed.insert(at);
+                }
+                (None, Some(row)) => fresh.push(row.clone()),
                 (None, None) => {}
             }
         }
@@ -178,22 +182,7 @@ impl Worksheet {
                 !removed.contains(&(at - 1))
             });
         }
-        fresh.sort_by_key(|row| row.r);
-        if self.rows.windows(2).all(|pair| pair[0].r <= pair[1].r) {
-            let rows = std::mem::take(&mut self.rows);
-            let mut merged = Vec::with_capacity(rows.len() + fresh.len());
-            let mut pending = fresh.into_iter().peekable();
-            for row in rows {
-                while let Some(new) = pending.next_if(|new| new.r < row.r) {
-                    merged.push(new.clone());
-                }
-                merged.push(row);
-            }
-            merged.extend(pending.cloned());
-            self.rows = merged;
-        } else {
-            self.rows.extend(fresh.into_iter().cloned());
-        }
+        self.insert_row_entries(fresh);
     }
 
     // The first entry that names each of the columns `first` to `last`, as one column each.

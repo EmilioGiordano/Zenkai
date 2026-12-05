@@ -66,6 +66,12 @@ pub fn notices(cx: &App) -> Vec<Div> {
     if let Some(failure) = &config.failure {
         notices.push(div().text_color(theme.danger).child(format!("⚠ {failure}")));
     }
+    for name in config.state.current.unknown_field_names() {
+        notices.push(div().text_color(theme.warning).child(format!(
+            "⚠ {}",
+            t!("notice.settings_unknown_field", name = name)
+        )));
+    }
     for problem in &cx.global::<KeymapState>().problems {
         notices.push(div().text_color(theme.warning).child(format!(
             "⚠ {}",

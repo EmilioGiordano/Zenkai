@@ -445,14 +445,18 @@ impl Worksheet {
 
     /// Gives each of `rows`, which have no entry, the entry hiding a row would give it.
     pub(crate) fn add_default_rows(&mut self, rows: &[i32]) {
-        self.rows.extend(rows.iter().map(|r| Row {
-            height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
-            r: *r,
-            custom_format: false,
-            custom_height: false,
-            s: 0,
-            hidden: false,
-        }));
+        self.insert_row_entries(
+            rows.iter()
+                .map(|r| Row {
+                    height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
+                    r: *r,
+                    custom_format: false,
+                    custom_height: false,
+                    s: 0,
+                    hidden: false,
+                })
+                .collect(),
+        );
     }
 
     pub(crate) fn remove_row_entries(&mut self, rows: &[i32]) {

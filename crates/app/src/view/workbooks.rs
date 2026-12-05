@@ -376,13 +376,20 @@ impl Workspace {
             document.view = view;
         }
         self.clipboard_source = None;
+        self.error_menu = None;
+        self.error_state = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
         self.format_dialog = None;
         self.tab_color = None;
         self.unhide = None;
         self.size_dialog = None;
+        self.paste_special = None;
+        self.reset_paste_special_run(cx);
         self.duplicates = Duplicates::Idle;
+        self.close_condfmt_dialog();
+        self.reset_text_columns();
+        self.reset_goal_seek(cx);
         self.chart = None;
         self.rename = None;
         self.go_to = None;

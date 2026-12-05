@@ -3,7 +3,9 @@
 
 use ironcalc::export::save_to_xlsx;
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
-use ironcalc_base::types::{Color, HorizontalAlignment, VerticalAlignment};
+use ironcalc_base::types::{
+    Color, FontScheme, FontUnderline, HorizontalAlignment, VerticalAlignment,
+};
 use ironcalc_base::{Model, UserModel, ROW_HEIGHT_FACTOR};
 use std::fs;
 use std::io::Read;
@@ -163,17 +165,17 @@ fn test_model_has_correct_styles(model: &Model) {
     let style_a1 = model.get_style_for_cell(0, 1, 1).unwrap();
     assert!(style_a1.font.b);
     assert!(!style_a1.font.i);
-    assert!(!style_a1.font.u);
+    assert_eq!(style_a1.font.u, FontUnderline::None);
 
     // B1 is Italics
     let style_b1 = model.get_style_for_cell(0, 1, 2).unwrap();
     assert!(style_b1.font.i);
     assert!(!style_b1.font.b);
-    assert!(!style_b1.font.u);
+    assert_eq!(style_b1.font.u, FontUnderline::None);
 
     // C1 Underlined
     let style_c1 = model.get_style_for_cell(0, 1, 3).unwrap();
-    assert!(style_c1.font.u);
+    assert_eq!(style_c1.font.u, FontUnderline::Single);
     assert!(!style_c1.font.b);
     assert!(!style_c1.font.i);
 
@@ -181,22 +183,22 @@ fn test_model_has_correct_styles(model: &Model) {
     let style_d1 = model.get_style_for_cell(0, 1, 4).unwrap();
     assert!(style_d1.font.b);
     assert!(style_d1.font.i);
-    assert!(!style_d1.font.u);
+    assert_eq!(style_d1.font.u, FontUnderline::None);
 
     // E1 Bold, italics and underlined
     let style_e1 = model.get_style_for_cell(0, 1, 5).unwrap();
     assert!(style_e1.font.b);
     assert!(style_e1.font.i);
-    assert!(style_e1.font.u);
+    assert_eq!(style_e1.font.u, FontUnderline::Single);
     assert!(!style_e1.font.strike);
 
     // F1 strikethrough
     let style_f1 = model.get_style_for_cell(0, 1, 6).unwrap();
     assert!(style_f1.font.strike);
 
-    // G1 Double underlined just get simple underlined
+    // G1 Double underlined
     let style_g1 = model.get_style_for_cell(0, 1, 7).unwrap();
-    assert!(style_g1.font.u);
+    assert_eq!(style_g1.font.u, FontUnderline::Double);
 
     // Taken from the xlsx
     let ht_row3 = 68.0;
@@ -723,6 +725,62 @@ fn test_whitespace_between_column_elements_does_not_count_against_the_bound() {
     assert_eq!(model.worksheets[0].cols.len(), 16_384);
 }
 
+fn sheet_with_only_cells(cells: &str) -> Vec<u8> {
+    example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+        let end = text.find("</sheetData>").unwrap();
+        format!("{}{cells}{}", &text[..start], &text[end..])
+    })
+}
+
+#[test]
+fn test_array_formula_covering_the_whole_sheet_is_refused() {
+    let edited = sheet_with_only_cells(
+        r#"<row r="1"><c r="A1"><f t="array" ref="A1:XFD1048576">1</f></c></row>"#,
+    );
+    let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+    assert!(error.to_string().contains("cells"), "{error}");
+}
+
+#[test]
+fn test_array_formula_of_exactly_one_million_cells_is_accepted() {
+    let edited = sheet_with_only_cells(
+        r#"<row r="1"><c r="A1"><f t="array" ref="A1:A1000000">1</f></c></row>"#,
+    );
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    assert!(matches!(
+        workbook.worksheets[0].cell(1, 1),
+        Some(ironcalc_base::types::Cell::ArrayFormula(_))
+    ));
+}
+
+#[test]
+fn test_array_formulas_claiming_more_than_four_million_cells_are_refused() {
+    let edited = sheet_with_only_cells(concat!(
+        r#"<row r="1">"#,
+        r#"<c r="A1"><f t="array" ref="A1:A750001">1</f></c>"#,
+        r#"<c r="B1"><f t="array" ref="B1:B750001">2</f></c>"#,
+        r#"<c r="C1"><f t="array" ref="C1:C750001">3</f></c>"#,
+        r#"<c r="D1"><f t="array" ref="D1:D750001">4</f></c>"#,
+        r#"<c r="E1"><f t="array" ref="E1:E1000000">5</f></c>"#,
+        r#"</row>"#,
+    ));
+    let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+    assert!(error.to_string().contains("cells"), "{error}");
+}
+
+#[test]
+fn test_backwards_array_formula_range_is_refused() {
+    for cells in [
+        r#"<row r="5"><c r="A5"><f t="array" ref="A5:A1">1</f></c></row>"#,
+        r#"<row r="1"><c r="B1"><f t="array" ref="B1:A1">1</f></c></row>"#,
+    ] {
+        let error =
+            load_from_xlsx_bytes(&sheet_with_only_cells(cells), "home", "en", "UTC").unwrap_err();
+        assert!(error.to_string().contains("runs backwards"), "{error}");
+    }
+}
+
 #[test]
 fn test_styles_without_cell_style_formats() {
     let edited = example_with_part_edited("xl/styles.xml", |text| {
@@ -912,7 +970,175 @@ fn test_default_records_for_missing_lists_use_excels_names() {
     let edited = example_with_style_list_replaced("fonts", "");
     let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
     assert_eq!(workbook.styles.fonts[0].name, "Calibri");
-    assert_eq!(workbook.styles.fonts[0].sz, 11);
+    assert_eq!(workbook.styles.fonts[0].sz, 11.0);
+}
+
+#[test]
+fn test_a_font_without_scheme_is_not_a_theme_font() {
+    let fonts = r#"<fonts count="2"><font><name val="Arial"/></font><font><name val="Calibri"/><scheme val="minor"/></font></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let schemes: Vec<FontScheme> = workbook
+        .styles
+        .fonts
+        .iter()
+        .map(|font| font.scheme.clone())
+        .collect();
+    assert_eq!(schemes, [FontScheme::None, FontScheme::Minor]);
+}
+
+#[test]
+fn test_underline_kinds_survive_a_round_trip() {
+    let fonts = r#"<fonts count="7"><font/><font><u/></font><font><u val="double"/></font><font><u val="singleAccounting"/></font><font><u val="doubleAccounting"/></font><font><u val="none"/></font><font><u val="wavy"/></font></fonts>"#;
+    let expected = [
+        FontUnderline::None,
+        FontUnderline::Single,
+        FontUnderline::Double,
+        FontUnderline::SingleAccounting,
+        FontUnderline::DoubleAccounting,
+        FontUnderline::None,
+        FontUnderline::Single,
+    ];
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let kinds: Vec<FontUnderline> = workbook.styles.fonts.iter().map(|font| font.u).collect();
+    assert_eq!(kinds, expected);
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    let saved = ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let reloaded = load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap();
+    let kinds: Vec<FontUnderline> = reloaded.styles.fonts.iter().map(|font| font.u).collect();
+    assert_eq!(kinds, expected);
+}
+
+#[test]
+fn test_fractional_font_sizes_survive_a_round_trip() {
+    let fonts = r#"<fonts count="5"><font><sz val="10.5"/></font><font><sz val="NaN"/></font><font><sz val="-3"/></font><font><sz val="inf"/></font><font><sz val="0"/></font></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let sizes: Vec<f64> = workbook.styles.fonts.iter().map(|font| font.sz).collect();
+    assert_eq!(sizes, [10.5, 11.0, 11.0, 11.0, 11.0]);
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    let saved = ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let reloaded = load_from_xlsx_bytes(&saved, "home", "en", "UTC").unwrap();
+    assert_eq!(reloaded.styles.fonts[0].sz, 10.5);
+}
+
+#[test]
+fn test_font_sizes_outside_excels_range_read_as_its_nearest_end() {
+    let fonts = r#"<fonts count="6"><font><sz val="1e308"/></font><font><sz val="0"/></font><font><sz val="-5"/></font><font><sz val="NaN"/></font><font><sz val="409.5"/></font><font><sz val="0.5"/></font></fonts>"#;
+    let edited = example_with_style_list_replaced("fonts", fonts);
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let sizes: Vec<f64> = workbook.styles.fonts.iter().map(|font| font.sz).collect();
+    assert_eq!(sizes, [409.0, 11.0, 11.0, 11.0, 409.0, 1.0]);
+}
+
+#[test]
+fn test_row_heights_outside_excels_range_are_bounded() {
+    let heights = ["inf", "-inf", "NaN", "-5", "1e300", "409.5", "15"];
+    let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let end = text.find("</sheetData>").unwrap();
+        let mut inserted = String::new();
+        for (index, ht) in heights.iter().enumerate() {
+            let row = 1_048_570 + index as i32;
+            inserted.push_str(&format!("<row r=\"{row}\" ht=\"{ht}\" customHeight=\"1\"/>"));
+        }
+        format!("{}{}{}", &text[..end], inserted, &text[end..])
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let rows = &workbook.worksheets[0].rows;
+    let height_of = |r: i32| rows.iter().find(|row| row.r == r).map(|row| row.height);
+    let read: Vec<Option<f64>> = (0..7).map(|index| height_of(1_048_570 + index)).collect();
+    assert_eq!(
+        read,
+        vec![
+            Some(14.5),
+            Some(14.5),
+            Some(14.5),
+            Some(14.5),
+            Some(409.5),
+            Some(409.5),
+            Some(15.0)
+        ]
+    );
+}
+
+#[test]
+fn a_zero_height_hidden_row_stays_hidden() {
+    let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+        let end = text.find("</sheetData>").unwrap();
+        format!(
+            "{}{}{}",
+            &text[..end],
+            r#"<row r="1048576" ht="0" hidden="1"/>"#,
+            &text[end..]
+        )
+    });
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    let row = workbook.worksheets[0]
+        .rows
+        .iter()
+        .find(|row| row.r == 1_048_576)
+        .unwrap();
+    assert_eq!(row.height, 0.0);
+    assert!(row.hidden);
+}
+
+#[test]
+fn test_empty_rows_outside_the_sheet_are_dropped() {
+    for row in ["0", "-3", "1048577", "2000000"] {
+        let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+            let end = text.find("</sheetData>").unwrap();
+            format!(
+                "{}<row r=\"{row}\" ht=\"30\" customHeight=\"1\"/>{}",
+                &text[..end],
+                &text[end..]
+            )
+        });
+        let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+        let rows = &workbook.worksheets[0].rows;
+        assert!(rows.iter().all(|r| r.r >= 1 && r.r <= 1_048_576), "r={row}");
+    }
+}
+
+#[test]
+fn test_row_indexes_outside_the_sheet_are_an_error() {
+    for row in ["0", "-3", "1048577", "2000000", "2147483647"] {
+        let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+            let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+            let end = text.find("</sheetData>").unwrap();
+            format!(
+                "{}<row r=\"{row}\"><c r=\"A1\"><v>1</v></c></row>{}",
+                &text[..start],
+                &text[end..]
+            )
+        });
+        let error = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap_err();
+        assert!(
+            error.to_string().contains("outside the sheet"),
+            "r={row}: {error:?}"
+        );
+    }
+    for cell in ["XFE1", "A1048577"] {
+        let edited = example_with_part_edited("xl/worksheets/sheet1.xml", |text| {
+            let start = text.find("<sheetData>").unwrap() + "<sheetData>".len();
+            let end = text.find("</sheetData>").unwrap();
+            format!(
+                "{}<row r=\"1\"><c r=\"{cell}\"><v>1</v></c></row>{}",
+                &text[..start],
+                &text[end..]
+            )
+        });
+        assert!(
+            load_from_xlsx_bytes(&edited, "home", "en", "UTC").is_err(),
+            "{cell}"
+        );
+    }
 }
 
 const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r##"<?xml version="1.0" encoding="UTF-8"?>

@@ -72,7 +72,8 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        let Some(selection) = self.painter_selection(cx) else {
+        let replaces_source = !self.format_painter.is_active() || count >= 2;
+        let Some(selection) = self.painter_selection(replaces_source, cx) else {
             return;
         };
         self.step_format_painter(Input::Click { count, selection }, window, cx);
@@ -84,7 +85,8 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
-        let Some(selection) = self.painter_selection(cx) else {
+        let replaces_source = !self.format_painter.is_active();
+        let Some(selection) = self.painter_selection(replaces_source, cx) else {
             return;
         };
         self.step_format_painter(Input::Lock(selection), window, cx);
@@ -96,7 +98,9 @@ impl Workspace {
         if self.grid.read(cx).editor().is_some() || !self.format_painter.is_active() {
             return;
         }
-        let target = self.selection(cx);
+        let Some(target) = self.single_area(cx) else {
+            return;
+        };
         self.step_format_painter(Input::Paint(target), window, cx);
     }
 
@@ -162,21 +166,35 @@ impl Workspace {
             Input::UndoRedo
         };
         self.disarm_format_painter(input, cx);
-        self.edit_keeping_format_painter(
-            window,
-            cx,
-            move |wb| {
-                if redo { wb.redo() } else { wb.undo() }
-            },
-        );
+        let slot = super::error_convert::UndoSlot::new();
+        let mark = self
+            .documents
+            .active()
+            .map(|document| (document.id, document.edit_mark()));
+        let edit_slot = slot.clone();
+        let queued = self.edit_keeping_format_painter(window, cx, move |wb| {
+            if redo { wb.redo() } else { wb.undo() }?;
+            edit_slot.fill(wb.take_transient_undo_step());
+            Ok(())
+        });
+        if queued {
+            self.undo_transient = mark.map(|(id, mark)| (id, mark, slot));
+        }
     }
 
-    fn painter_selection(&self, cx: &App) -> Option<Source> {
+    // An active painter that is only being disarmed or locked keeps its own source, so
+    // several selected areas do not refuse what never reads the selection.
+    fn painter_selection(
+        &mut self,
+        replaces_source: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Source> {
+        if !replaces_source && let Some(source) = self.format_painter.source() {
+            return Some(source);
+        }
+        let range = self.single_area(cx)?;
         let sheet = self.documents.active()?.sheet;
-        Some(Source {
-            sheet,
-            range: self.selection(cx),
-        })
+        Some(Source { sheet, range })
     }
 
     fn step_format_painter(&mut self, input: Input, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,7 +317,9 @@ fn warning_notice(error: &EngineError) -> Option<&'static str> {
         }
         EngineError::PaintTooManyCells => Some(t!("notice.format_painter_too_many_cells")),
         EngineError::FillTooManyCells => Some(t!("notice.fill_too_many_cells")),
+        EngineError::StyleTooManyCells => Some(t!("notice.style_too_many_cells")),
         EngineError::FilteredPaste => Some(t!("filter.paste_refused")),
+        EngineError::TooManyIgnoredErrors => Some(t!("error_checking.too_many_ignored")),
         _ => None,
     }
 }
@@ -541,6 +561,10 @@ mod tests {
             (
                 EngineError::FillTooManyCells,
                 t!("notice.fill_too_many_cells"),
+            ),
+            (
+                EngineError::StyleTooManyCells,
+                t!("notice.style_too_many_cells"),
             ),
             (EngineError::FilteredPaste, t!("filter.paste_refused")),
         ];

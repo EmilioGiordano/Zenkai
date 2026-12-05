@@ -56,14 +56,19 @@ impl Workspace {
             Open, NewWorkbook, NextDocument, PreviousDocument, ReopenClosedDocument,
             NextSheet, PreviousSheet, NewSheet, DuplicateSheet, DeleteSheet, RenameSheet,
             MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
+            SelectPrecedents, SelectDependents,
             GenerateData, InsertChart, RemoveDuplicates,
             ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
-            ZoomReset, Undo, Redo, PasteValues,
+            ZoomReset, Undo, Redo, PasteValues, PasteSpecial,
             SortAscending, SortDescending, FreezeTopRow, FreezeFirstColumn, FreezePanes,
             InsertRows, DeleteRows, InsertColumns, DeleteColumns, InsertSelection,
             DeleteSelection, HideRows, UnhideRows, AutoFitRowHeight, AutoFitColumnWidth,
-            HideColumns, UnhideColumns, AlignLeft, AlignCenter, AlignRight, BordersAll,
-            BordersOutside, BorderBottom, BordersNone, ToggleWrapText, IncreaseDecimal,
+            HideColumns, UnhideColumns, AlignLeft, AlignCenter, AlignRight,
+            AlignCenterAcrossSelection, AlignTop, AlignMiddle, AlignBottom, BordersAll,
+            BordersOutside, BorderBottom, BordersNone, ToggleWrapText, ToggleShrinkToFit,
+            RotateCCW, RotateCW, RotateVerticalText, RotateUp, RotateDown,
+            FormatCellsAlignment,
+            IncreaseDecimal,
             DecreaseDecimal, FormatNumber, FormatCurrency, FormatPercent, FormatDate,
             FormatGeneral, ClearFormats, ClearAll, NoFill, AutomaticFontColor, GrowFont,
             ShrinkFont,
@@ -104,13 +109,13 @@ impl Workspace {
             .sheets
             .iter()
             .find(|info| info.id == document.sheet)?;
-        Some(reference::sheet_range(&sheet.name, self.selection(cx)))
+        Some(reference::sheet_range(&sheet.name, self.primary_area(cx)))
     }
 
     // Sheet names and the selection only; used ranges are read off the UI thread afterwards.
     pub(crate) fn mention_catalog_for_chat(&self, cx: &App) -> Catalog {
         let open: Vec<&Document> = self.documents.iter().collect();
-        catalog_of(&open, self.documents.active(), self.selection(cx))
+        catalog_of(&open, self.documents.active(), self.primary_area(cx))
     }
 
     pub(crate) fn shared_workbook_for_chat(&self, id: WorkbookId) -> Option<SharedWorkbook> {
@@ -248,6 +253,9 @@ impl Workspace {
     }
 
     pub(super) fn add_selection_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(range) = self.single_area(cx) else {
+            return;
+        };
         let Some(document) = self.documents.active() else {
             return;
         };
@@ -260,7 +268,7 @@ impl Workspace {
         let reference = Reference {
             workbook: None,
             sheet: Some(sheet),
-            range: self.selection(cx),
+            range,
         };
         if !reference.has_safe_names() {
             self.notify(Severity::Warning, t!("chat.reference.unsafe_name"), cx);

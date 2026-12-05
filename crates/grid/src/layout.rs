@@ -14,8 +14,19 @@ const MAX_SHOWN_LINES: usize = 4096;
 struct Lines {
     sizes: BTreeMap<u32, f32>,
     hidden: BTreeMap<u32, u32>,
+    // The runs of `hidden` in order; stale until `recount` runs after a change to `hidden`.
+    counted: Vec<CountedRun>,
     default: f32,
     count: u32,
+}
+
+// A hidden run with the hidden lines before it, so counting the shown lines up to any index
+// is a binary search instead of a walk over every run.
+#[derive(Clone, Copy, Debug)]
+struct CountedRun {
+    start: u32,
+    end: u32,
+    hidden_before: u32,
 }
 
 impl Lines {
@@ -23,9 +34,49 @@ impl Lines {
         Lines {
             sizes: BTreeMap::new(),
             hidden: BTreeMap::new(),
+            counted: Vec::new(),
             default,
             count,
         }
+    }
+
+    fn recount(&mut self) {
+        self.counted.clear();
+        self.counted.reserve(self.hidden.len());
+        let mut hidden_before = 0;
+        for (&start, &end) in &self.hidden {
+            self.counted.push(CountedRun {
+                start,
+                end,
+                hidden_before,
+            });
+            hidden_before += end - start + 1;
+        }
+    }
+
+    // How many shown lines come before `index`, which may be `count`.
+    fn shown_count_before(&self, index: u32) -> u32 {
+        let earlier = self.counted.partition_point(|run| run.start < index);
+        let hidden = earlier
+            .checked_sub(1)
+            .and_then(|at| self.counted.get(at))
+            .map_or(0, |run| {
+                run.hidden_before + run.end.min(index - 1) - run.start + 1
+            });
+        index - hidden
+    }
+
+    // The shown line that has `ordinal` shown lines before it.
+    fn nth_shown(&self, ordinal: u32) -> Option<u32> {
+        let wholly_before = self
+            .counted
+            .partition_point(|run| run.start - run.hidden_before <= ordinal);
+        let hidden = wholly_before
+            .checked_sub(1)
+            .and_then(|at| self.counted.get(at))
+            .map_or(0, |run| run.hidden_before + run.end - run.start + 1);
+        let index = ordinal.checked_add(hidden)?;
+        (index < self.count).then_some(index)
     }
 
     fn run_containing(&self, index: u32) -> Option<(u32, u32)> {
@@ -42,28 +93,60 @@ impl Lines {
 
     // A file can carry negative or non-finite sizes; they hide the line like a zero does.
     fn set(&mut self, index: u32, size: f32) {
-        if size.is_finite() && size > 0.0 {
+        if is_shown(size) {
             self.show(index);
             self.sizes.insert(index, size);
         } else {
-            self.sizes.remove(&index);
-            self.hide(index);
+            self.hide_range(index, index);
         }
     }
 
-    fn hide(&mut self, index: u32) {
-        if self.run_containing(index).is_some() {
+    // A drag calls this every frame; only a change of the hidden set pays for a recount.
+    fn resize(&mut self, index: u32, size: f32) {
+        let was_hidden = self.run_containing(index).is_some();
+        self.set(index, size);
+        if was_hidden != !is_shown(size) {
+            self.recount();
+        }
+    }
+
+    fn hide_range(&mut self, first: u32, last: u32) {
+        if first > last {
             return;
         }
-        let mut start = index;
-        let mut end = index;
-        if let Some(before) = index.checked_sub(1)
-            && let Some((run_start, _)) = self.run_containing(before)
+        let last_run = self.hidden.last_key_value().map(copied_run);
+        if last_run.is_none_or(|(_, prev_end)| prev_end.saturating_add(1) < first) {
+            remove_sizes_in(&mut self.sizes, first, last);
+            self.hidden.insert(first, last);
+            return;
+        }
+        if let Some((prev_start, prev_end)) = last_run
+            && first >= prev_start
         {
+            if prev_end < last {
+                remove_sizes_in(&mut self.sizes, prev_end + 1, last);
+                self.hidden.insert(prev_start, last);
+            }
+            return;
+        }
+        let mut start = first;
+        let mut end = last;
+        let before = self.hidden.range(..=first).next_back().map(copied_run);
+        if let Some((run_start, run_end)) = before
+            && run_end >= first.saturating_sub(1)
+        {
+            if run_end >= last {
+                return;
+            }
             start = run_start;
         }
-        if let Some(run_end) = self.hidden.remove(&(index + 1)) {
-            end = run_end;
+        remove_sizes_in(&mut self.sizes, first, last);
+        let upper = last.saturating_add(1);
+        while let Some((next_start, next_end)) =
+            self.hidden.range(first..=upper).next().map(copied_run)
+        {
+            self.hidden.remove(&next_start);
+            end = end.max(next_end);
         }
         self.hidden.insert(start, end);
     }
@@ -207,7 +290,7 @@ impl Layout {
     pub fn from_sizes(sizes: &SheetSizes) -> Layout {
         let mut layout = Layout::default();
         // A file can carry a default that is negative or not a number.
-        let usable = |size: &f32| size.is_finite() && *size > 0.0;
+        let usable = |size: &f32| is_shown(*size);
         if let Some(width) = sizes.default_column_width.filter(usable) {
             layout.columns.default = width;
         }
@@ -215,13 +298,42 @@ impl Layout {
             layout.rows.default = height;
         }
         for span in &sizes.columns {
-            for col in span.first.get()..=span.last.get() {
-                layout.columns.set(u32::from(col), span.width);
+            let first = u32::from(span.first.get());
+            let last = u32::from(span.last.get());
+            if is_shown(span.width) {
+                for col in first..=last {
+                    layout.columns.set(col, span.width);
+                }
+            } else {
+                layout.columns.hide_range(first, last);
             }
         }
-        for (row, height) in &sizes.rows {
-            layout.rows.set(row.get(), *height);
+        let mut hidden_run: Option<(u32, u32)> = None;
+        for &(row, height) in &sizes.rows {
+            let index = row.get();
+            if is_shown(height) {
+                if let Some((first, last)) = hidden_run.take() {
+                    layout.rows.hide_range(first, last);
+                }
+                layout.rows.set(index, height);
+            } else if let Some((first, last)) = hidden_run {
+                if last.checked_add(1) == Some(index) {
+                    hidden_run = Some((first, index));
+                } else if index.checked_add(1) == Some(first) {
+                    hidden_run = Some((index, last));
+                } else if !(first..=last).contains(&index) {
+                    layout.rows.hide_range(first, last);
+                    hidden_run = Some((index, index));
+                }
+            } else {
+                hidden_run = Some((index, index));
+            }
         }
+        if let Some((first, last)) = hidden_run {
+            layout.rows.hide_range(first, last);
+        }
+        layout.columns.recount();
+        layout.rows.recount();
         layout
     }
 
@@ -313,11 +425,50 @@ impl Layout {
     }
 
     pub fn set_col_width(&mut self, col: ColIdx, width: f32) {
-        self.columns.set(u32::from(col.get()), width);
+        self.columns.resize(u32::from(col.get()), width);
     }
 
     pub fn set_row_height(&mut self, row: RowIdx, height: f32) {
-        self.rows.set(row.get(), height);
+        self.rows.resize(row.get(), height);
+    }
+
+    // Scroll positions count shown lines only, so hidden ones take no room on a scrollbar.
+    pub fn row_ordinal(&self, row: RowIdx) -> u32 {
+        self.rows.shown_count_before(row.get())
+    }
+
+    pub fn shown_rows_through(&self, row: RowIdx) -> u32 {
+        self.rows.shown_count_before(row.get() + 1)
+    }
+
+    pub fn row_at_ordinal(&self, ordinal: u32) -> Option<RowIdx> {
+        self.rows.nth_shown(ordinal).map(row_of)
+    }
+
+    pub fn col_ordinal(&self, col: ColIdx) -> u32 {
+        self.columns.shown_count_before(u32::from(col.get()))
+    }
+
+    pub fn shown_cols_through(&self, col: ColIdx) -> u32 {
+        self.columns.shown_count_before(u32::from(col.get()) + 1)
+    }
+
+    pub fn col_at_ordinal(&self, ordinal: u32) -> Option<ColIdx> {
+        self.columns.nth_shown(ordinal).map(col_of)
+    }
+}
+
+fn is_shown(size: f32) -> bool {
+    size.is_finite() && size > 0.0
+}
+
+fn copied_run((&start, &end): (&u32, &u32)) -> (u32, u32) {
+    (start, end)
+}
+
+fn remove_sizes_in(sizes: &mut BTreeMap<u32, f32>, first: u32, last: u32) {
+    while let Some(index) = sizes.range(first..=last).next().map(|(&index, _)| index) {
+        sizes.remove(&index);
     }
 }
 
@@ -331,8 +482,28 @@ fn row_of(index: u32) -> RowIdx {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use proptest::prelude::*;
     use zenkai_types::ColumnSpan;
+
+    use super::*;
+
+    #[test]
+    fn resizing_a_shown_line_leaves_the_hidden_counts_alone() {
+        let mut layout = Layout::default();
+        let hidden = RowIdx::new(3).unwrap();
+        let shown = RowIdx::new(10).unwrap();
+        layout.set_row_height(hidden, 0.0);
+        layout.rows.counted.clear();
+        layout.set_row_height(shown, 30.0);
+        layout.set_row_height(hidden, 0.0);
+        assert!(layout.rows.counted.is_empty());
+        layout.set_row_height(RowIdx::new(5).unwrap(), 0.0);
+        assert_eq!(layout.rows.counted.len(), 2);
+        assert_eq!(layout.row_ordinal(shown), 8);
+        layout.rows.counted.clear();
+        layout.set_row_height(hidden, 20.0);
+        assert_eq!(layout.rows.counted.len(), 1);
+    }
 
     #[test]
     fn hit_test_respects_custom_widths() {
@@ -613,5 +784,470 @@ mod tests {
         assert!(!shown.contains(&row_of(45)));
         let fitted: f32 = shown.iter().map(|row| layout.row_height(*row)).sum();
         assert!(fitted <= height);
+    }
+
+    fn set_single(lines: &mut Lines, index: u32, size: f32) {
+        if size.is_finite() && size > 0.0 {
+            lines.show(index);
+            lines.sizes.insert(index, size);
+        } else {
+            lines.sizes.remove(&index);
+            if lines.run_containing(index).is_some() {
+                return;
+            }
+            let mut start = index;
+            let mut end = index;
+            if let Some(before) = index.checked_sub(1)
+                && let Some((run_start, _)) = lines.run_containing(before)
+            {
+                start = run_start;
+            }
+            if let Some(run_end) = lines.hidden.remove(&(index + 1)) {
+                end = run_end;
+            }
+            lines.hidden.insert(start, end);
+        }
+    }
+
+    fn from_sizes_row_by_row(sizes: &SheetSizes) -> Layout {
+        let mut layout = Layout::default();
+        let usable = |size: &f32| size.is_finite() && *size > 0.0;
+        if let Some(width) = sizes.default_column_width.filter(usable) {
+            layout.columns.default = width;
+        }
+        if let Some(height) = sizes.default_row_height.filter(usable) {
+            layout.rows.default = height;
+        }
+        for span in &sizes.columns {
+            for col in span.first.get()..=span.last.get() {
+                set_single(&mut layout.columns, u32::from(col), span.width);
+            }
+        }
+        for &(row, height) in &sizes.rows {
+            set_single(&mut layout.rows, row.get(), height);
+        }
+        layout
+    }
+
+    fn assert_lines_invariants(lines: &Lines) {
+        let mut prev_end: Option<u32> = None;
+        for (&start, &end) in &lines.hidden {
+            assert!(start <= end, "inverted run ({start}, {end})");
+            if let Some(prev) = prev_end {
+                assert!(
+                    prev + 1 < start,
+                    "adjacent or overlapping runs ending at {prev} and starting at {start}"
+                );
+            }
+            assert!(
+                lines.sizes.range(start..=end).next().is_none(),
+                "custom size inside hidden run ({start}, {end})"
+            );
+            prev_end = Some(end);
+        }
+    }
+
+    #[test]
+    fn from_sizes_handles_custom_sizes_around_and_inside_hidden_runs() {
+        let sizes = SheetSizes {
+            columns: vec![
+                ColumnSpan {
+                    first: col_of(1),
+                    last: col_of(6),
+                    width: 90.0,
+                },
+                ColumnSpan {
+                    first: col_of(2),
+                    last: col_of(4),
+                    width: 0.0,
+                },
+                ColumnSpan {
+                    first: col_of(3),
+                    last: col_of(3),
+                    width: 110.0,
+                },
+            ],
+            rows: vec![
+                (row_of(1), 35.0),
+                (row_of(3), 40.0),
+                (row_of(2), 0.0),
+                (row_of(3), -1.0),
+                (row_of(4), f32::NAN),
+                (row_of(8), 0.0),
+                (row_of(7), 0.0),
+                (row_of(5), 0.0),
+                (row_of(6), 0.0),
+                (row_of(5), 50.0),
+                (row_of(9), 28.0),
+            ],
+            default_column_width: Some(72.0),
+            default_row_height: Some(22.0),
+        };
+        let fast = Layout::from_sizes(&sizes);
+        let slow = from_sizes_row_by_row(&sizes);
+        assert_lines_invariants(&fast.rows);
+        assert_lines_invariants(&fast.columns);
+        assert_eq!(fast.rows.hidden, slow.rows.hidden);
+        assert_eq!(fast.rows.sizes, slow.rows.sizes);
+        assert_eq!(fast.columns.hidden, slow.columns.hidden);
+        assert_eq!(fast.columns.sizes, slow.columns.sizes);
+        assert_eq!(fast.row_height(row_of(1)), 35.0);
+        assert_eq!(fast.row_height(row_of(3)), 0.0);
+        assert_eq!(fast.row_height(row_of(5)), 50.0);
+        assert_eq!(fast.row_height(row_of(7)), 0.0);
+        assert_eq!(fast.row_height(row_of(9)), 28.0);
+        assert_eq!(fast.col_width(col_of(1)), 90.0);
+        assert_eq!(fast.col_width(col_of(2)), 0.0);
+        assert_eq!(fast.col_width(col_of(3)), 110.0);
+        assert_eq!(fast.col_width(col_of(4)), 0.0);
+        assert_eq!(fast.col_width(col_of(5)), 90.0);
+    }
+
+    #[test]
+    fn million_rows_hidden_in_alternating_runs_stores_one_entry_per_run() {
+        let run_count = 47_655usize;
+        let mut rows = Vec::with_capacity(949_800);
+        let mut cursor = 1u32;
+        for run in 0..run_count {
+            let len = if run < 44_355 { 20 } else { 19 };
+            for offset in 0..len {
+                rows.push((row_of(cursor + offset), 0.0));
+            }
+            cursor += len + 1;
+        }
+        assert_eq!(rows.len(), 949_800);
+        assert!(cursor <= 1_000_000);
+
+        let layout = Layout::from_sizes(&SheetSizes {
+            rows,
+            ..SheetSizes::default()
+        });
+        assert_eq!(layout.rows.hidden.len(), run_count);
+        assert_lines_invariants(&layout.rows);
+
+        let shown = layout.shown_row_runs(row_of(0), row_of(999_999));
+        assert_eq!(shown.len(), run_count + 1);
+        let visible_rows: u32 = shown.iter().map(|(a, b)| b.get() - a.get() + 1).sum();
+        assert_eq!(visible_rows, 50_200);
+        assert_eq!(layout.row_height(row_of(0)), DEFAULT_ROW_HEIGHT);
+        assert_eq!(layout.row_height(row_of(1)), 0.0);
+        assert_eq!(layout.row_height(row_of(20)), 0.0);
+        assert_eq!(layout.row_height(row_of(21)), DEFAULT_ROW_HEIGHT);
+        assert_eq!(layout.row_from(row_of(1)), row_of(21));
+        assert_eq!(layout.rows_after(row_of(0), 2), [21, 42].map(row_of));
+    }
+
+    #[derive(Clone, Debug)]
+    enum RowChunk {
+        Single(u32, f32),
+        AscendingHidden(u32, u32, f32),
+        DescendingHidden(u32, u32, f32),
+    }
+
+    fn line_size() -> impl Strategy<Value = f32> {
+        prop_oneof![
+            5 => Just(0.0),
+            1 => Just(-4.0),
+            1 => Just(f32::NAN),
+            1 => Just(f32::INFINITY),
+            1 => Just(f32::NEG_INFINITY),
+            2 => Just(12.0),
+            2 => Just(28.0),
+            2 => Just(64.0),
+        ]
+    }
+
+    fn hidden_size() -> impl Strategy<Value = f32> {
+        prop_oneof![
+            4 => Just(0.0),
+            1 => Just(-2.0),
+            1 => Just(f32::NAN),
+            1 => Just(f32::INFINITY),
+        ]
+    }
+
+    fn optional_default() -> impl Strategy<Value = Option<f32>> {
+        prop_oneof![
+            2 => Just(None),
+            2 => Just(Some(24.0)),
+            1 => Just(Some(50.0)),
+            1 => Just(Some(0.0)),
+            1 => Just(Some(-1.0)),
+            1 => Just(Some(f32::NAN)),
+        ]
+    }
+
+    fn row_chunk() -> impl Strategy<Value = RowChunk> {
+        prop_oneof![
+            3 => (0u32..48, line_size()).prop_map(|(row, size)| RowChunk::Single(row, size)),
+            3 => (0u32..48, 1u32..10, hidden_size())
+                .prop_map(|(start, len, size)| RowChunk::AscendingHidden(start, len, size)),
+            1 => (0u32..48, 1u32..10, hidden_size())
+                .prop_map(|(start, len, size)| RowChunk::DescendingHidden(start, len, size)),
+        ]
+    }
+
+    fn column_span() -> impl Strategy<Value = ColumnSpan> {
+        (0u16..24, 0u16..24, line_size()).prop_map(|(a, b, width)| ColumnSpan {
+            first: col_of(u32::from(a)),
+            last: col_of(u32::from(b)),
+            width,
+        })
+    }
+
+    fn expand_rows(chunks: &[RowChunk]) -> Vec<(RowIdx, f32)> {
+        let mut rows = Vec::new();
+        for chunk in chunks {
+            match *chunk {
+                RowChunk::Single(row, size) => rows.push((row_of(row), size)),
+                RowChunk::AscendingHidden(start, len, size) => {
+                    let end = (start + len - 1).min(47);
+                    for row in start..=end {
+                        rows.push((row_of(row), size));
+                    }
+                }
+                RowChunk::DescendingHidden(start, len, size) => {
+                    let end = (start + len - 1).min(47);
+                    for row in (start..=end).rev() {
+                        rows.push((row_of(row), size));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn ordinals_count_only_shown_lines_across_a_million_rows() {
+        let run_count = 47_655u32;
+        let rows = (0..run_count)
+            .flat_map(|run| (1..=20).map(move |offset| (row_of(run * 21 + offset), 0.0)))
+            .collect();
+        let layout = Layout::from_sizes(&SheetSizes {
+            rows,
+            ..SheetSizes::default()
+        });
+        let last_hidden = run_count * 21 - 1;
+        assert_eq!(layout.row_ordinal(row_of(0)), 0);
+        assert_eq!(layout.row_ordinal(row_of(21)), 1);
+        assert_eq!(layout.row_ordinal(row_of(30)), 2);
+        assert_eq!(layout.row_at_ordinal(2), Some(row_of(42)));
+        assert_eq!(
+            layout.shown_rows_through(RowIdx::LAST),
+            MAX_ROWS - run_count * 20
+        );
+        assert_eq!(
+            layout.row_at_ordinal(run_count),
+            Some(row_of(last_hidden + 1))
+        );
+        assert_eq!(layout.row_at_ordinal(MAX_ROWS - run_count * 20), None);
+    }
+
+    #[test]
+    fn rows_hidden_to_the_end_have_no_ordinal_past_the_last_shown_row() {
+        let layout = rows_hidden(5, MAX_ROWS - 1);
+        assert_eq!(layout.shown_rows_through(RowIdx::LAST), 5);
+        assert_eq!(layout.row_at_ordinal(4), Some(row_of(4)));
+        assert_eq!(layout.row_at_ordinal(5), None);
+        assert_eq!(layout.row_ordinal(RowIdx::LAST), 5);
+    }
+
+    const ORDINAL_SPAN: u32 = 64;
+
+    fn sized_line() -> impl Strategy<Value = (u32, f32)> {
+        (0..ORDINAL_SPAN - 4, line_size())
+    }
+
+    // Counts by asking every line its size, which reads `hidden` and never the counted runs.
+    fn assert_ordinals_match_a_naive_count(
+        size_of: impl Fn(u32) -> f32,
+        ordinal: impl Fn(u32) -> u32,
+        through: impl Fn(u32) -> u32,
+        at_ordinal: impl Fn(u32) -> Option<u32>,
+    ) -> Result<(), TestCaseError> {
+        let mut shown = Vec::new();
+        for index in 0..ORDINAL_SPAN {
+            prop_assert_eq!(ordinal(index), shown.len() as u32);
+            if size_of(index) > 0.0 {
+                shown.push(index);
+            }
+            prop_assert_eq!(through(index), shown.len() as u32);
+        }
+        for (nth, index) in (0u32..).zip(&shown) {
+            prop_assert_eq!(at_ordinal(nth), Some(*index));
+        }
+        let past = shown.len() as u32;
+        prop_assert_eq!(at_ordinal(past), Some(ORDINAL_SPAN));
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn ordinals_match_a_naive_count_over_random_hidden_lines(
+            edits in prop::collection::vec(sized_line(), 0..48),
+            row_chunks in prop::collection::vec(row_chunk(), 0..32),
+            columns in prop::collection::vec(column_span(), 0..24),
+        ) {
+            let mut stepped = Layout::default();
+            for &(index, size) in &edits {
+                stepped.set_row_height(row_of(index), size);
+                stepped.set_col_width(col_of(index), size);
+            }
+            let built = Layout::from_sizes(&SheetSizes {
+                rows: expand_rows(&row_chunks),
+                columns,
+                ..SheetSizes::default()
+            });
+            for layout in [&stepped, &built] {
+                assert_ordinals_match_a_naive_count(
+                    |index| layout.row_height(row_of(index)),
+                    |index| layout.row_ordinal(row_of(index)),
+                    |index| layout.shown_rows_through(row_of(index)),
+                    |ordinal| layout.row_at_ordinal(ordinal).map(|row| row.get()),
+                )?;
+                assert_ordinals_match_a_naive_count(
+                    |index| layout.col_width(col_of(index)),
+                    |index| layout.col_ordinal(col_of(index)),
+                    |index| layout.shown_cols_through(col_of(index)),
+                    |ordinal| {
+                        layout
+                            .col_at_ordinal(ordinal)
+                            .map(|col| u32::from(col.get()))
+                    },
+                )?;
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn from_sizes_matches_row_by_row_for_every_query(
+            default_column_width in optional_default(),
+            default_row_height in optional_default(),
+            columns in prop::collection::vec(column_span(), 0..24),
+            row_chunks in prop::collection::vec(row_chunk(), 0..32),
+        ) {
+            let sizes = SheetSizes {
+                columns,
+                rows: expand_rows(&row_chunks),
+                default_column_width,
+                default_row_height,
+            };
+            let fast = Layout::from_sizes(&sizes);
+            let slow = from_sizes_row_by_row(&sizes);
+
+            assert_lines_invariants(&fast.rows);
+            assert_lines_invariants(&fast.columns);
+            prop_assert_eq!(fast.rows.default, slow.rows.default);
+            prop_assert_eq!(fast.columns.default, slow.columns.default);
+            prop_assert_eq!(&fast.rows.hidden, &slow.rows.hidden);
+            prop_assert_eq!(&fast.rows.sizes, &slow.rows.sizes);
+            prop_assert_eq!(&fast.columns.hidden, &slow.columns.hidden);
+            prop_assert_eq!(&fast.columns.sizes, &slow.columns.sizes);
+
+            for index in 0..52u32 {
+                let row = row_of(index);
+                prop_assert_eq!(fast.row_height(row), slow.row_height(row));
+                prop_assert_eq!(fast.row_from(row), slow.row_from(row));
+                prop_assert_eq!(
+                    fast.rows.run_containing(index),
+                    slow.rows.run_containing(index)
+                );
+                prop_assert_eq!(fast.rows.next_shown(index), slow.rows.next_shown(index));
+                prop_assert_eq!(fast.rows.prev_shown(index), slow.rows.prev_shown(index));
+                for extent in [0.0, 15.0, 75.0, 250.0] {
+                    prop_assert_eq!(
+                        fast.shown_rows(row, extent),
+                        slow.shown_rows(row, extent)
+                    );
+                    prop_assert_eq!(fast.row_at(row, extent), slow.row_at(row, extent));
+                    prop_assert_eq!(
+                        fast.row_ending_at(row, extent, row_of(0)),
+                        slow.row_ending_at(row, extent, row_of(0))
+                    );
+                    prop_assert_eq!(
+                        fast.row_ending_at(row, extent, row_of(index / 2)),
+                        slow.row_ending_at(row, extent, row_of(index / 2))
+                    );
+                }
+                for count in [0, 1, 5] {
+                    prop_assert_eq!(
+                        fast.rows_after(row, count),
+                        slow.rows_after(row, count)
+                    );
+                    prop_assert_eq!(
+                        fast.rows_before(row, count, row_of(0)),
+                        slow.rows_before(row, count, row_of(0))
+                    );
+                    prop_assert_eq!(
+                        fast.rows_before(row, count, row_of(index / 2)),
+                        slow.rows_before(row, count, row_of(index / 2))
+                    );
+                }
+            }
+            for (first, last) in [(0, 51), (0, 10), (5, 25), (12, 47), (20, 20)] {
+                prop_assert_eq!(
+                    fast.shown_row_runs(row_of(first), row_of(last)),
+                    slow.shown_row_runs(row_of(first), row_of(last))
+                );
+            }
+
+            for index in 0..28u32 {
+                let col = col_of(index);
+                prop_assert_eq!(fast.col_width(col), slow.col_width(col));
+                prop_assert_eq!(fast.col_from(col), slow.col_from(col));
+                prop_assert_eq!(
+                    fast.columns.run_containing(index),
+                    slow.columns.run_containing(index)
+                );
+                prop_assert_eq!(
+                    fast.columns.next_shown(index),
+                    slow.columns.next_shown(index)
+                );
+                prop_assert_eq!(
+                    fast.columns.prev_shown(index),
+                    slow.columns.prev_shown(index)
+                );
+                for extent in [0.0, 20.0, 150.0, 400.0] {
+                    prop_assert_eq!(
+                        fast.shown_cols(col, extent),
+                        slow.shown_cols(col, extent)
+                    );
+                    prop_assert_eq!(fast.col_at(col, extent), slow.col_at(col, extent));
+                    prop_assert_eq!(
+                        fast.col_ending_at(col, extent, col_of(0)),
+                        slow.col_ending_at(col, extent, col_of(0))
+                    );
+                    prop_assert_eq!(
+                        fast.col_ending_at(col, extent, col_of(index / 2)),
+                        slow.col_ending_at(col, extent, col_of(index / 2))
+                    );
+                }
+                for count in [0, 1, 5] {
+                    prop_assert_eq!(
+                        fast.cols_after(col, count),
+                        slow.cols_after(col, count)
+                    );
+                    prop_assert_eq!(
+                        fast.cols_before(col, count, col_of(0)),
+                        slow.cols_before(col, count, col_of(0))
+                    );
+                    prop_assert_eq!(
+                        fast.cols_before(col, count, col_of(index / 2)),
+                        slow.cols_before(col, count, col_of(index / 2))
+                    );
+                }
+            }
+            for (first, last) in [(0, 27), (0, 8), (4, 18), (10, 23), (12, 12)] {
+                prop_assert_eq!(
+                    fast.shown_col_runs(col_of(first), col_of(last)),
+                    slow.shown_col_runs(col_of(first), col_of(last))
+                );
+            }
+        }
     }
 }

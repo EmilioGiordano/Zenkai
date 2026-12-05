@@ -17,13 +17,13 @@ impl Layout {
         used_end: CellPos,
         filled: impl Fn(CellPos) -> bool,
         input: impl Fn(CellPos) -> String,
-    ) -> Layout {
+    ) -> Option<Layout> {
         let range = if selection.start == selection.end {
-            region::current_region(selection.start, filled)
+            region::used_region(selection.start, used_end, filled)?
         } else {
             clip_to_used(selection, used_end)
         };
-        Layout::from_range(range, input)
+        Some(Layout::from_range(range, input))
     }
 
     pub fn from_range(range: Range, input: impl Fn(CellPos) -> String) -> Layout {
@@ -94,6 +94,7 @@ mod tests {
             |at| cells.contains_key(&at),
             |at| cells.get(&at).cloned().unwrap_or_default(),
         )
+        .unwrap()
     }
 
     #[test]
@@ -118,6 +119,14 @@ mod tests {
         let found = layout("C3", &cells, "C3");
         assert_eq!(found.range, range("B2:C3"));
         assert_eq!(found.headers, ["Name", "Age"]);
+    }
+
+    #[test]
+    fn a_region_whose_edges_cannot_be_found_gives_no_layout() {
+        let stairs = |at: CellPos| at.row.get() == u32::from(at.col.get());
+        let end = CellPos::new(RowIdx::clamped(1_999), ColIdx::clamped(1_999));
+        let found = Layout::from_selection(range("A1"), end, stairs, |_| String::new());
+        assert_eq!(found, None);
     }
 
     #[test]

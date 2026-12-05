@@ -1,21 +1,25 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable, Selectable, h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
+use super::dialog_button::{
+    ButtonLook, choice_button, dialog_button, disabled_dialog_button, pressing, stop_of,
+};
+use super::dialog_controls::{SECTION_GAP, caption, section_divider};
+use super::text_columns_widgets::footer;
 use super::{Severity, Workspace};
 use crate::actions::{CloseSpacePanel, ResetSpaceAppearance};
+use crate::calm::Calm;
 use crate::interface_scale::rem_px;
 use crate::keymap;
 use crate::panel_width::Panel;
 use crate::space_appearance::{
-    ApplyTo, Custom, Intensity, MAX_INTENSITY, Opacity, Resolved, Rgba, SpaceOverride, resolve,
+    ApplyTo, Custom, Intensity, MAX_INTENSITY, Opacity, Resolved, Rgba, SpaceOverride, SpaceStyle,
+    resolve,
 };
-use crate::space_controls::{self, apply_to_checkboxes, caption, intensity_row, style_cards};
+use crate::space_controls::{self, apply_to_checkboxes, calm_style_cards, intensity_row};
 use crate::space_settings;
 use crate::spaces::{SpaceColor, SpaceId};
 
@@ -31,6 +35,10 @@ struct Shown {
 pub(super) struct SpacePanel {
     space: SpaceId,
     focus: FocusHandle,
+    apply_header_focus: FocusHandle,
+    apply_workbooks_focus: FocusHandle,
+    reset_focus: FocusHandle,
+    done_focus: FocusHandle,
     picker: Entity<ColorPickerState>,
     slider: Entity<SliderState>,
     shown: Option<Shown>,
@@ -86,10 +94,18 @@ impl Workspace {
             }
         });
         let focus = cx.focus_handle();
+        let apply_header_focus = cx.focus_handle().tab_stop(true);
+        let apply_workbooks_focus = cx.focus_handle().tab_stop(true);
+        let reset_focus = cx.focus_handle().tab_stop(true);
+        let done_focus = cx.focus_handle().tab_stop(true);
         window.focus(&focus, cx);
         self.space_panel = Some(SpacePanel {
             space: target,
             focus,
+            apply_header_focus,
+            apply_workbooks_focus,
+            reset_focus,
+            done_focus,
             picker,
             slider,
             shown: None,
@@ -112,7 +128,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn reset_space_appearance(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reset_space_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .space_panel
             .as_ref()
@@ -121,6 +137,11 @@ impl Workspace {
             .unwrap_or_else(|| self.documents.current_space());
         self.documents
             .set_space_appearance(target, SpaceOverride::Default);
+        // The Reset button turns into a disabled one that takes no focus; Escape needs the
+        // focus to stay inside the panel to close it.
+        if let Some(panel) = self.space_panel.as_ref() {
+            window.focus(&panel.focus, cx);
+        }
         self.notify(Severity::Info, t!("space.follows_default_notice"), cx);
     }
 
@@ -207,26 +228,23 @@ impl Workspace {
             .name
             .clone();
         let panel = self.space_panel.as_ref()?;
-        let (focus, picker, slider) = (
+        let (focus, apply_header_focus, apply_workbooks_focus, reset_focus, done_focus) = (
             panel.focus.clone(),
-            panel.picker.clone(),
-            panel.slider.clone(),
+            panel.apply_header_focus.clone(),
+            panel.apply_workbooks_focus.clone(),
+            panel.reset_focus.clone(),
+            panel.done_focus.clone(),
         );
+        let (picker, slider) = (panel.picker.clone(), panel.slider.clone());
         let custom = appearance.custom().copied();
-        let theme = cx.theme();
-        let (popover, text, border, muted) = (
-            theme.popover,
-            theme.popover_foreground,
-            theme.border,
-            theme.muted_foreground,
-        );
+        let calm = Calm::of(cx);
         let title_dot = div().size(rem_px(12.0)).rounded_full().bg(resolve(
             &space_settings::current(cx),
             color,
             &appearance,
         )
         .tint
-        .map_or(muted, hsla_of));
+        .map_or(calm.muted_text, hsla_of));
         let entity = cx.entity().downgrade();
         let (act_style, act_apply, act_step, act_palette) =
             (entity.clone(), entity.clone(), entity.clone(), entity);
@@ -242,51 +260,63 @@ impl Workspace {
                 let selected =
                     custom.is_none_or(|custom| custom.color.is_none()) && color == option;
                 let act = act_palette.clone();
+                let id = ("space-color", option as usize);
+                let focus = stop_of(id, window, cx);
                 space_controls::swatch(
-                    ("space-color", option as usize),
+                    id,
                     option,
                     selected,
+                    &focus,
                     move |_, cx| within(&act, cx, move |this, cx| this.pick_palette(option, cx)),
-                    cx,
+                    (window, cx),
                 )
             }));
         let is_custom = custom.is_some();
-        let mode_button = |id: &'static str, label: &'static str, chosen: bool| {
-            Button::new(id)
-                .label(if chosen {
-                    format!("✓ {label}")
-                } else {
-                    label.to_string()
-                })
-                .selected(chosen)
-        };
+        let default_focus = stop_of("space-mode-default", window, cx);
+        let custom_focus = stop_of("space-mode-custom", window, cx);
         let mode = h_flex()
             .gap_1()
-            .child(
-                mode_button("space-mode-default", t!("space.mode_default"), !is_custom)
-                    .on_click(cx.listener(|this, _, _, cx| this.use_default_appearance(cx))),
-            )
-            .child(
-                mode_button("space-mode-custom", t!("space.mode_custom"), is_custom)
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_custom(cx, |_| {}))),
-            );
+            .child(choice_button(
+                "space-mode-default",
+                t!("space.mode_default"),
+                !is_custom,
+                &default_focus,
+                (window, cx),
+                pressing(cx, |this, _, cx| this.use_default_appearance(cx)),
+            ))
+            .child(choice_button(
+                "space-mode-custom",
+                t!("space.mode_custom"),
+                is_custom,
+                &custom_focus,
+                (window, cx),
+                pressing(cx, |this, _, cx| this.edit_custom(cx, |_| {})),
+            ));
         let custom_sections = custom.map(|custom| {
             let look = custom.look;
+            let style_stops: Vec<FocusHandle> = SpaceStyle::ALL
+                .map(|style| stop_of(("space-style", style as usize), window, cx))
+                .to_vec();
+            let intensity_stops = (
+                stop_of("intensity-down", window, cx),
+                stop_of("intensity-up", window, cx),
+            );
             v_flex()
                 .gap_4()
                 .child(
                     v_flex()
                         .gap_2()
                         .child(caption(t!("space.style"), cx))
-                        .child(style_cards(
+                        .child(calm_style_cards(
                             "space-style",
                             look,
+                            &style_stops,
                             move |style, _, cx| {
                                 within(&act_style, cx, move |this, cx| {
                                     this.edit_custom(cx, |custom| custom.look.style = style)
                                 })
                             },
-                            cx,
+                            (window, cx),
                         )),
                 )
                 .child(
@@ -307,6 +337,7 @@ impl Workspace {
                         .child(div().flex_1().child(intensity_row(
                             &slider,
                             look.intensity,
+                            (&intensity_stops.0, &intensity_stops.1),
                             move |up, _, cx| {
                                 within(&act_step, cx, move |this, cx| {
                                     this.edit_custom(cx, |custom| {
@@ -314,16 +345,18 @@ impl Workspace {
                                     })
                                 })
                             },
-                            cx,
+                            (window, cx),
                         )))
                         .child(div().flex_1().child(apply_to_checkboxes(
                             "space-apply",
                             look.apply_to,
+                            (&apply_header_focus, &apply_workbooks_focus),
                             move |apply_to: ApplyTo, _, cx| {
                                 within(&act_apply, cx, move |this, cx| {
                                     this.edit_custom(cx, |custom| custom.look.apply_to = apply_to)
                                 })
                             },
+                            window,
                             cx,
                         ))),
                 )
@@ -338,6 +371,37 @@ impl Workspace {
         } else {
             48.0
         };
+        let reset_label = keymap::labeled(cx, t!("space.back_to_default"), &ResetSpaceAppearance);
+        let reset_button = if is_custom {
+            dialog_button(
+                "space-reset",
+                reset_label,
+                &reset_focus,
+                ButtonLook::Standard,
+                (window, cx),
+                || Box::new(ResetSpaceAppearance),
+            )
+        } else {
+            disabled_dialog_button("space-reset", reset_label, ButtonLook::Standard, cx)
+        };
+        let close_focus = stop_of("space-panel-close", window, cx);
+        let close = dialog_button(
+            "space-panel-close",
+            "✕",
+            &close_focus,
+            ButtonLook::Square,
+            (window, cx),
+            || Box::new(CloseSpacePanel),
+        )
+        .aria_label(t!("gen.close"));
+        let done_button = dialog_button(
+            "space-done",
+            t!("button.done"),
+            &done_focus,
+            ButtonLook::Primary,
+            (window, cx),
+            || Box::new(CloseSpacePanel),
+        );
         Some(
             div()
                 .key_context("SpacePanel")
@@ -350,7 +414,7 @@ impl Workspace {
                     window.dispatch_action(Box::new(CloseSpacePanel), cx)
                 })
                 .child(
-                    v_flex()
+                    calm.shell(v_flex())
                         .id("space-panel")
                         .track_focus(&focus)
                         .absolute()
@@ -359,14 +423,7 @@ impl Workspace {
                         .w(rem_px(PANEL_WIDTH))
                         .max_h(rem_px(640.0))
                         .overflow_y_scroll()
-                        .p_4()
-                        .gap_4()
-                        .bg(popover)
-                        .text_color(text)
-                        .border_1()
-                        .border_color(border)
-                        .rounded_lg()
-                        .shadow_lg()
+                        .gap(rem_px(SECTION_GAP))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             h_flex()
@@ -377,20 +434,14 @@ impl Workspace {
                                     div()
                                         .flex_1()
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(calm.ink)
                                         .child(t!("space.customize_title", name = name)),
                                 )
-                                .child(
-                                    Button::new("space-panel-close")
-                                        .ghost()
-                                        .icon(Icon::new(IconName::Close))
-                                        .accessibility_label(t!("gen.close"))
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(CloseSpacePanel), cx)
-                                        }),
-                                ),
+                                .child(close),
                         )
                         .child(v_flex().gap_2().child(mode).child(caption(note, cx)))
                         .children(custom_sections)
+                        .children(section_divider(&calm))
                         .child(
                             v_flex()
                                 .gap_2()
@@ -398,39 +449,68 @@ impl Workspace {
                                 .child(palette),
                         )
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    Button::new("space-reset")
-                                        .label(keymap::labeled(
-                                            cx,
-                                            t!("space.back_to_default"),
-                                            &ResetSpaceAppearance,
-                                        ))
-                                        .disabled(!is_custom)
-                                        .on_click(|_, window, cx| {
-                                            window
-                                                .dispatch_action(Box::new(ResetSpaceAppearance), cx)
-                                        }),
-                                )
+                            footer(&calm)
+                                .child(reset_button)
                                 .child(
                                     div()
                                         .flex_1()
                                         .text_xs()
-                                        .text_color(muted)
+                                        .text_color(calm.muted_text)
                                         .child(t!("space.live_note")),
                                 )
-                                .child(
-                                    Button::new("space-done")
-                                        .primary()
-                                        .label(t!("button.done"))
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(CloseSpacePanel), cx)
-                                        }),
-                                ),
+                                .child(done_button),
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use zenkai_engine::Workbook;
+
+    use crate::actions;
+    use crate::space_appearance::{Intensity, MAX_INTENSITY};
+    use crate::view::harness::Harness;
+
+    #[gpui_kit::test]
+    fn after_reset_the_focus_stays_in_the_panel_and_escape_still_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+        app.dispatch(actions::CustomizeSpace);
+        app.update_in(|workspace, _, cx| workspace.edit_custom(cx, |_| {}));
+        app.settle();
+        let (panel, reset) = app.update(|workspace, _| {
+            let panel = workspace.space_panel.as_ref().expect("the panel is open");
+            (panel.focus.clone(), panel.reset_focus.clone())
+        });
+        app.update_in(|_, window, cx| window.focus(&reset, cx));
+        assert!(app.is_focused(&reset));
+        app.dispatch(actions::ResetSpaceAppearance);
+        assert!(app.is_focused(&panel), "the focus moved to the panel");
+        app.press("escape");
+        assert!(app.update(|workspace, _| workspace.space_panel.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn stepping_the_intensity_to_a_limit_keeps_the_focus_in_the_panel(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+        app.dispatch(actions::CustomizeSpace);
+        for (start, button) in [(5, "intensity-down"), (MAX_INTENSITY - 5, "intensity-up")] {
+            app.update_in(|workspace, _, cx| {
+                workspace.edit_custom(cx, |custom| {
+                    custom.look.intensity = Intensity::from(i64::from(start))
+                })
+            });
+            app.click_center(button);
+            app.press("escape");
+            assert!(
+                app.update(|workspace, _| workspace.space_panel.is_none()),
+                "Escape did not close the panel after {button} reached its limit"
+            );
+            app.dispatch(actions::CustomizeSpace);
+        }
     }
 }

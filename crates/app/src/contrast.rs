@@ -50,6 +50,21 @@ pub fn quantised(color: Hsla) -> Hsla {
     .into()
 }
 
+// `from` moved `amount` of the way toward `to`, in whole 8-bit levels.
+pub fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
+    let (from, to) = (from.to_rgb(), to.to_rgb());
+    let part = |a: f32, b: f32| a * (1.0 - amount) + b * amount;
+    quantised(
+        Rgba {
+            r: part(from.r, to.r),
+            g: part(from.g, to.g),
+            b: part(from.b, to.b),
+            a: 1.0,
+        }
+        .into(),
+    )
+}
+
 // `color` as it is when it reads at `minimum` on `background`, else mixed toward `toward`
 // by the least amount that does. This keeps a theme's own red where it is readable and
 // darkens or lightens it only as far as the theme needs. The ratio is that of the colour
@@ -80,7 +95,7 @@ pub fn readable(color: Hsla, background: Hsla, toward: Hsla, minimum: f32) -> Hs
 mod tests {
     use gpui_kit::{Hsla, rgb};
 
-    use super::{composite, quantised, ratio, readable};
+    use super::{composite, mix, quantised, ratio, readable};
 
     fn hex(value: u32) -> Hsla {
         rgb(value).into()
@@ -139,5 +154,13 @@ mod tests {
         });
         let levels = quantised(fraction).to_rgb();
         assert!(((levels.r * 255.0) - (levels.r * 255.0).round()).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn a_mix_is_a_fraction_of_the_way_between_two_colours_in_whole_levels() {
+        let mixed = mix(hex(0x0A0A0A), hex(0xFAFAFA), 0.04).to_rgb();
+        assert_eq!((mixed.r * 255.0).round(), 20.0);
+        assert_eq!(mix(hex(0x102030), hex(0x405060), 0.0), hex(0x102030));
+        assert_eq!(mix(hex(0x102030), hex(0x405060), 1.0), hex(0x405060));
     }
 }

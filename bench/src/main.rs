@@ -15,8 +15,10 @@ mod reader;
 mod save_losses;
 mod scale;
 mod scale_cases;
+mod scale_filter;
 mod scale_hibernate;
 mod scale_memory;
+mod scale_spans;
 mod scale_stage;
 
 use std::path::{Path, PathBuf};
@@ -30,6 +32,10 @@ use fixtures::Fixture;
 
 #[global_allocator]
 pub(crate) static PEAK: PeakAlloc = PeakAlloc;
+
+// Tests that read the global peak run one at a time: a parallel allocation or reset moves it.
+#[cfg(test)]
+pub(crate) static PEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const ENGINES: [&str; 2] = ["ironcalc", "logisheets"];
 const BASELINE_ENGINE: &str = "ironcalc";

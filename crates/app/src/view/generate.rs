@@ -7,8 +7,8 @@ use zenkai_engine::Engine;
 use zenkai_i18n::t;
 use zenkai_types::Range;
 
+use super::region_scan::Verdict;
 use super::{Severity, Workspace};
-use crate::document;
 use crate::generate_dialog::{DialogEvent, GenerateDialog, Layout, Opening, Target};
 
 pub(super) struct GenerateSession {
@@ -28,20 +28,26 @@ fn today() -> Option<Date> {
     Date::from_ymd(i64::from(now.year()), now.month(), now.day())
 }
 
+fn generate_verdict(workspace: &Workspace, _: &App) -> Verdict {
+    if workspace.generate.is_some()
+        || workspace.fill_series_is_open()
+        || workspace.condfmt_sheet_locked()
+    {
+        return Verdict::Quiet;
+    }
+    let read_only = workspace
+        .documents
+        .sheet_on_screen()
+        .is_some_and(|document| document.read_only);
+    if read_only {
+        return Verdict::Say(t!("generate.read_only").to_string());
+    }
+    Verdict::Go
+}
+
 impl Workspace {
     pub(super) fn open_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generate.is_some() || self.user_is_editing(cx) {
-            return;
-        }
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        if document.read_only {
-            self.notify(Severity::Warning, t!("generate.read_only"), cx);
-            return;
-        }
-        let Some(today) = today() else {
-            self.notify(Severity::Error, t!("generate.date_out_of_range"), cx);
+        let Some(document) = self.documents.sheet_on_screen() else {
             return;
         };
         let (target, sheet) = (
@@ -52,43 +58,54 @@ impl Workspace {
             },
             document.sheet,
         );
-        let sheet_name = document
+        let sheet_name: SharedString = document
             .sheets
             .get(sheet.0 as usize)
             .map(|info| info.name.clone())
-            .unwrap_or_default();
-        let selection = self.selection(cx);
-        let Some(workbook) = document.workbook() else {
-            self.notify(Severity::Warning, t!("generate.recalculating"), cx);
+            .unwrap_or_default()
+            .into();
+        let Some(selection) = self.single_area(cx) else {
             return;
         };
-        let layout = {
-            let Some(contents) = document::contents_of(&workbook, sheet) else {
-                return;
-            };
-            Layout::from_selection(
-                selection,
-                workbook.used_end(sheet),
-                |pos| contents(pos).is_filled(),
-                |pos| workbook.input(sheet, pos),
-            )
-        };
-        drop(workbook);
-        let opening = Opening {
-            layout,
-            seed: fresh_seed(),
-            today,
-            target,
-            sheet_name: sheet_name.into(),
-        };
-        let dialog = cx.new(|cx| GenerateDialog::new(opening, window, cx));
-        let events = cx.subscribe_in(&dialog, window, Self::on_generate_event);
-        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
-        self.generate = Some(GenerateSession {
-            dialog,
-            _events: events,
-        });
-        cx.notify();
+        self.read_sheet_then(
+            window,
+            cx,
+            generate_verdict,
+            move |workbook, sheet| {
+                let contents = workbook.contents(sheet)?;
+                Ok(Layout::from_selection(
+                    selection,
+                    workbook.used_end(sheet),
+                    |pos| contents(pos).is_filled(),
+                    |pos| workbook.input(sheet, pos),
+                ))
+            },
+            move |this, layout, window, cx| {
+                let Some(today) = today() else {
+                    this.notify(Severity::Error, t!("generate.date_out_of_range"), cx);
+                    return;
+                };
+                let Some(layout) = layout else {
+                    this.notify(Severity::Warning, t!("region.too_scattered"), cx);
+                    return;
+                };
+                let opening = Opening {
+                    layout,
+                    seed: fresh_seed(),
+                    today,
+                    target,
+                    sheet_name,
+                };
+                let dialog = cx.new(|cx| GenerateDialog::new(opening, window, cx));
+                let events = cx.subscribe_in(&dialog, window, Self::on_generate_event);
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                this.generate = Some(GenerateSession {
+                    dialog,
+                    _events: events,
+                });
+                cx.notify();
+            },
+        );
     }
 
     fn on_generate_event(
@@ -168,5 +185,113 @@ impl Workspace {
 
     pub(super) fn render_generate(&self) -> Option<Entity<GenerateDialog>> {
         self.generate.as_ref().map(|session| session.dialog.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use zenkai_engine::{Engine, Workbook};
+    use zenkai_types::{CellPos, SheetId};
+
+    use crate::actions;
+    use crate::view::harness::Harness;
+
+    fn people() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = [["Name", "Total"], ["Ana", "5"], ["Bruno", "7"]];
+        let rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| row.iter().map(ToString::to_string).collect())
+            .collect();
+        book.set_inputs(SheetId(0), CellPos::default(), &rows)
+            .unwrap();
+        book
+    }
+
+    fn open_dialog(app: &mut Harness) {
+        app.select("A1:B3");
+        app.dispatch(actions::GenerateData);
+        assert!(app.update(|workspace, _| workspace.generate.is_some()));
+    }
+
+    fn dialog_is_open(app: &mut Harness) -> bool {
+        app.update(|workspace, _| workspace.generate.is_some())
+    }
+
+    #[gpui_kit::test]
+    fn after_a_type_is_picked_the_focus_stays_in_the_dialog_and_escape_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.click_center("type-0");
+        app.click_center("kind-1");
+        assert!(app.drawn_bounds("kind-1").is_none(), "the menu closed");
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_type_menu_from_a_row_and_then_the_dialog(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.click_center("type-0");
+        app.mouse_down_center("kind-1");
+        app.press("escape");
+        assert!(app.drawn_bounds("kind-1").is_none(), "the menu closed");
+        assert!(
+            dialog_is_open(&mut app),
+            "the first Escape only closed the menu"
+        );
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_options_popover_and_then_the_dialog(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.click_center("options-0");
+        assert!(dialog_is_open(&mut app));
+        app.press("escape");
+        assert!(
+            dialog_is_open(&mut app),
+            "the first Escape only closed the popover"
+        );
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
+    }
+
+    #[gpui_kit::test]
+    fn removing_an_added_column_leaves_the_focus_on_the_add_column_button(cx: &mut TestAppContext) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.dispatch(actions::AddGenerateColumn);
+        assert!(app.drawn_bounds("remove-2").is_some());
+        app.click_center("remove-2");
+        assert!(app.drawn_bounds("remove-2").is_none(), "the column is gone");
+        app.press("enter");
+        assert!(
+            app.drawn_bounds("remove-2").is_some(),
+            "Enter did not press Add column"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn discarding_a_header_keeps_the_focus_in_the_dialog_so_escape_closes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut app = Harness::open(cx, people());
+        open_dialog(&mut app);
+        app.type_text("x");
+        assert!(app.drawn_bounds("discard-0").is_some());
+        app.click_center("discard-0");
+        assert!(
+            app.drawn_bounds("discard-0").is_none(),
+            "the header was discarded"
+        );
+        app.press("escape");
+        assert!(!dialog_is_open(&mut app));
     }
 }

@@ -4,6 +4,8 @@ use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range, SheetId, WorkbookId};
 use crate::clipboard;
 use crate::visible_cells::CopyShape;
 
+pub mod special;
+
 // Each block is one engine copy, so their number is capped, not only the cells they hold.
 const MAX_COPY_BLOCKS: u64 = 2_000;
 

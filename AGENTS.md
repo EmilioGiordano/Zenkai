@@ -212,6 +212,9 @@ cargo clippy -p <crates> --all-targets -- -D warnings
 cargo test -p <crates>
 ```
 
+Or `scripts/dev/check.sh <quick|test|full>`, which runs them on the crates you touched and
+their dependents (see `docs/DEVELOPMENT.md`). The commands above stay valid.
+
 GitHub CI (`ci.yml`) is the gate for every PR, forks included: it runs on Windows, Linux
 and macOS. Staging is maintainer-only and not needed to contribute.
 
@@ -224,7 +227,8 @@ Full gate, the commands CI and the maintainer run in this order:
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo nextest run
+cargo test --doc
 cargo deny check
 cargo build --release
 cargo test --manifest-path vendor/<crate>/Cargo.toml
@@ -256,5 +260,8 @@ grow them with every bug found:
 - For changes to the engine, file I/O or the agent security boundary, a second review by a
   model of a family other than the implementer's, given only the spec, this file and the
   diff.
+- Every command that changes the workbook ships a test through the app harness
+  (`crates/app/src/view/harness.rs`): its actions dispatched in a real Workspace, the cells
+  read back through the engine, one undo and a second read.
 - Design judgment (UX, scope, trade-offs) stays with the maintainer: manual testing of a build
   and the approved mockups in `docs/design/`.

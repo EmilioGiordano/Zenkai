@@ -54,7 +54,7 @@ impl Separator {
         }
     }
 
-    fn symbol(self) -> char {
+    pub(crate) fn symbol(self) -> char {
         match self {
             Separator::Dot => '.',
             Separator::Comma => ',',
@@ -160,6 +160,22 @@ impl Lines {
             ),
         };
         Lines { axis, first, last }
+    }
+
+    // The lines every area spans, in order, with overlapping and touching ones joined.
+    pub fn union_of(axis: LineAxis, areas: &[Range]) -> Vec<Lines> {
+        let mut spans: Vec<Lines> = areas.iter().map(|area| Lines::of(axis, *area)).collect();
+        spans.sort_by_key(|span| span.first);
+        let mut joined: Vec<Lines> = Vec::new();
+        for span in spans {
+            match joined.last_mut() {
+                Some(last) if span.first <= last.last.saturating_add(1) => {
+                    last.last = last.last.max(span.last);
+                }
+                _ => joined.push(span),
+            }
+        }
+        joined
     }
 
     // The cells of the lines: whole rows or whole columns.
@@ -745,6 +761,31 @@ mod tests {
         assert_eq!(refused, Slot::Refusal(Refusal::OutOfRange));
         assert!(refused.is_alert());
         assert!(!Slot::Hint.is_alert());
+    }
+
+    fn area(text: &str) -> Range {
+        Range::parse_a1(text).unwrap()
+    }
+
+    #[test]
+    fn the_union_of_areas_joins_overlapping_and_touching_lines() {
+        let areas = [area("A5:B7"), area("A1:A2"), area("C6:C9"), area("A3:A3")];
+        assert_eq!(
+            Lines::union_of(LineAxis::Row, &areas),
+            [row_lines(0, 2), row_lines(4, 8)]
+        );
+        assert_eq!(
+            Lines::union_of(LineAxis::Column, &areas),
+            [column_lines(0, 2)]
+        );
+    }
+
+    #[test]
+    fn areas_that_together_span_every_row_make_one_line_run_that_is_all() {
+        let areas = [area("A1:A524288"), area("B524289:B1048576")];
+        let union = Lines::union_of(LineAxis::Row, &areas);
+        assert_eq!(union.len(), 1);
+        assert!(union[0].is_all());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
-use crate::region::{MAX_REGION_CELLS, current_region};
+use crate::region::used_region;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -68,25 +68,19 @@ pub(crate) fn target(
     filled: impl Fn(CellPos) -> bool,
     filled_within: impl Fn(Range) -> bool,
 ) -> Target {
-    let checked = |range: Range, region_cut: bool| -> Result<Range, Refusal> {
+    let check = |range: Range| -> Result<Range, Refusal> {
         if !filled_within(range) {
             return Err(Refusal::Empty);
         }
         if let Some(first) = merged.iter().find(|merge| merge.intersects(&range)) {
             return Err(Refusal::Merged(*first));
         }
-        if region_cut {
-            return Err(Refusal::TooLarge);
-        }
         Ok(range)
     };
-    let region = || {
-        let region = current_region(active, &filled);
-        (region, region.cell_count() > MAX_REGION_CELLS)
-    };
+    let region = || used_region(active, used_end, &filled).ok_or(Refusal::TooLarge);
     if selection.start == selection.end {
-        let (region, cut) = region();
-        return match checked(region, cut) {
+        let checked = region().and_then(check);
+        return match checked {
             Ok(range) => Target::Ready(range),
             Err(refusal) => Target::Refused(refusal),
         };
@@ -94,23 +88,22 @@ pub(crate) fn target(
     let Some(clipped) = selection.clip_to(used_end) else {
         return Target::Refused(Refusal::Empty);
     };
-    let selected = match checked(clipped, false) {
+    let selected = match check(clipped) {
         Ok(range) => range,
         Err(refusal) => return Target::Refused(refusal),
     };
     if !ring(selected).into_iter().any(&filled_within) {
         return Target::Ready(selected);
     }
-    let (region, cut) = region();
     Target::Adjacent {
         selected,
-        expanded: checked(union(selected, region), cut),
+        expanded: region().and_then(|region| check(union(selected, region))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use zenkai_types::{CellPos, Range};
+    use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
 
     use super::{Refusal, Target, ring, target};
 
@@ -133,6 +126,23 @@ mod tests {
             |cell| filled.contains(&cell),
             |within| filled.iter().any(|cell| within.contains(*cell)),
         )
+    }
+
+    // Every pass of the region scan grows by one row and one column, which spends its budget.
+    fn staircase(cell: CellPos) -> bool {
+        cell.row.get() == u32::from(cell.col.get())
+    }
+
+    fn square_end() -> CellPos {
+        CellPos::new(RowIdx::clamped(1_999), ColIdx::clamped(1_999))
+    }
+
+    #[test]
+    fn a_region_that_spends_the_scan_budget_is_too_large() {
+        let found = target(range("A1"), pos("A1"), square_end(), &[], staircase, |_| {
+            true
+        });
+        assert_eq!(found, Target::Refused(Refusal::TooLarge));
     }
 
     const BLOCK: [&str; 9] = ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3"];
@@ -265,12 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn a_region_that_reaches_the_search_cap_is_too_large() {
-        let found = target(range("A1"), pos("A1"), pos("A1"), &[], |_| true, |_| true);
-        assert_eq!(found, Target::Refused(Refusal::TooLarge));
-    }
-
-    #[test]
     fn the_expansion_is_checked_for_merged_and_too_large_but_not_for_touching_again() {
         let filled = ["A1", "B1", "A2", "B2", "C1", "D1"];
         assert_eq!(
@@ -283,9 +287,9 @@ mod tests {
         let found = target(
             range("A1:B2"),
             pos("A1"),
-            pos("B3"),
+            square_end(),
             &[],
-            |_| true,
+            staircase,
             |_| true,
         );
         assert_eq!(

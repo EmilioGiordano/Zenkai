@@ -1,0 +1,373 @@
+mod areas;
+mod kinds;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+use ironcalc::base::types::{Dxf, Worksheet};
+use zenkai_types::{CellPos, CellStyle, Range, SheetId};
+
+use crate::error::EngineError;
+use crate::model::position;
+use crate::workbook::{Workbook, col_i32, rejected, row_i32};
+
+pub use kinds::OtherRule;
+use kinds::other_kind;
+pub use rules::{
+    HighlightRule, MAX_VALUE_CHARS, Preset, Repeats, ValueField, ValueProblem, ValueRefused,
+};
+use rules::{RuleShape, shaped_format};
+
+// A preview reads the shown cells one by one; this is a screen of 512 by 512 cells, far
+// more than any window shows.
+pub const MAX_PREVIEW_CELLS: u64 = 512 * 512;
+// Duplicate Values reads every cell of its selection inside the sheet's used range, twice,
+// whatever is shown; the design skips its preview past this many.
+pub const MAX_DUPLICATE_PREVIEW_CELLS: u64 = 100_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RulePreview {
+    Cells(Vec<(CellPos, CellStyle)>),
+    // Duplicate Values over more than `MAX_DUPLICATE_PREVIEW_CELLS` cells: the dialog says
+    // so and the grid changes at OK.
+    TooManyCells,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleAdded {
+    Added,
+    // A rule of the same kind, values, preset and range is already on the sheet; adding it
+    // again would only pile up rules.
+    AlreadyThere,
+}
+
+// The rules of a sheet that reach the selected cells: `removed` lie wholly inside the
+// selection, `trimmed` keep the cells outside it. `others` counts, by kind, the rules among
+// them a Highlight Cells Rule with a preset cannot make again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClearedRules {
+    pub removed: usize,
+    pub trimmed: usize,
+    pub others: Vec<(OtherRule, usize)>,
+}
+
+enum RuleChange {
+    Remove(u32),
+    Trim(u32, String),
+}
+
+struct ClearPlan {
+    // In the order of the rules on the sheet.
+    changes: Vec<RuleChange>,
+    outlook: ClearedRules,
+}
+
+fn same_range(first: &str, second: &str) -> Result<bool, EngineError> {
+    match (areas::parse_sqref(first), areas::parse_sqref(second)) {
+        (Some(a), Some(b)) => {
+            Ok(areas::subtract(&a, &b)?.is_empty() && areas::subtract(&b, &a)?.is_empty())
+        }
+        (None, None) => Ok(first == second),
+        _ => Ok(false),
+    }
+}
+
+fn refusal_error(refusal: ValueRefused) -> EngineError {
+    rejected(match refusal.problem {
+        ValueProblem::Empty => "type a value for the rule".to_string(),
+        ValueProblem::TooLong => {
+            format!("a rule's value is limited to {MAX_VALUE_CHARS} characters")
+        }
+        ValueProblem::NotAFormula => {
+            "the rule's value is not a formula Zenkai can read".to_string()
+        }
+    })
+}
+
+impl Workbook {
+    pub fn highlight_rule_refusal(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+        rule: &HighlightRule,
+    ) -> Result<Option<ValueRefused>, EngineError> {
+        self.rules_sheet(sheet)?;
+        let areas = areas::disjoint(selection)?;
+        Ok(self.stored_shape(sheet, rule, areas::anchor(&areas)).err())
+    }
+
+    pub fn add_highlight_rule(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+        rule: &HighlightRule,
+        preset: Preset,
+    ) -> Result<RuleAdded, EngineError> {
+        self.rules_sheet(sheet)?;
+        let areas = areas::disjoint(selection)?;
+        let range = areas::sqref(&areas);
+        let shape = self
+            .stored_shape(sheet, rule, areas::anchor(&areas))
+            .map_err(refusal_error)?;
+        let format = preset.format();
+        if self.holds_rule(sheet, &range, &shape, &format)? {
+            return Ok(RuleAdded::AlreadyThere);
+        }
+        self.model
+            .edit_keeping_cells(|model| {
+                model.add_conditional_formatting(sheet.0, &range, shape.input(format))
+            })
+            .map_err(rejected)?;
+        self.model.count_style_edit();
+        Ok(RuleAdded::Added)
+    }
+
+    pub fn preview_highlight_rule(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+        rule: &HighlightRule,
+        preset: Preset,
+        shown: Range,
+    ) -> Result<RulePreview, EngineError> {
+        if shown.cell_count() > MAX_PREVIEW_CELLS {
+            return Err(rejected(format!(
+                "a preview shows at most {MAX_PREVIEW_CELLS} cells"
+            )));
+        }
+        self.rules_sheet(sheet)?;
+        let areas = areas::disjoint(selection)?;
+        let anchor = areas::anchor(&areas);
+        let read = match rule {
+            // A cell past the used range holds no value, which is neither duplicate nor
+            // unique, so leaving it out changes no result.
+            HighlightRule::Duplicates(_) => {
+                let used = Range::new(CellPos::default(), self.model.used_end(sheet));
+                let read: Vec<Range> = areas
+                    .iter()
+                    .filter_map(|area| area.intersection(&used))
+                    .collect();
+                let cells: u64 = read.iter().map(Range::cell_count).sum();
+                if cells > MAX_DUPLICATE_PREVIEW_CELLS {
+                    return Ok(RulePreview::TooManyCells);
+                }
+                if read.is_empty() {
+                    return Ok(RulePreview::Cells(Vec::new()));
+                }
+                read
+            }
+            _ => areas,
+        };
+        let range = areas::sqref(&read);
+        let stored = self
+            .stored_shape(sheet, rule, anchor)
+            .map_err(refusal_error)?
+            .with_format(0);
+        let rectangle = (
+            row_i32(shown.start.row),
+            col_i32(shown.start.col),
+            row_i32(shown.end.row),
+            col_i32(shown.end.col),
+        );
+        let matches = self
+            .model
+            .edit_keeping_cells(|model| {
+                model.conditional_formatting_matches(sheet.0, &range, &stored, rectangle)
+            })
+            .map_err(rejected)?;
+        let format = preset.format();
+        let cells: Vec<(CellPos, CellStyle)> = matches
+            .into_iter()
+            .map(|(row, col)| {
+                let style = self.style_with(sheet, row, col, &format)?;
+                Ok((position(row, col), style))
+            })
+            .collect::<Result<_, EngineError>>()?;
+        Ok(RulePreview::Cells(cells))
+    }
+
+    pub fn shown_style(&self, sheet: SheetId, pos: CellPos) -> Result<CellStyle, EngineError> {
+        if let Some(shown) = self.rule_style(sheet, pos)? {
+            return Ok(shown);
+        }
+        let own = self
+            .model
+            .get_cell_style(sheet.0, row_i32(pos.row), col_i32(pos.col))
+            .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
+        Ok(self.style_view(&own))
+    }
+
+    // `None` for a cell no rule formats, which shows its own style: no style is read for it.
+    pub fn rule_style(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+    ) -> Result<Option<CellStyle>, EngineError> {
+        self.rules_sheet(sheet)?;
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        if !self
+            .model
+            .get_model()
+            .is_conditionally_formatted(sheet.0, row, col)
+        {
+            return Ok(None);
+        }
+        let extended = self
+            .model
+            .get_extended_cell_style(sheet.0, row, col)
+            .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
+        Ok(Some(self.style_view(&extended.style)))
+    }
+
+    pub fn clear_rules_outlook(
+        &self,
+        sheet: SheetId,
+        selection: &[Range],
+    ) -> Result<ClearedRules, EngineError> {
+        Ok(self.clear_plan(sheet, selection)?.outlook)
+    }
+
+    pub fn clear_rules(
+        &mut self,
+        sheet: SheetId,
+        selection: &[Range],
+    ) -> Result<ClearedRules, EngineError> {
+        let plan = self.clear_plan(sheet, selection)?;
+        if plan.changes.is_empty() {
+            return Ok(plan.outlook);
+        }
+        // From the last rule back, so a removal never moves a rule still to change.
+        self.as_one_undo_step(|book| {
+            book.model
+                .edit_keeping_cells(|model| {
+                    plan.changes
+                        .iter()
+                        .rev()
+                        .try_for_each(|change| match change {
+                            RuleChange::Remove(index) => {
+                                model.delete_conditional_formatting(sheet.0, *index)
+                            }
+                            RuleChange::Trim(index, range) => {
+                                model.set_conditional_formatting_range(sheet.0, *index, range)
+                            }
+                        })
+                })
+                .map_err(rejected)
+        })?;
+        self.model.count_style_edit();
+        Ok(plan.outlook)
+    }
+
+    fn rules_sheet(&self, sheet: SheetId) -> Result<&Worksheet, EngineError> {
+        self.model
+            .get_model()
+            .workbook
+            .worksheet(sheet.0)
+            .map_err(|_| EngineError::UnknownSheet(sheet))
+    }
+
+    fn clear_plan(&self, sheet: SheetId, selection: &[Range]) -> Result<ClearPlan, EngineError> {
+        if selection.is_empty() {
+            return Ok(ClearPlan {
+                changes: Vec::new(),
+                outlook: ClearedRules::default(),
+            });
+        }
+        let disjointed = areas::disjoint_for_clear(selection)?;
+        let worksheet = self.rules_sheet(sheet)?;
+        let dxfs = &self.model.get_model().workbook.styles.dxfs;
+        let mut changes = Vec::new();
+        let mut outlook = ClearedRules::default();
+        for (index, rule) in (0u32..).zip(&worksheet.conditional_formatting) {
+            // A rule whose range Zenkai cannot read is left as it is.
+            let Some(areas) = areas::parse_sqref(&rule.range) else {
+                continue;
+            };
+            if !areas::touches(&areas, &disjointed) {
+                continue;
+            }
+            let left = areas::subtract(&areas, &disjointed)?;
+            if left.is_empty() {
+                outlook.removed += 1;
+                changes.push(RuleChange::Remove(index));
+            } else {
+                outlook.trimmed += 1;
+                changes.push(RuleChange::Trim(index, areas::sqref(&left)));
+            }
+            if let Some(kind) = other_kind(&rule.cf_rule, dxfs) {
+                match outlook.others.iter_mut().find(|(other, _)| *other == kind) {
+                    Some((_, count)) => *count += 1,
+                    None => outlook.others.push((kind, 1)),
+                }
+            }
+        }
+        outlook.others.sort_unstable();
+        Ok(ClearPlan { changes, outlook })
+    }
+
+    fn stored_shape(
+        &mut self,
+        sheet: SheetId,
+        rule: &HighlightRule,
+        anchor: CellPos,
+    ) -> Result<RuleShape, ValueRefused> {
+        let mut shape = rule.shape(anchor)?;
+        let fields = [ValueField::First, ValueField::Second];
+        for (formula, field) in shape.formulas_mut().into_iter().zip(fields) {
+            let typed: &str = formula;
+            let stored = self
+                .model
+                .edit_keeping_cells(|model| {
+                    model.conditional_formatting_formula_to_internal(sheet.0, typed)
+                })
+                .map_err(|_| ValueRefused {
+                    field,
+                    problem: ValueProblem::NotAFormula,
+                })?;
+            *formula = stored;
+        }
+        Ok(shape)
+    }
+
+    fn holds_rule(
+        &self,
+        sheet: SheetId,
+        range: &str,
+        shape: &RuleShape,
+        format: &Dxf,
+    ) -> Result<bool, EngineError> {
+        let worksheet = self.rules_sheet(sheet)?;
+        let dxfs = &self.model.get_model().workbook.styles.dxfs;
+        for stored in &worksheet.conditional_formatting {
+            let same_rule = shaped_format(&stored.cf_rule).is_some_and(|dxf_id| {
+                stored.cf_rule == shape.with_format(dxf_id)
+                    && usize::try_from(dxf_id)
+                        .ok()
+                        .and_then(|id| dxfs.get(id))
+                        .is_some_and(|dxf| dxf == format)
+            });
+            // Comparing the ranges costs the areas of both, so it comes last.
+            if same_rule && same_range(&stored.range, range)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn style_with(
+        &self,
+        sheet: SheetId,
+        row: i32,
+        col: i32,
+        format: &Dxf,
+    ) -> Result<CellStyle, EngineError> {
+        let extended = self
+            .model
+            .get_extended_cell_style(sheet.0, row, col)
+            .map_err(|reason| EngineError::UnreadableStyle {
+                pos: position(row, col),
+                reason,
+            })?;
+        Ok(self.style_view(&format.apply_to(&extended.style)))
+    }
+}

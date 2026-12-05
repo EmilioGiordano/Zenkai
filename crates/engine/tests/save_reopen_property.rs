@@ -1,19 +1,29 @@
 // Spec: open, edit, save, reopen never changes what the user sees. Every cell's input and
-// value, its style, the sizes, hidden lines, frozen panes and merges survive a save, in
-// both of Excel's date systems.
+// value, its style (fonts included: name, half-point size and underline kind), the sizes,
+// hidden lines, frozen panes and merges survive a save, in both of Excel's date systems.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use proptest::prelude::*;
+use rust_xlsxwriter::{Format, FormatUnderline, Workbook as Source};
 use zenkai_engine::{DateSystem, Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{
-    CellPos, ColIdx, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId, StyleChange,
+    CellPos, ColIdx, FontName, FontSize, HAlign, NumberFormat, Range, Rgb, RowIdx, SheetId,
+    StyleChange, VAlign,
 };
 
 const SIDE: i64 = 6;
 const SHEET: SheetId = SheetId(0);
+const FONT_NAMES: [&str; 3] = ["Georgia", "Times New Roman", "A & <B>"];
+const UNDERLINES: [FormatUnderline; 5] = [
+    FormatUnderline::None,
+    FormatUnderline::Single,
+    FormatUnderline::Double,
+    FormatUnderline::SingleAccounting,
+    FormatUnderline::DoubleAccounting,
+];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -102,9 +112,25 @@ fn style() -> impl Strategy<Value = StyleChange> {
         any::<bool>().prop_map(StyleChange::Underline),
         any::<bool>().prop_map(StyleChange::Strike),
         any::<bool>().prop_map(StyleChange::Wrap),
-        (8u16..40).prop_map(StyleChange::FontSize),
-        prop::sample::select(vec![HAlign::Left, HAlign::Center, HAlign::Right])
-            .prop_map(StyleChange::Align),
+        (2u16..=818).prop_map(|half_points| StyleChange::FontSize(half_point_size(half_points))),
+        prop::sample::select(FONT_NAMES.to_vec())
+            .prop_map(|name| StyleChange::FontName(FontName::new(name).unwrap())),
+        prop::sample::select(vec![
+            HAlign::Left,
+            HAlign::Center,
+            HAlign::Right,
+            HAlign::CenterContinuous,
+        ])
+        .prop_map(StyleChange::Align),
+        prop::sample::select(vec![
+            VAlign::Top,
+            VAlign::Center,
+            VAlign::Bottom,
+            VAlign::Justify,
+            VAlign::Distributed,
+        ])
+        .prop_map(StyleChange::VAlign),
+        any::<bool>().prop_map(StyleChange::ShrinkToFit),
         prop::sample::select(vec![
             NumberFormat::General,
             NumberFormat::Number,
@@ -117,6 +143,56 @@ fn style() -> impl Strategy<Value = StyleChange> {
         prop::option::of(0u32..0x0100_0000).prop_map(|c| StyleChange::Fill(c.map(Rgb))),
         prop::option::of(0u32..0x0100_0000).prop_map(|c| StyleChange::FontColor(c.map(Rgb))),
     ]
+}
+
+fn half_point_size(half_points: u16) -> FontSize {
+    FontSize::from_points(f64::from(half_points) / 2.0).unwrap()
+}
+
+// A font another application wrote into the file, with any of Excel's underline kinds.
+#[derive(Clone, Debug)]
+struct FileFont {
+    name: usize,
+    half_points: u16,
+    underline: usize,
+    bold: bool,
+}
+
+fn file_font() -> impl Strategy<Value = FileFont> {
+    (
+        0..FONT_NAMES.len(),
+        2u16..=818,
+        0..UNDERLINES.len(),
+        any::<bool>(),
+    )
+        .prop_map(|(name, half_points, underline, bold)| FileFont {
+            name,
+            half_points,
+            underline,
+            bold,
+        })
+}
+
+// The grid's cells, row by row, each in its own font.
+fn book_with_fonts(fonts: &[FileFont], path: &Path) -> Workbook {
+    let side = u32::try_from(SIDE).unwrap();
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    for (index, font) in (0u32..).zip(fonts) {
+        let mut format = Format::new()
+            .set_font_name(FONT_NAMES[font.name])
+            .set_font_size(f64::from(font.half_points) / 2.0)
+            .set_underline(UNDERLINES[font.underline]);
+        if font.bold {
+            format = format.set_bold();
+        }
+        let col = u16::try_from(index % side).unwrap();
+        sheet
+            .write_string_with_format(index / side, col, "text", &format)
+            .unwrap();
+    }
+    source.save(path).unwrap();
+    open_xlsx(path).unwrap().workbook
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -137,7 +213,9 @@ fn apply(book: &mut Workbook, op: &Op) {
     // An edit the engine refuses is not part of the state being checked.
     let _ = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
-        Op::Style(a, b, c, d, change) => book.apply_style(SHEET, range(*a, *b, *c, *d), *change),
+        Op::Style(a, b, c, d, change) => {
+            book.apply_style(SHEET, range(*a, *b, *c, *d), change.clone())
+        }
         Op::RowHeight(r, h) => book.set_row_height(SHEET, RowIdx::clamped(*r), f32::from(*h)),
         Op::ColumnWidth(c, w) => book.set_column_width(SHEET, ColIdx::clamped(*c), f32::from(*w)),
         Op::HideRows(a, b, hidden) => book.set_rows_hidden(SHEET, range(*a, 0, *b, 0), *hidden),
@@ -221,6 +299,24 @@ proptest! {
     }
 
     #[test]
+    fn save_then_reopen_keeps_the_fonts_of_a_file(fonts in prop::collection::vec(file_font(), 1..36), ops in prop::collection::vec(op(), 0..12)) {
+        let dir = tempfile::tempdir().unwrap();
+        let document = dir.path().join("fonts.xlsx");
+        let mut book = book_with_fonts(&fonts, &document);
+        for op in &ops {
+            apply(&mut book, op);
+        }
+        let before = snapshot(&book);
+        save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap()).unwrap();
+        let in_place = open_xlsx(&document).unwrap().workbook;
+        let after = snapshot(&in_place);
+        prop_assert!(after == before, "saved in place: {}", difference(&before, &after));
+        let elsewhere = save_and_reopen(&in_place, dir.path(), "copy.xlsx");
+        let after = snapshot(&elsewhere);
+        prop_assert!(after == before, "saved elsewhere: {}", difference(&before, &after));
+    }
+
+    #[test]
     fn save_then_reopen_keeps_cells_of_every_sheet(ops in prop::collection::vec(op(), 1..10), names in prop::collection::vec("[A-Za-z][A-Za-z0-9 ]{0,10}", 1..3)) {
         let dir = tempfile::tempdir().unwrap();
         let mut book = Workbook::new_empty().unwrap();
@@ -237,6 +333,72 @@ proptest! {
         let reopened = save_and_reopen(&book, dir.path(), "multi.xlsx");
         let after = snapshot(&reopened);
         prop_assert!(after == before, "{}", difference(&before, &after));
+    }
+}
+
+#[test]
+fn center_across_selection_round_trips_as_its_own_alignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos(0, 1), "Quarterly results")
+        .unwrap();
+    book.apply_style(
+        SHEET,
+        range(0, 1, 0, 5),
+        StyleChange::Align(HAlign::CenterContinuous),
+    )
+    .unwrap();
+    let path = dir.path().join("across.xlsx");
+    save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut styles = String::new();
+    archive
+        .by_name("xl/styles.xml")
+        .unwrap()
+        .read_to_string(&mut styles)
+        .unwrap();
+    assert!(
+        styles.contains("horizontal=\"centerContinuous\""),
+        "expected centerContinuous in styles.xml"
+    );
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    for col in 1..=5 {
+        assert_eq!(
+            reopened.cell(SHEET, pos(0, col)).style.align,
+            HAlign::CenterContinuous,
+            "column {col}"
+        );
+    }
+    assert_eq!(reopened.cell(SHEET, pos(0, 1)).text, "Quarterly results");
+    assert_eq!(reopened.cell(SHEET, pos(0, 0)).style.align, HAlign::General);
+}
+
+#[test]
+fn center_across_selection_is_one_undo_step() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, pos(0, 1), "Quarterly results")
+        .unwrap();
+    book.as_one_undo_step(|book| {
+        book.apply_style(
+            SHEET,
+            range(0, 1, 0, 5),
+            StyleChange::Align(HAlign::CenterContinuous),
+        )
+    })
+    .unwrap();
+    for col in 1..=5 {
+        assert_eq!(
+            book.cell(SHEET, pos(0, col)).style.align,
+            HAlign::CenterContinuous
+        );
+    }
+    book.undo().unwrap();
+    for col in 1..=5 {
+        assert_eq!(
+            book.cell(SHEET, pos(0, col)).style.align,
+            HAlign::General,
+            "column {col}"
+        );
     }
 }
 

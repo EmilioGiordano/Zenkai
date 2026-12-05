@@ -67,6 +67,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("shift-space", SelectRow, GRID),
         bind("f2", EditCell, GRID),
         bind("f4", CycleReference, GRID),
+        bind("alt-shift-f10", OpenErrorOptions, GRID),
         bind("alt-enter", InsertLineBreak, GRID),
         bind("enter", ConfirmDown, GRID),
         bind("ctrl-enter", ConfirmInSelection, GRID),
@@ -90,6 +91,52 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-x", Cut, CONTEXT),
         bind("ctrl-v", Paste, CONTEXT),
         bind("ctrl-shift-v", PasteValues, CONTEXT),
+        bind("ctrl-alt-v", PasteSpecial, CONTEXT),
+        bind("escape", ClosePasteSpecial, Some("PasteSpecialDialog")),
+        bind("tab", FocusNextControl, Some("PasteSpecialDialog")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PasteSpecialDialog"),
+        ),
+        bind("up", PasteSpecialUp, Some("PasteSpecialGroup")),
+        bind("down", PasteSpecialDown, Some("PasteSpecialGroup")),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialGroup")),
+        bind(
+            "space",
+            TogglePasteSpecialTranspose,
+            Some("PasteSpecialTranspose"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialTranspose")),
+        bind("up", PasteSpecialOperationUp, Some("PasteSpecialOperation")),
+        bind(
+            "down",
+            PasteSpecialOperationDown,
+            Some("PasteSpecialOperation"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialOperation")),
+        bind(
+            "space",
+            TogglePasteSpecialSkipBlanks,
+            Some("PasteSpecialSkipBlanks"),
+        ),
+        bind("enter", ApplyPasteSpecial, Some("PasteSpecialSkipBlanks")),
+        bind(
+            "escape",
+            ClosePasteSpecialWarning,
+            Some("PasteSpecialWarning"),
+        ),
+        bind("tab", FocusNextControl, Some("PasteSpecialWarning")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PasteSpecialWarning"),
+        ),
+        bind(
+            "escape",
+            CancelPasteSpecial,
+            Some("Workspace && PastingSpecial"),
+        ),
         bind("ctrl-shift-c", FormatPainter, GRID),
         bind("ctrl-alt-shift-c", LockFormatPainter, GRID),
         bind("ctrl-shift-v", PaintFormat, Some("Grid && FormatPainter")),
@@ -121,8 +168,45 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-u", ToggleUnderline, CONTEXT),
         bind("ctrl-5", ToggleStrikethrough, CONTEXT),
         bind("ctrl-1", FormatCells, CONTEXT),
-        bind("enter", ApplyNumberFormat, Some("FormatDialog")),
+        bind("ctrl-shift-f", FormatCellsFont, CONTEXT),
+        bind(
+            "enter",
+            ApplyNumberFormat,
+            Some("FormatDialog && !FormatButton"),
+        ),
         bind("escape", CloseFormatDialog, Some("FormatDialog")),
+        bind("tab", FocusNextControl, Some("FormatDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("FormatDialog")),
+        bind("ctrl-tab", NextFormatTab, Some("FormatDialog")),
+        bind("ctrl-pagedown", NextFormatTab, Some("FormatDialog")),
+        bind("ctrl-shift-tab", PreviousFormatTab, Some("FormatDialog")),
+        bind("ctrl-pageup", PreviousFormatTab, Some("FormatDialog")),
+        bind("left", FormatListLeft, Some("FormatTabStrip")),
+        bind("right", FormatListRight, Some("FormatTabStrip")),
+        bind("home", FormatListHome, Some("FormatTabStrip")),
+        bind("end", FormatListEnd, Some("FormatTabStrip")),
+        bind("up", FormatListUp, Some("FormatStyleList")),
+        bind("down", FormatListDown, Some("FormatStyleList")),
+        bind("pageup", FormatListPageUp, Some("FormatStyleList")),
+        bind("pagedown", FormatListPageDown, Some("FormatStyleList")),
+        bind("home", FormatListHome, Some("FormatStyleList")),
+        bind("end", FormatListEnd, Some("FormatStyleList")),
+        bind("space", ToggleFormatCheck, Some("FormatCheck")),
+        bind("space", OpenFormatColor, Some("FormatColorButton")),
+        bind("enter", OpenFormatColor, Some("FormatColorButton")),
+        bind("down", OpenFormatColor, Some("FormatColorButton")),
+        bind("left", FormatListLeft, Some("FormatColorCard")),
+        bind("right", FormatListRight, Some("FormatColorCard")),
+        bind("up", FormatListUp, Some("FormatColorCard")),
+        bind("down", FormatListDown, Some("FormatColorCard")),
+        bind("pageup", FormatListPageUp, Some("FormatColorCard")),
+        bind("pagedown", FormatListPageDown, Some("FormatColorCard")),
+        bind("home", FormatListHome, Some("FormatColorCard")),
+        bind("end", FormatListEnd, Some("FormatColorCard")),
+        bind("enter", ApplyFormatColor, Some("FormatColorCard")),
+        bind("escape", CloseFormatColor, Some("FormatColorCard")),
+        bind("tab", CloseFormatColor, Some("FormatColorCard")),
+        bind("shift-tab", CloseFormatColor, Some("FormatColorCard")),
         bind("escape", CloseLineSizeDialog, Some("LineSizeDialog")),
         bind("tab", FocusNextControl, Some("LineSizeDialog")),
         bind("shift-tab", FocusPreviousControl, Some("LineSizeDialog")),
@@ -186,6 +270,136 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmDuplicateWarning,
             Some("RemoveDuplicatesChoices"),
         ),
+        bind("escape", CloseCondFmt, Some("CondFmtDialog")),
+        bind("tab", FocusNextControl, Some("CondFmtDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("CondFmtDialog")),
+        bind("escape", CloseCondFmt, Some("CondFmtAlert")),
+        bind("tab", FocusNextControl, Some("CondFmtAlert")),
+        bind("shift-tab", FocusPreviousControl, Some("CondFmtAlert")),
+        bind("enter", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("space", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("down", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("alt-down", OpenCondFmtList, Some("CondFmtCombo")),
+        bind("up", CondFmtListUp, Some("CondFmtComboOpen")),
+        bind("down", CondFmtListDown, Some("CondFmtComboOpen")),
+        bind("home", CondFmtListFirst, Some("CondFmtComboOpen")),
+        bind("end", CondFmtListLast, Some("CondFmtComboOpen")),
+        bind("enter", PickCondFmtListItem, Some("CondFmtComboOpen")),
+        bind("space", PickCondFmtListItem, Some("CondFmtComboOpen")),
+        bind("escape", CloseCondFmtList, Some("CondFmtComboOpen")),
+        bind("escape", CloseTextToColumns, Some("TextColumnsWizard")),
+        bind("tab", FocusNextControl, Some("TextColumnsWizard")),
+        bind("shift-tab", FocusPreviousControl, Some("TextColumnsWizard")),
+        bind("enter", TextToColumnsDefault, Some("TextColumnsWizard")),
+        bind("left", TextToColumnsRulerLeft, Some("TextColumnsRuler")),
+        bind("right", TextToColumnsRulerRight, Some("TextColumnsRuler")),
+        bind(
+            "shift-left",
+            TextToColumnsRulerShiftLeft,
+            Some("TextColumnsRuler"),
+        ),
+        bind(
+            "shift-right",
+            TextToColumnsRulerShiftRight,
+            Some("TextColumnsRuler"),
+        ),
+        bind("insert", TextToColumnsRulerAdd, Some("TextColumnsRuler")),
+        bind("space", TextToColumnsRulerAdd, Some("TextColumnsRuler")),
+        bind("delete", TextToColumnsRulerRemove, Some("TextColumnsRuler")),
+        bind(
+            "backspace",
+            TextToColumnsRulerRemove,
+            Some("TextColumnsRuler"),
+        ),
+        bind("left", TextToColumnsPrevColumn, Some("TextColumnsColumns")),
+        bind("right", TextToColumnsNextColumn, Some("TextColumnsColumns")),
+        bind("home", TextToColumnsFirstColumn, Some("TextColumnsColumns")),
+        bind("end", TextToColumnsLastColumn, Some("TextColumnsColumns")),
+        bind("up", TextToColumnsRowsUp, Some("TextColumnsColumns")),
+        bind("down", TextToColumnsRowsDown, Some("TextColumnsColumns")),
+        bind("down", TextToColumnsOpenList, Some("TextColumnsCombo")),
+        bind("alt-down", TextToColumnsOpenList, Some("TextColumnsCombo")),
+        bind("up", TextToColumnsListUp, Some("TextColumnsComboOpen")),
+        bind("down", TextToColumnsListDown, Some("TextColumnsComboOpen")),
+        bind("home", TextToColumnsListFirst, Some("TextColumnsComboOpen")),
+        bind("end", TextToColumnsListLast, Some("TextColumnsComboOpen")),
+        bind(
+            "enter",
+            TextToColumnsPickListItem,
+            Some("TextColumnsComboOpen"),
+        ),
+        bind(
+            "escape",
+            TextToColumnsCloseList,
+            Some("TextColumnsComboOpen"),
+        ),
+        bind(
+            "left",
+            TextToColumnsFocusPrevious,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind(
+            "up",
+            TextToColumnsFocusPrevious,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind(
+            "right",
+            TextToColumnsFocusNext,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind(
+            "down",
+            TextToColumnsFocusNext,
+            Some("TextColumnsDelimiters"),
+        ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsAdvanced")),
+        bind("tab", FocusNextControl, Some("TextColumnsAdvanced")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("TextColumnsAdvanced"),
+        ),
+        bind("escape", CloseTextToColumns, Some("TextColumnsConfirm")),
+        bind("tab", FocusNextControl, Some("TextColumnsConfirm")),
+        bind(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("TextColumnsConfirm"),
+        ),
+        bind("escape", CloseGoalSeek, Some("GoalSeekDialog")),
+        bind("tab", FocusNextControl, Some("GoalSeekDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("GoalSeekDialog")),
+        bind("escape", CloseFillSeries, Some("FillSeriesDialog")),
+        bind("tab", FocusNextControl, Some("FillSeriesDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("FillSeriesDialog")),
+        bind("escape", CloseFillSeries, Some("FillSeriesWarning")),
+        bind("tab", FocusNextControl, Some("FillSeriesWarning")),
+        bind("shift-tab", FocusPreviousControl, Some("FillSeriesWarning")),
+        bind("up", FillSeriesAxisPrevious, Some("FillSeriesAxis")),
+        bind("down", FillSeriesAxisNext, Some("FillSeriesAxis")),
+        bind("left", FillSeriesAxisPrevious, Some("FillSeriesAxis")),
+        bind("right", FillSeriesAxisNext, Some("FillSeriesAxis")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesAxis")),
+        bind("up", FillSeriesKindPrevious, Some("FillSeriesKind")),
+        bind("down", FillSeriesKindNext, Some("FillSeriesKind")),
+        bind("left", FillSeriesKindPrevious, Some("FillSeriesKind")),
+        bind("right", FillSeriesKindNext, Some("FillSeriesKind")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesKind")),
+        bind("up", FillSeriesUnitPrevious, Some("FillSeriesUnit")),
+        bind("down", FillSeriesUnitNext, Some("FillSeriesUnit")),
+        bind("left", FillSeriesUnitPrevious, Some("FillSeriesUnit")),
+        bind("right", FillSeriesUnitNext, Some("FillSeriesUnit")),
+        bind("enter", ApplyFillSeries, Some("FillSeriesUnit")),
+        bind(
+            "escape",
+            CancelFillSeries,
+            Some("Workspace && FillingSeries"),
+        ),
+        bind("escape", CloseGoalSeek, Some("GoalSeekStatus")),
+        bind("tab", FocusNextControl, Some("GoalSeekStatus")),
+        bind("shift-tab", FocusPreviousControl, Some("GoalSeekStatus")),
+        bind("escape", CloseGoalSeek, Some("GoalSeekSolving")),
         bind(
             "enter",
             ConfirmCloseDialog,
@@ -193,12 +407,23 @@ pub fn defaults() -> Vec<Binding> {
         ),
         bind("y", ConfirmCloseDialog, Some("CloseDialog")),
         bind("n", DiscardCloseDialog, Some("CloseDialog")),
+        bind("c", ConvertToNumber, Some("ErrorMenu")),
+        bind("i", IgnoreError, Some("ErrorMenu")),
+        bind("o", IgnoreError, Some("ErrorMenu")),
+        bind("escape", CloseErrorOptions, Some("ErrorMenu")),
+        bind("up", ErrorMenuUp, Some("ErrorMenu")),
+        bind("down", ErrorMenuDown, Some("ErrorMenu")),
+        bind("home", ErrorMenuHome, Some("ErrorMenu")),
+        bind("end", ErrorMenuEnd, Some("ErrorMenu")),
+        bind("enter", ActivateErrorItem, Some("ErrorMenu")),
         bind("escape", CancelCloseDialog, Some("CloseDialog")),
         bind("tab", FocusNextControl, Some("CloseDialog")),
         bind("shift-tab", FocusPreviousControl, Some("CloseDialog")),
         bind("ctrl-`", ToggleFormulas, CONTEXT),
         bind("ctrl-*", SelectCurrentRegion, CONTEXT),
         bind("alt-;", SelectVisibleCells, CONTEXT),
+        bind("ctrl-[", SelectPrecedents, CONTEXT),
+        bind("ctrl-]", SelectDependents, CONTEXT),
         bind("ctrl-&", BordersOutside, CONTEXT),
         bind("ctrl-_", BordersNone, CONTEXT),
         bind("ctrl->", GrowFont, CONTEXT),
@@ -428,6 +653,20 @@ pub fn defaults() -> Vec<Binding> {
         bind("alt-up", DismissFilterList, Some("FilterList")),
         bind("alt-up", DismissFilterList, Some("FilterList > Input")),
         bind("escape", CancelFilter, Some("Workspace && Filtering")),
+        bind("escape", CancelRotation, Some("Workspace && Rotating")),
+        bind("up", FormatListUp, Some("FormatDial")),
+        bind("down", FormatListDown, Some("FormatDial")),
+        bind("pageup", FormatListPageUp, Some("FormatDial")),
+        bind("pagedown", FormatListPageDown, Some("FormatDial")),
+        bind("left", FormatListLeft, Some("FormatDial")),
+        bind("right", FormatListRight, Some("FormatDial")),
+        bind("up", FormatListUp, Some("FormatAlignList")),
+        bind("down", FormatListDown, Some("FormatAlignList")),
+        bind("pageup", FormatListPageUp, Some("FormatAlignList")),
+        bind("pagedown", FormatListPageDown, Some("FormatAlignList")),
+        bind("home", FormatListHome, Some("FormatAlignList")),
+        bind("end", FormatListEnd, Some("FormatAlignList")),
+        bind("escape", CancelConvert, Some("Workspace && Converting")),
         bind("up", FilterListUp, Some("FilterList")),
         bind("up", FilterListUp, Some("FilterList > Input")),
         bind("down", FilterListDown, Some("FilterList")),
@@ -826,6 +1065,70 @@ mod tests {
     }
 
     #[test]
+    fn escape_cancels_a_rotation_only_in_the_rotating_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Rotating"),
+            Some(<CancelRotation as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn arrows_and_page_keys_step_the_orientation_dial() {
+        assert_eq!(
+            bound_to("up", "FormatDial"),
+            Some(<FormatListUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("down", "FormatDial"),
+            Some(<FormatListDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FormatDial"),
+            Some(<FormatListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FormatDial"),
+            Some(<FormatListPageDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("left", "FormatDial"),
+            Some(<FormatListLeft as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "FormatDial"),
+            Some(<FormatListRight as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn arrows_home_end_step_the_alignment_lists() {
+        assert_eq!(
+            bound_to("up", "FormatAlignList"),
+            Some(<FormatListUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("down", "FormatAlignList"),
+            Some(<FormatListDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pageup", "FormatAlignList"),
+            Some(<FormatListPageUp as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("pagedown", "FormatAlignList"),
+            Some(<FormatListPageDown as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("home", "FormatAlignList"),
+            Some(<FormatListHome as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("end", "FormatAlignList"),
+            Some(<FormatListEnd as Action>::name_for_type())
+        );
+    }
+
+    #[test]
     fn the_filter_list_keys_reach_their_actions_from_the_list_and_from_search() {
         for context in ["FilterList", "FilterList > Input"] {
             assert_eq!(
@@ -1185,5 +1488,753 @@ mod tests {
                 assert_eq!(chords(context, action).len(), 1, "{action} in {context}");
             }
         }
+    }
+
+    #[test]
+    fn text_to_columns_has_no_shortcut_and_its_dialogs_have_escape_and_tab() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(!defaults().iter().any(|binding| {
+            binding.action.name() == <TextToColumns as Action>::name_for_type()
+                || binding.action.name() == <CancelTextToColumns as Action>::name_for_type()
+        }));
+        for context in [
+            "TextColumnsWizard",
+            "TextColumnsAdvanced",
+            "TextColumnsConfirm",
+        ] {
+            assert_eq!(
+                chords(context, <CloseTextToColumns as Action>::name_for_type()),
+                ["escape"],
+                "CloseTextToColumns in {context}"
+            );
+            assert_eq!(
+                chords(context, <FocusNextControl as Action>::name_for_type()),
+                ["tab"],
+                "FocusNextControl in {context}"
+            );
+            assert_eq!(
+                chords(context, <FocusPreviousControl as Action>::name_for_type()),
+                ["shift-tab"],
+                "FocusPreviousControl in {context}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_to_columns_keys_follow_the_design() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        let cases: [(&str, &'static str, &[&str]); 23] = [
+            (
+                "TextColumnsWizard",
+                <TextToColumnsDefault as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerLeft as Action>::name_for_type(),
+                &["left"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerRight as Action>::name_for_type(),
+                &["right"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerShiftLeft as Action>::name_for_type(),
+                &["shift-left"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerShiftRight as Action>::name_for_type(),
+                &["shift-right"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerAdd as Action>::name_for_type(),
+                &["insert", "space"],
+            ),
+            (
+                "TextColumnsRuler",
+                <TextToColumnsRulerRemove as Action>::name_for_type(),
+                &["delete", "backspace"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsPrevColumn as Action>::name_for_type(),
+                &["left"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsNextColumn as Action>::name_for_type(),
+                &["right"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsFirstColumn as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsLastColumn as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsRowsUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "TextColumnsColumns",
+                <TextToColumnsRowsDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "TextColumnsCombo",
+                <TextToColumnsOpenList as Action>::name_for_type(),
+                &["down", "alt-down"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListFirst as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsListLast as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsPickListItem as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "TextColumnsComboOpen",
+                <TextToColumnsCloseList as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "TextColumnsDelimiters",
+                <TextToColumnsFocusPrevious as Action>::name_for_type(),
+                &["left", "up"],
+            ),
+            (
+                "TextColumnsDelimiters",
+                <TextToColumnsFocusNext as Action>::name_for_type(),
+                &["right", "down"],
+            ),
+            (
+                "TextColumnsDelimiters",
+                <TextToColumnsDefault as Action>::name_for_type(),
+                &[],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn error_options_open_on_excel_chord_and_convert_without_a_shortcut() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(
+            chords("Grid", <OpenErrorOptions as Action>::name_for_type()),
+            ["alt-shift-f10"]
+        );
+        assert!(!defaults().iter().any(|binding| binding.action.name()
+            == <ConvertToNumber as Action>::name_for_type()
+            && binding.context == Some("Workspace")));
+        assert!(!defaults().iter().any(|binding| binding.action.name()
+            == <IgnoreError as Action>::name_for_type()
+            && binding.context == Some("Workspace")));
+        for (action, keys) in [
+            (
+                <ConvertToNumber as Action>::name_for_type(),
+                vec!["c".to_string()],
+            ),
+            (
+                <IgnoreError as Action>::name_for_type(),
+                vec!["i".to_string(), "o".to_string()],
+            ),
+            (
+                <CloseErrorOptions as Action>::name_for_type(),
+                vec!["escape".to_string()],
+            ),
+            (
+                <ErrorMenuUp as Action>::name_for_type(),
+                vec!["up".to_string()],
+            ),
+            (
+                <ErrorMenuDown as Action>::name_for_type(),
+                vec!["down".to_string()],
+            ),
+            (
+                <ErrorMenuHome as Action>::name_for_type(),
+                vec!["home".to_string()],
+            ),
+            (
+                <ErrorMenuEnd as Action>::name_for_type(),
+                vec!["end".to_string()],
+            ),
+            (
+                <ActivateErrorItem as Action>::name_for_type(),
+                vec!["enter".to_string()],
+            ),
+        ] {
+            assert_eq!(chords("ErrorMenu", action), keys, "{action}");
+        }
+        let model = crate::keymap::Model::build();
+        let command = model
+            .command(<OpenErrorOptions as Action>::name_for_type())
+            .unwrap();
+        assert!(
+            command.home().is_some(),
+            "the chord can be bound in Settings"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_running_conversion_only_in_the_converting_context() {
+        assert_eq!(
+            bound_to("escape", "Workspace && Converting"),
+            Some(<CancelConvert as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("escape", "Workspace"),
+            Some(<DismissNotice as Action>::name_for_type())
+        );
+        let model = crate::keymap::Model::build();
+        let command = model
+            .command(<CancelConvert as Action>::name_for_type())
+            .unwrap();
+        assert!(command.home().is_none());
+        let keys: Vec<String> = model
+            .default_keys(command)
+            .iter()
+            .map(|chord| chord.as_str().to_string())
+            .collect();
+        assert_eq!(keys, ["escape"]);
+    }
+
+    #[test]
+    fn conditional_formatting_has_no_shortcut_and_its_dialogs_have_the_keys_the_design_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        for action in [
+            <CondGreaterThan as Action>::name_for_type(),
+            <CondLessThan as Action>::name_for_type(),
+            <CondBetween as Action>::name_for_type(),
+            <CondEqual as Action>::name_for_type(),
+            <CondTextContains as Action>::name_for_type(),
+            <CondDuplicates as Action>::name_for_type(),
+            <ClearCondRules as Action>::name_for_type(),
+        ] {
+            assert!(
+                !defaults()
+                    .iter()
+                    .any(|binding| binding.action.name() == action),
+                "{action}"
+            );
+        }
+        let cases: [(&str, &'static str, &[&str]); 13] = [
+            (
+                "CondFmtDialog",
+                <CloseCondFmt as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "CondFmtDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "CondFmtAlert",
+                <CloseCondFmt as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtCombo",
+                <OpenCondFmtList as Action>::name_for_type(),
+                &["enter", "space", "down", "alt-down"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListFirst as Action>::name_for_type(),
+                &["home"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CondFmtListLast as Action>::name_for_type(),
+                &["end"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <PickCondFmtListItem as Action>::name_for_type(),
+                &["enter", "space"],
+            ),
+            (
+                "CondFmtComboOpen",
+                <CloseCondFmtList as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "CondFmtAlert",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "CondFmtAlert",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_f_opens_format_cells_on_the_font_tab_and_ctrl_1_keeps_its_command() {
+        let bindings = defaults();
+        let action_of = |chord: &str, context: &str| {
+            let mut found = bindings
+                .iter()
+                .filter(|binding| {
+                    binding.chord.as_str() == chord && binding.context == Some(context)
+                })
+                .map(|binding| binding.action.name());
+            let first = found.next();
+            assert_eq!(found.next(), None, "{chord} is bound twice in {context}");
+            first
+        };
+        assert_eq!(
+            action_of("ctrl-shift-f", "Workspace"),
+            Some(<FormatCellsFont as Action>::name_for_type())
+        );
+        assert_eq!(
+            action_of("ctrl-1", "Workspace"),
+            Some(<FormatCells as Action>::name_for_type())
+        );
+        assert!(
+            !bindings
+                .iter()
+                .any(|binding| binding.chord.as_str() == "ctrl-shift-f"
+                    && binding.action.name() != <FormatCellsFont as Action>::name_for_type()),
+            "Ctrl+Shift+F is bound to something else too"
+        );
+    }
+
+    #[test]
+    fn the_format_dialog_changes_tab_on_its_own_context_only() {
+        let bindings = defaults();
+        let chords = |action: &'static str| -> Vec<(String, Option<&'static str>)> {
+            bindings
+                .iter()
+                .filter(|binding| binding.action.name() == action)
+                .map(|binding| (binding.chord.as_str().to_string(), binding.context))
+                .collect()
+        };
+        let in_dialog = |keys: &[&str]| -> Vec<(String, Option<&'static str>)> {
+            keys.iter()
+                .map(|key| (key.to_string(), Some("FormatDialog")))
+                .collect()
+        };
+        let mut next = chords(<NextFormatTab as Action>::name_for_type());
+        next.sort();
+        let mut expected = in_dialog(&["ctrl-pagedown", "ctrl-tab"]);
+        expected.sort();
+        assert_eq!(next, expected);
+        let mut previous = chords(<PreviousFormatTab as Action>::name_for_type());
+        previous.sort();
+        let mut expected = in_dialog(&["ctrl-pageup", "ctrl-shift-tab"]);
+        expected.sort();
+        assert_eq!(previous, expected);
+        assert_eq!(
+            bound_to("left", "FormatTabStrip"),
+            Some(<FormatListLeft as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "FormatTabStrip"),
+            Some(<FormatListRight as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn enter_applies_the_format_dialog_except_on_its_buttons_and_the_colour_button() {
+        let bindings = defaults();
+        let enter = |context: &str| {
+            bindings
+                .iter()
+                .find(|binding| {
+                    binding.chord.as_str() == "enter" && binding.context == Some(context)
+                })
+                .map(|binding| binding.action.name())
+        };
+        assert_eq!(
+            enter("FormatDialog && !FormatButton"),
+            Some(<ApplyNumberFormat as Action>::name_for_type())
+        );
+        assert_eq!(enter("FormatDialog"), None);
+        assert_eq!(
+            enter("FormatColorButton"),
+            Some(<OpenFormatColor as Action>::name_for_type())
+        );
+        assert_eq!(
+            enter("FormatColorCard"),
+            Some(<ApplyFormatColor as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn the_format_lists_take_page_keys_where_their_arrows_are_bound() {
+        let bindings = defaults();
+        let action_in = |chord: &str, context: &str| {
+            bindings
+                .iter()
+                .find(|binding| binding.chord.as_str() == chord && binding.context == Some(context))
+                .map(|binding| binding.action.name())
+        };
+        for context in ["FormatStyleList", "FormatColorCard"] {
+            assert_eq!(
+                action_in("pageup", context),
+                Some(<FormatListPageUp as Action>::name_for_type()),
+                "{context}"
+            );
+            assert_eq!(
+                action_in("pagedown", context),
+                Some(<FormatListPageDown as Action>::name_for_type()),
+                "{context}"
+            );
+        }
+    }
+
+    #[test]
+    fn paste_special_opens_on_ctrl_alt_v_and_its_dialog_has_the_keys_the_design_lists() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        let cases: [(&str, &'static str, &[&str]); 17] = [
+            (
+                "Workspace",
+                <PasteSpecial as Action>::name_for_type(),
+                &["ctrl-alt-v"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <ClosePasteSpecial as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "PasteSpecialDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <PasteSpecialUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <PasteSpecialDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "PasteSpecialGroup",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialTranspose",
+                <TogglePasteSpecialTranspose as Action>::name_for_type(),
+                &["space"],
+            ),
+            (
+                "PasteSpecialOperation",
+                <PasteSpecialOperationUp as Action>::name_for_type(),
+                &["up"],
+            ),
+            (
+                "PasteSpecialOperation",
+                <PasteSpecialOperationDown as Action>::name_for_type(),
+                &["down"],
+            ),
+            (
+                "PasteSpecialOperation",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialSkipBlanks",
+                <TogglePasteSpecialSkipBlanks as Action>::name_for_type(),
+                &["space"],
+            ),
+            (
+                "PasteSpecialSkipBlanks",
+                <ApplyPasteSpecial as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "PasteSpecialWarning",
+                <ClosePasteSpecialWarning as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "PasteSpecialWarning",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "PasteSpecialWarning",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "Workspace && PastingSpecial",
+                <CancelPasteSpecial as Action>::name_for_type(),
+                &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+        assert_eq!(
+            chords(
+                "PasteSpecialTranspose",
+                <ApplyPasteSpecial as Action>::name_for_type()
+            ),
+            ["enter"]
+        );
+        let on_ctrl_alt_v: Vec<&'static str> = defaults()
+            .into_iter()
+            .filter(|binding| binding.chord.as_str() == "ctrl-alt-v")
+            .map(|binding| binding.action.name())
+            .collect();
+        assert_eq!(on_ctrl_alt_v, [<PasteSpecial as Action>::name_for_type()]);
+    }
+
+    #[test]
+    fn goal_seek_has_no_shortcut_and_every_step_of_its_dialogs_is_reachable_from_the_keyboard() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults()
+                .iter()
+                .any(|binding| binding.action.name() == <GoalSeek as Action>::name_for_type())
+        );
+        let cases: [(&str, &'static str, &[&str]); 7] = [
+            (
+                "GoalSeekDialog",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "GoalSeekDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "GoalSeekDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "GoalSeekStatus",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "GoalSeekStatus",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "GoalSeekStatus",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "GoalSeekSolving",
+                <CloseGoalSeek as Action>::name_for_type(),
+                &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn fill_series_has_no_shortcut_and_every_step_of_its_dialog_is_reachable_from_the_keyboard() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert!(
+            !defaults()
+                .iter()
+                .any(|binding| binding.action.name() == <FillSeries as Action>::name_for_type())
+        );
+        let cases: [(&str, &'static str, &[&str]); 11] = [
+            (
+                "FillSeriesDialog",
+                <CloseFillSeries as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "FillSeriesDialog",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "FillSeriesDialog",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "FillSeriesAxis",
+                <ApplyFillSeries as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "FillSeriesUnit",
+                <ApplyFillSeries as Action>::name_for_type(),
+                &["enter"],
+            ),
+            (
+                "FillSeriesWarning",
+                <CloseFillSeries as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "FillSeriesWarning",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "FillSeriesWarning",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
+            ),
+            (
+                "FillSeriesAxis",
+                <FillSeriesAxisPrevious as Action>::name_for_type(),
+                &["up", "left"],
+            ),
+            (
+                "FillSeriesKind",
+                <FillSeriesKindNext as Action>::name_for_type(),
+                &["down", "right"],
+            ),
+            (
+                "Workspace && FillingSeries",
+                <CancelFillSeries as Action>::name_for_type(),
+                &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn trace_jumps_use_excels_bracket_shortcuts() {
+        let chords = |action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some("Workspace") && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(
+            chords(<SelectPrecedents as Action>::name_for_type()),
+            ["ctrl-["]
+        );
+        assert_eq!(
+            chords(<SelectDependents as Action>::name_for_type()),
+            ["ctrl-]"]
+        );
     }
 }

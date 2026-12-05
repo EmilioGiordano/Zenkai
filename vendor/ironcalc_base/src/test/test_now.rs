@@ -86,7 +86,7 @@ fn incremental_evaluation_takes_a_new_clock_reading() {
     assert_eq!(model._get_text("A1"), *"3/20/2023, 1:44 PM");
 
     mock_time::set_mock_time(TIMESTAMP_2023 + 3_600_000);
-    model.evaluate_incremental(&[(0, 1, 2)]);
+    model.evaluate_incremental(&[(0, 1, 2)], &[]);
     assert_eq!(model._get_text("A1"), *"3/20/2023, 2:44 PM");
     assert_eq!(
         model.get_cell_value_by_ref("Sheet1!A2"),
