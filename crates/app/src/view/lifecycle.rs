@@ -715,6 +715,19 @@ impl Workspace {
                     .any(|text| text.needs_recovery() && plan.keeps(text.id)))
     }
 
+    pub(super) fn retire_recovery_copy(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.get_mut(id) {
+            document.recovery_superseded_by_save();
+        }
+        if let Some(directory) = self.recovery_dir.as_deref() {
+            let copy = recovery::document_file(directory, id);
+            cx.background_executor()
+                .spawn(async move { recovery::remove(&copy) })
+                .detach();
+        }
+        self.persist_session(cx);
+    }
+
     fn recovery_file_of(&self, id: WorkbookId) -> Option<PathBuf> {
         let directory = self.recovery_dir.as_deref()?;
         Some(if self.documents.text(id).is_some() {

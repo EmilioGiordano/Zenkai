@@ -177,7 +177,7 @@ impl Workspace {
                 if shown {
                     window.set_window_title(&self.documents.shown_title());
                 }
-                self.persist_session(cx);
+                self.retire_recovery_copy(id, cx);
                 if sheets > 1 {
                     let text = t!("notice.saved_active_sheet_only", path = path.display());
                     self.notify(Severity::Warning, text, cx);

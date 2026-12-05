@@ -2774,7 +2774,7 @@ impl Workspace {
                         return;
                     }
                 }
-                this.persist_session(cx);
+                this.retire_recovery_copy(id, cx);
                 this.flush_edits(id, cx);
                 this.save_ended(id, fully_saved, window, cx);
                 if follow_up == AfterJob::SaveAgain {

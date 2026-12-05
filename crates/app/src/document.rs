@@ -478,6 +478,14 @@ impl Document {
         self.recovery_on_disk = edits.is_some();
     }
 
+    // A save writes everything the copy held, so the copy is obsolete; edits made during the
+    // save have none until the next autosave, one interval from now.
+    pub fn recovery_superseded_by_save(&mut self) {
+        self.set_autosaved_at(None);
+        self.recovery_stale_since = self.needs_recovery().then(Instant::now);
+        self.mark_autosave_attempt();
+    }
+
     pub fn recovery_written(&mut self, edits: u64) {
         self.set_autosaved_at(Some(edits));
         self.recovery_stale_since = (edits != self.edit_count).then(Instant::now);
