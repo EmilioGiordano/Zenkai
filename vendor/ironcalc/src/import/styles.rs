@@ -9,7 +9,9 @@ use roxmltree::Node;
 
 use crate::error::XlsxError;
 
-use super::util::{get_attribute, get_bool, get_bool_false, get_color_indexed, get_number};
+use super::util::{
+    get_attribute, get_bool, get_bool_false, get_color_indexed, get_number, parse_rgb,
+};
 
 // Excel allows at most 64,000 cell formats, so no real file references a style format past it.
 const MAX_PADDED_CELL_STYLE_XFS: i32 = 64_000;
@@ -30,15 +32,9 @@ fn parse_indexed_colors(style_sheet: Node) -> Option<Vec<String>> {
     let palette: Vec<String> = indexed
         .children()
         .filter(|n| n.has_tag_name("rgbColor"))
-        .map(|n| match n.attribute("rgb") {
-            // ARGB (drop the alpha byte) or bare RGB; `is_ascii` guards the byte slice.
-            Some(raw) if raw.len() == 8 && raw.is_ascii() => {
-                format!("#{}", raw[2..].to_ascii_uppercase())
-            }
-            Some(raw) if raw.len() == 6 && raw.is_ascii() => {
-                format!("#{}", raw.to_ascii_uppercase())
-            }
-            _ => String::new(),
+        .map(|n| {
+            // ARGB (drop the alpha byte) or bare RGB; anything else falls back.
+            n.attribute("rgb").and_then(parse_rgb).unwrap_or_default()
         })
         .collect();
     if palette.is_empty() {
@@ -779,6 +775,12 @@ mod indexed_color_tests {
             resolve(r#"<c rgb="FF112233"/>"#),
             Color::Rgb("#112233".to_string())
         );
+        // A multibyte rgb (eight bytes, split char boundary) reads as no colour, not a panic.
+        assert_eq!(resolve(r##"<c rgb="aéaaaaa"/>"##), Color::None);
+        // Other invalid rgb values read as no colour too.
+        assert_eq!(resolve(r#"<c rgb="ZZZZZZZZ"/>"#), Color::None);
+        assert_eq!(resolve(r#"<c rgb="FFF"/>"#), Color::None);
+        assert_eq!(resolve(r#"<c rgb=""/>"#), Color::None);
         // System index 64 (transparent) -> None, never a palette lookup.
         assert_eq!(resolve(r#"<c indexed="64"/>"#), Color::None);
         // Out-of-range index -> default palette fallback (index 5 default = #FFFF00).

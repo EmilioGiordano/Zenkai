@@ -1140,3 +1140,66 @@ fn test_row_indexes_outside_the_sheet_are_an_error() {
         );
     }
 }
+
+const STYLES_WITH_MULTIBYTE_FONT_COLOR: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="1">
+    <font><sz val="11"/><color rgb="aéaaaaa"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"##;
+
+fn with_multibyte_tab_color(text: String) -> String {
+    const TAB: &str = r##"<tabColor rgb="aéaaaaa"/>"##;
+    if let Some(start) = text.find("<tabColor") {
+        let end = start + text[start..].find('>').unwrap() + 1;
+        return format!("{}{TAB}{}", &text[..start], &text[end..]);
+    }
+    if text.contains("<sheetPr/>") {
+        return text.replacen("<sheetPr/>", &format!("<sheetPr>{TAB}</sheetPr>"), 1);
+    }
+    if text.contains("<sheetPr>") {
+        return text.replacen("<sheetPr>", &format!("<sheetPr>{TAB}"), 1);
+    }
+    if let Some(start) = text.find("<sheetPr ") {
+        let end = start + text[start..].find('>').unwrap() + 1;
+        if text[..end].ends_with("/>") {
+            return format!("{}<sheetPr>{TAB}</sheetPr>{}", &text[..start], &text[end..]);
+        }
+        return format!("{}{TAB}{}", &text[..end], &text[end..]);
+    }
+    let root = text.find("<worksheet").unwrap();
+    let end = root + text[root..].find('>').unwrap() + 1;
+    format!("{}<sheetPr>{TAB}</sheetPr>{}", &text[..end], &text[end..])
+}
+
+#[test]
+fn test_multibyte_rgb_color_is_absent() {
+    let bytes = fs::read("tests/example.xlsx").unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            body = with_multibyte_tab_color(String::from_utf8(body).unwrap()).into_bytes();
+        } else if name == "xl/styles.xml" {
+            body = STYLES_WITH_MULTIBYTE_FONT_COLOR.as_bytes().to_vec();
+        }
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &body).unwrap();
+    }
+    let edited = writer.finish().unwrap().into_inner();
+    // Eight bytes with a multibyte character at byte 2 used to panic slicing `raw[2..]`.
+    let workbook = load_from_xlsx_bytes(&edited, "home", "en", "UTC").unwrap();
+    assert_eq!(workbook.worksheets[0].color, Color::None);
+    assert_eq!(workbook.styles.fonts[0].color, Color::None);
+}

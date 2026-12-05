@@ -153,6 +153,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `workbook_pr_date1904_sets_the_date_system` in `src/import/workbook.rs` and
   `the_1904_date_system_round_trips_and_the_1900_one_writes_nothing` in
   `src/export/test/test_export.rs`.
+- The xlsx import reads an `rgb` colour only when it is 6 or 8 ASCII hex digits (dropping
+  the alpha byte of ARGB), instead of slicing `raw[2..]` past a multibyte character at
+  byte 2, which panicked on a tab colour or style colour like `rgb="aéaaaaa"`; any other
+  value reads as no colour, like the other invalid colours (`src/import/util.rs`,
+  `src/import/styles.rs`, and the theme `srgbClr`/`sysClr` values in
+  `src/import/theme.rs`). Stands on its own. Tests:
+  `parse_rgb_accepts_hex_and_rejects_the_rest` in `src/import/util.rs`,
+  `get_color_indexed_precedence_and_guards` in `src/import/styles.rs`,
+  `format_hex_rejects_multibyte_and_non_hex` in `src/import/theme.rs` and
+  `test_multibyte_rgb_color_is_absent` in `tests/test.rs`.
 - The xlsx import reads a fractional font size (`<sz val="10.5"/>`) instead of reading it
   as 11, and one that is not a positive finite number as 11; the export writes it as read
   (`src/import/styles.rs`). Needs the fractional font size patch in `ironcalc_base`. Test:
