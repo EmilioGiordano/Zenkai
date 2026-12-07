@@ -154,7 +154,9 @@ fn shift_auto_filter_range(
     let std_last_row = parsed.range.end.row.get().checked_sub(parsed.totals_rows)?;
     let same_cols =
         old_af.start.col == parsed.range.start.col && old_af.end.col == parsed.range.end.col;
-    if same_cols && old_af.start.row == parsed.range.start.row && old_af.end.row.get() == std_last_row
+    if same_cols
+        && old_af.start.row == parsed.range.start.row
+        && old_af.end.row.get() == std_last_row
     {
         let end_row = RowIdx::new(new_range.end.row.get().checked_sub(parsed.totals_rows)?)?;
         return Some(Range::new(
@@ -183,8 +185,10 @@ fn shift_table_data_subrange(
     {
         let new_data_first = RowIdx::new(new_range.start.row.get() + parsed.header_rows)?;
         let new_data_last = RowIdx::new(new_range.end.row.get().checked_sub(parsed.totals_rows)?)?;
-        let col_offset = i64::from(new_range.start.col.get()) - i64::from(parsed.range.start.col.get());
-        let start_col = ColIdx::new(u16::try_from(i64::from(old.start.col.get()) + col_offset).ok()?)?;
+        let col_offset =
+            i64::from(new_range.start.col.get()) - i64::from(parsed.range.start.col.get());
+        let start_col =
+            ColIdx::new(u16::try_from(i64::from(old.start.col.get()) + col_offset).ok()?)?;
         let end_col = ColIdx::new(u16::try_from(i64::from(old.end.col.get()) + col_offset).ok()?)?;
         return Some(Range::new(
             CellPos::new(new_data_first, start_col),
@@ -279,9 +283,10 @@ fn edit_column_formulas(
         return Some(());
     };
     for col in cols.children().filter(|n| is_main(*n, "tableColumn")) {
-        for child in col.children().filter(|n| {
-            is_main(*n, "calculatedColumnFormula") || is_main(*n, "totalsRowFormula")
-        }) {
+        for child in col
+            .children()
+            .filter(|n| is_main(*n, "calculatedColumnFormula") || is_main(*n, "totalsRowFormula"))
+        {
             edit_formula_node(xml, child, formula_move, edits)?;
         }
     }
@@ -468,13 +473,21 @@ mod tests {
                 .unwrap();
         assert!(rewritten.contains(r#"ref="B4:D8""#));
         assert!(rewritten.contains(r#"<autoFilter ref="B4:D7">"#));
-        assert!(rewritten.contains(r#"<sortState ref="B5:D7"><sortCondition ref="B5:B7"/></sortState>"#));
-        assert!(rewritten.contains(r#"<sortState ref="B5:D7"><sortCondition ref="C5:C7"/></sortState>"#));
+        assert!(
+            rewritten
+                .contains(r#"<sortState ref="B5:D7"><sortCondition ref="B5:B7"/></sortState>"#)
+        );
+        assert!(
+            rewritten
+                .contains(r#"<sortState ref="B5:D7"><sortCondition ref="C5:C7"/></sortState>"#)
+        );
         assert!(rewritten.contains(r#"<totalsRowFormula>SUM(C5:C7)</totalsRowFormula>"#));
         assert!(rewritten.contains(
             r#"<calculatedColumnFormula>IF([@Price]&lt;$G$3,[@Price]*Sheet2!$A$1,0)</calculatedColumnFormula>"#
         ));
-        assert!(rewritten.contains(r#"<totalsRowFormula>SUBTOTAL(109,[Total])</totalsRowFormula>"#));
+        assert!(
+            rewritten.contains(r#"<totalsRowFormula>SUBTOTAL(109,[Total])</totalsRowFormula>"#)
+        );
     }
 
     #[test]
@@ -493,7 +506,10 @@ mod tests {
                 .unwrap();
         assert!(rewritten.contains(r#"ref="B2:D7""#));
         assert!(rewritten.contains(r#"<autoFilter ref="B2:D6">"#));
-        assert!(rewritten.contains(r#"<sortState ref="B3:D6"><sortCondition ref="B3:B6"/></sortState>"#));
+        assert!(
+            rewritten
+                .contains(r#"<sortState ref="B3:D6"><sortCondition ref="B3:B6"/></sortState>"#)
+        );
     }
 
     #[test]
@@ -505,10 +521,9 @@ mod tests {
             count: 3,
         };
         let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
-        let rewritten =
-            rewrite_table_other_sheet(SAMPLE_TABLE, op, "Sheet1", "Sheet2", &sheets)
-                .unwrap()
-                .unwrap();
+        let rewritten = rewrite_table_other_sheet(SAMPLE_TABLE, op, "Sheet1", "Sheet2", &sheets)
+            .unwrap()
+            .unwrap();
         assert!(rewritten.contains(r#"ref="B2:D6""#));
         assert!(rewritten.contains(
             r#"<calculatedColumnFormula>IF([@Price]&lt;$G$1,[@Price]*Sheet2!$A$4,0)</calculatedColumnFormula>"#

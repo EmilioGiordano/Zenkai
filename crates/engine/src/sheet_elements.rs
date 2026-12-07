@@ -517,10 +517,9 @@ impl Elements {
         if kept.len() == existing.len() {
             return (self.clone(), false);
         }
-        let linked = table_parts_element(&kept)
-            .map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
-                table_parts,
-            });
+        let linked = table_parts_element(&kept).map_or(Linked::Dropped, |table_parts| {
+            Linked::TablesOnly { table_parts }
+        });
         (
             Elements {
                 linked,
@@ -628,18 +627,16 @@ impl Elements {
                 } if elements.iter().all(|e| e.reach != Reach::Workbook) => None,
                 Linked::TablesOnly { .. } | Linked::Dropped => None,
                 Linked::Kept { .. } => Some(
-                    table_parts_element(rel_ids)
-                        .map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
-                            table_parts,
-                        }),
+                    table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
+                        Linked::TablesOnly { table_parts }
+                    }),
                 ),
             }
         } else {
             Some(
-                table_parts_element(rel_ids)
-                    .map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
-                        table_parts,
-                    }),
+                table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
+                    Linked::TablesOnly { table_parts }
+                }),
             )
         };
         let changed =

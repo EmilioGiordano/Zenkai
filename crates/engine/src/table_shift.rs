@@ -3,7 +3,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use ironcalc::base::types::{Workbook, Worksheet};
-use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx};
+use zenkai_types::{
+    CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx,
+};
 use zenkai_xlsx_reader::SheetTablePart;
 
 use crate::table_headers::header_matches_at;
@@ -520,7 +522,12 @@ mod tests {
             None
         );
         assert_eq!(
-            shift_table_range(r("B3:D6"), 1, 0, op(LineAxis::Row, LineChange::Delete, 4, 5)),
+            shift_table_range(
+                r("B3:D6"),
+                1,
+                0,
+                op(LineAxis::Row, LineChange::Delete, 4, 5)
+            ),
             Some(r("B3:D4"))
         );
     }

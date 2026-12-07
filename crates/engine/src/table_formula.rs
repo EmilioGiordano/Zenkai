@@ -331,8 +331,8 @@ pub(crate) fn shift_span(
                 return None;
             }
             let nf = shift_index(first, at, count, change, limit).unwrap_or(at);
-            let nl = shift_index(last, at, count, change, limit)
-                .unwrap_or_else(|| at.saturating_sub(1));
+            let nl =
+                shift_index(last, at, count, change, limit).unwrap_or_else(|| at.saturating_sub(1));
             (nf <= nl && nl < limit).then_some((nf, nl))
         }
     }

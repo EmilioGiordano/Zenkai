@@ -959,7 +959,10 @@ mod tests {
         let bytes = zipped(
             &[
                 (SHEET, String::new()),
-                (SHEET_RELS, rels(&relationship(1, "table", "../tables/table1.xml"))),
+                (
+                    SHEET_RELS,
+                    rels(&relationship(1, "table", "../tables/table1.xml")),
+                ),
                 (TABLE, xml.clone()),
             ],
             zip::CompressionMethod::Deflated,
@@ -986,9 +989,15 @@ mod tests {
         let shared = zipped(
             &[
                 (SHEET, String::new()),
-                (SHEET_RELS, rels(&relationship(1, "table", "../tables/table1.xml"))),
+                (
+                    SHEET_RELS,
+                    rels(&relationship(1, "table", "../tables/table1.xml")),
+                ),
                 (SHEET2, String::new()),
-                (SHEET2_RELS, rels(&relationship(2, "table", "../tables/table1.xml"))),
+                (
+                    SHEET2_RELS,
+                    rels(&relationship(2, "table", "../tables/table1.xml")),
+                ),
                 (TABLE, xml),
             ],
             zip::CompressionMethod::Deflated,
@@ -1007,7 +1016,10 @@ mod tests {
         let missing = zipped(
             &[
                 (SHEET, String::new()),
-                (SHEET_RELS, rels(&relationship(1, "table", "../tables/missing.xml"))),
+                (
+                    SHEET_RELS,
+                    rels(&relationship(1, "table", "../tables/missing.xml")),
+                ),
             ],
             zip::CompressionMethod::Deflated,
         );

@@ -4355,13 +4355,7 @@ fn carried_by_position(
     let aligned_tables = sheet_tables.len() == ids.len();
     let mut carried_tables = std::collections::HashMap::new();
     let mut carried_settings = std::collections::HashMap::with_capacity(ids.len());
-    for (index, (sheet, settings)) in model
-        .workbook
-        .worksheets
-        .iter()
-        .zip(settings)
-        .enumerate()
-    {
+    for (index, (sheet, settings)) in model.workbook.worksheets.iter().zip(settings).enumerate() {
         let settings = SheetSettings {
             tab_color_read: color_key(&sheet.color),
             ..settings
