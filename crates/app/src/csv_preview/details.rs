@@ -7,6 +7,7 @@ use zenkai_i18n::t;
 use super::CsvPreview;
 use super::columns::Format;
 use super::controls::{focus_ring, labelled};
+use super::render::TEXT_LINE;
 use super::words::{self, Note};
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
@@ -15,8 +16,10 @@ use crate::view::dialog_controls::{
     OPTION_GAP, announce_disabled, option_row, radio_circle, toggled, unavailable_option_row,
 };
 
-pub(super) const NOTE_HEIGHT: f32 = 54.0;
-pub(super) const PANEL_HEIGHT: f32 = 90.0;
+const NOTE_MIN_HEIGHT: f32 = 54.0;
+const PANEL_MIN_HEIGHT: f32 = 90.0;
+const NOTE_ENTRY_GAP: f32 = 16.0;
+const OPTION_COLUMN_WIDTH: f32 = 240.0;
 
 #[derive(Clone, Copy)]
 enum Jump {
@@ -37,47 +40,41 @@ impl CsvPreview {
                 .chain((more > 0).then(|| (t!("csv.note.more", number = more), Jump::NextFlagged)))
                 .collect(),
         };
-        let line = h_flex()
-            .h(rem_px(18.0))
-            .line_height(rem_px(18.0))
-            .items_center()
-            .gap(px(14.0))
-            .children(stops.into_iter().enumerate().map(|(stop, (text, jump))| {
-                let focused = keyboard_focus(&self.note_stops[stop], window, cx);
-                h_flex()
-                    .when(stop > 0, |wrapper| {
-                        wrapper
-                            .pl(px(14.0))
-                            .border_l_1()
-                            .border_color(calm.hairline)
-                    })
-                    .child(
-                        div()
-                            .id(("csv-note-entry", stop))
-                            .key_context("CsvControl")
-                            .role(Role::Button)
-                            .aria_label(text.clone())
-                            .track_focus(&self.note_stops[stop])
-                            .relative()
-                            .cursor_pointer()
-                            .underline()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(calm.ink)
-                            .on_click(cx.listener(move |this, _, window, cx| match jump {
-                                Jump::Column(column) => {
-                                    this.select(column, cx);
-                                    this.focus_strip(window, cx);
-                                }
-                                Jump::NextFlagged => this.select_next_flagged(cx),
-                            }))
-                            .child(text)
-                            .when(focused, |entry| entry.child(focus_ring(&calm))),
-                    )
-            }));
+        let entries = (!stops.is_empty()).then(|| {
+            h_flex()
+                .debug_selector(|| "csv-note-entries".into())
+                .flex_wrap()
+                .line_height(rem_px(TEXT_LINE))
+                .gap_x(rem_px(NOTE_ENTRY_GAP))
+                .children(stops.into_iter().enumerate().map(|(stop, (text, jump))| {
+                    let focused = keyboard_focus(&self.note_stops[stop], window, cx);
+                    div()
+                        .id(("csv-note-entry", stop))
+                        .key_context("CsvControl")
+                        .role(Role::Button)
+                        .aria_label(text.clone())
+                        .track_focus(&self.note_stops[stop])
+                        .relative()
+                        .max_w_full()
+                        .cursor_pointer()
+                        .underline()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(calm.ink)
+                        .on_click(cx.listener(move |this, _, window, cx| match jump {
+                            Jump::Column(column) => {
+                                this.select(column, cx);
+                                this.focus_strip(window, cx);
+                            }
+                            Jump::NextFlagged => this.select_next_flagged(cx),
+                        }))
+                        .child(text)
+                        .when(focused, |entry| entry.child(focus_ring(&calm)))
+                }))
+        });
         h_flex()
             .id("csv-note")
             .role(Role::Status)
-            .h(rem_px(NOTE_HEIGHT))
+            .min_h(rem_px(NOTE_MIN_HEIGHT))
             .w_full()
             .flex_none()
             .items_start()
@@ -101,13 +98,12 @@ impl CsvPreview {
                     .min_w_0()
                     .child(
                         div()
-                            .h(rem_px(18.0))
-                            .line_height(rem_px(18.0))
-                            .truncate()
+                            .debug_selector(|| "csv-note-intro".into())
+                            .line_height(rem_px(TEXT_LINE))
                             .text_color(calm.ink)
                             .child(intro),
                     )
-                    .child(line),
+                    .children(entries),
             )
     }
 
@@ -151,6 +147,7 @@ impl CsvPreview {
         };
         let group = v_flex()
             .id("csv-radios")
+            .debug_selector(|| "csv-panel-radios".into())
             .key_context("CsvRadios")
             .role(Role::RadioGroup)
             .aria_label(t!("csv.format.group"))
@@ -186,7 +183,7 @@ impl CsvPreview {
         );
         let radios = self.render_radios(window, cx);
         h_flex()
-            .h(rem_px(PANEL_HEIGHT))
+            .min_h(rem_px(PANEL_MIN_HEIGHT))
             .w_full()
             .flex_none()
             .gap(rem_px(16.0))
@@ -198,11 +195,13 @@ impl CsvPreview {
             .bg(calm.field_bg)
             .child(
                 v_flex()
-                    .w(rem_px(200.0))
+                    .debug_selector(|| "csv-panel-options".into())
+                    .w(rem_px(OPTION_COLUMN_WIDTH))
                     .flex_none()
                     .child(
                         div()
-                            .h(rem_px(18.0))
+                            .debug_selector(|| "csv-panel-label".into())
+                            .line_height(rem_px(TEXT_LINE))
                             .text_color(calm.muted_text)
                             .child(t!("csv.format.group")),
                     )
@@ -210,23 +209,21 @@ impl CsvPreview {
             )
             .child(
                 v_flex()
+                    .debug_selector(|| "csv-panel-text".into())
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
-                            .h(rem_px(36.0))
-                            .line_height(rem_px(18.0))
-                            .overflow_hidden()
+                            .debug_selector(|| "csv-panel-title".into())
+                            .line_height(rem_px(TEXT_LINE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(calm.ink)
-                            .line_clamp(2)
                             .child(title),
                     )
                     .child(
                         h_flex()
-                            .h(rem_px(36.0))
-                            .line_height(rem_px(18.0))
-                            .overflow_hidden()
+                            .debug_selector(|| "csv-panel-reason".into())
+                            .line_height(rem_px(TEXT_LINE))
                             .gap_1p5()
                             .items_start()
                             .text_color(if warns { calm.ink } else { calm.muted_text })
@@ -239,7 +236,7 @@ impl CsvPreview {
                                     ),
                                 )
                             })
-                            .child(div().flex_1().min_w_0().line_clamp(2).child(reason)),
+                            .child(div().flex_1().min_w_0().child(reason)),
                     ),
             )
     }

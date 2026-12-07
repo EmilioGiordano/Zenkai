@@ -30,8 +30,13 @@ const DELIMITERS: [Delimiter; 4] = [
 ];
 const TITLE_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 30.0;
-const SETTINGS_WRAP_GAP: f32 = 8.0;
+const SETTINGS_ROW_GAP: f32 = 8.0;
+const SETTINGS_COLUMN_GAP: f32 = 12.0;
 const FOOTER_HEIGHT: f32 = 34.0;
+const HINT_SIZE: f32 = 12.0;
+const HINT_LINE: f32 = 16.0;
+pub(super) const TEXT_LINE: f32 = 18.0;
+const KEEP_ALL_HINT_TOP: f32 = 6.0;
 // The section clips what is drawn past its edge, and the wash of an option row bleeds 8px past
 // its content and its focus ring 5px: the section is that much larger on every side, and its
 // content stays where it was.
@@ -154,6 +159,7 @@ impl Render for CsvPreview {
             .max_w_full()
             .h(px(fitted.height))
             .p_4()
+            .text_sm()
             .gap_3()
             .child(title)
             .child(section)
@@ -215,6 +221,7 @@ impl CsvPreview {
     fn block(&self, index: usize, content: AnyElement) -> impl IntoElement {
         div()
             .track_focus(&self.blocks[index])
+            .debug_selector(move || format!("csv-block-{index}"))
             .flex_none()
             .child(content)
     }
@@ -226,7 +233,7 @@ impl CsvPreview {
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         div()
-            .h(rem_px(TITLE_HEIGHT))
+            .min_h(rem_px(TITLE_HEIGHT))
             .flex_none()
             .truncate()
             .text_lg()
@@ -275,6 +282,7 @@ impl CsvPreview {
                 };
                 h_flex()
                     .id(id)
+                    .debug_selector(move || id.to_string())
                     .role(Role::Group)
                     .aria_label(name)
                     .key_context("CsvControl")
@@ -326,9 +334,25 @@ impl CsvPreview {
             )
         })
         .collect();
-        let options = h_flex()
+        let summary = div()
+            .debug_selector(|| "csv-settings-summary".into())
+            .flex_none()
+            .ml_auto()
+            .whitespace_nowrap()
+            .text_color(calm.muted_text)
+            .child(t!(
+                "csv.summary",
+                encoding = self.parsed.encoding.label(),
+                rows = t!("csv.rows", count = self.parsed.rows.len()),
+                columns = t!("csv.columns", count = self.columns.len())
+            ));
+        h_flex()
+            .min_h(rem_px(ROW_HEIGHT))
+            .w_full()
+            .flex_none()
             .flex_wrap()
-            .gap_3()
+            .gap_x(rem_px(SETTINGS_COLUMN_GAP))
+            .gap_y(rem_px(SETTINGS_ROW_GAP))
             .items_center()
             .child(group(
                 "csv-separator-group",
@@ -347,27 +371,7 @@ impl CsvPreview {
                 t!("csv.dates"),
                 reading_open,
                 dates,
-            ));
-        let summary = div()
-            .flex_none()
-            .whitespace_nowrap()
-            .text_color(calm.muted_text)
-            .child(t!(
-                "csv.summary",
-                encoding = self.parsed.encoding.label(),
-                rows = t!("csv.rows", count = self.parsed.rows.len()),
-                columns = t!("csv.columns", count = self.columns.len())
-            ));
-        h_flex()
-            .min_h(rem_px(ROW_HEIGHT))
-            .w_full()
-            .flex_none()
-            .flex_wrap()
-            .justify_between()
-            .gap(rem_px(SETTINGS_WRAP_GAP))
-            .items_center()
-            .text_sm()
-            .child(options)
+            ))
             .child(summary)
     }
 
@@ -384,6 +388,7 @@ impl CsvPreview {
         let check = option_row(
             h_flex()
                 .id("csv-keep-all")
+                .debug_selector(|| "csv-keep-all-check".into())
                 .key_context("CsvControl")
                 .role(Role::CheckBox)
                 .aria_label(label)
@@ -409,18 +414,19 @@ impl CsvPreview {
             announce_disabled(calm.unavailable(check))
         };
         h_flex()
-            .h(rem_px(ROW_HEIGHT))
+            .min_h(rem_px(ROW_HEIGHT))
             .w_full()
             .flex_none()
             .gap(rem_px(OPTION_GAP))
-            .items_center()
+            .items_start()
             .child(check)
             .child(
                 div()
+                    .debug_selector(|| "csv-keep-all-hint".into())
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .line_height(rem_px(18.0))
+                    .pt(rem_px(KEEP_ALL_HINT_TOP))
+                    .line_height(rem_px(TEXT_LINE))
                     .text_color(calm.muted_text)
                     .child(words::keep_all_hint(self.keep_all)),
             )
@@ -445,22 +451,34 @@ impl CsvPreview {
             || Box::new(ConfirmCsvImport),
         );
         h_flex()
-            .h(rem_px(FOOTER_HEIGHT))
+            .min_h(rem_px(FOOTER_HEIGHT))
             .flex_none()
             .gap_2()
             .items_center()
             .child(
                 div()
+                    .debug_selector(|| "csv-footer-hint".into())
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(rem_px(12.0))
-                    .line_height(rem_px(18.0))
+                    .text_size(rem_px(HINT_SIZE))
+                    .line_height(rem_px(HINT_LINE))
                     .text_color(calm.muted_text)
                     .child(words::footer_hint(self.keep_all, self.has_columns())),
             )
-            .child(div().key_context("CsvControl").child(cancel))
-            .child(div().key_context("CsvControl").child(open))
+            .child(
+                div()
+                    .debug_selector(|| "csv-footer-cancel".into())
+                    .key_context("CsvControl")
+                    .flex_none()
+                    .child(cancel),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "csv-footer-open".into())
+                    .key_context("CsvControl")
+                    .flex_none()
+                    .child(open),
+            )
     }
 }
 
@@ -471,19 +489,15 @@ mod tests {
 
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, Bounds, Context, Entity, Focusable as _, IntoElement, Modifiers,
-        ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-        WindowBounds, WindowOptions, div, point, px, size,
+        AnyWindowHandle, AppContext, Bounds, Context, Entity, Focusable as _, IntoElement,
+        Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+        Window, WindowBounds, WindowOptions, div, point, px, size,
     };
 
     use super::super::Reading;
+    use super::super::columns::Format;
     use super::super::controls::RING_REACH;
-    use super::super::details::{NOTE_HEIGHT, PANEL_HEIGHT};
-    use super::super::table::table_height;
-    use super::{
-        CsvPreview, FOOTER_HEIGHT, RING_ROOM, ROW_HEIGHT, SETTINGS_WRAP_GAP, Span, TITLE_HEIGHT,
-        fit, reveal_offset,
-    };
+    use super::{CsvPreview, RING_ROOM, Span, reveal_offset};
     use crate::entry::FileSeen;
     use crate::focus_ring::{InputMode, input_mode, pointer_listener, switch_to, take_rings_drawn};
 
@@ -494,22 +508,26 @@ mod tests {
         const { assert!(RING_ROOM > RING_REACH) };
     }
 
-    #[gpui_kit::test]
-    fn a_csv_preview_control_rings_only_in_keyboard_mode(cx: &mut TestAppContext) {
-        struct Host {
-            preview: Entity<CsvPreview>,
-        }
+    struct Host {
+        preview: Entity<CsvPreview>,
+    }
 
-        impl Render for Host {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .relative()
-                    .size_full()
-                    .child(pointer_listener())
-                    .child(self.preview.clone())
-            }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(pointer_listener())
+                .child(self.preview.clone())
         }
+    }
 
+    fn open_preview(
+        cx: &mut TestAppContext,
+        csv: &str,
+        window_size: (f32, f32),
+        rem: f32,
+    ) -> (AnyWindowHandle, Entity<Host>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::keymap::init(cx);
@@ -517,7 +535,7 @@ mod tests {
             crate::interface_scale::init_default(cx);
             crate::focus_ring::init(cx);
         });
-        let bytes = Arc::new(b"Product,Amount,Code\nPen,12.50,007\n".to_vec());
+        let bytes = Arc::new(csv.as_bytes().to_vec());
         let parsed = zenkai_formats::parse_csv(&bytes, None).expect("sample csv parses");
         let reading = Reading::of(parsed);
         let (window, host) = cx
@@ -525,11 +543,12 @@ mod tests {
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
-                        size: size(px(1280.0), px(800.0)),
+                        size: size(px(window_size.0), px(window_size.1)),
                     })),
                     ..Default::default()
                 };
                 gpui_kit::open_window(options, cx, |window, cx| {
+                    window.set_rem_size(px(rem));
                     let preview = cx.new(|cx| {
                         CsvPreview::new(
                             PathBuf::from("sample.csv"),
@@ -545,13 +564,25 @@ mod tests {
                 })
             })
             .expect("the test window opens");
+        (window.into(), host)
+    }
 
-        let settle = |cx: &mut TestAppContext| {
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                .expect("the test window is open");
-            cx.run_until_parked();
-        };
+    fn settle_window(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .expect("the test window is open");
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_csv_preview_control_rings_only_in_keyboard_mode(cx: &mut TestAppContext) {
+        let (window, host) = open_preview(
+            cx,
+            "Product,Amount,Code\nPen,12.50,007\n",
+            (1280.0, 800.0),
+            16.0,
+        );
+        let settle = |cx: &mut TestAppContext| settle_window(cx, window);
 
         let rings_drawn = |cx: &mut TestAppContext| -> usize {
             take_rings_drawn();
@@ -610,20 +641,100 @@ mod tests {
         assert_eq!(rings_drawn(cx), 0, "a click hides the ring");
     }
 
-    #[test]
-    fn the_blocks_add_up_to_the_height_of_the_dialog() {
-        let rest = TITLE_HEIGHT
-            + ROW_HEIGHT
-            + NOTE_HEIGHT
-            + table_height(12)
-            + PANEL_HEIGHT
-            + FOOTER_HEIGHT;
-        let gaps = 12.0 * 6.0;
-        let padding_and_border = 16.0 * 2.0 + 2.0;
-        let single_line = rest + ROW_HEIGHT + gaps + padding_and_border;
-        let wrapped = rest + ROW_HEIGHT * 2.0 + SETTINGS_WRAP_GAP + gaps + padding_and_border;
-        assert!(single_line < fit::DIALOG_HEIGHT);
-        assert_eq!(wrapped, fit::DIALOG_HEIGHT);
+    const SIBLINGS: [&[&str]; 8] = [
+        &[
+            "csv-separator-group",
+            "csv-decimal-group",
+            "csv-dates-group",
+            "csv-settings-summary",
+        ],
+        &["csv-keep-all-check", "csv-keep-all-hint"],
+        &["csv-note-intro", "csv-note-entries"],
+        &["csv-panel-options", "csv-panel-text"],
+        &["csv-panel-label", "csv-panel-radios"],
+        &["csv-panel-title", "csv-panel-reason"],
+        &["csv-footer-hint", "csv-footer-cancel", "csv-footer-open"],
+        &[
+            "csv-block-0",
+            "csv-block-1",
+            "csv-block-2",
+            "csv-block-3",
+            "csv-block-4",
+        ],
+    ];
+
+    fn overlap(first: Bounds<gpui_kit::Pixels>, second: Bounds<gpui_kit::Pixels>) -> bool {
+        let across = f32::from(first.right().min(second.right()))
+            - f32::from(first.left().max(second.left()));
+        let down = f32::from(first.bottom().min(second.bottom()))
+            - f32::from(first.top().max(second.top()));
+        across > 0.5 && down > 0.5
+    }
+
+    fn assert_no_overlap(cx: &mut TestAppContext, window: AnyWindowHandle, case: &str) {
+        let mut visual = VisualTestContext::from_window(window, cx);
+        for group in SIBLINGS {
+            let found: Vec<(&str, Bounds<gpui_kit::Pixels>)> = group
+                .iter()
+                .filter_map(|name| visual.debug_bounds(name).map(|bounds| (*name, bounds)))
+                .collect();
+            assert!(
+                found.len() >= 2,
+                "{case}: fewer than two of {group:?} were drawn"
+            );
+            for (index, (first_name, first)) in found.iter().enumerate() {
+                for (second_name, second) in &found[index + 1..] {
+                    assert!(
+                        !overlap(*first, *second),
+                        "{case}: {first_name} {first:?} overlaps {second_name} {second:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    const LONGEST_WARNING: &str = "Code,Amount\n0012,1\n12345678901234567890,2\n";
+
+    #[gpui_kit::test]
+    fn no_block_of_the_dialog_overlaps_a_sibling_at_any_width_or_scale(cx: &mut TestAppContext) {
+        for (window_size, rem) in [
+            ((1000.0, 800.0), 16.0),
+            ((1280.0, 800.0), 16.0),
+            ((1600.0, 900.0), 16.0),
+            ((1600.0, 1000.0), 24.0),
+        ] {
+            let (window, host) = open_preview(cx, LONGEST_WARNING, window_size, rem);
+            let preview = host.read_with(cx, |host, _| host.preview.clone());
+            for keep_all in [false, true] {
+                preview.update(cx, |preview, cx| {
+                    preview.set_format(Format::General, cx);
+                    if preview.keep_all != keep_all {
+                        preview.toggle_keep_all(cx);
+                    }
+                });
+                settle_window(cx, window);
+                settle_window(cx, window);
+                let case = format!("window {window_size:?} rem {rem} keep_all {keep_all}");
+                assert_no_overlap(cx, window, &case);
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_format_label_stays_on_one_line_inside_its_column(cx: &mut TestAppContext) {
+        let (window, _host) = open_preview(cx, LONGEST_WARNING, (1280.0, 800.0), 16.0);
+        settle_window(cx, window);
+        settle_window(cx, window);
+        let mut visual = VisualTestContext::from_window(window, cx);
+        let label = visual
+            .debug_bounds("csv-panel-label")
+            .expect("the panel label is drawn");
+        let options = visual
+            .debug_bounds("csv-panel-options")
+            .expect("the option column is drawn");
+        assert_eq!(f32::from(options.size.width), 240.0);
+        assert!(f32::from(label.size.height) <= 18.5);
+        assert!(f32::from(label.size.width) <= 240.0);
     }
 
     #[test]
