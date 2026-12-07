@@ -576,7 +576,7 @@ mod tests {
                 })
             })
             .expect("the test window opens");
-        (window.into(), host)
+        (window, host)
     }
 
     fn settle_window(cx: &mut TestAppContext, window: AnyWindowHandle) {
