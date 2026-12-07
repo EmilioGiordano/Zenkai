@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>CSV Open dialog, after (Dark, Spanish, longest strings)</title>
+<style>
+*{box-sizing:border-box}
+.t-dark{--bg:#0a0a0a;--ink:#fafafa;--muted:#a3a3a3;--hair:#222222;--hairs:#353535;--field:#141414;--head:#171717;--cb:#656565;--wash:#181818;--sel:#222222;--focus:#a3a3a3;--pri:#f3f3f3;--prifg:#0a0a0a;--danger:#f87171;--warn:#facc15;--shadow:0 18px 40px -12px rgba(0,0,0,.72);--scrim:#050505;--page:#050505;--pagefg:#b5b5b5;--pagehead:#e5e5e5;--stage:#1a1a1a;--mark:#f87171}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+figure{margin:0 0 30px}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:980px}
+figcaption b{color:var(--pagehead);font-weight:600}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+.stage{position:relative;background:var(--scrim);border:1px solid var(--stage);border-radius:8px;padding:24px 40px 28px;overflow:auto}
+.dlg{position:relative;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:var(--w);height:var(--h);padding:16px;background:var(--bg);color:var(--ink);border:1px solid var(--hairs);border-radius:10px;box-shadow:var(--shadow);font-size:14px;line-height:18px}
+.ti{flex:none;min-height:28px;font-size:18px;line-height:28px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
+.set{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-height:30px}
+.grp{display:flex;align-items:center;gap:8px;white-space:nowrap}.grp>span:first-child{color:var(--muted)}
+.chc{height:26px;padding:0 10px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;background:var(--bg)}
+.chc.on{background:var(--sel);font-weight:600}
+.sum{margin-left:auto;color:var(--muted);white-space:nowrap}
+.keep{flex:none;display:flex;gap:10px;align-items:flex-start;min-height:30px}
+.cbx{display:flex;gap:10px;align-items:center;height:30px;white-space:nowrap;flex:none}
+.box{width:16px;height:16px;border:1px solid var(--cb);border-radius:4px;background:var(--field)}
+.keep .hint{flex:1;min-width:0;color:var(--muted);padding-top:6px}
+.note{flex:none;min-height:54px;display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border:1px solid var(--hair);border-radius:8px;background:var(--field)}
+.note svg{flex:none;margin-top:1px;color:var(--muted)}
+.note .tx{flex:1;min-width:0}
+.note .en{display:flex;flex-wrap:wrap;gap:0 16px}
+.note .en b{font-weight:500;text-decoration:underline}
+.tbl{flex:none;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:6px;background:var(--field);overflow:hidden}
+.vp{flex:1;overflow:hidden}
+table.g{border-collapse:collapse;table-layout:fixed}
+.g th{height:48px;padding:8px 10px 0;text-align:left;vertical-align:top;background:var(--head);border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);font-weight:400;line-height:16px}
+.g th .l{display:flex;justify-content:space-between;align-items:center;height:16px;font-weight:600}
+.g th .f{display:flex;align-items:center;gap:4px;height:16px;font-size:12px;color:var(--muted)}
+.g th.on{background:var(--sel);box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 2px 0 var(--ink)}
+.g th.on .l{font-weight:700}.g th.on .f{color:var(--ink)}
+.g td{height:22px;line-height:22px;padding:0 8px;border-right:1px solid var(--hair);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g tbody tr:nth-child(even) td{background:var(--wash)}
+.g td.r,.g tbody tr:not(:first-child) td.on:first-child{text-align:right}
+.g td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink)}
+.g tbody tr:last-child td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 -2px 0 var(--ink)}
+.pill{padding:0 5px;border:1px solid currentColor;border-radius:9px;font-size:12px;font-weight:400;line-height:14px}
+.sb{height:10px;flex:none;border-top:1px solid var(--hair);position:relative}
+.sb i{position:absolute;left:2px;width:var(--tw,60%);top:2px;bottom:2px;border-radius:3px;background:var(--cb)}
+.pnl{flex:none;display:flex;gap:16px;min-height:90px;padding:8px 12px;border:1px solid var(--hair);border-radius:6px;background:var(--field)}
+.pl{flex:none;width:240px}
+.pl .lbl{color:var(--muted);margin-bottom:0}
+.rad{display:flex;align-items:center;gap:10px;height:24px}
+.dot{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--cb);background:var(--field);display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--pri)}.dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--pri)}
+.pr{flex:1;min-width:0}
+.pr .tt{font-weight:600;overflow-wrap:anywhere}
+.pr .rs{display:flex;gap:6px;align-items:flex-start}
+.pr .rs p{margin:0;flex:1;min-width:0}
+.pr .rs svg{flex:none;margin-top:2px;color:var(--warn)}
+.foot{flex:none;display:flex;align-items:center;gap:8px;min-height:34px}
+.foot .h{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--muted)}
+.btn{height:30px;min-width:80px;padding:0 14px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:500;background:var(--bg)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--prifg);font-weight:600}
+.grip{position:absolute;right:4px;bottom:4px;width:12px;height:12px;color:var(--cb)}
+.tag{position:absolute;z-index:4;width:20px;height:20px;border-radius:10px;border:1.5px solid var(--mark);background:var(--bg);color:var(--mark);font:600 11px/17px system-ui,sans-serif;text-align:center}
+table.str{border-collapse:collapse;margin-top:10px;max-width:980px;font-size:12px}
+.str th,.str td{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top;color:var(--pagefg)}
+.str th{color:var(--pagehead)}
+</style></head><body class="t-dark">
+<h1>CSV Open dialog, after: Spanish, minimum and default size (Dark)</h1>
+<p class="lead">Spanish has the longest strings of the two shipped languages. The first figure is the worst case at the smallest size the dialog can take, 760 x 640: three flagged columns, the longest warning (both risks at once), two wrapped note lines, the keep-all hint on two lines and the footer hint on two lines. Nothing is cut and nothing overlaps; the whole content fits without scrolling. Every size is for 14 px text on an 18 px line, which the dialog sets explicitly (<code>text_sm</code>; see README, Text size). The second figure is the default size, where the report of issue #490 was made.</p>
+
+<figure><div class="stage"><div class="dlg" style="--w:760px;--h:640px" role="dialog" aria-label="Abrir clientes.csv">
+<div class="ti">Abrir clientes.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separador</span><span class="chc on">&#10003; coma</span><span class="chc">punto y coma</span><span class="chc">tabulación</span><span class="chc">barra vertical</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Fechas</span><span class="chc on">&#10003; d/m/a</span><span class="chc">m/d/a</span></div>
+<div class="sum">UTF-8, 1.203 filas, 5 columnas</div></div>
+<div class="keep" style="position:relative"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div><span class="tag" style="right:-46px;top:6px">1</span></div>
+<div class="note" style="position:relative"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0, más de 15 dígitos, ahora General)</b><b>C Identificador_client&hellip; (más de 15 dígitos)</b><b>+3 más</b></div></div><span class="tag" style="right:-46px;top:8px">2</span></div>
+<div class="tbl" style="height:148px"><div class="vp"><table class="g">
+<colgroup><col style="width:168px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A</div><div class="f"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg>General</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C <span class="pill">auto</span></div><div class="f">Texto</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody>
+<tr><td class="on">Código</td><td>Nombre</td><td>Identificador_cliente_largo</td><td>Fecha</td><td>Ciudad</td></tr>
+<tr><td class="on r">123</td><td>Ana Ruiz</td><td>12345678901234567</td><td class="r">04/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on r">12345678901234600</td><td>Luis Pons</td><td>12345678901234568</td><td class="r">04/03/2026</td><td>Sevilla</td></tr>
+<tr><td class="on r">125</td><td>Marta Gil</td><td>12345678901234569</td><td class="r">05/03/2026</td><td>Bilbao</td></tr>
+</tbody></table></div><div class="sb"><i style="--tw:98%"></i></div></div>
+<div class="pnl" style="position:relative"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div class="rs"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg><p>Aviso: General convierte 00123 en 123 y quita todos los ceros iniciales. General redondea 12345678901234567 a 15 dígitos. Elige Texto para conservar los valores exactamente como están escritos.</p></div></div><span class="tag" style="right:-46px;top:8px">3</span></div>
+</div>
+<div class="foot" style="position:relative"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span><span class="tag" style="right:-46px;top:6px">4</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div></div>
+<figcaption><b>Minimum size, 760 x 640, Spanish, worst case.</b> <b>1</b>: the keep-all hint wraps to two lines and the checkbox stays aligned with the first one. <b>2</b>: the note wraps: the intro takes two lines at this width, then the two entries and the <code>+3 más</code> link flow onto a second line with a 16 px gap and no vertical rule (a rule would be left dangling at a line start). <b>3</b>: the warning needs four lines; the panel grows from 90 to 108 px and the call to action, <code>Elige Texto para conservar...</code>, is whole. The label <code>Formato de datos de la columna</code> is one line in its 240 px column, with the radios under it. <b>4</b>: the footer hint takes two 16 px lines inside the 34 px footer. The preview keeps its minimum of four rows: the free height is 164 px (520 for the middle part less 68 + 42 + 90 + 108 and four 12 px gaps), <code>floor((164 - 60) / 22)</code> = 4, and 16 px stay empty under the panel. The five columns are 736 px wide in a 726 px frame, so the scrollbar thumb is 98% of its track.</figcaption></figure>
+
+<figure><div class="stage"><div class="dlg" style="--w:920px;--h:734px" role="dialog" aria-label="Abrir clientes.csv">
+<div class="ti">Abrir clientes.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separador</span><span class="chc on">&#10003; coma</span><span class="chc">punto y coma</span><span class="chc">tabulación</span><span class="chc">barra vertical</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Fechas</span><span class="chc on">&#10003; d/m/a</span><span class="chc">m/d/a</span></div>
+<div class="sum">UTF-8, 1.203 filas, 5 columnas</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0, más de 15 dígitos, ahora General)</b><b>C Identificador_client&hellip; (más de 15 dígitos)</b><b>+3 más</b></div></div></div>
+<div class="tbl" style="height:324px"><div class="vp"><table class="g">
+<colgroup><col style="width:168px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A</div><div class="f"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg>General</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C <span class="pill">auto</span></div><div class="f">Texto</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody>
+<tr><td class="on">Código</td><td>Nombre</td><td>Identificador_cliente_largo</td><td>Fecha</td><td>Ciudad</td></tr>
+<tr><td class="on r">123</td><td>Ana Ruiz</td><td>12345678901234567</td><td class="r">04/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on r">124</td><td>Luis Pons</td><td>12345678901234568</td><td class="r">04/03/2026</td><td>Sevilla</td></tr>
+<tr><td class="on r">12345678901234600</td><td>Marta Gil</td><td>12345678901234569</td><td class="r">05/03/2026</td><td>Bilbao</td></tr>
+<tr><td class="on">126</td><td>Pedro Sanz</td><td>12345678901234570</td><td class="r">05/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">127</td><td>Eva Ríos</td><td>12345678901234571</td><td class="r">06/03/2026</td><td>Vigo</td></tr>
+<tr><td class="on">128</td><td>Jon Etxe</td><td>12345678901234572</td><td class="r">06/03/2026</td><td>Bilbao</td></tr>
+<tr><td class="on">129</td><td>Sara Vidal</td><td>12345678901234573</td><td class="r">07/03/2026</td><td>Murcia</td></tr>
+<tr><td class="on">130</td><td>Hugo Mora</td><td>12345678901234574</td><td class="r">07/03/2026</td><td>León</td></tr>
+<tr><td class="on">131</td><td>Nora Peña</td><td>12345678901234575</td><td class="r">08/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">132</td><td>Iván Soto</td><td>12345678901234576</td><td class="r">08/03/2026</td><td>Cádiz</td></tr>
+<tr><td class="on">133</td><td>Lola Cano</td><td>12345678901234577</td><td class="r">09/03/2026</td><td>Madrid</td></tr>
+</tbody></table></div><div class="sb"></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div class="rs"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg><p>Aviso: General convierte 00123 en 123 y quita todos los ceros iniciales. General redondea 12345678901234567 a 15 dígitos. Elige Texto para conservar los valores exactamente como están escritos.</p></div></div></div>
+</div>
+<div class="foot"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div></div>
+<figcaption><b>Default size, 920 x 734, Spanish.</b> The panel label is on one line with <code>General</code> and <code>Texto</code> under it; the warning takes three lines, which is exactly the 90 px panel (8 + 18 + 54 + 8 + 2), so the default layout does not move from today's. Everything else is as in the minimum figure, one line longer or shorter as the width allows. The free height is 324 px, <code>floor((324 - 60) / 22)</code> = 12 rows exactly; the five columns fit, so the scrollbar track has no thumb.</figcaption></figure>
+
+<table class="str"><tr><th>Widest label</th><th>Where it sits</th><th>Why it fits</th></tr>
+<tr><td>Formato de datos de la columna</td><td>panel option column, 240 px wide</td><td>about 215 px at 14 px (the size the dialog sets); if a future language needs more it wraps in flow, the radios move down</td></tr>
+<tr><td>Mantener todo como texto (K)</td><td>keep-all checkbox, no wrap; the Alt key letter K is not in the label, so Windows and Linux add it in brackets (Alt+K)</td><td>about 195 px plus the 26 px control; the hint beside it wraps instead of cutting</td></tr>
+<tr><td>punto y coma, barra vertical</td><td>separator choice buttons, no wrap</td><td>the group is atomic; the row wraps between groups</td></tr>
+<tr><td>Aviso: General convierte ... están escritos.</td><td>panel reason, wraps</td><td>no fixed height, no clamp: 3 lines at 920, 4 at 760</td></tr>
+</table>
+</body></html>

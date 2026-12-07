@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CSV Open dialog, keyboard</title>
+<style>
+*{box-sizing:border-box}
+.t-dark{--bg:#0a0a0a;--ink:#fafafa;--muted:#a3a3a3;--hair:#222222;--hairs:#353535;--field:#141414;--head:#171717;--cb:#656565;--wash:#181818;--sel:#222222;--focus:#a3a3a3;--halo:rgba(163,163,163,.22);--pri:#f3f3f3;--prifg:#0a0a0a;--shadow:0 18px 40px -12px rgba(0,0,0,.72);--scrim:#050505;--page:#050505;--pagefg:#b5b5b5;--pagehead:#e5e5e5;--stage:#1a1a1a;--mark:#f87171}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+h2{margin:26px 0 8px;font-size:13px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+figure{margin:0 0 24px}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:980px}
+figcaption b{color:var(--pagehead);font-weight:600}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+kbd{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px;padding:1px 6px;border:1px solid #777;border-radius:4px;color:var(--pagehead)}
+.stage{position:relative;background:var(--scrim);border:1px solid var(--stage);border-radius:8px;padding:30px 40px 28px;overflow:auto}
+.dlg{position:relative;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:920px;padding:16px;background:var(--bg);color:var(--ink);border:1px solid var(--hairs);border-radius:10px;box-shadow:var(--shadow);font-size:14px;line-height:18px}
+.ti{font-size:18px;line-height:28px;font-weight:600}
+.set{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-height:30px}
+.grp{display:flex;align-items:center;gap:8px;white-space:nowrap}.grp>span:first-child{color:var(--muted)}
+.chc{position:relative;height:26px;padding:0 10px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;background:var(--bg)}
+.chc.on{background:var(--sel);font-weight:600}
+.chc.ring{border-color:var(--focus);box-shadow:0 0 0 1px var(--focus),0 0 0 4px var(--halo)}
+.sum{margin-left:auto;color:var(--muted);white-space:nowrap}
+.keep{display:flex;gap:10px;align-items:flex-start;min-height:30px}
+.cbx{position:relative;display:flex;gap:10px;align-items:center;height:30px;white-space:nowrap;flex:none}
+.box{width:16px;height:16px;border:1px solid var(--cb);border-radius:4px;background:var(--field)}
+.keep .hint{flex:1;color:var(--muted);padding-top:6px}
+.note{display:flex;gap:10px;padding:8px 12px;border:1px solid var(--hair);border-radius:8px;background:var(--field)}
+.note .en{display:flex;flex-wrap:wrap;gap:0 16px}
+.note .en b{position:relative;font-weight:500;text-decoration:underline}
+.tbl{border:1px solid var(--hair);border-radius:6px;background:var(--field);overflow:hidden;position:relative}
+table.g{border-collapse:collapse;table-layout:fixed}
+.g th{height:48px;padding:8px 10px 0;text-align:left;vertical-align:top;background:var(--head);border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);font-weight:400;line-height:16px;position:relative}
+.g th .l{display:flex;justify-content:space-between;align-items:center;height:16px;font-weight:600}
+.g th .f{height:16px;font-size:12px;color:var(--muted)}
+.g th.on{background:var(--sel);box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 2px 0 var(--ink)}
+.g th.on .l{font-weight:700}.g th.on .f{color:var(--ink)}
+.g th.on::after{content:"";position:absolute;left:3px;right:3px;top:3px;bottom:3px;border-radius:1px;box-shadow:inset 0 0 0 2px var(--focus)}
+.g td{height:22px;line-height:22px;padding:0 8px;border-right:1px solid var(--hair);white-space:nowrap}
+.g tbody tr:nth-child(even) td{background:var(--wash)}
+.g td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink)}
+.g tbody tr:last-child td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 -2px 0 var(--ink)}
+.pill{padding:0 5px;border:1px solid currentColor;border-radius:9px;font-size:12px;font-weight:400;line-height:14px}
+.sb{height:10px;border-top:1px solid var(--hair)}
+.pnl{display:flex;gap:16px;min-height:90px;padding:8px 12px;border:1px solid var(--hair);border-radius:6px;background:var(--field)}
+.pl{flex:none;width:240px}.pl .lbl{color:var(--muted)}
+.rad{position:relative;display:flex;align-items:center;gap:10px;height:24px}
+.dot{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--cb);background:var(--field);display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--pri)}.dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--pri)}
+.pr .tt{font-weight:600}
+.foot{display:flex;align-items:center;gap:8px;min-height:34px}
+.foot .h{flex:1;font-size:12px;line-height:16px;color:var(--muted)}
+.btn{position:relative;height:30px;min-width:80px;padding:0 14px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:500;background:var(--bg)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--prifg);font-weight:600}
+.grip{position:absolute;right:4px;bottom:4px;width:12px;height:12px;color:var(--cb)}
+.n{position:absolute;z-index:4;left:-9px;top:-11px;min-width:20px;height:20px;border-radius:10px;border:1.5px solid var(--mark);background:var(--bg);color:var(--mark);font:600 11px/17px system-ui,sans-serif;text-align:center}
+.nx{position:absolute;z-index:4;right:0;bottom:-26px;height:20px;padding:0 6px;border-radius:10px;border:1.5px dashed var(--muted);background:var(--bg);color:var(--muted);font:600 11px/17px system-ui,sans-serif;white-space:nowrap}
+table.k{border-collapse:collapse;font-size:12px;max-width:980px;margin-top:6px}
+.k th,.k td{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top;color:var(--pagefg)}
+.k th{color:var(--pagehead)}
+</style></head><body class="t-dark">
+<h1>CSV Open dialog, keyboard</h1>
+<p class="lead">Nothing here is new: the focus order, every key and every action of the dialog stay as they are today. The resize handles are pointer only and take no focus. Numbers in rings are the Tab order; the strip (12) shows its keyboard focus line, the 2 px inner line of the selected column header.</p>
+
+<figure><div class="stage"><div class="dlg" role="dialog" aria-label="Open customers.csv">
+<div class="ti">Open customers.csv</div>
+<div class="set">
+<div class="grp"><span>Separator</span><span class="chc on">&#10003; comma<span class="n">1</span></span><span class="chc">semicolon<span class="n">2</span></span><span class="chc">tab<span class="n">3</span></span><span class="chc">pipe<span class="n">4</span></span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5<span class="n">5</span></span><span class="chc">1,5<span class="n">6</span></span></div>
+<div class="grp"><span>Dates</span><span class="chc on">&#10003; d/m/y<span class="n">7</span></span><span class="chc">m/d/y<span class="n">8</span></span></div>
+<div class="sum">UTF-8, 1,203 rows, 5 columns</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Keep everything as text<span class="n">9</span></div><div class="hint">Every value opens exactly as written, like Do not detect data types in Excel.</div></div>
+<div class="note"><div><div>These columns were set to Text so their values stay exactly as written:</div><div class="en"><b>A Code (starts with 0)<span class="n">10</span></b><b>C Id (more than 15 digits)<span class="n">11</span></b></div></div></div>
+<div class="tbl"><table class="g">
+<colgroup><col style="width:120px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A <span class="pill">auto</span></div><div class="f">Text</div><span class="n" style="left:auto;right:6px;top:25px">12</span></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C</div><div class="f">General</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody><tr><td class="on">Code</td><td>Name</td><td>Amount</td><td>Date</td><td>City</td></tr>
+<tr><td class="on">00123</td><td>Ana Ruiz</td><td>1250.00</td><td>2026-03-04</td><td>Madrid</td></tr>
+<tr><td class="on">00124</td><td>Luis Pons</td><td>980.50</td><td>2026-03-04</td><td>Sevilla</td></tr></tbody></table><div class="sb"></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Column data format</div><div class="rad"><span class="dot"></span>General</div><div class="rad"><span class="dot on"></span>Text<span class="n" style="left:100px;top:2px">13</span></div></div>
+<div class="pr"><div class="tt">Column A: Code</div><div>Set to Text automatically because values start with 0, for example 00123 (row 1).</div></div></div>
+<div class="foot"><div class="h">Left and Right: choose a column. Space: switch Text and General. Enter: Open. Esc: Cancel.</div><span class="btn">Cancel<span class="n">14</span></span><span class="btn pri">Open<span class="n">15</span></span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+<span class="nx">grip: no Tab stop</span>
+</div></div>
+<figcaption><b>Tab order, left to right and top to bottom.</b> 1 to 4 separator, 5 and 6 decimal mark, 7 and 8 date order (5 to 8 are skipped while Keep everything as text is on), 9 the checkbox, 10 and 11 the note entries (up to three, the last may be <code>+N more</code>; none when the note is a plain sentence), 12 the column strip (one stop; arrows move inside it), 13 the format radios (one stop, skipped while Keep everything as text is on), 14 Cancel, 15 Open. Tab wraps from the last stop (15 here; 16 when the note has a third entry) to 1, Shift+Tab from 1 to the last. The dashed mark under the corner says the resize grip is not in this order.</figcaption></figure>
+
+<h2>Keys and actions</h2>
+<table class="k">
+<tr><th>Key</th><th>Where</th><th>Action</th><th>Result</th></tr>
+<tr><td><kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>anywhere in the dialog</td><td><code>FocusNextControl</code>, <code>FocusPreviousControl</code></td><td>moves along the order above and wraps; focus never leaves the dialog</td></tr>
+<tr><td><kbd>Left</kbd>, <kbd>Right</kbd></td><td>not on the radios</td><td><code>CsvColumnLeft</code>, <code>CsvColumnRight</code></td><td>select the previous or next column; the strip scrolls to it</td></tr>
+<tr><td><kbd>Home</kbd>, <kbd>End</kbd></td><td>anywhere</td><td><code>CsvColumnFirst</code>, <code>CsvColumnLast</code></td><td>first or last column</td></tr>
+<tr><td><kbd>Page Up</kbd>, <kbd>Page Down</kbd></td><td>anywhere</td><td><code>CsvColumnPageBack</code>, <code>CsvColumnPageForward</code></td><td>move by the number of columns that fit the strip; with a wider dialog a page is longer</td></tr>
+<tr><td><kbd>Up</kbd>, <kbd>Down</kbd></td><td>not on the radios</td><td><code>ScrollCsvPreviewUp</code>, <code>ScrollCsvPreviewDown</code></td><td>scroll the middle part one row when the dialog is too short for it; nothing otherwise</td></tr>
+<tr><td><kbd>Left</kbd>, <kbd>Right</kbd>, <kbd>Up</kbd>, <kbd>Down</kbd></td><td>on the radios</td><td><code>SwitchColumnFormat</code></td><td>switch General and Text for the selected column</td></tr>
+<tr><td><kbd>Space</kbd></td><td>not on a control</td><td><code>SwitchColumnFormat</code></td><td>same; on a choice button or the checkbox Space activates it</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>G</kbd>, <kbd>Alt</kbd>+<kbd>T</kbd>, <kbd>Alt</kbd>+<kbd>K</kbd></td><td>anywhere; not on macOS (Excel for Mac has none)</td><td><code>SetColumnGeneral</code>, <code>SetColumnText</code>, <code>ToggleKeepAllAsText</code></td><td>General, Text, Keep everything as text; in Spanish the letters are the same (G, T, K) and the underline shows while Alt is held</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>not on a control (a control activates itself)</td><td><code>ConfirmCsvImport</code></td><td>Open</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>anywhere</td><td><code>CancelCsvImport</code></td><td>cancel the import; while a resize drag is in progress it cancels the drag first and restores the size at the press</td></tr>
+<tr><td>pointer press</td><td>on a resize handle</td><td>none</td><td>no ring (<code>InputMode::Pointer</code>); if keyboard focus is outside the dialog the dialog takes it, so Esc reaches <code>CancelCsvImport</code>; if it is on a control inside, it stays there</td></tr>
+<tr><td>none</td><td>resize</td><td>none</td><td>pointer only; Excel's Text Import Wizard has no resize at all and the Windows system menu is not part of Zenkai's dialogs</td></tr>
+</table>
+</body></html>
