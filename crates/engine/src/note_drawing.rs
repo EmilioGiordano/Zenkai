@@ -2,6 +2,8 @@
 // and written anew from the notes, never edited in place: Excel's VML need not be
 // well-formed, and a note's own size and position go back to Excel's default.
 
+use std::fmt::{self, Write};
+
 use roxmltree::{Document, Node};
 use zenkai_types::{CellPos, ColIdx, RowIdx};
 
@@ -12,6 +14,8 @@ const SHAPE_PREFIX: &str = "_x0000_s";
 // The shape blocks Excel writes in o:idmap are numbers below 1024 / 1024 each; a list this
 // long is no file Excel wrote.
 const MAX_IDMAP_CHARS: usize = 256;
+// What one note shape below takes, rounded up, so the drawing grows once.
+const SHAPE_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Shown {
@@ -92,25 +96,32 @@ fn note_shape_read(shape: Node) -> Option<Shape> {
 }
 
 // Excel's note shapes for the notes `placed`: shape number, how it shows and its cell.
-pub(crate) fn drawing(idmap: &str, placed: impl Iterator<Item = (u32, Shown, CellPos)>) -> String {
-    let mut xml = String::from(concat!(
+pub(crate) fn drawing(
+    idmap: &str,
+    placed: impl Iterator<Item = (u32, Shown, CellPos)>,
+) -> Result<String, fmt::Error> {
+    let (fewest, most) = placed.size_hint();
+    let shapes = most.unwrap_or(fewest);
+    let mut xml = String::with_capacity(SHAPE_BYTES.saturating_mul(shapes.saturating_add(1)));
+    xml.push_str(concat!(
         r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
         r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
         r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#
     ));
-    xml.push_str(&format!(
+    write!(
+        xml,
         r#"<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="{idmap}"/></o:shapelayout>"#
-    ));
+    )?;
     xml.push_str(concat!(
         r#"<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" "#,
         r#"path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/>"#,
         r#"<v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"#
     ));
     for (z, (number, shown, at)) in placed.enumerate() {
-        xml.push_str(&note_shape(number, shown, at, z + 1));
+        note_shape(&mut xml, number, shown, at, z + 1)?;
     }
     xml.push_str("</xml>");
-    xml
+    Ok(xml)
 }
 
 // Excel's default box for a note: from the column right of its cell and the row above it,
@@ -136,9 +147,9 @@ fn anchor(at: CellPos) -> [u32; 8] {
     [left, 15, top, top_offset, right, 15, bottom, reach % 20]
 }
 
-fn note_shape(number: u32, shown: Shown, at: CellPos, z: usize) -> String {
-    let [left, left_offset, top, top_offset, ..] = anchor(at);
-    let anchor = anchor(at).map(|value| value.to_string()).join(", ");
+fn note_shape(xml: &mut String, number: u32, shown: Shown, at: CellPos, z: usize) -> fmt::Result {
+    let anchor = anchor(at);
+    let [left, left_offset, top, top_offset, ..] = anchor;
     // Points: 0.75 per pixel, 48 per default column and 15 per default row.
     let margin_left = f64::from(left) * 48.0 + f64::from(left_offset) * 0.75;
     let margin_top = f64::from(top) * 15.0 + f64::from(top_offset) * 0.75;
@@ -146,7 +157,8 @@ fn note_shape(number: u32, shown: Shown, at: CellPos, z: usize) -> String {
         Shown::Always => ("visible", "<x:Visible/>"),
         Shown::OnHover => ("hidden", ""),
     };
-    format!(
+    write!(
+        xml,
         concat!(
             r##"<v:shape id="{prefix}{id}" type="#_x0000_t202" "##,
             r#"style="position:absolute;margin-left:{margin_left}pt;margin-top:{margin_top}pt;"#,
@@ -155,7 +167,8 @@ fn note_shape(number: u32, shown: Shown, at: CellPos, z: usize) -> String {
             r#"<v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/>"#,
             r#"<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div>"#,
             r#"</v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/>"#,
-            r#"<x:Anchor>{anchor}</x:Anchor><x:AutoFill>False</x:AutoFill>"#,
+            r#"<x:Anchor>{a0}, {a1}, {a2}, {a3}, {a4}, {a5}, {a6}, {a7}</x:Anchor>"#,
+            r#"<x:AutoFill>False</x:AutoFill>"#,
             r#"<x:Row>{row}</x:Row><x:Column>{column}</x:Column>{visible}</x:ClientData></v:shape>"#
         ),
         prefix = SHAPE_PREFIX,
@@ -164,7 +177,14 @@ fn note_shape(number: u32, shown: Shown, at: CellPos, z: usize) -> String {
         margin_top = margin_top,
         z = z,
         visibility = visibility,
-        anchor = anchor,
+        a0 = anchor[0],
+        a1 = anchor[1],
+        a2 = anchor[2],
+        a3 = anchor[3],
+        a4 = anchor[4],
+        a5 = anchor[5],
+        a6 = anchor[6],
+        a7 = anchor[7],
         row = at.row.get(),
         column = at.col.get(),
         visible = visible,

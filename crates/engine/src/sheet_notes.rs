@@ -191,10 +191,8 @@ impl Notes {
             .notes
             .iter()
             .filter_map(|note| note.at.map(|at| (note.shape, note.shown, at)));
-        parts.push((
-            self.drawing.to_string(),
-            drawing(&self.idmap, placed).into_bytes(),
-        ));
+        let vml = drawing(&self.idmap, placed).map_err(|_| changed())?;
+        parts.push((self.drawing.to_string(), vml.into_bytes()));
         Ok(parts)
     }
 }
