@@ -161,6 +161,31 @@ fn negative_currencies() {
 }
 
 #[test]
+fn negative_currency_exponents_keep_their_sign() {
+    assert_eq!(
+        parse("-$1E3", &["$"]),
+        Ok((-1000.0, Some("0.00E+00".to_string())))
+    );
+    assert_eq!(
+        parse("$-1E3", &["$"]),
+        Ok((-1000.0, Some("0.00E+00".to_string())))
+    );
+    assert_eq!(
+        parse("-1E3$", &["$"]),
+        Ok((-1000.0, Some("0.00E+00".to_string())))
+    );
+    assert_eq!(
+        parse("$1E3", &["$"]),
+        Ok((1000.0, Some("0.00E+00".to_string())))
+    );
+    assert_eq!(
+        parse("1E3$", &["$"]),
+        Ok((1000.0, Some("0.00E+00".to_string())))
+    );
+    assert!(parse("($1E3)", &["$"]).is_err());
+}
+
+#[test]
 fn errors() {
     // Strings are not numbers
     assert_eq!(parse("One", &["$"]), Err(PARSE_ERROR_MSG.to_string()));
