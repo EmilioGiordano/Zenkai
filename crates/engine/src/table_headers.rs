@@ -3,6 +3,7 @@
 // longer match is written without its relationships, which drops its tables.
 
 use ironcalc::base::types::{Cell, Table, Workbook, Worksheet};
+use zenkai_types::Range;
 
 use crate::sheet_elements::cell_position;
 
@@ -17,6 +18,33 @@ pub(crate) fn headers_match(book: &Workbook, sheet: &Worksheet) -> bool {
     tables_on(book, sheet)
         .into_iter()
         .all(|table| header_matches(book, sheet, table))
+}
+
+pub(crate) fn header_matches_at(
+    book: &Workbook,
+    sheet: &Worksheet,
+    range: Range,
+    header_rows: u32,
+    columns: &[String],
+) -> bool {
+    if header_rows == 0 {
+        return true;
+    }
+    if columns.len() != usize::from(range.cols()) {
+        return false;
+    }
+    let Ok(row) = i32::try_from(range.start.row.get() + 1) else {
+        return false;
+    };
+    let first_column = u32::from(range.start.col.get()) + 1;
+    columns.iter().enumerate().all(|(offset, name)| {
+        let cell = u32::try_from(offset)
+            .ok()
+            .and_then(|offset| first_column.checked_add(offset))
+            .and_then(|column| i32::try_from(column).ok())
+            .and_then(|column| sheet.sheet_data.get(row, column));
+        cell_text(book, cell).as_deref() == Some(name.as_str())
+    })
 }
 
 fn header_matches(book: &Workbook, sheet: &Worksheet, table: &Table) -> bool {
