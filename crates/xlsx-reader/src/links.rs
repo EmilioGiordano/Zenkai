@@ -79,7 +79,7 @@ fn percent_decoded(text: &str) -> Option<String> {
 
 // Part names are compared without case, as the package format does. Targets are read as
 // leniently as any reader might, so an oddly spelled target cannot hide what it points at.
-fn resolve(source: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve(source: &str, target: &str) -> Option<String> {
     let without_fragment = target.split('#').next().unwrap_or_default();
     let target = percent_decoded(&without_fragment.replace('\\', "/"))?;
     if let Some(absolute) = target.strip_prefix('/') {
@@ -101,7 +101,7 @@ fn resolve(source: &str, target: &str) -> Option<String> {
 
 // An entry name spelled as `resolve` spells targets, so two spellings of one part collide
 // and count as a part stored twice.
-fn normalized(name: &str) -> String {
+pub(crate) fn normalized(name: &str) -> String {
     name.replace('\\', "/")
         .split('/')
         .filter(|segment| !segment.is_empty() && *segment != ".")
