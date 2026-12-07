@@ -59,7 +59,10 @@ fn write_book_with_tables(path: &Path, book: &Workbook, extras: &[ExtraSheetPart
             ));
         }
         if !rels_body.is_empty() {
-            let rels_path = format!("xl/worksheets/_rels/sheet{}.xml.rels", extra.sheet_index + 1);
+            let rels_path = format!(
+                "xl/worksheets/_rels/sheet{}.xml.rels",
+                extra.sheet_index + 1
+            );
             let rels_xml = format!(
                 r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_RELS}">{rels_body}</Relationships>"#
             );
@@ -99,11 +102,8 @@ fn write_book_with_tables(path: &Path, book: &Workbook, extras: &[ExtraSheetPart
                             let end = at + "</autoFilter>".len();
                             text.insert_str(end, &block);
                         } else {
-                            text = text.replacen(
-                                "</sheetData>",
-                                &format!("</sheetData>{block}"),
-                                1,
-                            );
+                            text =
+                                text.replacen("</sheetData>", &format!("</sheetData>{block}"), 1);
                         }
                     }
                     let mut tail = String::new();
@@ -171,6 +171,7 @@ fn sample_table_xml(
             r#"</table>"#
         ),
         main = MAIN,
+        id = id,
         name = name,
         range = range,
         filter = filter,
@@ -271,10 +272,7 @@ fn shift_table_rows_and_columns_updates_xml_sheet_filter_and_reopens() {
     );
     assert!(sheet_xml.contains("<tableParts"), "{sheet_xml}");
     let workbook_xml = read_zip_text(&path, "xl/workbook.xml").unwrap();
-    assert!(
-        workbook_xml.contains("Sheet1!$I$4:$J$6"),
-        "{workbook_xml}"
-    );
+    assert!(workbook_xml.contains("Sheet1!$I$4:$J$6"), "{workbook_xml}");
 
     let mut reopened = open_xlsx(&path).unwrap().workbook;
     assert_eq!(reopened.cell(sheet, pos("D9")).number, Some(60.0));
@@ -349,7 +347,8 @@ fn cross_sheet_move_shifts_table_formulas_without_dropping_tables() {
             r#"<tableColumn id="2" name="Price"/>"#,
             r#"<tableColumn id="3" name="Total"><calculatedColumnFormula>[@Price]*Sheet2!$A$1</calculatedColumnFormula></tableColumn>"#,
             r#"</tableColumns></table>"#
-        )
+        ),
+        MAIN = MAIN,
     );
     write_book_with_tables(
         &path,
@@ -375,7 +374,8 @@ fn cross_sheet_move_shifts_table_formulas_without_dropping_tables() {
     let table_xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
     assert!(table_xml.contains(r#"ref="B2:D4""#), "{table_xml}");
     assert!(
-        table_xml.contains("<calculatedColumnFormula>[@Price]*Sheet2!$A$3</calculatedColumnFormula>"),
+        table_xml
+            .contains("<calculatedColumnFormula>[@Price]*Sheet2!$A$3</calculatedColumnFormula>"),
         "{table_xml}"
     );
 }

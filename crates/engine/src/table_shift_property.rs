@@ -200,7 +200,8 @@ fn write_table_book(path: &Path) {
             r#"<tableColumn id="2" name="Qty" totalsRowFunction="sum"><totalsRowFormula>SUM(D5:D8)</totalsRowFormula></tableColumn>"#,
             r#"<tableColumn id="3" name="Amt" totalsRowFunction="custom"><calculatedColumnFormula>[@Qty]*2</calculatedColumnFormula><totalsRowFormula>SUBTOTAL(109,[Amt])</totalsRowFormula></tableColumn>"#,
             r#"</tableColumns><tableStyleInfo name="TableStyleMedium2"/></table>"#
-        )
+        ),
+        MAIN = MAIN,
     );
     let rels_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_RELS}"><Relationship Id="rId1" Type="{REL_NS}/table" Target="../tables/table1.xml"/></Relationships>"#
