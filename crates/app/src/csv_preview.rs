@@ -1,8 +1,10 @@
 mod columns;
 mod controls;
 mod details;
+mod edges;
 mod fit;
 mod render;
+mod resize;
 mod table;
 mod words;
 
@@ -92,6 +94,9 @@ pub struct CsvPreview {
     alt_held: bool,
     rows_shown: usize,
     section_scrolls: bool,
+    // The size the user dragged the dialog to, kept while it is open.
+    choice: Option<resize::Choice>,
+    drag: Option<resize::Drag>,
     sizes: Option<(Pixels, Rc<Vec<Size<Pixels>>>)>,
     focus: FocusHandle,
     strip: FocusHandle,
@@ -142,6 +147,8 @@ impl CsvPreview {
             alt_held: false,
             rows_shown: columns::SAMPLE_ROWS,
             section_scrolls: false,
+            choice: None,
+            drag: None,
             sizes: None,
             focus: cx.focus_handle(),
             strip: cx.focus_handle().tab_stop(true),

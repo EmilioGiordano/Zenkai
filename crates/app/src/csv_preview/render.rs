@@ -8,6 +8,7 @@ use zenkai_i18n::t;
 
 use super::columns::Format;
 use super::controls::{RING_REACH, labelled};
+use super::resize::Choice;
 use super::words;
 use super::{
     CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS,
@@ -79,8 +80,10 @@ fn activation(
 
 impl Render for CsvPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = f32::from(window.rem_size()) / 16.0;
-        let fitted = fit::fit(f32::from(window.viewport_size().height), scale);
+        let (frame, scale) = Self::window_frame(window);
+        self.choice = Choice::at_scale(self.choice, scale);
+        let shown = frame.size(self.choice, scale);
+        let fitted = fit::fit(shown.height, scale);
         self.rows_changed(fitted.rows);
         self.section_scrolls = fitted.scrolls;
         self.keep_focus(window, cx);
@@ -93,6 +96,7 @@ impl Render for CsvPreview {
         let title = self.render_title(cx);
         let footer = self.render_footer(window, cx);
         let calm = Calm::of(cx);
+        let edges = self.render_edges(&frame, &calm, cx);
         let section = v_flex()
             .id("csv-section")
             .track_scroll(&self.section_scroll)
@@ -113,7 +117,13 @@ impl Render for CsvPreview {
             .shell(v_flex())
             .key_context("CsvPreview")
             .track_focus(&self.focus)
+            .relative()
             .occlude()
+            .on_action(cx.listener(|this, _: &CancelCsvImport, _, cx| {
+                if !this.cancel_drag(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &CsvColumnLeft, _, cx| this.select_offset(-1, cx)))
             .on_action(cx.listener(|this, _: &CsvColumnRight, _, cx| this.select_offset(1, cx)))
             .on_action(cx.listener(|this, _: &CsvColumnFirst, _, cx| this.select(0, cx)))
@@ -155,18 +165,18 @@ impl Render for CsvPreview {
                     cx.notify();
                 }
             }))
-            .w(rem_px(920.0))
-            .max_w_full()
-            .h(px(fitted.height))
+            .w(px(shown.width))
+            .h(px(shown.height))
             .p_4()
             .text_sm()
             .gap_3()
             .child(title)
             .child(section)
-            .child(footer);
+            .child(footer)
+            .children(edges);
         div()
             .absolute()
-            .top(px(fitted.top))
+            .top(px(frame.top))
             .left_0()
             .right_0()
             .flex()
