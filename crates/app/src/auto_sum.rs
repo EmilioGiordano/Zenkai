@@ -444,7 +444,11 @@ pub fn write_totals(
 ) -> Result<(), EngineError> {
     workbook.as_one_undo_step(|workbook| {
         for total in totals {
-            workbook.set_input(sheet, total.target, &aggregate.formula(total.source, filter))?;
+            workbook.set_input(
+                sheet,
+                total.target,
+                &aggregate.formula(total.source, filter),
+            )?;
         }
         Ok(())
     })
@@ -579,7 +583,10 @@ mod tests {
             Aggregate::Max.formula(range("B2:D5"), FilterState::Unfiltered),
             "=MAX(B2:D5)"
         );
-        assert_eq!(Aggregate::Min.empty_formula(FilterState::Unfiltered), "=MIN()");
+        assert_eq!(
+            Aggregate::Min.empty_formula(FilterState::Unfiltered),
+            "=MIN()"
+        );
     }
 
     #[test]
@@ -1214,7 +1221,14 @@ mod tests {
             )
             .unwrap()
         };
-        write_totals(&mut workbook, sheet, aggregate, FilterState::Unfiltered, &found).unwrap();
+        write_totals(
+            &mut workbook,
+            sheet,
+            aggregate,
+            FilterState::Unfiltered,
+            &found,
+        )
+        .unwrap();
         let value = |workbook: &Workbook, a1: &str| workbook.cell(sheet, pos(a1)).number;
         let expected: &[(&str, f64)] = match aggregate {
             Aggregate::Sum => &[
@@ -1345,15 +1359,28 @@ mod tests {
                 )
                 .unwrap()
             };
-            write_totals(&mut workbook, sheet, aggregate, FilterState::Filtered, &found).unwrap();
-            assert_eq!(workbook.input(sheet, pos("B6")), format!("=SUBTOTAL({code},B2:B5)"));
+            write_totals(
+                &mut workbook,
+                sheet,
+                aggregate,
+                FilterState::Filtered,
+                &found,
+            )
+            .unwrap();
+            assert_eq!(
+                workbook.input(sheet, pos("B6")),
+                format!("=SUBTOTAL({code},B2:B5)")
+            );
             let got = workbook.cell(sheet, pos("B6")).number.unwrap_or(f64::NAN);
             assert!((got - want).abs() < 1e-9, "{aggregate:?}: {got} != {want}");
 
             workbook.undo().unwrap();
             assert_eq!(workbook.input(sheet, pos("B6")), "");
             workbook.redo().unwrap();
-            assert_eq!(workbook.input(sheet, pos("B6")), format!("=SUBTOTAL({code},B2:B5)"));
+            assert_eq!(
+                workbook.input(sheet, pos("B6")),
+                format!("=SUBTOTAL({code},B2:B5)")
+            );
         }
     }
 }

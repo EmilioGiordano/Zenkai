@@ -156,9 +156,7 @@ fn filtered_amounts() -> Workbook {
 }
 
 fn number_at(app: &mut Harness<'_>, a1: &str) -> Option<f64> {
-    app.with_workbook(|workbook, sheet| {
-        workbook.cell(sheet, CellPos::parse_a1(a1).unwrap()).number
-    })
+    app.with_workbook(|workbook, sheet| workbook.cell(sheet, CellPos::parse_a1(a1).unwrap()).number)
 }
 
 fn assert_filtered_autosum(
@@ -181,11 +179,15 @@ fn assert_filtered_autosum(
 }
 
 #[gpui_kit::test]
-fn autosum_on_a_filtered_list_writes_subtotal_for_every_kind_and_undoes(
-    cx: &mut TestAppContext,
-) {
+fn autosum_on_a_filtered_list_writes_subtotal_for_every_kind_and_undoes(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, filtered_amounts());
-    assert_filtered_autosum(&mut app, "B2:B6", actions::AutoSum, "=SUBTOTAL(109,B2:B6)", 30.0);
+    assert_filtered_autosum(
+        &mut app,
+        "B2:B6",
+        actions::AutoSum,
+        "=SUBTOTAL(109,B2:B6)",
+        30.0,
+    );
     assert_filtered_autosum(
         &mut app,
         "B2:B6",
