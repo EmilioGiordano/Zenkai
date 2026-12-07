@@ -1038,6 +1038,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
   `copy_within_stops_at_the_given_last_row_and_column` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- `parse_formatted_number` keeps the minus of a `-<currency>` input with an exponent:
+  `-$1E3` entered 1000 instead of -1000. The `$-1E3` and `-1E3$` combinations already
+  kept theirs, and parenthesised inputs stay rejected (`src/formatter/format.rs`).
+  Stands on its own. Tests: `negative_currency_exponents_keep_their_sign` in
+  `src/formatter/test/test_parse_formatted_number.rs`, `test_negative_currency_exponent`
+  in `src/test/test_set_user_input.rs`.
 
 Zenkai-only, not for upstream:
 
