@@ -13,11 +13,12 @@ use std::sync::Arc;
 
 use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
-use zenkai_xlsx_reader::{SheetLink, SheetLinks};
+use zenkai_xlsx_reader::{NoteParts, SheetLink, SheetLinks};
 
 use crate::file::Unsupported;
 use crate::preflight::element_kind;
 use crate::saved::Remains;
+use crate::sheet_notes::Notes;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -236,6 +237,9 @@ impl ElementBudget {
 pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
+    // The notes the relationships point at, which a move takes to their new cells. Only
+    // while `linked` is kept and holds nothing else.
+    notes: Option<Notes>,
 }
 
 impl Elements {
@@ -315,6 +319,7 @@ impl Elements {
                 pointed: Pointed::AnySheet,
             }),
             standalone,
+            notes: None,
         }
     }
 
@@ -444,6 +449,7 @@ impl Elements {
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
+                notes: None,
             },
             // Zenkai keeps ignoredErrors in step with the model, so a whole save writes it too.
             Remains::Nothing => Elements {
@@ -454,6 +460,7 @@ impl Elements {
                     .filter(|element| element.name == "ignoredErrors")
                     .cloned()
                     .collect(),
+                notes: None,
             },
         }
     }
@@ -475,11 +482,32 @@ impl Elements {
         }
     }
 
+    // The note parts the relationships point at, as the package was read. Kept only when
+    // nothing else points into the relationships but the legacyDrawing that shows them.
+    pub fn notes_read(&mut self, parts: &NoteParts) {
+        let Linked::Kept { elements, .. } = &self.linked else {
+            return;
+        };
+        let [drawing] = elements.as_slice() else {
+            return;
+        };
+        if drawing.name != "legacyDrawing"
+            || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
+        {
+            return;
+        }
+        self.notes = Notes::read(parts);
+    }
+
+    pub(crate) fn notes(&self) -> Option<&Notes> {
+        self.notes.as_ref()
+    }
+
     // Rows or columns were inserted or deleted on this sheet. The parts the relationships
-    // point at (drawing anchors, table ranges, pivot locations, comment cells) name rows and
-    // columns Zenkai cannot shift, so they all go. The ignored numbers go too, out of what an
-    // undo brings back: `IgnoredNumbers` moves them, both ways, and the caller writes them
-    // again.
+    // point at (drawing anchors, table ranges, pivot locations) name rows and columns Zenkai
+    // cannot shift, so they all go, unless they are notes alone, which move with their
+    // cells. The ignored numbers go too, out of what an undo brings back: `IgnoredNumbers`
+    // moves them, both ways, and the caller writes them again.
     pub fn moved(&mut self, op: LineOp) -> Option<Elements> {
         let axis = match op.axis {
             LineAxis::Row => Axis::Rows,
@@ -494,7 +522,10 @@ impl Elements {
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
-        self.linked = Linked::Dropped;
+        match &mut self.notes {
+            Some(notes) => notes.shift(op),
+            None => self.linked = Linked::Dropped,
+        }
         self.standalone.retain(|e| e.reach.survives(axis, from));
         before
     }
@@ -508,6 +539,7 @@ impl Elements {
         let before = changed.then(|| self.clone());
         if !linked_stays {
             self.linked = Linked::Dropped;
+            self.notes = None;
         }
         self.standalone.retain(|e| e.reach != Reach::Workbook);
         before
@@ -516,6 +548,15 @@ impl Elements {
 
 fn in_main(node: Node) -> bool {
     node.tag_name().namespace() == Some(MAIN)
+}
+
+// The relationship id an element rebuilt by `rebuild` points at.
+fn relationship_id(xml: &str) -> Option<String> {
+    let declared =
+        format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{xml}</worksheet>"#);
+    let document = roxmltree::Document::parse(&declared).ok()?;
+    let element = document.root_element().children().find(Node::is_element)?;
+    element.attribute((RELATIONSHIPS, "id")).map(str::to_string)
 }
 
 fn ignored_errors_reach(xml: &str) -> Reach {
@@ -779,7 +820,7 @@ mod tests {
     use std::sync::Arc;
 
     use zenkai_types::{LineAxis, LineChange, LineOp};
-    use zenkai_xlsx_reader::{SheetLink, SheetLinks};
+    use zenkai_xlsx_reader::{NotePart, NoteParts, SheetLink, SheetLinks};
 
     use super::{
         ElementBudget, Elements, MAX_ELEMENT_BYTES, MAX_WORKBOOK_ELEMENT_BYTES, Place,
@@ -1435,5 +1476,81 @@ mod tests {
         for formula in ["A1", r#""a"b""#, r#"""#, "inf", "NaN", r#""a"&B1"#] {
             assert!(!is_literal(formula), "{formula}");
         }
+    }
+
+    fn note_parts(drawing_id: &str) -> NoteParts {
+        let part = |name: &str, text: &str| NotePart {
+            name: name.to_string(),
+            text: text.to_string(),
+        };
+        NoteParts {
+            comments: part(
+                "xl/comments1.xml",
+                concat!(
+                    r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+                    r#"<commentList><comment ref="A2"><text><t>a</t></text></comment>"#,
+                    r#"</commentList></comments>"#
+                ),
+            ),
+            drawing: part(
+                "xl/drawings/vmldrawing1.vml",
+                concat!(
+                    r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" "#,
+                    r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
+                    r#"xmlns:x="urn:schemas-microsoft-com:office:excel">"#,
+                    r#"<o:shapelayout><o:idmap data="1"/></o:shapelayout>"#,
+                    r#"<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Note">"#,
+                    r#"<x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"#
+                ),
+            ),
+            drawing_id: drawing_id.to_string(),
+            threaded: None,
+        }
+    }
+
+    fn noted(body: &str, drawing_id: &str) -> Elements {
+        let mut sheet = elements(body);
+        sheet.links_read(&known(&[SheetLink::Comments, SheetLink::Drawing]));
+        sheet.notes_read(&note_parts(drawing_id));
+        sheet
+    }
+
+    #[test]
+    fn notes_alone_move_with_their_cells_and_keep_the_relationships() {
+        let mut sheet = noted(r#"<legacyDrawing r:id="rId1"/>"#, "rId1");
+        let read = sheet.notes().unwrap().print();
+        let before = sheet.moved(rows_from(1)).unwrap();
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+        assert_eq!(before.notes().unwrap().print(), read);
+        assert_ne!(sheet.notes().unwrap().print(), read);
+        assert_eq!(sheet.moved_elsewhere(), None);
+        assert!(sheet.notes().is_some());
+        assert_eq!(sheet.left_in(Remains::Unlinked).notes(), None);
+        assert_eq!(sheet.left_in(Remains::Nothing).notes(), None);
+    }
+
+    #[test]
+    fn notes_beside_another_element_in_the_relationships_are_dropped_by_a_move() {
+        let mut beside = noted(
+            r#"<drawing r:id="rId2"/><legacyDrawing r:id="rId1"/>"#,
+            "rId1",
+        );
+        assert_eq!(beside.notes(), None);
+        beside.moved(rows_from(1));
+        assert_eq!(beside.relationships(), Relationships::Dropped);
+        let other_id = noted(r#"<legacyDrawing r:id="rId2"/>"#, "rId1");
+        assert_eq!(other_id.notes(), None);
+        let header = noted(r#"<legacyDrawingHF r:id="rId1"/>"#, "rId1");
+        assert_eq!(header.notes(), None);
+    }
+
+    #[test]
+    fn notes_go_with_relationships_a_move_elsewhere_drops() {
+        let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);
+        sheet.notes_read(&note_parts("rId1"));
+        assert!(sheet.notes().is_some());
+        sheet.moved_elsewhere();
+        assert_eq!(sheet.relationships(), Relationships::Dropped);
+        assert_eq!(sheet.notes(), None);
     }
 }
