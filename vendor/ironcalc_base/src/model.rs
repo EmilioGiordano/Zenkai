@@ -550,7 +550,7 @@ impl<'a> Model<'a> {
             .collect();
         let defined_names = self.workbook.get_defined_names_with_scope();
         let mut parser =
-            new_parser_english(worksheet_names, defined_names, self.workbook.tables.clone());
+            new_parser_english(worksheet_names, defined_names, self.parser.tables().clone());
         let node = parser.parse(body, context);
         if let Node::ParseErrorKind { .. } = node {
             return formula.to_string();
@@ -4411,6 +4411,12 @@ impl<'a> Model<'a> {
             number_fmt,
             number_example,
         }
+    }
+
+    /// Replaces the table definitions the formula parser resolves structured references against
+    /// without changing `self.workbook.tables`.
+    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        self.parser.set_tables(tables);
     }
 
     /// Cycles the references touched by the cursor through the four
