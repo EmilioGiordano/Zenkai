@@ -20,7 +20,7 @@ use crate::error::EngineError;
 use crate::fingerprint::{MAX_ROW, ROWS_PER_BLOCK, SheetPrint, UsedBounds};
 use crate::save::{ModelData, SHEET_BUFFER_BYTES, rejected};
 use crate::save_parts::PartWriter;
-use crate::save_sheet::{bounds_reference, with_row_outline, written_entries, written_height};
+use crate::save_sheet::{bounds_reference, with_row_outline, written_height};
 use crate::sheet_settings::{Carried, Outline};
 
 // The blocks of rows that changed, when the sheet can be written row by row.
@@ -190,7 +190,9 @@ pub(crate) fn row_job(
             spans.get(at).is_some_and(|span| span.first <= row)
         })
     };
-    let styles: Vec<Row> = written_entries(&sheet.rows)
+    let styles: Vec<Row> = sheet
+        .rows
+        .iter()
         .filter(|row| in_spans(row.r))
         .map(|row| Row {
             height: written_height(row.height),
