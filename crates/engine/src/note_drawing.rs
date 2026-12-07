@@ -84,15 +84,30 @@ fn note_shape_read(shape: Node) -> Option<Shape> {
         .attribute((OFFICE, "spid"))
         .or_else(|| shape.attribute("id"))?;
     let shape_number = id.strip_prefix(SHAPE_PREFIX)?.parse().ok()?;
-    let shown = match only_child(data, EXCEL, "Visible") {
-        Some(_) => Shown::Always,
-        None => Shown::OnHover,
-    };
+    let shown = shown(data)?;
     Some(Shape {
         at: CellPos::new(row, column),
         number: shape_number,
         shown,
     })
+}
+
+// x:Visible holds an ST_TrueFalseBlank, blank meaning true; a value outside it, or two of
+// them, is no note to guess about.
+fn shown(data: Node) -> Option<Shown> {
+    let mut visible = data.children().filter(|child| is(*child, EXCEL, "Visible"));
+    let first = visible.next();
+    if visible.next().is_some() {
+        return None;
+    }
+    let Some(first) = first else {
+        return Some(Shown::OnHover);
+    };
+    match first.text().unwrap_or_default().trim() {
+        "" | "t" | "true" | "True" => Some(Shown::Always),
+        "f" | "false" | "False" => Some(Shown::OnHover),
+        _ => None,
+    }
 }
 
 // Excel's note shapes for the notes `placed`: shape number, how it shows and its cell.

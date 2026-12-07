@@ -515,6 +515,49 @@ mod tests {
     }
 
     #[test]
+    fn a_note_shows_always_only_when_its_visible_value_says_so() {
+        for (visible, always) in [
+            ("<x:Visible/>", true),
+            ("<x:Visible>True</x:Visible>", true),
+            ("<x:Visible>t</x:Visible>", true),
+            ("<x:Visible>False</x:Visible>", false),
+            ("<x:Visible>f</x:Visible>", false),
+            ("", false),
+        ] {
+            let vml = drawing(&format!(
+                "{}{}",
+                shape(1025, 1, 1, ""),
+                shape(1026, 4, 2, visible)
+            ));
+            let notes = Notes::read(&parts(COMMENTS, &vml, None)).unwrap();
+            let written = parts_written(&notes);
+            let shown: Vec<bool> = cells_of_shapes(&written[1].1)
+                .into_iter()
+                .map(|(.., shown)| shown)
+                .collect();
+            assert_eq!(shown, [false, always], "{visible}");
+        }
+    }
+
+    #[test]
+    fn a_visible_value_outside_true_false_or_blank_keeps_no_notes() {
+        for visible in [
+            "<x:Visible>maybe</x:Visible>",
+            "<x:Visible>False</x:Visible><x:Visible/>",
+        ] {
+            let vml = drawing(&format!(
+                "{}{}",
+                shape(1025, 1, 1, ""),
+                shape(1026, 4, 2, visible)
+            ));
+            assert!(
+                Notes::read(&parts(COMMENTS, &vml, None)).is_none(),
+                "{visible}"
+            );
+        }
+    }
+
+    #[test]
     fn comment_and_shape_counts_that_differ_keep_no_notes() {
         let one_shape = drawing(&shape(1025, 1, 1, ""));
         assert!(Notes::read(&parts(COMMENTS, &one_shape, None)).is_none());
