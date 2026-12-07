@@ -130,7 +130,7 @@ impl CsvPreview {
         &self,
         frame: &Frame,
         calm: &Calm,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let mut edges: Vec<AnyElement> = Handle::ALL
             .into_iter()
