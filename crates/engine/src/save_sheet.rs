@@ -9,13 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use ironcalc::base::expressions::utils::number_to_column;
-use ironcalc::base::types::Worksheet;
+use ironcalc::base::types::{Row, Worksheet};
 
 use crate::fingerprint::UsedBounds;
 use crate::sheet_elements::Place;
 use crate::sheet_settings::{Outline, SheetSettings, attribute};
 
 const MAX_ROW: i32 = 1_048_576;
+// The height IronCalc gives the entry it makes to hide a row that had none.
+const HIDING_ROW_HEIGHT: f64 = 16.0;
 // Rows stream through in pieces about this large; a piece always ends at a tag end, so
 // a row start tag is never split.
 const PIECE_BYTES: usize = 64 * 1024;
@@ -40,10 +42,14 @@ pub(crate) fn prepare(sheet: &mut Worksheet, settings: Option<&SheetSettings>) -
     for row in outside {
         sheet.sheet_data.remove_row(row);
     }
-    sheet.rows.retain(|row| in_grid(&row.r));
-    for row in &mut sheet.rows {
-        row.height = written_height(row.height);
-    }
+    let kept: Vec<Row> = written_entries(&sheet.rows)
+        .filter(|row| in_grid(&row.r))
+        .map(|row| Row {
+            height: written_height(row.height),
+            ..row.clone()
+        })
+        .collect();
+    sheet.rows = kept;
     let reference = dimension_reference(sheet);
     let outlined = settings
         .map(|s| s.rows.outline.keys().filter_map(|r| i32::try_from(*r).ok()))
@@ -56,6 +62,27 @@ pub(crate) fn prepare(sheet: &mut Worksheet, settings: Option<&SheetSettings>) -
         }
     }
     reference
+}
+
+// Hiding a row gives it an entry that showing it does not take back; written, it would give
+// the row a height the file never had. A repeated entry stays: the first one decides.
+pub(crate) fn written_entries(rows: &[Row]) -> impl Iterator<Item = &Row> {
+    let repeated = |at: usize| {
+        let row = rows[at].r;
+        (at > 0 && rows[at - 1].r == row) || rows.get(at + 1).is_some_and(|next| next.r == row)
+    };
+    rows.iter()
+        .enumerate()
+        .filter(move |(at, row)| !is_unset(row) || repeated(*at))
+        .map(|(_, row)| row)
+}
+
+fn is_unset(row: &Row) -> bool {
+    !row.hidden
+        && !row.custom_height
+        && !row.custom_format
+        && row.s == 0
+        && row.height == HIDING_ROW_HEIGHT
 }
 
 pub(crate) fn written_height(height: f64) -> f64 {
@@ -607,6 +634,34 @@ mod tests {
         assert_eq!(rows, [2, 5, 7, 9]);
         let heights: Vec<(i32, f64)> = sheet.rows.iter().map(|r| (r.r, r.height)).collect();
         assert_eq!(heights, [(5, 409.5), (9, 15.0)]);
+    }
+
+    #[test]
+    fn the_entry_hiding_a_row_makes_is_not_written_once_the_row_is_shown() {
+        use ironcalc::base::types::Row;
+        let entry = |r, height, custom_height, hidden| Row {
+            r,
+            height,
+            custom_format: false,
+            custom_height,
+            s: 0,
+            hidden,
+        };
+        let rows = [
+            entry(1, 16.0, false, false),
+            entry(2, 16.0, true, false),
+            entry(3, 16.0, false, true),
+            entry(4, 30.0, false, false),
+            entry(5, 16.0, false, false),
+            entry(5, 20.0, true, false),
+        ];
+        let written: Vec<(i32, f64)> = super::written_entries(&rows)
+            .map(|row| (row.r, row.height))
+            .collect();
+        assert_eq!(
+            written,
+            [(2, 16.0), (3, 16.0), (4, 30.0), (5, 16.0), (5, 20.0)]
+        );
     }
 
     #[test]
