@@ -460,6 +460,7 @@ pub struct Carried {
 }
 
 impl Carried {
+    #[cfg(test)]
     pub fn new(sheets: HashMap<u32, SheetSettings>) -> Carried {
         Carried::with_tables(sheets, HashMap::new())
     }
@@ -770,8 +771,7 @@ impl Carried {
                         );
                         let old = self.tables.insert(id, restored_tables);
                         if has_tracked {
-                            self.restored
-                                .add(id, BTreeSet::from([Unsupported::Tables]));
+                            self.restored.add(id, BTreeSet::from([Unsupported::Tables]));
                         }
                         old
                     }
