@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use zenkai_formats::{AtRisk, DateOrder, DecimalMark, TextColumns, number_value, read_field};
 use zenkai_types::{ColIdx, MAX_COLS};
 
-pub const SAMPLE_ROWS: usize = 12;
+// The rows the preview keeps of the file, the most it can show.
+pub const SAMPLE_ROWS: usize = 40;
+// The columns are as wide as these first rows need, so a taller dialog never moves them.
+const WIDTH_ROWS: usize = 12;
 
 // What the preview keeps of a field: a cell shows a few dozen characters and a title two lines,
 // so a field of any length is cut here, once, where the columns are built.
@@ -83,7 +86,7 @@ pub fn columns_of(rows: &[Vec<String>], count: usize, at_risk: Vec<AtRisk>) -> V
                 letter: index.letters(),
                 name: sample.first().and_then(|first| named_by(first)),
                 risk: risks.remove(&index),
-                width: width_of(&sample),
+                width: width_of(&sample[..sample.len().min(WIDTH_ROWS)]),
                 sample,
             }
         })
@@ -205,9 +208,9 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_is_the_first_twelve_rows_and_short_rows_read_as_empty() {
+    fn the_sample_is_the_first_forty_rows_and_short_rows_read_as_empty() {
         let mut lines: Vec<Vec<&str>> = vec![vec!["a", "b"]];
-        lines.extend((0..20).map(|_| vec!["x"]));
+        lines.extend((0..60).map(|_| vec!["x"]));
         let rows: Vec<Vec<String>> = lines
             .iter()
             .map(|line| line.iter().map(ToString::to_string).collect())
@@ -216,6 +219,20 @@ mod tests {
         assert_eq!(columns[0].sample.len(), SAMPLE_ROWS);
         assert_eq!(columns[1].sample[0], "b");
         assert_eq!(columns[1].sample[1], "");
+    }
+
+    #[test]
+    fn a_width_comes_from_the_first_twelve_rows_only() {
+        let mut lines: Vec<Vec<&str>> = vec![vec!["id"]; 20];
+        let long = "x".repeat(40);
+        lines[15] = vec![long.as_str()];
+        let rows: Vec<Vec<String>> = lines
+            .iter()
+            .map(|line| line.iter().map(ToString::to_string).collect())
+            .collect();
+        let columns = columns_of(&rows, 1, Vec::new());
+        assert_eq!(columns[0].width, 96.0);
+        assert_eq!(columns[0].sample[15], long);
     }
 
     #[test]

@@ -8,11 +8,11 @@ use zenkai_i18n::t;
 
 use super::columns::Format;
 use super::controls::{RING_REACH, labelled};
+use super::measure::measure_listener;
 use super::resize::Choice;
 use super::words;
 use super::{
-    CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS,
-    delimiter_label, fit,
+    CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS, delimiter_label,
 };
 use crate::actions::*;
 use crate::calm::Calm;
@@ -41,7 +41,7 @@ const KEEP_ALL_HINT_TOP: f32 = 6.0;
 // The section clips what is drawn past its edge, and the wash of an option row bleeds 8px past
 // its content and its focus ring 5px: the section is that much larger on every side, and its
 // content stays where it was.
-const RING_ROOM: f32 = 8.0;
+pub(super) const RING_ROOM: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Span {
@@ -83,9 +83,7 @@ impl Render for CsvPreview {
         let (frame, scale) = Self::window_frame(window);
         self.choice = Choice::at_scale(self.choice, scale);
         let shown = frame.size(self.choice, scale);
-        let fitted = fit::fit(shown.height, scale);
-        self.rows_changed(fitted.rows);
-        self.section_scrolls = fitted.scrolls;
+        self.fit_to_measure(scale);
         self.keep_focus(window, cx);
         self.follow_focus(window, cx);
         let table = self.render_table(window, cx).into_any_element();
@@ -97,6 +95,7 @@ impl Render for CsvPreview {
         let footer = self.render_footer(window, cx);
         let calm = Calm::of(cx);
         let edges = self.render_edges(&frame, &calm, cx);
+        let measure = measure_listener(cx.entity());
         let section = v_flex()
             .id("csv-section")
             .track_scroll(&self.section_scroll)
@@ -174,6 +173,7 @@ impl Render for CsvPreview {
             .child(title)
             .child(section)
             .child(footer)
+            .child(measure)
             .children(edges);
         div()
             .absolute()
@@ -814,6 +814,81 @@ mod tests {
         assert_eq!(dialog_width(cx, window), 920.0);
         let preview = host.read_with(cx, |host, _| host.preview.clone());
         assert!(preview.read_with(cx, |preview, _| preview.drag.is_none()));
+    }
+
+    fn rows_shown(cx: &mut TestAppContext, host: &Entity<Host>) -> usize {
+        let preview = host.read_with(cx, |host, _| host.preview.clone());
+        preview.read_with(cx, |preview, _| preview.rows_shown)
+    }
+
+    fn table_height(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
+        let table = VisualTestContext::from_window(window, cx)
+            .debug_bounds("csv-table")
+            .expect("the table is drawn");
+        f32::from(table.size.height)
+    }
+
+    fn many_rows() -> String {
+        let mut csv = String::from(
+            "Code,Amount
+",
+        );
+        for row in 0..60 {
+            csv.push_str(&format!(
+                "{row},{row}
+"
+            ));
+        }
+        csv
+    }
+
+    #[gpui_kit::test]
+    fn a_taller_dialog_shows_more_rows_from_the_height_the_blocks_leave_free(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, host) = open_preview(cx, &many_rows(), (1600.0, 1000.0), 16.0);
+        settle_window(cx, window);
+        settle_window(cx, window);
+        let default_rows = rows_shown(cx, &host);
+        assert!((10..=14).contains(&default_rows));
+        let bottom = VisualTestContext::from_window(window, cx)
+            .debug_bounds("csv-resize-bottom")
+            .expect("the bottom edge is drawn")
+            .center();
+        press_left(cx, window, bottom);
+        move_pointer(
+            cx,
+            window,
+            point(bottom.x, bottom.y + px(176.0)),
+            Some(MouseButton::Left),
+        );
+        settle_window(cx, window);
+        assert_eq!(rows_shown(cx, &host), default_rows + 8);
+        assert_eq!(
+            table_height(cx, window),
+            super::super::fit::frame_height(default_rows + 8, 1.0)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_file_draws_the_preview_frame_at_the_height_of_its_rows(cx: &mut TestAppContext) {
+        let (window, host) = open_preview(cx, &many_rows(), (1600.0, 1000.0), 16.0);
+        settle_window(cx, window);
+        settle_window(cx, window);
+        let rows = rows_shown(cx, &host);
+        assert_eq!(
+            table_height(cx, window),
+            super::super::fit::frame_height(rows, 1.0)
+        );
+
+        let (window, host) = open_preview(cx, "", (1600.0, 1000.0), 16.0);
+        settle_window(cx, window);
+        settle_window(cx, window);
+        let empty_rows = rows_shown(cx, &host);
+        assert_eq!(
+            table_height(cx, window),
+            super::super::fit::frame_height(empty_rows, 1.0)
+        );
     }
 
     #[gpui_kit::test]

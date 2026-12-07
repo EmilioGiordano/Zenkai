@@ -1,26 +1,25 @@
-use super::columns::SAMPLE_ROWS;
+use super::table::{HEADER_HEIGHT, SCROLLBAR_ROW, TABLE_BORDER};
 
 pub const ROW_HEIGHT: f32 = 22.0;
-pub const MIN_ROWS: usize = 4;
-pub const MAX_ROWS: usize = 40;
-const DEFAULT_HEIGHT: f32 = 734.0;
-const DEFAULT_ROWS: usize = 12;
+pub const DEFAULT_ROWS: usize = 12;
+const MIN_ROWS: usize = 4;
+const MAX_ROWS: usize = 40;
 
-// How many sample rows a dialog of this height shows, and whether the part between the title
-// and the footer is then taller than the room it has. `scale` is the interface scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fit {
-    pub rows: usize,
-    pub scrolls: bool,
+// The header, the rows and the scrollbar row follow the interface scale; the 1px lines of the
+// frame do not.
+pub fn frame_height(rows: usize, scale: f32) -> f32 {
+    (HEADER_HEIGHT + SCROLLBAR_ROW + rows as f32 * ROW_HEIGHT) * scale + TABLE_BORDER
 }
 
-pub fn fit(dialog_height: f32, scale: f32) -> Fit {
-    let spare = (dialog_height / scale - DEFAULT_HEIGHT) / ROW_HEIGHT;
-    let rows = (DEFAULT_ROWS as f32 + spare.floor()).clamp(MIN_ROWS as f32, MAX_ROWS as f32);
-    Fit {
-        rows: (rows as usize).min(SAMPLE_ROWS),
-        scrolls: spare < -((DEFAULT_ROWS - MIN_ROWS) as f32),
-    }
+// How many sample rows fit the height the blocks around the preview leave free.
+pub fn rows_for(free_height: f32, scale: f32) -> usize {
+    let fitting = ((free_height - frame_height(0, scale)) / (ROW_HEIGHT * scale)).floor();
+    fitting.clamp(MIN_ROWS as f32, MAX_ROWS as f32) as usize
+}
+
+// Whether the part between the title and the footer needs to scroll even with the fewest rows.
+pub fn scrolls(free_height: f32, scale: f32) -> bool {
+    free_height < frame_height(MIN_ROWS, scale)
 }
 
 #[cfg(test)]
@@ -28,32 +27,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_height_shows_twelve_rows() {
-        assert_eq!(
-            fit(734.0, 1.0),
-            Fit {
-                rows: 12,
-                scrolls: false
+    fn the_frame_scales_everything_but_its_own_lines() {
+        assert_eq!(frame_height(12, 1.0), 48.0 + 10.0 + 264.0 + 2.0);
+        assert_eq!(frame_height(0, 1.5), 58.0 * 1.5 + 2.0);
+        assert_eq!(frame_height(4, 2.0), (58.0 + 88.0) * 2.0 + 2.0);
+    }
+
+    #[test]
+    fn the_free_height_of_the_default_dialog_shows_twelve_rows() {
+        assert_eq!(rows_for(324.0, 1.0), 12);
+        assert_eq!(rows_for(323.0, 1.0), 11);
+        assert_eq!(rows_for(362.0, 1.0), 13);
+    }
+
+    #[test]
+    fn the_rows_stay_between_four_and_forty() {
+        assert_eq!(rows_for(-50.0, 1.0), 4);
+        assert_eq!(rows_for(0.0, 1.5), 4);
+        assert_eq!(rows_for(5000.0, 1.0), 40);
+        assert_eq!(rows_for(5000.0, 1.5), 40);
+    }
+
+    #[test]
+    fn the_row_count_follows_the_formula_at_both_scales() {
+        for scale in [1.0_f32, 1.5] {
+            for free in (0..1200).map(|step| step as f32 * 1.7) {
+                let expected = (((free - (58.0 * scale + 2.0)) / (22.0 * scale)).floor())
+                    .clamp(4.0, 40.0) as usize;
+                assert_eq!(rows_for(free, scale), expected);
             }
-        );
+        }
     }
 
     #[test]
-    fn a_shorter_dialog_drops_rows_down_to_four_then_scrolls() {
-        assert_eq!(fit(646.0, 1.0).rows, 8);
-        assert_eq!(fit(558.0, 1.0).rows, 4);
-        assert!(!fit(558.0, 1.0).scrolls);
-        assert!(fit(520.0, 1.0).scrolls);
-    }
-
-    #[test]
-    fn a_taller_dialog_shows_no_more_rows_than_the_sample_holds() {
-        assert_eq!(fit(778.0, 1.0).rows, SAMPLE_ROWS);
-        assert_eq!(fit(5000.0, 1.0).rows, SAMPLE_ROWS);
-    }
-
-    #[test]
-    fn rows_follow_the_interface_scale() {
-        assert_eq!(fit(917.5, 1.25).rows, 12);
+    fn the_middle_scrolls_only_when_four_rows_do_not_fit() {
+        assert!(!scrolls(frame_height(4, 1.0), 1.0));
+        assert!(scrolls(frame_height(4, 1.0) - 0.5, 1.0));
+        assert!(scrolls(frame_height(4, 1.5) - 0.5, 1.5));
+        assert!(!scrolls(frame_height(4, 1.5), 1.5));
     }
 }

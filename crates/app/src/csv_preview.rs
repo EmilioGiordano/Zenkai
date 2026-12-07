@@ -3,6 +3,7 @@ mod controls;
 mod details;
 mod edges;
 mod fit;
+mod measure;
 mod render;
 mod resize;
 mod table;
@@ -145,7 +146,7 @@ impl CsvPreview {
             selected,
             request: 0,
             alt_held: false,
-            rows_shown: columns::SAMPLE_ROWS,
+            rows_shown: fit::DEFAULT_ROWS,
             section_scrolls: false,
             choice: None,
             drag: None,
