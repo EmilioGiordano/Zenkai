@@ -116,6 +116,7 @@ impl Render for CsvPreview {
         let dialog = calm
             .shell(v_flex())
             .key_context("CsvPreview")
+            .debug_selector(|| "csv-dialog".into())
             .track_focus(&self.focus)
             .relative()
             .occlude()
@@ -500,8 +501,9 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, AppContext, Bounds, Context, Entity, Focusable as _, IntoElement,
-        Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
-        Window, WindowBounds, WindowOptions, div, point, px, size,
+        Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point, px,
+        size,
     };
 
     use super::super::Reading;
@@ -673,7 +675,7 @@ mod tests {
         ],
     ];
 
-    fn overlap(first: Bounds<gpui_kit::Pixels>, second: Bounds<gpui_kit::Pixels>) -> bool {
+    fn overlap(first: Bounds<Pixels>, second: Bounds<Pixels>) -> bool {
         let across = f32::from(first.right().min(second.right()))
             - f32::from(first.left().max(second.left()));
         let down = f32::from(first.bottom().min(second.bottom()))
@@ -684,7 +686,7 @@ mod tests {
     fn assert_no_overlap(cx: &mut TestAppContext, window: AnyWindowHandle, case: &str) {
         let mut visual = VisualTestContext::from_window(window, cx);
         for group in SIBLINGS {
-            let found: Vec<(&str, Bounds<gpui_kit::Pixels>)> = group
+            let found: Vec<(&str, Bounds<Pixels>)> = group
                 .iter()
                 .filter_map(|name| visual.debug_bounds(name).map(|bounds| (*name, bounds)))
                 .collect();
@@ -728,6 +730,90 @@ mod tests {
                 assert_no_overlap(cx, window, &case);
             }
         }
+    }
+
+    fn dialog_width(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
+        let dialog = VisualTestContext::from_window(window, cx)
+            .debug_bounds("csv-dialog")
+            .expect("the dialog is drawn");
+        f32::from(dialog.size.width)
+    }
+
+    fn right_edge(cx: &mut TestAppContext, window: AnyWindowHandle) -> Point<Pixels> {
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds("csv-resize-right")
+            .expect("the right edge is drawn")
+            .center()
+    }
+
+    fn press_left(cx: &mut TestAppContext, window: AnyWindowHandle, at: Point<Pixels>) {
+        VisualTestContext::from_window(window, cx).simulate_mouse_down(
+            at,
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        settle_window(cx, window);
+    }
+
+    fn move_pointer(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        to: Point<Pixels>,
+        held: Option<MouseButton>,
+    ) {
+        VisualTestContext::from_window(window, cx).simulate_mouse_move(
+            to,
+            held,
+            Modifiers::default(),
+        );
+        settle_window(cx, window);
+    }
+
+    #[gpui_kit::test]
+    fn dragging_the_right_edge_widens_the_dialog_until_the_button_is_released(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _host) = open_preview(cx, LONGEST_WARNING, (1600.0, 900.0), 16.0);
+        settle_window(cx, window);
+        assert_eq!(dialog_width(cx, window), 920.0);
+        let grip = right_edge(cx, window);
+        press_left(cx, window, grip);
+        move_pointer(
+            cx,
+            window,
+            point(grip.x + px(50.0), grip.y),
+            Some(MouseButton::Left),
+        );
+        assert_eq!(dialog_width(cx, window), 1020.0);
+        VisualTestContext::from_window(window, cx).simulate_mouse_up(
+            point(grip.x + px(50.0), grip.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        settle_window(cx, window);
+        move_pointer(cx, window, point(grip.x + px(300.0), grip.y), None);
+        assert_eq!(dialog_width(cx, window), 1020.0);
+    }
+
+    #[gpui_kit::test]
+    fn escape_during_a_drag_puts_the_size_back_and_keeps_the_dialog_open(cx: &mut TestAppContext) {
+        let (window, host) = open_preview(cx, LONGEST_WARNING, (1600.0, 900.0), 16.0);
+        settle_window(cx, window);
+        let grip = right_edge(cx, window);
+        press_left(cx, window, grip);
+        move_pointer(
+            cx,
+            window,
+            point(grip.x + px(50.0), grip.y),
+            Some(MouseButton::Left),
+        );
+        assert_eq!(dialog_width(cx, window), 1020.0);
+        cx.update_window(window, |_, window, cx| window.press("escape", cx))
+            .expect("the test window is open");
+        settle_window(cx, window);
+        assert_eq!(dialog_width(cx, window), 920.0);
+        let preview = host.read_with(cx, |host, _| host.preview.clone());
+        assert!(preview.read_with(cx, |preview, _| preview.drag.is_none()));
     }
 
     #[gpui_kit::test]
