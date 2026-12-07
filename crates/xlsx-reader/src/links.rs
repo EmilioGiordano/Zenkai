@@ -20,6 +20,15 @@ pub const MAX_DRAWING_BYTES: usize = 16 * 1024 * 1024;
 // Four drawings at the cap above, so the drawings an open reads cost bounded time and memory
 // whatever their count. Drawings past it are not read either.
 pub const MAX_WORKBOOK_DRAWING_BYTES: usize = 4 * MAX_DRAWING_BYTES;
+pub const MAX_TABLE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_WORKBOOK_TABLE_BYTES: usize = 4 * MAX_TABLE_BYTES;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetTablePart {
+    pub rel_id: String,
+    pub part: String,
+    pub xml: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SheetLink {
@@ -143,7 +152,13 @@ fn kind_of(kind: &str) -> Kind {
     }
 }
 
-type Found = Vec<(SheetLink, Option<String>)>;
+struct FoundLink {
+    id: String,
+    link: SheetLink,
+    part: Option<String>,
+}
+
+type Found = Vec<FoundLink>;
 
 // The links in a relationships part of `source`, each with the part it points at inside
 // the package; None when the part cannot be read as relationships or links to anything
@@ -160,6 +175,7 @@ fn parse(bytes: &[u8], source: &str) -> Option<Found> {
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
     {
+        let id = node.attribute("Id").unwrap_or_default().to_string();
         let kind = node.attribute("Type")?.rsplit('/').next()?;
         let link = match kind_of(kind) {
             Kind::Link(link) => link,
@@ -173,9 +189,13 @@ fn parse(bytes: &[u8], source: &str) -> Option<Found> {
             true => None,
             false => target.and_then(|target| resolve(source, target)),
         };
-        found.push((link, part));
+        found.push(FoundLink { id, link, part });
         if link == SheetLink::Hyperlink && target.is_some_and(names_a_place) {
-            found.push((SheetLink::CellReference, None));
+            found.push(FoundLink {
+                id: String::new(),
+                link: SheetLink::CellReference,
+                part: None,
+            });
         }
     }
     Some(found)
@@ -185,11 +205,11 @@ fn parse(bytes: &[u8], source: &str) -> Option<Found> {
 fn drawing_links(found: Found) -> Option<BTreeSet<SheetLink>> {
     found
         .into_iter()
-        .map(|(link, _)| match link {
+        .map(|entry| match entry.link {
             SheetLink::Chart
             | SheetLink::Image
             | SheetLink::Hyperlink
-            | SheetLink::CellReference => Some(link),
+            | SheetLink::CellReference => Some(entry.link),
             _ => None,
         })
         .collect()
@@ -203,6 +223,7 @@ struct Reader<'a, R> {
     // readers disagree on which of the entries they take.
     names: HashMap<String, Option<usize>>,
     drawing_bytes_left: usize,
+    table_bytes_left: usize,
 }
 
 impl<'a, R: Read + Seek> Reader<'a, R> {
@@ -224,6 +245,7 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
             budgets,
             names,
             drawing_bytes_left: MAX_WORKBOOK_DRAWING_BYTES,
+            table_bytes_left: MAX_WORKBOOK_TABLE_BYTES,
         })
     }
 
@@ -291,6 +313,39 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
             }
         }
     }
+
+    fn read_table_part(
+        &mut self,
+        normalized_part: &str,
+    ) -> Result<Option<(String, String)>, ReadError> {
+        let Some(&Some(index)) = self.names.get(normalized_part) else {
+            return Ok(None);
+        };
+        let entry = match self.archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(_) => return Ok(None),
+        };
+        let cap = MAX_TABLE_BYTES.min(self.table_bytes_left);
+        if entry.size() > cap as u64 {
+            return Ok(None);
+        }
+        let part = entry.name().to_string();
+        let capped = entry.take(cap as u64 + 1);
+        let bytes = match read_part(capped, self.meter, &part, self.budgets) {
+            Ok(bytes) => bytes,
+            Err(ReadError::Cancelled) => return Err(ReadError::Cancelled),
+            Err(_) => return Ok(None),
+        };
+        self.table_bytes_left = self.table_bytes_left.saturating_sub(bytes.len());
+        if bytes.len() > cap {
+            return Ok(None);
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Ok(None);
+        };
+        let xml = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+        Ok(Some((part, xml)))
+    }
 }
 
 // A drawing as it inflates, through the budgets' checks, counting the bytes it gives.
@@ -307,31 +362,81 @@ impl<R: Read> Read for Inflating<'_, R> {
     }
 }
 
-// By position, as `worksheets`. Each drawing's relationships are read once, however many
-// sheets point at it.
+pub(crate) struct SheetLinksAndTables {
+    pub(crate) links: Vec<SheetLinks>,
+    pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
+}
+
+#[cfg(test)]
 pub(crate) fn sheet_links<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     meter: &CompressedMeter,
     budgets: &Budgets,
     worksheets: &[String],
 ) -> Result<Vec<SheetLinks>, ReadError> {
+    sheet_links_and_tables(archive, meter, budgets, worksheets).map(|read| read.links)
+}
+
+// By position, as `worksheets`. Each drawing's relationships are read once, however many
+// sheets point at it. Table parts are read alongside so the engine can shift them in place.
+pub(crate) fn sheet_links_and_tables<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+    worksheets: &[String],
+) -> Result<SheetLinksAndTables, ReadError> {
     let mut reader = Reader::new(archive, meter, budgets)?;
     let mut drawings: HashMap<String, Option<BTreeSet<SheetLink>>> = HashMap::new();
+    let mut claimed_tables: HashMap<String, usize> = HashMap::new();
     let mut all = Vec::with_capacity(worksheets.len());
-    'sheets: for sheet in worksheets {
+    let mut all_tables: Vec<Option<Vec<SheetTablePart>>> = Vec::with_capacity(worksheets.len());
+    'sheets: for (sheet_index, sheet) in worksheets.iter().enumerate() {
         let Some(found) = reader.relationships(sheet)? else {
             all.push(SheetLinks::Unknown);
+            all_tables.push(None);
             continue;
         };
         let mut links = BTreeSet::new();
-        for (link, target) in found {
-            links.insert(link);
-            if link != SheetLink::Drawing {
+        let mut tables: Option<Vec<SheetTablePart>> = Some(Vec::new());
+        for entry in found {
+            links.insert(entry.link);
+            if entry.link == SheetLink::Table {
+                let Some(target) = entry.part.filter(|_| !entry.id.is_empty()) else {
+                    tables = None;
+                    continue;
+                };
+                match claimed_tables.entry(target.clone()) {
+                    Entry::Occupied(existing) => {
+                        let owner = *existing.get();
+                        if owner < all_tables.len() {
+                            all_tables[owner] = None;
+                        }
+                        tables = None;
+                        continue;
+                    }
+                    Entry::Vacant(slot) => {
+                        slot.insert(sheet_index);
+                    }
+                }
+                if let Some(list) = &mut tables {
+                    match reader.read_table_part(&target)? {
+                        Some((part, xml)) => list.push(SheetTablePart {
+                            rel_id: entry.id,
+                            part,
+                            xml,
+                        }),
+                        None => tables = None,
+                    }
+                }
+                continue;
+            }
+            if entry.link != SheetLink::Drawing {
                 continue;
             }
             // A drawing that is not in the package cannot be followed to what it shows.
-            let Some(drawing) = target.filter(|drawing| reader.contains(drawing)) else {
+            let Some(drawing) = entry.part.filter(|drawing| reader.contains(drawing)) else {
                 all.push(SheetLinks::Unknown);
+                all_tables.push(None);
                 continue 'sheets;
             };
             let inner = match drawings.entry(drawing) {
@@ -350,13 +455,18 @@ pub(crate) fn sheet_links<R: Read + Seek>(
                 Some(inner) => links.extend(inner.iter().copied()),
                 None => {
                     all.push(SheetLinks::Unknown);
+                    all_tables.push(None);
                     continue 'sheets;
                 }
             }
         }
         all.push(SheetLinks::Known(links));
+        all_tables.push(tables);
     }
-    Ok(all)
+    Ok(SheetLinksAndTables {
+        links: all,
+        tables: all_tables,
+    })
 }
 
 #[cfg(test)]
@@ -838,5 +948,78 @@ mod tests {
             relationships_part(SHEET),
             "xl/worksheets/_rels/sheet1.xml.rels"
         );
+    }
+
+    #[test]
+    fn table_parts_are_read_and_shared_or_missing_ones_mark_sheets_untracked() {
+        const TABLE: &str = "xl/tables/table1.xml";
+        const SHEET2: &str = "xl/worksheets/sheet2.xml";
+        const SHEET2_RELS: &str = "xl/worksheets/_rels/sheet2.xml.rels";
+        let xml = r#"<table name="Table1" ref="A1:B2"/>"#.to_string();
+        let bytes = zipped(
+            &[
+                (SHEET, String::new()),
+                (SHEET_RELS, rels(&relationship(1, "table", "../tables/table1.xml"))),
+                (TABLE, xml.clone()),
+            ],
+            zip::CompressionMethod::Deflated,
+        );
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+        let read = sheet_links_and_tables(
+            &mut archive,
+            &meter,
+            &Budgets::production(),
+            &[SHEET.to_string()],
+        )
+        .unwrap();
+        assert_eq!(read.links, [known(&[SheetLink::Table])]);
+        assert_eq!(
+            read.tables,
+            [Some(vec![SheetTablePart {
+                rel_id: "rId1".to_string(),
+                part: TABLE.to_string(),
+                xml: xml.clone(),
+            }])]
+        );
+
+        let shared = zipped(
+            &[
+                (SHEET, String::new()),
+                (SHEET_RELS, rels(&relationship(1, "table", "../tables/table1.xml"))),
+                (SHEET2, String::new()),
+                (SHEET2_RELS, rels(&relationship(2, "table", "../tables/table1.xml"))),
+                (TABLE, xml),
+            ],
+            zip::CompressionMethod::Deflated,
+        );
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(shared))).unwrap();
+        let read = sheet_links_and_tables(
+            &mut archive,
+            &meter,
+            &Budgets::production(),
+            &[SHEET.to_string(), SHEET2.to_string()],
+        )
+        .unwrap();
+        assert_eq!(read.tables, [None, None]);
+
+        let missing = zipped(
+            &[
+                (SHEET, String::new()),
+                (SHEET_RELS, rels(&relationship(1, "table", "../tables/missing.xml"))),
+            ],
+            zip::CompressionMethod::Deflated,
+        );
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(missing))).unwrap();
+        let read = sheet_links_and_tables(
+            &mut archive,
+            &meter,
+            &Budgets::production(),
+            &[SHEET.to_string()],
+        )
+        .unwrap();
+        assert_eq!(read.tables, [None]);
     }
 }

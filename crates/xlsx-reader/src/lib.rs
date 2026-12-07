@@ -38,7 +38,7 @@ pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, relationships_part};
+pub use links::{SheetLink, SheetLinks, SheetTablePart, relationships_part};
 pub use shared_strings::SHARED_STRINGS_PART;
 pub use splice::{AnchorKind, ReachingAnchor, RowSpan, cannot_splice, is_cannot_splice};
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
@@ -71,6 +71,7 @@ pub type Inspect<'a> = dyn Fn(&str, &[u8]) -> Result<(), ReadError> + Sync + 'a;
 pub struct OpenedBook {
     pub book: Workbook,
     pub sheet_configs: Vec<String>,
+    pub sheet_tables: Vec<Option<Vec<SheetTablePart>>>,
     pub layout: PackageLayout,
 }
 
@@ -324,8 +325,12 @@ fn read_phases<R: Read + Seek>(
         .iter()
         .map(|part| part.path.clone())
         .collect();
-    let sheet_links = tracing::info_span!("open_sheet_links")
-        .in_scope(|| links::sheet_links(&mut archive, meter, &budgets, &worksheet_paths))?;
+    let links::SheetLinksAndTables {
+        links: sheet_links,
+        tables: sheet_tables,
+    } = tracing::info_span!("open_sheet_links").in_scope(|| {
+        links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
+    })?;
     let shared_strings = tracing::info_span!("open_shared_strings_layout").in_scope(|| {
         layout::shared_strings_layout(
             &mut archive,
@@ -372,6 +377,7 @@ fn read_phases<R: Read + Seek>(
         .map(|book| OpenedBook {
             book,
             sheet_configs: configs,
+            sheet_tables,
             layout,
         })
 }
