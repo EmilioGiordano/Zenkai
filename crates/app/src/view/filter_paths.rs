@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{Action, TestAppContext};
 use tracing::span::{Attributes, Id};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::Registry;
@@ -128,4 +128,152 @@ fn a_wheel_step_on_a_filtered_sheet_reads_shown_rows_and_rebuilds_nothing(cx: &m
 
     app.dispatch(actions::ClearAllFilters);
     assert!(builds.0.load(Ordering::Relaxed) > 0);
+}
+
+fn filtered_amounts() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    let rows: Vec<Vec<String>> = [
+        ["Group", "Amount"],
+        ["keep", "10"],
+        ["drop", "100"],
+        ["keep", "20"],
+        ["drop", "200"],
+        ["drop", "300"],
+    ]
+    .iter()
+    .map(|row| row.iter().map(ToString::to_string).collect())
+    .collect();
+    book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+    book.toggle_auto_filter(SHEET, Range::parse_a1("A1:B6").unwrap())
+        .unwrap();
+    let shown = ShownValues {
+        values: vec!["keep".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::clamped(0), Some(shown))
+        .unwrap();
+    book
+}
+
+fn number_at(app: &mut Harness<'_>, a1: &str) -> Option<f64> {
+    app.with_workbook(|workbook, sheet| workbook.cell(sheet, CellPos::parse_a1(a1).unwrap()).number)
+}
+
+fn assert_filtered_autosum(
+    app: &mut Harness<'_>,
+    selection: &str,
+    action: impl Action,
+    expected_formula: &str,
+    expected_value: f64,
+) {
+    app.select(selection);
+    app.dispatch(action);
+    assert_eq!(app.input("B7"), expected_formula);
+    let got = number_at(app, "B7").unwrap_or(f64::NAN);
+    assert!(
+        (got - expected_value).abs() < 1e-9,
+        "{expected_formula}: {got} != {expected_value}"
+    );
+    app.undo();
+    assert_eq!(app.input("B7"), "");
+}
+
+#[gpui_kit::test]
+fn autosum_on_a_filtered_list_writes_subtotal_for_every_kind_and_undoes(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_amounts());
+    assert_filtered_autosum(
+        &mut app,
+        "B2:B6",
+        actions::AutoSum,
+        "=SUBTOTAL(109,B2:B6)",
+        30.0,
+    );
+    assert_filtered_autosum(
+        &mut app,
+        "B2:B6",
+        actions::AutoSumAverage,
+        "=SUBTOTAL(101,B2:B6)",
+        15.0,
+    );
+    assert_filtered_autosum(
+        &mut app,
+        "B2:B6",
+        actions::AutoSumCountNumbers,
+        "=SUBTOTAL(102,B2:B6)",
+        2.0,
+    );
+    assert_filtered_autosum(
+        &mut app,
+        "B2:B6",
+        actions::AutoSumMax,
+        "=SUBTOTAL(104,B2:B6)",
+        20.0,
+    );
+    assert_filtered_autosum(
+        &mut app,
+        "B2:B6",
+        actions::AutoSumMin,
+        "=SUBTOTAL(105,B2:B6)",
+        10.0,
+    );
+    assert_filtered_autosum(
+        &mut app,
+        "B1:B1048576",
+        actions::AutoSumMax,
+        "=SUBTOTAL(104,B1:B6)",
+        20.0,
+    );
+}
+
+#[gpui_kit::test]
+fn autosum_proposal_on_a_single_cell_below_a_filtered_list_writes_subtotal(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, filtered_amounts());
+    app.select("B7");
+    app.dispatch(actions::AutoSumMax);
+    app.update(|workspace, cx| {
+        let editor = workspace.grid.read(cx).editor().expect("editor is open");
+        assert_eq!(editor.text, "=SUBTOTAL(104,B2:B6)");
+        assert_eq!(editor.caret, editor.text.len());
+    });
+    app.press("enter");
+    assert_eq!(app.input("B7"), "=SUBTOTAL(104,B2:B6)");
+    assert_eq!(number_at(&mut app, "B7"), Some(20.0));
+    app.undo();
+    assert_eq!(app.input("B7"), "");
+}
+
+#[gpui_kit::test]
+fn autosum_without_hidden_filter_rows_keeps_plain_functions(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_amounts());
+    app.select("A1");
+    app.dispatch(actions::ClearAllFilters);
+    app.select("A3");
+    app.dispatch(actions::HideRows);
+    app.select("B2:B6");
+    app.dispatch(actions::AutoSumMax);
+    assert_eq!(app.input("B7"), "=MAX(B2:B6)");
+    assert_eq!(number_at(&mut app, "B7"), Some(300.0));
+    app.undo();
+    assert_eq!(app.input("B7"), "");
+
+    let mut all_shown = filtered_amounts();
+    all_shown
+        .set_column_filter(
+            SHEET,
+            ColIdx::clamped(0),
+            Some(ShownValues {
+                values: vec!["keep".to_string(), "drop".to_string()],
+                blanks: false,
+            }),
+        )
+        .unwrap();
+    let mut app = Harness::open(cx, all_shown);
+    app.select("B2:B6");
+    app.dispatch(actions::AutoSum);
+    assert_eq!(app.input("B7"), "=SUM(B2:B6)");
+    assert_eq!(number_at(&mut app, "B7"), Some(630.0));
+    app.undo();
+    assert_eq!(app.input("B7"), "");
 }
