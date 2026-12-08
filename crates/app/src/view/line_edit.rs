@@ -125,6 +125,14 @@ impl Workspace {
         if self.refuse_read_only(cx) {
             return;
         }
+        // The whole sheet among the areas would take every line, which no insert or delete can.
+        if areas
+            .iter()
+            .any(|area| spans_all_rows(area) && spans_all_columns(area))
+        {
+            self.notify(Severity::Warning, t!("notice.select_rows_or_columns"), cx);
+            return;
+        }
         match whole_lines_axis(&areas) {
             None => {
                 self.refuse_several_areas(cx);
