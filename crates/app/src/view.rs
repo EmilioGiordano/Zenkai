@@ -2920,7 +2920,7 @@ impl Workspace {
         let outcome = document
             .workbook_mut()
             .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
-        self.finish_copy(outcome, &marquee, cx);
+        self.finish_copy(outcome, sheet, &marquee, cx);
     }
 
     fn copy_in_background(
@@ -2954,7 +2954,7 @@ impl Workspace {
             let update = this.update(cx, |this, cx| {
                 this.end_long_job(LongJob::Calculating, cx);
                 if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), &marquee, cx);
+                    this.finish_copy(Some(outcome), sheet, &marquee, cx);
                 }
             });
             if let Err(error) = update {
@@ -2973,9 +2973,12 @@ impl Workspace {
         })
     }
 
+    // The frames are drawn only on the sheet copied from: a switch while a copy runs keeps
+    // the clip, as a switch after a copy does, but its frames belong to the other sheet.
     fn finish_copy(
         &mut self,
         outcome: Option<Result<CopyOutcome, EngineError>>,
+        sheet: SheetId,
         marquee: &[Range],
         cx: &mut Context<Self>,
     ) {
@@ -3000,8 +3003,10 @@ impl Workspace {
             Some(Ok(CopyOutcome::Copied(clip))) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
                 self.clipboard_source = Some(Arc::new(clip));
-                self.grid
-                    .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
+                if self.active_sheet() == Some(sheet) {
+                    self.grid
+                        .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
+                }
             }
             Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
         }
