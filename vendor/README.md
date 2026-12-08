@@ -1044,7 +1044,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   that holds nothing, so a save no longer writes `ht="16"` for every row a filter touched.
   The import reads a `hidden="1"` row without `ht` as having no height, and the export
   writes no `ht` for such an entry (`src/types.rs`, `src/line_entries.rs`,
-  `src/auto_filter.rs`, `src/worksheet.rs`, `src/user_model/`, `ironcalc/src/import/worksheets.rs`).
+  `src/auto_filter.rs`, `src/worksheet.rs`, `src/user_model/`, `ironcalc/src/import/worksheets.rs`,
+  `ironcalc/src/export/worksheets.rs`).
   Tests: `showing_rows_takes_back_the_entries_hiding_gave_and_undo_and_redo_give_them_again`
   and `a_row_the_file_hides_without_a_height_has_no_entry_once_shown_and_one_with_a_height_keeps_it`
   in `src/test/user_model/test_line_entries.rs`.
