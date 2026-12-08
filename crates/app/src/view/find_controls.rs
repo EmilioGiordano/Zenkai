@@ -101,15 +101,24 @@ impl Workspace {
                 .text_color(calm.ink)
                 .child(t!("find.look_in.replace_note"))
         });
-        h_flex()
+        let row = h_flex()
             .id("find-options-row")
             .role(Role::Group)
             .aria_label(t!("find.options_name"))
             .flex_wrap()
             .gap_x_4()
             .gap_y_2()
-            .items_center()
-            .child(self.find_combo(bar, FindCombo::Within, !facts.busy, window, cx))
+            .items_center();
+        let row = if calm.high_contrast {
+            row.border_1()
+                .border_color(calm.ink)
+                .rounded(rem_px(6.0))
+                .px_3()
+                .py(rem_px(10.0))
+        } else {
+            row.border_t_1().border_color(calm.hairline).pt_2()
+        };
+        row.child(self.find_combo(bar, FindCombo::Within, !facts.busy, window, cx))
             .child(self.find_combo(bar, FindCombo::Search, !facts.busy, window, cx))
             .child(
                 h_flex()
@@ -192,6 +201,7 @@ impl Workspace {
             .aria_label(combo_name(combo))
             .aria_value(current)
             .aria_expanded(open.is_some())
+            .debug_selector(move || id.to_string())
             .w(rem_px(COMBO_WIDTH))
             .h(rem_px(FIELD_HEIGHT))
             .px(rem_px(8.0))
@@ -239,8 +249,34 @@ impl Workspace {
         } else {
             announce_disabled(field_surface(shape, &calm, FieldMode::Disabled))
         };
-        let list = open.map(|open| {
-            deferred(
+        let viewport = window.viewport_size();
+        let layers = open.map(|open| {
+            let backdrop = div()
+                .occlude()
+                .w(viewport.width)
+                .h(viewport.height)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.close_find_list(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.close_find_list(cx);
+                        cx.stop_propagation();
+                    }),
+                );
+            let backdrop = deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .position(point(px(0.0), px(0.0)))
+                    .child(backdrop),
+            )
+            .priority(1);
+            let list = deferred(
                 v_flex()
                     .id(list_id)
                     .role(Role::ListBox)
@@ -248,7 +284,8 @@ impl Workspace {
                     .absolute()
                     .top(rem_px(FIELD_HEIGHT + 2.0))
                     .left_0()
-                    .w(rem_px(COMBO_WIDTH))
+                    .min_w(rem_px(COMBO_WIDTH))
+                    .whitespace_nowrap()
                     .occlude()
                     .p_1()
                     .bg(calm.dialog_bg)
@@ -287,12 +324,23 @@ impl Workspace {
                         .child(label)
                     })),
             )
-            .priority(1)
+            .priority(2);
+            [backdrop, list]
         });
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().text_sm().child(combo_caption(combo)))
-            .child(div().relative().child(field).children(list))
+        let caption = div()
+            .text_sm()
+            .whitespace_nowrap()
+            .child(combo_caption(combo));
+        let caption = if enabled {
+            caption
+        } else {
+            calm.unavailable(caption)
+        };
+        h_flex().gap_2().items_center().child(caption).child(
+            div()
+                .relative()
+                .child(field)
+                .children(layers.into_iter().flatten()),
+        )
     }
 }

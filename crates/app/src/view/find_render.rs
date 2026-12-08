@@ -16,7 +16,9 @@ use crate::calm::{Calm, FieldMode, field_surface};
 use crate::find::{FindBar, Job, Mode, OptionsRow, Tone};
 use crate::interface_scale::rem_px;
 
-const LABEL_WIDTH: f32 = 96.0;
+const LABEL_WIDTH: f32 = 112.0;
+// Below about 900 px of bar the message takes its own line above the buttons.
+const MESSAGE_MIN_WIDTH: f32 = 440.0;
 pub(super) const FIELD_HEIGHT: f32 = 28.0;
 
 // What the bar needs to know about the workbook and the query to draw itself.
@@ -107,7 +109,7 @@ fn message_row(bar: &FindBar, facts: Facts, cx: &App) -> Stateful<Div> {
     let row = h_flex()
         .id("find-message")
         .flex_1()
-        .min_w_0()
+        .min_w(rem_px(MESSAGE_MIN_WIDTH))
         .gap_2()
         .items_center()
         .text_sm();
