@@ -3215,7 +3215,7 @@ impl Workspace {
         if route == PasteRoute::FillSelection {
             self.edit(window, cx, move |wb| {
                 let rows = match source {
-                    Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
+                    Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
                 };
                 let value = rows
@@ -3232,7 +3232,7 @@ impl Workspace {
         }
         self.edit(window, cx, move |wb| {
             let rows = match source {
-                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
+                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
             };
             wb.set_inputs(sheet, origin, &rows)

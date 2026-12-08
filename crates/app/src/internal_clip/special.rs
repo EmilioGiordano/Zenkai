@@ -6,7 +6,7 @@ use zenkai_engine::{
 };
 use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
-use super::{ClipBlock, InternalClip};
+use super::{ClipBlock, InternalClip, is_whole_line};
 use crate::clipboard;
 
 #[cfg(test)]
@@ -104,12 +104,6 @@ fn merge_losses(into: &mut Vec<Loss>, more: Vec<Loss>) {
     into.sort_by_key(|loss| loss.result == "0");
 }
 
-fn is_whole_line(selection: Range) -> bool {
-    let whole_rows = selection.start.col == ColIdx::default() && selection.end.col == ColIdx::LAST;
-    let whole_cols = selection.start.row == RowIdx::default() && selection.end.row == RowIdx::LAST;
-    whole_rows || whole_cols
-}
-
 fn round_up(length: u32, unit: u32) -> u32 {
     length.div_ceil(unit) * unit
 }
@@ -141,7 +135,7 @@ fn tile_origins(target: Range, block: (u32, u16)) -> Vec<CellPos> {
 impl InternalClip {
     // Rows and columns the paste covers: the copied block, turned over when transposed.
     pub fn pasted_size(&self, orientation: Orientation) -> (u32, u16) {
-        let (rows, cols) = (self.shape.row_count(), self.shape.col_count());
+        let (rows, cols) = (self.cells.row_count(), self.cells.col_count());
         match orientation {
             Orientation::AsCopied => (rows, cols),
             Orientation::Transposed => (u32::from(cols), u16::try_from(rows).unwrap_or(u16::MAX)),
@@ -150,8 +144,9 @@ impl InternalClip {
 
     // The cells a paste writes, as Excel reads a selection: one cell takes the whole block, a
     // single copied cell fills any selection, and a block fills a selection that holds it a
-    // whole number of times. A whole row or column is clipped to the used range. A cut is
-    // pasted once, from the first cell. `None` when there is nothing to write.
+    // whole number of times. A whole row or column is clipped to the used range. A cut, and
+    // whole lines copied over whole lines, are pasted once, from the first cell. `None` when
+    // there is nothing to write.
     pub fn special_target(
         &self,
         sheet: SheetId,
@@ -168,7 +163,8 @@ impl InternalClip {
             origin,
             CellPos::new(RowIdx::clamped(end_row), ColIdx::clamped(end_col)),
         );
-        let fills = !self.cut && selection.cell_count() > 1;
+        let lines_over_lines = is_whole_line(self.range) && is_whole_line(selection);
+        let fills = !self.cut && !lines_over_lines && selection.cell_count() > 1;
         let holds_block = selection.rows().is_multiple_of(rows)
             && u32::from(selection.cols()).is_multiple_of(u32::from(cols));
         let target = if !fills {
@@ -245,7 +241,7 @@ impl InternalClip {
         if choice.operation == Operation::None {
             return Ok(Vec::new());
         }
-        let operands = clipboard::operands(workbook, self.sheet, &self.shape);
+        let operands = clipboard::operands(workbook, self.sheet, &self.cells);
         let math = self.math_of(&operands, choice);
         losses_over(workbook, sheet, targets, &math, cancel)
     }
@@ -300,7 +296,7 @@ impl InternalClip {
         } = paste;
         let operands = self
             .needs_math(targets, choice)
-            .then(|| clipboard::operands(workbook, self.sheet, &self.shape));
+            .then(|| clipboard::operands(workbook, self.sheet, &self.cells));
         let math = operands
             .as_deref()
             .map(|operands| self.math_of(operands, choice));
@@ -480,7 +476,7 @@ impl InternalClip {
         origin: CellPos,
         orientation: Orientation,
     ) -> Result<(), EngineError> {
-        let rows = clipboard::cell_values(workbook, self.sheet, &self.shape);
+        let rows = clipboard::cell_values(workbook, self.sheet, &self.cells);
         let rows = match orientation {
             Orientation::AsCopied => rows,
             Orientation::Transposed => transposed(&rows),
