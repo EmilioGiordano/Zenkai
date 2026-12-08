@@ -11,7 +11,7 @@ const CHECK_EVERY: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cancelled;
 
-fn checkpoint(index: usize, cancel: &AtomicBool) -> Result<(), Cancelled> {
+pub(super) fn checkpoint(index: usize, cancel: &AtomicBool) -> Result<(), Cancelled> {
     if index.is_multiple_of(CHECK_EVERY) && cancel.load(Ordering::Relaxed) {
         Err(Cancelled)
     } else {
