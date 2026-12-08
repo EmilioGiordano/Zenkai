@@ -1,0 +1,559 @@
+// The parts a sheet's notes live in, read whole when the sheet's relationships point at
+// nothing else, so a row or column move can write them again with the notes on their new
+// cells. Anything else in the relationships, or a part that cannot be read here, leaves the
+// sheet without them, and a move on it drops its relationships as before.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek};
+
+use crate::ReadError;
+use crate::layout::names_in_order;
+use crate::links::{
+    MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized_part_name, relationships_part,
+    resolve,
+};
+use crate::nesting::NestingCheck;
+use crate::stream::{Budgets, CompressedMeter, read_part_to_peek};
+
+// Excel writes about a kilobyte of VML per note, so some 8,000 notes on a sheet. A larger
+// part leaves its sheet's notes to be dropped by a move.
+pub const MAX_NOTE_PART_BYTES: usize = 8 * 1024 * 1024;
+// Four sheets at the cap above. Every byte this reader inflates is charged to it, kept or
+// not and relationships included, so a file of many failing parts cannot inflate more; what
+// the notes of all sheets keep in memory while the workbook is open stays bounded too.
+pub const MAX_WORKBOOK_NOTE_BYTES: usize = 4 * MAX_NOTE_PART_BYTES;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotePart {
+    // As `normalized_part_name` spells it, which is how a save finds it again.
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteParts {
+    pub comments: NotePart,
+    pub drawing: NotePart,
+    // The relationship id the sheet's legacyDrawing names.
+    pub drawing_id: String,
+    pub threaded: Option<NotePart>,
+}
+
+// One relationship of a worksheet, with the part it points at inside the package; None for
+// an external target or one that does not resolve.
+struct Relationship {
+    kind: String,
+    id: Option<String>,
+    part: Option<String>,
+}
+
+// None when the part cannot be read as relationships.
+fn parsed_relationships(bytes: &[u8], source: &str) -> Option<Vec<Relationship>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let document = roxmltree::Document::parse(text).ok()?;
+    let found = document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
+        .map(|node| {
+            let external = node
+                .attribute("TargetMode")
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
+            Relationship {
+                kind: node
+                    .attribute("Type")
+                    .and_then(|kind| kind.rsplit('/').next())
+                    .unwrap_or_default()
+                    .to_string(),
+                id: node.attribute("Id").map(str::to_string),
+                part: match external {
+                    true => None,
+                    false => node
+                        .attribute("Target")
+                        .and_then(|target| resolve(source, target)),
+                },
+            }
+        })
+        .collect();
+    Some(found)
+}
+
+struct Targets {
+    comments: String,
+    drawing: String,
+    drawing_id: String,
+    threaded: Option<String>,
+}
+
+// The note parts a sheet's relationships point at; None when they point at anything but
+// one comments part, one VML drawing, at most one threaded comments part and printer
+// settings, which name no cell.
+fn note_targets(found: &[Relationship]) -> Option<Targets> {
+    let mut comments = Vec::new();
+    let mut drawings = Vec::new();
+    let mut threaded = Vec::new();
+    for relationship in found {
+        let part = relationship.part.clone()?;
+        match relationship.kind.as_str() {
+            "comments" => comments.push(part),
+            "vmlDrawing" => drawings.push((part, relationship.id.clone()?)),
+            "threadedComment" => threaded.push(part),
+            "printerSettings" => {}
+            _ => return None,
+        }
+    }
+    if comments.len() != 1 || drawings.len() != 1 || threaded.len() > 1 {
+        return None;
+    }
+    let (drawing, drawing_id) = drawings.pop()?;
+    Some(Targets {
+        comments: comments.pop()?,
+        drawing,
+        drawing_id,
+        threaded: threaded.pop(),
+    })
+}
+
+struct Reader<'a, R> {
+    archive: &'a mut zip::ZipArchive<R>,
+    meter: &'a CompressedMeter,
+    budgets: &'a Budgets,
+    // Entry positions by normalized name; None for a name stored more than once.
+    names: HashMap<String, Option<usize>>,
+    left: usize,
+}
+
+impl<R: Read + Seek> Reader<'_, R> {
+    // None when the part is missing, stored twice, past the caps, not UTF-8 or nested too
+    // deep to parse; only a cancel stops the open. The read is a peek, charged to `left`
+    // alone: the open's own budgets charge these parts when it reads them, and a note part
+    // that fails here must never fail the open.
+    fn text(&mut self, name: &str, cap: usize) -> Result<Option<String>, ReadError> {
+        let cap = cap.min(self.left);
+        let Some(&Some(index)) = self.names.get(name) else {
+            return Ok(None);
+        };
+        let entry = match self.archive.by_index(index) {
+            Ok(entry) if entry.size() <= cap as u64 => entry,
+            _ => return Ok(None),
+        };
+        let part = entry.name().to_string();
+        let limit = cap as u64 + 1;
+        let mut taken = entry.take(limit);
+        let read = read_part_to_peek(&mut taken, self.meter, &part, self.budgets);
+        let inflated = usize::try_from(limit - taken.limit()).unwrap_or(usize::MAX);
+        self.left = self.left.saturating_sub(inflated);
+        let bytes = match read {
+            Ok(bytes) if bytes.len() <= cap => bytes,
+            Ok(_) => return Ok(None),
+            Err(_) if self.budgets.cancelled() => return Err(ReadError::Cancelled),
+            Err(error) => {
+                tracing::debug!(%error, part, "a note part that cannot be read keeps no notes");
+                return Ok(None);
+            }
+        };
+        if NestingCheck::new(&part).push(&bytes).is_err() {
+            return Ok(None);
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Ok(None);
+        };
+        let text = match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_string(),
+            None => text,
+        };
+        Ok(Some(text))
+    }
+
+    // A sheet without a relationships part points at nothing; None when it has one that
+    // cannot be read.
+    fn relationships(&mut self, sheet: &str) -> Result<Option<Vec<Relationship>>, ReadError> {
+        let name = normalized_part_name(&relationships_part(sheet));
+        if !self.names.contains_key(&name) {
+            return Ok(Some(Vec::new()));
+        }
+        Ok(self
+            .text(&name, MAX_RELATIONSHIPS_BYTES)?
+            .and_then(|text| parsed_relationships(text.as_bytes(), sheet)))
+    }
+
+    fn part(&mut self, name: String) -> Result<Option<NotePart>, ReadError> {
+        let Some(text) = self.text(&name, MAX_NOTE_PART_BYTES)? else {
+            return Ok(None);
+        };
+        Ok(Some(NotePart { name, text }))
+    }
+
+    fn sheet(&mut self, targets: Targets) -> Result<Option<NoteParts>, ReadError> {
+        let Some(comments) = self.part(targets.comments)? else {
+            return Ok(None);
+        };
+        let Some(drawing) = self.part(targets.drawing)? else {
+            return Ok(None);
+        };
+        let threaded = match targets.threaded {
+            Some(name) => match self.part(name)? {
+                Some(part) => Some(part),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        Ok(Some(NoteParts {
+            comments,
+            drawing,
+            drawing_id: targets.drawing_id,
+            threaded,
+        }))
+    }
+}
+
+// By position, as `worksheets`. Only sheets whose relationships are known to point at
+// notes alone are read. A note part any other relationship of any sheet points at too is
+// left alone, as a rewrite for one sheet would change what the other points at; so are all
+// of them when a sheet's relationships cannot be read to tell.
+pub(crate) fn sheet_notes<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    meter: &CompressedMeter,
+    budgets: &Budgets,
+    worksheets: &[String],
+    links: &[SheetLinks],
+) -> Result<Vec<Option<NoteParts>>, ReadError> {
+    let none = vec![None; worksheets.len()];
+    let noted = |links: &SheetLinks| match links {
+        SheetLinks::Known(links) => {
+            links.contains(&SheetLink::Comments)
+                && links.iter().all(|link| {
+                    matches!(
+                        link,
+                        SheetLink::Comments | SheetLink::Drawing | SheetLink::PrinterSettings
+                    )
+                })
+        }
+        SheetLinks::Unknown => false,
+    };
+    if !links.iter().any(noted) {
+        return Ok(none);
+    }
+    let mut names: HashMap<String, Option<usize>> = HashMap::new();
+    for (index, name) in names_in_order(archive)?.into_iter().enumerate() {
+        names
+            .entry(normalized_part_name(&name))
+            .and_modify(|stored| *stored = None)
+            .or_insert(Some(index));
+    }
+    let mut reader = Reader {
+        archive,
+        meter,
+        budgets,
+        names,
+        left: MAX_WORKBOOK_NOTE_BYTES,
+    };
+    let mut every = Vec::with_capacity(worksheets.len());
+    for sheet in worksheets {
+        match reader.relationships(sheet)? {
+            Some(found) => every.push(found),
+            None => return Ok(none),
+        }
+    }
+    let mut claims: HashMap<&str, usize> = HashMap::new();
+    for part in every.iter().flatten().filter_map(|r| r.part.as_deref()) {
+        *claims.entry(part).or_default() += 1;
+    }
+    let alone = |targets: &Targets| {
+        [&targets.comments, &targets.drawing]
+            .into_iter()
+            .chain(&targets.threaded)
+            .all(|part| claims.get(part.as_str()) == Some(&1))
+    };
+    let mut all = Vec::with_capacity(worksheets.len());
+    for (found, links) in every.iter().zip(links) {
+        let targets = note_targets(found).filter(|targets| noted(links) && alone(targets));
+        all.push(match targets {
+            Some(targets) => reader.sheet(targets)?,
+            None => None,
+        });
+    }
+    Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::io::{Cursor, Write};
+
+    use super::*;
+    use crate::limits::{CellBudget, Usage};
+
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
+    const COMMENTS: &str = "xl/comments1.xml";
+    const DRAWING: &str = "xl/drawings/vmlDrawing1.vml";
+    const THREADED: &str = "xl/threadedComments/threadedComment1.xml";
+
+    fn relationship(id: u32, kind: &str, target: &str) -> String {
+        format!(
+            r#"<Relationship Id="rId{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/>"#
+        )
+    }
+
+    fn rels(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>"#
+        )
+    }
+
+    fn noted() -> String {
+        format!(
+            "{}{}",
+            relationship(1, "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+            relationship(2, "comments", "../comments1.xml")
+        )
+    }
+
+    // Stored, so a part of blanks is not taken for a compression bomb.
+    fn zipped(entries: &[(&str, String)]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, body) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn notes_of(entries: &[(&str, String)], links: &[SheetLink]) -> Option<NoteParts> {
+        let bytes = zipped(entries);
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+        let links = SheetLinks::Known(links.iter().copied().collect::<BTreeSet<_>>());
+        sheet_notes(
+            &mut archive,
+            &meter,
+            &Budgets::production(),
+            &[SHEET.to_string()],
+            &[links],
+        )
+        .unwrap()
+        .remove(0)
+    }
+
+    fn entries(sheet_rels: String) -> Vec<(&'static str, String)> {
+        vec![
+            (SHEET, String::new()),
+            (SHEET_RELS, sheet_rels),
+            (COMMENTS, "<comments/>".to_string()),
+            (DRAWING, "<xml/>".to_string()),
+            (THREADED, "<ThreadedComments/>".to_string()),
+        ]
+    }
+
+    const NOTES: [SheetLink; 2] = [SheetLink::Comments, SheetLink::Drawing];
+
+    #[test]
+    fn a_sheet_holding_only_notes_has_its_parts_read() {
+        let parts = notes_of(&entries(rels(&noted())), &NOTES).unwrap();
+        assert_eq!(parts.comments.name, COMMENTS);
+        assert_eq!(parts.comments.text, "<comments/>");
+        assert_eq!(parts.drawing.name, DRAWING.to_ascii_lowercase());
+        assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.threaded, None);
+
+        let threaded = format!(
+            "{}{}",
+            noted(),
+            relationship(
+                3,
+                "threadedComment",
+                "../threadedComments/threadedComment1.xml"
+            )
+        );
+        let parts = notes_of(&entries(rels(&threaded)), &NOTES).unwrap();
+        assert_eq!(
+            parts.threaded.map(|part| part.text),
+            Some("<ThreadedComments/>".to_string())
+        );
+    }
+
+    #[test]
+    fn notes_beside_anything_else_are_not_read() {
+        let with_table = format!(
+            "{}{}",
+            noted(),
+            relationship(3, "table", "../tables/table1.xml")
+        );
+        assert_eq!(notes_of(&entries(rels(&with_table)), &NOTES), None);
+        let printer = format!(
+            "{}{}",
+            noted(),
+            relationship(
+                3,
+                "printerSettings",
+                "../printerSettings/printerSettings1.bin"
+            )
+        );
+        assert!(notes_of(&entries(rels(&printer)), &NOTES).is_some());
+        let mut with_image = NOTES.to_vec();
+        with_image.push(SheetLink::Image);
+        assert_eq!(notes_of(&entries(rels(&noted())), &with_image), None);
+        let two_drawings = format!(
+            "{}{}",
+            noted(),
+            relationship(3, "vmlDrawing", "../drawings/vmlDrawing2.vml")
+        );
+        assert_eq!(notes_of(&entries(rels(&two_drawings)), &NOTES), None);
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_part_leaves_the_notes_unread() {
+        let mut missing = entries(rels(&noted()));
+        missing.retain(|(name, _)| *name != DRAWING);
+        assert_eq!(notes_of(&missing, &NOTES), None);
+        let mut deep = entries(rels(&noted()));
+        deep[3].1 = "<a>".repeat(crate::nesting::MAX_XML_DEPTH + 1);
+        assert_eq!(notes_of(&deep, &NOTES), None);
+        let mut latin = entries(rels(&noted()));
+        latin[2].1 = String::from_utf8_lossy(b"<comments>\xE9</comments>").into_owned();
+        assert!(notes_of(&latin, &NOTES).is_some());
+        assert_eq!(
+            notes_of(&entries("<Relationships".to_string()), &NOTES),
+            None
+        );
+    }
+
+    #[test]
+    fn a_part_past_the_cap_leaves_the_notes_unread() {
+        let mut large = entries(rels(&noted()));
+        large[3].1 = format!("<xml>{}</xml>", " ".repeat(MAX_NOTE_PART_BYTES));
+        assert_eq!(notes_of(&large, &NOTES), None);
+        let mut at_cap = entries(rels(&noted()));
+        at_cap[3].1 = format!("<xml>{}</xml>", " ".repeat(MAX_NOTE_PART_BYTES - 11));
+        assert!(notes_of(&at_cap, &NOTES).is_some());
+    }
+
+    fn notes_of_two(second_rels: &str, second_links: &[SheetLink]) -> Vec<Option<NoteParts>> {
+        let second = "xl/worksheets/sheet2.xml";
+        let mut both = entries(rels(&noted()));
+        both.push((second, String::new()));
+        both.push((
+            "xl/worksheets/_rels/sheet2.xml.rels",
+            second_rels.to_string(),
+        ));
+        let bytes = zipped(&both);
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(bytes))).unwrap();
+        let known = |links: &[SheetLink]| SheetLinks::Known(links.iter().copied().collect());
+        sheet_notes(
+            &mut archive,
+            &meter,
+            &Budgets::production(),
+            &[SHEET.to_string(), second.to_string()],
+            &[known(&NOTES), known(second_links)],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_part_another_sheet_points_at_too_is_left_alone() {
+        assert_eq!(notes_of_two(&rels(&noted()), &NOTES), vec![None, None]);
+        let image_and_comments = format!(
+            "{}{}",
+            relationship(1, "image", "../media/image1.png"),
+            relationship(2, "image", "../comments1.xml")
+        );
+        let read = notes_of_two(&rels(&image_and_comments), &[SheetLink::Image]);
+        assert_eq!(read, vec![None, None]);
+        let own_table = rels(&relationship(1, "table", "../tables/table1.xml"));
+        let read = notes_of_two(&own_table, &[SheetLink::Table]);
+        assert!(read[0].is_some());
+        assert_eq!(read[1], None);
+    }
+
+    #[test]
+    fn relationships_of_another_sheet_that_cannot_be_read_leave_every_note_alone() {
+        assert_eq!(
+            notes_of_two("<Relationships", &[SheetLink::Table]),
+            vec![None, None]
+        );
+    }
+
+    // Sheets `1..=count`, each pointing at notes of its own.
+    fn sheets_with_notes(count: usize) -> Vec<(String, String)> {
+        let mut all = Vec::new();
+        for n in 1..=count {
+            let own = format!(
+                "{}{}",
+                relationship(1, "vmlDrawing", &format!("../drawings/vmlDrawing{n}.vml")),
+                relationship(2, "comments", &format!("../comments{n}.xml"))
+            );
+            all.push((format!("xl/worksheets/sheet{n}.xml"), String::new()));
+            all.push((format!("xl/worksheets/_rels/sheet{n}.xml.rels"), rels(&own)));
+            all.push((format!("xl/comments{n}.xml"), "<comments/>".to_string()));
+            all.push((
+                format!("xl/drawings/vmlDrawing{n}.vml"),
+                "<xml/>".to_string(),
+            ));
+        }
+        all
+    }
+
+    fn notes_of_sheets(
+        entries: &[(String, String)],
+        count: usize,
+        budgets: &Budgets,
+    ) -> Vec<Option<NoteParts>> {
+        let borrowed: Vec<(&str, String)> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.clone()))
+            .collect();
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(zipped(&borrowed)))).unwrap();
+        let sheets: Vec<String> = (1..=count)
+            .map(|n| format!("xl/worksheets/sheet{n}.xml"))
+            .collect();
+        let links = vec![SheetLinks::Known(NOTES.into_iter().collect()); count];
+        sheet_notes(&mut archive, &meter, budgets, &sheets, &links).unwrap()
+    }
+
+    // A part nested too deep only at its end, so it is read whole before it fails.
+    fn deep_at_the_end(bytes: usize) -> String {
+        let deep = "<a>".repeat(300);
+        format!("{}{deep}", "x".repeat(bytes - deep.len()))
+    }
+
+    #[test]
+    fn parts_read_and_thrown_away_still_spend_the_workbook_budget() {
+        let mut entries = sheets_with_notes(5);
+        let relationships: usize = entries
+            .iter()
+            .filter(|(name, _)| name.ends_with(".rels"))
+            .map(|(_, body)| body.len())
+            .sum();
+        let last = MAX_WORKBOOK_NOTE_BYTES - relationships - 3 * MAX_NOTE_PART_BYTES;
+        for (n, bytes) in [(1, MAX_NOTE_PART_BYTES), (2, MAX_NOTE_PART_BYTES)]
+            .into_iter()
+            .chain([(3, MAX_NOTE_PART_BYTES), (4, last)])
+        {
+            let name = format!("xl/comments{n}.xml");
+            let slot = entries
+                .iter_mut()
+                .find(|(entry, _)| *entry == name)
+                .unwrap();
+            slot.1 = deep_at_the_end(bytes);
+        }
+        let read = notes_of_sheets(&entries, 5, &Budgets::production());
+        assert_eq!(read, vec![None; 5]);
+        let read = notes_of_sheets(&sheets_with_notes(5), 5, &Budgets::production());
+        assert!(read.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn reading_notes_charges_nothing_to_the_open_budgets() {
+        let mut entries = sheets_with_notes(1);
+        entries[2].1 = format!("<comments>{}</comments>", " ".repeat(10_000));
+        let budgets = Budgets::with_cells(CellBudget::max_cells_for_test(1));
+        let read = notes_of_sheets(&entries, 1, &budgets);
+        assert!(read[0].is_some());
+        budgets.check_usage(Usage::default()).unwrap();
+    }
+}
