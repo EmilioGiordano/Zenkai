@@ -55,7 +55,8 @@ impl Workspace {
             root, cx;
             Open, NewWorkbook, NextDocument, PreviousDocument, ReopenClosedDocument,
             NextSheet, PreviousSheet, NewSheet, DuplicateSheet, DeleteSheet, RenameSheet,
-            MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
+            MoveSheetLeft, MoveSheetRight, MoveOrCopySheet, TabColor, HideSheet, UnhideSheet, Find,
+            Replace, GoTo,
             SelectPrecedents, SelectDependents,
             GenerateData, InsertChart, RemoveDuplicates,
             ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
