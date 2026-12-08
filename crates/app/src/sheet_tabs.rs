@@ -225,6 +225,38 @@ pub(crate) fn move_target(sheets: &[SheetInfo], from: SheetId, left: bool) -> Op
     neighbour(&shown(sheets), from, !left).map(|sheet| sheet.0)
 }
 
+// Where the moved sheet lands for a row of the Before-sheet list: before the sheet of
+// that row, or at the end for the last row. The sheet's own row and the one just after
+// it change nothing, so they are no edit; a hidden sheet after the last listed one keeps
+// its place. The index is in the full sheet order, past any hidden sheets in between.
+pub(crate) fn move_slot(
+    listed: &[SheetId],
+    from: SheetId,
+    sheets: usize,
+    row: usize,
+) -> Option<u32> {
+    let own = listed.iter().position(|id| *id == from)?;
+    if row == own || row == own + 1 {
+        return None;
+    }
+    if row >= listed.len() {
+        return Some(u32::try_from(sheets.saturating_sub(1)).unwrap_or(0));
+    }
+    let target = listed[row].0;
+    Some(if from.0 < target { target - 1 } else { target })
+}
+
+// Where the copy lands: before the sheet of that row, or at the end for the last row.
+// A copy is always an edit, even on the sheet's own row, where it lands right after the
+// source as Duplicate places it and only moves when another slot was chosen.
+pub(crate) fn copy_slot(listed: &[SheetId], sheets: usize, row: usize) -> u32 {
+    if row >= listed.len() {
+        u32::try_from(sheets).unwrap_or(0)
+    } else {
+        listed[row].0
+    }
+}
+
 fn same_layout(before: &[SheetInfo], after: &[SheetInfo]) -> bool {
     before.len() == after.len()
         && before
@@ -288,9 +320,9 @@ mod tests {
     use zenkai_types::{Rgb, SheetId, SheetInfo, SheetVisibility};
 
     use super::{
-        Cause, UnhideOrigin, can_hide, first_shown, hidden, hidden_sheet_left, move_target,
-        neighbour, nothing_visible, only_visible, remember, set_color_by_name, settled_active,
-        sheet_hidden_notice, shown, strip, unhide_by_name,
+        Cause, UnhideOrigin, can_hide, copy_slot, first_shown, hidden, hidden_sheet_left,
+        move_slot, move_target, neighbour, nothing_visible, only_visible, remember,
+        set_color_by_name, settled_active, sheet_hidden_notice, shown, strip, unhide_by_name,
     };
 
     const V: SheetVisibility = SheetVisibility::Visible;
@@ -420,6 +452,37 @@ mod tests {
         assert_eq!(move_target(&sheets, SheetId(0), false), Some(2));
         assert_eq!(move_target(&sheets, SheetId(0), true), None);
         assert_eq!(move_target(&sheets, SheetId(3), false), None);
+    }
+
+    #[test]
+    fn a_move_to_its_own_slot_or_the_one_just_after_is_no_edit() {
+        let listed = ids(&[0, 2, 3]);
+        assert_eq!(move_slot(&listed, SheetId(2), 4, 1), None);
+        assert_eq!(move_slot(&listed, SheetId(2), 4, 2), None);
+        assert_eq!(move_slot(&listed, SheetId(0), 4, 0), None);
+        assert_eq!(move_slot(&listed, SheetId(0), 4, 1), None);
+        assert_eq!(move_slot(&listed, SheetId(3), 4, 3), None);
+        assert_eq!(move_slot(&listed, SheetId(9), 4, 0), None);
+    }
+
+    #[test]
+    fn a_move_lands_before_the_chosen_sheet_stepping_over_hidden_ones() {
+        let listed = ids(&[0, 2, 3]);
+        assert_eq!(move_slot(&listed, SheetId(2), 4, 0), Some(0));
+        assert_eq!(move_slot(&listed, SheetId(0), 4, 2), Some(2));
+        assert_eq!(move_slot(&listed, SheetId(3), 4, 0), Some(0));
+        assert_eq!(move_slot(&listed, SheetId(3), 4, 1), Some(2));
+        assert_eq!(move_slot(&listed, SheetId(0), 4, 3), Some(3));
+        assert_eq!(move_slot(&listed, SheetId(2), 4, 3), Some(3));
+    }
+
+    #[test]
+    fn a_copy_lands_before_the_chosen_sheet_or_at_the_end() {
+        let listed = ids(&[0, 2, 3]);
+        assert_eq!(copy_slot(&listed, 4, 0), 0);
+        assert_eq!(copy_slot(&listed, 4, 1), 2);
+        assert_eq!(copy_slot(&listed, 4, 2), 3);
+        assert_eq!(copy_slot(&listed, 4, 3), 4);
     }
 
     fn after_hiding(before: &[(&str, SheetVisibility)], hide: &[usize], active: u32) -> SheetId {
