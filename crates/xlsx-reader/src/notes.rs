@@ -13,13 +13,14 @@ use crate::links::{
     resolve,
 };
 use crate::nesting::NestingCheck;
-use crate::stream::{Budgets, CompressedMeter, read_part};
+use crate::stream::{Budgets, CompressedMeter, read_part_to_peek};
 
 // Excel writes about a kilobyte of VML per note, so some 8,000 notes on a sheet. A larger
 // part leaves its sheet's notes to be dropped by a move.
 pub const MAX_NOTE_PART_BYTES: usize = 8 * 1024 * 1024;
-// Four sheets at the cap above. The comments and threaded comments stay in memory while the
-// workbook is open, so what the notes of all sheets hold stays bounded.
+// Four sheets at the cap above. Every byte this reader inflates is charged to it, kept or
+// not and relationships included, so a file of many failing parts cannot inflate more; what
+// the notes of all sheets keep in memory while the workbook is open stays bounded too.
 pub const MAX_WORKBOOK_NOTE_BYTES: usize = 4 * MAX_NOTE_PART_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,8 +125,11 @@ struct Reader<'a, R> {
 
 impl<R: Read + Seek> Reader<'_, R> {
     // None when the part is missing, stored twice, past the caps, not UTF-8 or nested too
-    // deep to parse; only a cancel stops the open.
+    // deep to parse; only a cancel stops the open. The read is a peek, charged to `left`
+    // alone: the open's own budgets charge these parts when it reads them, and a note part
+    // that fails here must never fail the open.
     fn text(&mut self, name: &str, cap: usize) -> Result<Option<String>, ReadError> {
+        let cap = cap.min(self.left);
         let Some(&Some(index)) = self.names.get(name) else {
             return Ok(None);
         };
@@ -134,7 +138,12 @@ impl<R: Read + Seek> Reader<'_, R> {
             _ => return Ok(None),
         };
         let part = entry.name().to_string();
-        let bytes = match read_part(entry.take(cap as u64 + 1), self.meter, &part, self.budgets) {
+        let limit = cap as u64 + 1;
+        let mut taken = entry.take(limit);
+        let read = read_part_to_peek(&mut taken, self.meter, &part, self.budgets);
+        let inflated = usize::try_from(limit - taken.limit()).unwrap_or(usize::MAX);
+        self.left = self.left.saturating_sub(inflated);
+        let bytes = match read {
             Ok(bytes) if bytes.len() <= cap => bytes,
             Ok(_) => return Ok(None),
             Err(_) if self.budgets.cancelled() => return Err(ReadError::Cancelled),
@@ -169,10 +178,9 @@ impl<R: Read + Seek> Reader<'_, R> {
     }
 
     fn part(&mut self, name: String) -> Result<Option<NotePart>, ReadError> {
-        let Some(text) = self.text(&name, MAX_NOTE_PART_BYTES.min(self.left))? else {
+        let Some(text) = self.text(&name, MAX_NOTE_PART_BYTES)? else {
             return Ok(None);
         };
-        self.left -= text.len();
         Ok(Some(NotePart { name, text }))
     }
 
@@ -274,6 +282,7 @@ mod tests {
     use std::io::{Cursor, Write};
 
     use super::*;
+    use crate::limits::{CellBudget, Usage};
 
     const SHEET: &str = "xl/worksheets/sheet1.xml";
     const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
@@ -466,5 +475,85 @@ mod tests {
             notes_of_two("<Relationships", &[SheetLink::Table]),
             vec![None, None]
         );
+    }
+
+    // Sheets `1..=count`, each pointing at notes of its own.
+    fn sheets_with_notes(count: usize) -> Vec<(String, String)> {
+        let mut all = Vec::new();
+        for n in 1..=count {
+            let own = format!(
+                "{}{}",
+                relationship(1, "vmlDrawing", &format!("../drawings/vmlDrawing{n}.vml")),
+                relationship(2, "comments", &format!("../comments{n}.xml"))
+            );
+            all.push((format!("xl/worksheets/sheet{n}.xml"), String::new()));
+            all.push((format!("xl/worksheets/_rels/sheet{n}.xml.rels"), rels(&own)));
+            all.push((format!("xl/comments{n}.xml"), "<comments/>".to_string()));
+            all.push((
+                format!("xl/drawings/vmlDrawing{n}.vml"),
+                "<xml/>".to_string(),
+            ));
+        }
+        all
+    }
+
+    fn notes_of_sheets(
+        entries: &[(String, String)],
+        count: usize,
+        budgets: &Budgets,
+    ) -> Vec<Option<NoteParts>> {
+        let borrowed: Vec<(&str, String)> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.clone()))
+            .collect();
+        let meter = CompressedMeter::new();
+        let mut archive = zip::ZipArchive::new(meter.wrap(Cursor::new(zipped(&borrowed)))).unwrap();
+        let sheets: Vec<String> = (1..=count)
+            .map(|n| format!("xl/worksheets/sheet{n}.xml"))
+            .collect();
+        let links = vec![SheetLinks::Known(NOTES.into_iter().collect()); count];
+        sheet_notes(&mut archive, &meter, budgets, &sheets, &links).unwrap()
+    }
+
+    // A part nested too deep only at its end, so it is read whole before it fails.
+    fn deep_at_the_end(bytes: usize) -> String {
+        let deep = "<a>".repeat(300);
+        format!("{}{deep}", "x".repeat(bytes - deep.len()))
+    }
+
+    #[test]
+    fn parts_read_and_thrown_away_still_spend_the_workbook_budget() {
+        let mut entries = sheets_with_notes(5);
+        let relationships: usize = entries
+            .iter()
+            .filter(|(name, _)| name.ends_with(".rels"))
+            .map(|(_, body)| body.len())
+            .sum();
+        let last = MAX_WORKBOOK_NOTE_BYTES - relationships - 3 * MAX_NOTE_PART_BYTES;
+        for (n, bytes) in [(1, MAX_NOTE_PART_BYTES), (2, MAX_NOTE_PART_BYTES)]
+            .into_iter()
+            .chain([(3, MAX_NOTE_PART_BYTES), (4, last)])
+        {
+            let name = format!("xl/comments{n}.xml");
+            let slot = entries
+                .iter_mut()
+                .find(|(entry, _)| *entry == name)
+                .unwrap();
+            slot.1 = deep_at_the_end(bytes);
+        }
+        let read = notes_of_sheets(&entries, 5, &Budgets::production());
+        assert_eq!(read, vec![None; 5]);
+        let read = notes_of_sheets(&sheets_with_notes(5), 5, &Budgets::production());
+        assert!(read.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn reading_notes_charges_nothing_to_the_open_budgets() {
+        let mut entries = sheets_with_notes(1);
+        entries[2].1 = format!("<comments>{}</comments>", " ".repeat(10_000));
+        let budgets = Budgets::with_cells(CellBudget::max_cells_for_test(1));
+        let read = notes_of_sheets(&entries, 1, &budgets);
+        assert!(read[0].is_some());
+        budgets.check_usage(Usage::default()).unwrap();
     }
 }
