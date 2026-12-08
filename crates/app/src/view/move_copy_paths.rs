@@ -11,8 +11,8 @@ use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind
 use super::harness::Harness;
 use crate::actions::{
     CloseLineSizeDialog, ConfirmMoveOrCopy, HideSheet, MoveCopyDown, MoveCopyFirst, MoveCopyLast,
-    MoveCopyPageDown, MoveCopyPageUp, MoveCopyUp, MoveOrCopySheet, NewSheet, RowHeight,
-    ToggleMoveCopy, UnhideSheet,
+    MoveCopyPageDown, MoveCopyPageUp, MoveCopyUp, MoveOrCopySheet, NewSheet, PasteSpecial,
+    RowHeight, ToggleMoveCopy, UnhideSheet,
 };
 use crate::palette;
 
@@ -466,4 +466,14 @@ fn an_open_unhide_dialog_closes_when_move_or_copy_opens(cx: &mut TestAppContext)
     app.dispatch(MoveOrCopySheet);
     assert!(is_open(&mut app));
     assert!(app.update(|workspace, _| workspace.unhide.is_none()));
+}
+
+#[gpui_kit::test]
+fn an_open_move_or_copy_blocks_paste_special_from_the_palette(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+    app.dispatch(PasteSpecial);
+    assert!(app.update(|workspace, _| workspace.paste_special.is_none()));
+    assert!(is_open(&mut app));
 }
