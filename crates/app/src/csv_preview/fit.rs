@@ -1,6 +1,7 @@
-use super::table::{HEADER_HEIGHT, SCROLLBAR_ROW, TABLE_BORDER};
-
 pub const ROW_HEIGHT: f32 = 22.0;
+pub const HEADER_HEIGHT: f32 = 48.0;
+pub const SCROLLBAR_ROW: f32 = 10.0;
+pub const TABLE_BORDER: f32 = 2.0;
 pub const DEFAULT_ROWS: usize = 12;
 const MIN_ROWS: usize = 4;
 const MAX_ROWS: usize = 40;
@@ -11,13 +12,11 @@ pub fn frame_height(rows: usize, scale: f32) -> f32 {
     (HEADER_HEIGHT + SCROLLBAR_ROW + rows as f32 * ROW_HEIGHT) * scale + TABLE_BORDER
 }
 
-// How many sample rows fit the height the blocks around the preview leave free.
 pub fn rows_for(free_height: f32, scale: f32) -> usize {
     let fitting = ((free_height - frame_height(0, scale)) / (ROW_HEIGHT * scale)).floor();
     fitting.clamp(MIN_ROWS as f32, MAX_ROWS as f32) as usize
 }
 
-// Whether the part between the title and the footer needs to scroll even with the fewest rows.
 pub fn scrolls(free_height: f32, scale: f32) -> bool {
     free_height < frame_height(MIN_ROWS, scale)
 }

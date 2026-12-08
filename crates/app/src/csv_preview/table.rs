@@ -6,16 +6,12 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::columns::{Format, general_text, is_number};
-use super::fit::{ROW_HEIGHT, frame_height};
+use super::fit::{HEADER_HEIGHT, ROW_HEIGHT, SCROLLBAR_ROW, frame_height};
 use super::words::{format_label, header_label};
 use super::{CsvPreview, columns_height};
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
-
-pub const HEADER_HEIGHT: f32 = 48.0;
-pub const SCROLLBAR_ROW: f32 = 10.0;
-pub const TABLE_BORDER: f32 = 2.0;
 
 // Drawn 3px inside the header so a 1px gap separates it from the 2px selection outline.
 fn strip_ring(calm: &Calm) -> Div {

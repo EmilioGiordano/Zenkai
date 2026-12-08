@@ -42,6 +42,12 @@ const KEEP_ALL_HINT_TOP: f32 = 6.0;
 // its content and its focus ring 5px: the section is that much larger on every side, and its
 // content stays where it was.
 pub(super) const RING_ROOM: f32 = 8.0;
+pub(super) const BLOCK_GAP: f32 = 12.0;
+pub(super) const SETTINGS_BLOCK: usize = 0;
+pub(super) const KEEP_ALL_BLOCK: usize = 1;
+pub(super) const NOTE_BLOCK: usize = 2;
+pub(super) const TABLE_BLOCK: usize = 3;
+pub(super) const PANEL_BLOCK: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 struct Span {
@@ -82,6 +88,7 @@ impl Render for CsvPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (frame, scale) = Self::window_frame(window);
         self.choice = Choice::at_scale(self.choice, scale);
+        self.drag = self.drag.filter(|drag| drag.at_scale(scale));
         let shown = frame.size(self.choice, scale);
         self.fit_to_measure(scale);
         self.keep_focus(window, cx);
@@ -94,7 +101,8 @@ impl Render for CsvPreview {
         let title = self.render_title(cx);
         let footer = self.render_footer(window, cx);
         let calm = Calm::of(cx);
-        let edges = self.render_edges(&frame, &calm, cx);
+        let edges = self.render_edges(&frame, scale, &calm, cx);
+        let cursor_layer = self.drag_cursor_layer(&frame, window);
         let measure = measure_listener(cx.entity());
         let section = v_flex()
             .id("csv-section")
@@ -102,16 +110,16 @@ impl Render for CsvPreview {
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .gap_3()
+            .gap(rem_px(BLOCK_GAP))
             .mx(px(-RING_ROOM))
             .my(px(-RING_ROOM))
             .px(px(RING_ROOM))
             .py(px(RING_ROOM))
-            .child(self.block(0, settings))
-            .child(self.block(1, keep_all))
-            .child(self.block(2, note))
-            .child(self.block(3, table))
-            .child(self.block(4, panel));
+            .child(self.block(SETTINGS_BLOCK, settings))
+            .child(self.block(KEEP_ALL_BLOCK, keep_all))
+            .child(self.block(NOTE_BLOCK, note))
+            .child(self.block(TABLE_BLOCK, table))
+            .child(self.block(PANEL_BLOCK, panel));
         let dialog = calm
             .shell(v_flex())
             .key_context("CsvPreview")
@@ -183,6 +191,7 @@ impl Render for CsvPreview {
             .flex()
             .justify_center()
             .child(dialog)
+            .children(cursor_layer)
     }
 }
 
@@ -495,418 +504,14 @@ impl CsvPreview {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{
-        AnyWindowHandle, AppContext, Bounds, Context, Entity, Focusable as _, IntoElement,
-        Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render, Styled as _,
-        TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point, px,
-        size,
-    };
-
-    use super::super::Reading;
-    use super::super::columns::Format;
-    use super::super::controls::RING_REACH;
-    use super::{CsvPreview, RING_ROOM, Span, reveal_offset};
-    use crate::entry::FileSeen;
-    use crate::focus_ring::{InputMode, input_mode, pointer_listener, switch_to, take_rings_drawn};
+    use super::{RING_ROOM, Span, reveal_offset};
+    use crate::csv_preview::controls::RING_REACH;
 
     #[test]
     fn the_section_leaves_room_for_the_thin_ring() {
         assert_eq!(RING_REACH, 2.0);
         assert_eq!(RING_ROOM, 8.0);
         const { assert!(RING_ROOM > RING_REACH) };
-    }
-
-    struct Host {
-        preview: Entity<CsvPreview>,
-    }
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .relative()
-                .size_full()
-                .child(pointer_listener())
-                .child(self.preview.clone())
-        }
-    }
-
-    fn open_preview(
-        cx: &mut TestAppContext,
-        csv: &str,
-        window_size: (f32, f32),
-        rem: f32,
-    ) -> (AnyWindowHandle, Entity<Host>) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::keymap::init(cx);
-            crate::theme::init(cx);
-            crate::interface_scale::init_default(cx);
-            crate::focus_ring::init(cx);
-        });
-        let bytes = Arc::new(csv.as_bytes().to_vec());
-        let parsed = zenkai_formats::parse_csv(&bytes, None).expect("sample csv parses");
-        let reading = Reading::of(parsed);
-        let (window, host) = cx
-            .update(|cx| {
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(window_size.0), px(window_size.1)),
-                    })),
-                    ..Default::default()
-                };
-                gpui_kit::open_window(options, cx, |window, cx| {
-                    window.set_rem_size(px(rem));
-                    let preview = cx.new(|cx| {
-                        CsvPreview::new(
-                            PathBuf::from("sample.csv"),
-                            bytes,
-                            reading,
-                            FileSeen::unknown(),
-                            cx,
-                        )
-                    });
-                    let focus = preview.read(cx).focus_handle(cx);
-                    window.focus(&focus, cx);
-                    cx.new(|_| Host { preview })
-                })
-            })
-            .expect("the test window opens");
-        (window, host)
-    }
-
-    fn settle_window(cx: &mut TestAppContext, window: AnyWindowHandle) {
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| window.render_frame(cx))
-            .expect("the test window is open");
-        cx.run_until_parked();
-    }
-
-    #[gpui_kit::test]
-    fn a_csv_preview_control_rings_only_in_keyboard_mode(cx: &mut TestAppContext) {
-        let (window, host) = open_preview(
-            cx,
-            "Product,Amount,Code\nPen,12.50,007\n",
-            (1280.0, 800.0),
-            16.0,
-        );
-        let settle = |cx: &mut TestAppContext| settle_window(cx, window);
-
-        let rings_drawn = |cx: &mut TestAppContext| -> usize {
-            take_rings_drawn();
-            settle(cx);
-            take_rings_drawn()
-        };
-
-        let set_input_mode = |cx: &mut TestAppContext, mode: InputMode| {
-            cx.update_window(window, |_, window, cx| switch_to(mode, window, cx))
-                .expect("the test window is open");
-        };
-
-        settle(cx);
-
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Pointer);
-        assert_eq!(
-            rings_drawn(cx),
-            0,
-            "a dialog opened with no key draws no ring"
-        );
-
-        let preview = host.read_with(cx, |host, _| host.preview.clone());
-        let stops = preview.read_with(cx, |preview, _| preview.tab_stops());
-        assert!(stops > 0);
-        for stop in 0..stops {
-            cx.update_window(window, |_, window, cx| window.press("tab", cx))
-                .expect("the test window is open");
-            settle(cx);
-            assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
-            assert!(
-                rings_drawn(cx) >= 1,
-                "stop {stop} drew no ring in Keyboard mode"
-            );
-
-            set_input_mode(cx, InputMode::Pointer);
-            assert_eq!(
-                rings_drawn(cx),
-                0,
-                "stop {stop} drew a ring in Pointer mode"
-            );
-        }
-
-        cx.update_window(window, |_, window, cx| window.press("tab", cx))
-            .expect("the test window is open");
-        settle(cx);
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
-        assert!(
-            rings_drawn(cx) >= 1,
-            "Tab brings the ring back in Keyboard mode"
-        );
-
-        VisualTestContext::from_window(window, cx)
-            .simulate_click(point(px(640.0), px(75.0)), Modifiers::default());
-        settle(cx);
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Pointer);
-        assert_eq!(rings_drawn(cx), 0, "a click hides the ring");
-    }
-
-    const SIBLINGS: [&[&str]; 8] = [
-        &[
-            "csv-separator-group",
-            "csv-decimal-group",
-            "csv-dates-group",
-            "csv-settings-summary",
-        ],
-        &["csv-keep-all-check", "csv-keep-all-hint"],
-        &["csv-note-intro", "csv-note-entries"],
-        &["csv-panel-options", "csv-panel-text"],
-        &["csv-panel-label", "csv-panel-radios"],
-        &["csv-panel-title", "csv-panel-reason"],
-        &["csv-footer-hint", "csv-footer-cancel", "csv-footer-open"],
-        &[
-            "csv-block-0",
-            "csv-block-1",
-            "csv-block-2",
-            "csv-block-3",
-            "csv-block-4",
-        ],
-    ];
-
-    fn overlap(first: Bounds<Pixels>, second: Bounds<Pixels>) -> bool {
-        let across = f32::from(first.right().min(second.right()))
-            - f32::from(first.left().max(second.left()));
-        let down = f32::from(first.bottom().min(second.bottom()))
-            - f32::from(first.top().max(second.top()));
-        across > 0.5 && down > 0.5
-    }
-
-    fn assert_no_overlap(cx: &mut TestAppContext, window: AnyWindowHandle, case: &str) {
-        let mut visual = VisualTestContext::from_window(window, cx);
-        for group in SIBLINGS {
-            let found: Vec<(&str, Bounds<Pixels>)> = group
-                .iter()
-                .filter_map(|name| visual.debug_bounds(name).map(|bounds| (*name, bounds)))
-                .collect();
-            assert!(
-                found.first().is_some_and(|(name, _)| name == &group[0]),
-                "{case}: {} was not drawn",
-                group[0]
-            );
-            for (index, (first_name, first)) in found.iter().enumerate() {
-                for (second_name, second) in &found[index + 1..] {
-                    assert!(
-                        !overlap(*first, *second),
-                        "{case}: {first_name} {first:?} overlaps {second_name} {second:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    const LONGEST_WARNING: &str = "Code,Amount\n0012,1\n12345678901234567890,2\n";
-
-    #[gpui_kit::test]
-    fn no_block_of_the_dialog_overlaps_a_sibling_at_any_width_or_scale(cx: &mut TestAppContext) {
-        for (window_size, rem) in [
-            ((1000.0, 800.0), 16.0),
-            ((1280.0, 800.0), 16.0),
-            ((1600.0, 900.0), 16.0),
-            ((1600.0, 1000.0), 24.0),
-        ] {
-            let (window, host) = open_preview(cx, LONGEST_WARNING, window_size, rem);
-            let preview = host.read_with(cx, |host, _| host.preview.clone());
-            for keep_all in [false, true] {
-                preview.update(cx, |preview, cx| {
-                    preview.set_format(Format::General, cx);
-                    if preview.keep_all != keep_all {
-                        preview.toggle_keep_all(cx);
-                    }
-                });
-                settle_window(cx, window);
-                settle_window(cx, window);
-                let case = format!("window {window_size:?} rem {rem} keep_all {keep_all}");
-                assert_no_overlap(cx, window, &case);
-            }
-        }
-    }
-
-    fn dialog_width(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
-        let dialog = VisualTestContext::from_window(window, cx)
-            .debug_bounds("csv-dialog")
-            .expect("the dialog is drawn");
-        f32::from(dialog.size.width)
-    }
-
-    fn right_edge(cx: &mut TestAppContext, window: AnyWindowHandle) -> Point<Pixels> {
-        VisualTestContext::from_window(window, cx)
-            .debug_bounds("csv-resize-right")
-            .expect("the right edge is drawn")
-            .center()
-    }
-
-    fn press_left(cx: &mut TestAppContext, window: AnyWindowHandle, at: Point<Pixels>) {
-        VisualTestContext::from_window(window, cx).simulate_mouse_down(
-            at,
-            MouseButton::Left,
-            Modifiers::default(),
-        );
-        settle_window(cx, window);
-    }
-
-    fn move_pointer(
-        cx: &mut TestAppContext,
-        window: AnyWindowHandle,
-        to: Point<Pixels>,
-        held: Option<MouseButton>,
-    ) {
-        VisualTestContext::from_window(window, cx).simulate_mouse_move(
-            to,
-            held,
-            Modifiers::default(),
-        );
-        settle_window(cx, window);
-    }
-
-    #[gpui_kit::test]
-    fn dragging_the_right_edge_widens_the_dialog_until_the_button_is_released(
-        cx: &mut TestAppContext,
-    ) {
-        let (window, _host) = open_preview(cx, LONGEST_WARNING, (1600.0, 900.0), 16.0);
-        settle_window(cx, window);
-        assert_eq!(dialog_width(cx, window), 920.0);
-        let grip = right_edge(cx, window);
-        press_left(cx, window, grip);
-        move_pointer(
-            cx,
-            window,
-            point(grip.x + px(50.0), grip.y),
-            Some(MouseButton::Left),
-        );
-        assert_eq!(dialog_width(cx, window), 1020.0);
-        VisualTestContext::from_window(window, cx).simulate_mouse_up(
-            point(grip.x + px(50.0), grip.y),
-            MouseButton::Left,
-            Modifiers::default(),
-        );
-        settle_window(cx, window);
-        move_pointer(cx, window, point(grip.x + px(300.0), grip.y), None);
-        assert_eq!(dialog_width(cx, window), 1020.0);
-    }
-
-    #[gpui_kit::test]
-    fn escape_during_a_drag_puts_the_size_back_and_keeps_the_dialog_open(cx: &mut TestAppContext) {
-        let (window, host) = open_preview(cx, LONGEST_WARNING, (1600.0, 900.0), 16.0);
-        settle_window(cx, window);
-        let grip = right_edge(cx, window);
-        press_left(cx, window, grip);
-        move_pointer(
-            cx,
-            window,
-            point(grip.x + px(50.0), grip.y),
-            Some(MouseButton::Left),
-        );
-        assert_eq!(dialog_width(cx, window), 1020.0);
-        cx.update_window(window, |_, window, cx| window.press("escape", cx))
-            .expect("the test window is open");
-        settle_window(cx, window);
-        assert_eq!(dialog_width(cx, window), 920.0);
-        let preview = host.read_with(cx, |host, _| host.preview.clone());
-        assert!(preview.read_with(cx, |preview, _| preview.drag.is_none()));
-    }
-
-    fn rows_shown(cx: &mut TestAppContext, host: &Entity<Host>) -> usize {
-        let preview = host.read_with(cx, |host, _| host.preview.clone());
-        preview.read_with(cx, |preview, _| preview.rows_shown)
-    }
-
-    fn table_height(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
-        let table = VisualTestContext::from_window(window, cx)
-            .debug_bounds("csv-table")
-            .expect("the table is drawn");
-        f32::from(table.size.height)
-    }
-
-    fn many_rows() -> String {
-        let mut csv = String::from(
-            "Code,Amount
-",
-        );
-        for row in 0..60 {
-            csv.push_str(&format!(
-                "{row},{row}
-"
-            ));
-        }
-        csv
-    }
-
-    #[gpui_kit::test]
-    fn a_taller_dialog_shows_more_rows_from_the_height_the_blocks_leave_free(
-        cx: &mut TestAppContext,
-    ) {
-        let (window, host) = open_preview(cx, &many_rows(), (1600.0, 1000.0), 16.0);
-        settle_window(cx, window);
-        settle_window(cx, window);
-        let default_rows = rows_shown(cx, &host);
-        assert!((10..=14).contains(&default_rows));
-        let bottom = VisualTestContext::from_window(window, cx)
-            .debug_bounds("csv-resize-bottom")
-            .expect("the bottom edge is drawn")
-            .center();
-        press_left(cx, window, bottom);
-        move_pointer(
-            cx,
-            window,
-            point(bottom.x, bottom.y + px(176.0)),
-            Some(MouseButton::Left),
-        );
-        settle_window(cx, window);
-        assert_eq!(rows_shown(cx, &host), default_rows + 8);
-        assert_eq!(
-            table_height(cx, window),
-            super::super::fit::frame_height(default_rows + 8, 1.0)
-        );
-    }
-
-    #[gpui_kit::test]
-    fn an_empty_file_draws_the_preview_frame_at_the_height_of_its_rows(cx: &mut TestAppContext) {
-        let (window, host) = open_preview(cx, &many_rows(), (1600.0, 1000.0), 16.0);
-        settle_window(cx, window);
-        settle_window(cx, window);
-        let rows = rows_shown(cx, &host);
-        assert_eq!(
-            table_height(cx, window),
-            super::super::fit::frame_height(rows, 1.0)
-        );
-
-        let (window, host) = open_preview(cx, "", (1600.0, 1000.0), 16.0);
-        settle_window(cx, window);
-        settle_window(cx, window);
-        let empty_rows = rows_shown(cx, &host);
-        assert_eq!(
-            table_height(cx, window),
-            super::super::fit::frame_height(empty_rows, 1.0)
-        );
-    }
-
-    #[gpui_kit::test]
-    fn the_format_label_stays_on_one_line_inside_its_column(cx: &mut TestAppContext) {
-        let (window, _host) = open_preview(cx, LONGEST_WARNING, (1280.0, 800.0), 16.0);
-        settle_window(cx, window);
-        settle_window(cx, window);
-        let mut visual = VisualTestContext::from_window(window, cx);
-        let label = visual
-            .debug_bounds("csv-panel-label")
-            .expect("the panel label is drawn");
-        let options = visual
-            .debug_bounds("csv-panel-options")
-            .expect("the option column is drawn");
-        assert_eq!(f32::from(options.size.width), 240.0);
-        assert!(f32::from(label.size.height) <= 18.5);
-        assert!(f32::from(label.size.width) <= 240.0);
     }
 
     #[test]

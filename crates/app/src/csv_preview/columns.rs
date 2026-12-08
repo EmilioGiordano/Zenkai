@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use zenkai_formats::{AtRisk, DateOrder, DecimalMark, TextColumns, number_value, read_field};
 use zenkai_types::{ColIdx, MAX_COLS};
 
-// The rows the preview keeps of the file, the most it can show.
 pub const SAMPLE_ROWS: usize = 40;
 // The columns are as wide as these first rows need, so a taller dialog never moves them.
 const WIDTH_ROWS: usize = 12;

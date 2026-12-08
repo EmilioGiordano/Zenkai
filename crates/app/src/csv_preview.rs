@@ -7,6 +7,8 @@ mod measure;
 mod render;
 mod resize;
 mod table;
+#[cfg(test)]
+mod tests;
 mod words;
 
 use std::path::PathBuf;
@@ -95,7 +97,6 @@ pub struct CsvPreview {
     alt_held: bool,
     rows_shown: usize,
     section_scrolls: bool,
-    // The size the user dragged the dialog to, kept while it is open.
     choice: Option<resize::Choice>,
     drag: Option<resize::Drag>,
     sizes: Option<(Pixels, Rc<Vec<Size<Pixels>>>)>,
@@ -448,5 +449,5 @@ impl CsvPreview {
 }
 
 fn columns_height(rows: usize) -> Rems {
-    crate::interface_scale::rem_px(table::HEADER_HEIGHT + rows as f32 * fit::ROW_HEIGHT)
+    crate::interface_scale::rem_px(fit::HEADER_HEIGHT + rows as f32 * fit::ROW_HEIGHT)
 }

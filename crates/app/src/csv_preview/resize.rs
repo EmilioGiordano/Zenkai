@@ -19,8 +19,6 @@ const DEFAULT_SIZE: Dimensions = Dimensions {
     height: DEFAULT_HEIGHT,
 };
 
-// A size the user chose, in pixels at the interface scale of 100 percent, and the scale it
-// was chosen at: a size chosen at one scale says nothing about what is wanted at another.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Choice {
     pub size: Dimensions,
@@ -33,8 +31,6 @@ impl Choice {
     }
 }
 
-// One direction of the dialog: free to move between two sizes, or fixed because the window
-// has no room for the smallest size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Axis {
     Free { min: f32, max: f32 },
@@ -62,7 +58,6 @@ impl Axis {
     }
 }
 
-// Where the dialog may sit in the window and how far each of its directions may go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub top: f32,
@@ -149,8 +144,6 @@ pub enum Pointing {
     NorthEastSouthWest,
 }
 
-// A drag in progress. Every size is worked out from where the press happened, so the size
-// follows the pointer back and forth across a limit without keeping any state of its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Drag {
     handle: Handle,
@@ -158,6 +151,7 @@ pub struct Drag {
     pressed_y: f32,
     on_screen: Dimensions,
     before: Option<Choice>,
+    scale: f32,
 }
 
 impl Drag {
@@ -166,6 +160,7 @@ impl Drag {
         pressed: (f32, f32),
         on_screen: Dimensions,
         before: Option<Choice>,
+        scale: f32,
     ) -> Drag {
         Drag {
             handle,
@@ -173,16 +168,22 @@ impl Drag {
             pressed_y: pressed.1,
             on_screen,
             before,
+            scale,
         }
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.handle
+    }
+
+    pub fn at_scale(&self, scale: f32) -> bool {
+        (self.scale - scale).abs() < SCALE_TOLERANCE
     }
 
     pub fn before(&self) -> Option<Choice> {
         self.before
     }
 
-    // The size to keep with the pointer at `pointer`. A direction the handle does not move, or
-    // that the window locks, keeps what was chosen before, so a window that grows back gives it
-    // back.
     pub fn choice_at(&self, pointer: (f32, f32), frame: &Frame, scale: f32) -> Choice {
         let kept = self.before.map_or(DEFAULT_SIZE, |chosen| chosen.size);
         let width = if frame.width.is_free() && self.handle.moves_width() {
@@ -299,7 +300,7 @@ mod tests {
     }
 
     fn drag(handle: Handle, frame: &Frame) -> Drag {
-        Drag::begin(handle, (500.0, 300.0), frame.size(None, 1.0), None)
+        Drag::begin(handle, (500.0, 300.0), frame.size(None, 1.0), None, 1.0)
     }
 
     #[test]
@@ -361,6 +362,7 @@ mod tests {
             (500.0, 300.0),
             frame.size(before, 1.5),
             before,
+            1.5,
         );
         let moved = held.choice_at((520.0, 400.0), &frame, 1.5);
         assert_eq!(moved.size.height, 700.0);
@@ -371,7 +373,7 @@ mod tests {
     #[test]
     fn a_size_is_stored_in_pixels_at_one_hundred_percent() {
         let frame = Frame::of(window(2400.0, 1700.0), 2.0);
-        let held = Drag::begin(Handle::Bottom, (0.0, 0.0), frame.size(None, 2.0), None);
+        let held = Drag::begin(Handle::Bottom, (0.0, 0.0), frame.size(None, 2.0), None, 2.0);
         let moved = held.choice_at((0.0, 100.0), &frame, 2.0);
         assert_eq!(moved.size.height, (1468.0 + 100.0) / 2.0);
         assert_eq!(moved.size.width, 920.0);
@@ -381,7 +383,16 @@ mod tests {
     fn the_press_remembers_the_choice_to_come_back_to() {
         let frame = Frame::of(window(1600.0, 900.0), 1.0);
         let before = Some(chosen(1000.0, 700.0, 1.0));
-        let held = Drag::begin(Handle::Right, (0.0, 0.0), frame.size(before, 1.0), before);
+        let held = Drag::begin(
+            Handle::Right,
+            (0.0, 0.0),
+            frame.size(before, 1.0),
+            before,
+            1.0,
+        );
         assert_eq!(held.before(), before);
+        assert!(held.at_scale(1.0));
+        assert!(!held.at_scale(1.25));
+        assert_eq!(held.handle(), Handle::Right);
     }
 }

@@ -171,7 +171,6 @@ impl CsvPreview {
 
     pub(super) fn render_panel(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let calm = Calm::of(cx);
-        let theme = cx.theme();
         let words::Panel {
             title,
             reason,
@@ -182,62 +181,86 @@ impl CsvPreview {
             self.keep_all,
         );
         let radios = self.render_radios(window, cx);
-        h_flex()
-            .min_h(rem_px(PANEL_MIN_HEIGHT))
-            .w_full()
-            .flex_none()
-            .gap(rem_px(16.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_1()
-            .border_color(calm.hairline)
-            .rounded_md()
-            .bg(calm.field_bg)
-            .child(
-                v_flex()
-                    .debug_selector(|| "csv-panel-options".into())
-                    .w(rem_px(OPTION_COLUMN_WIDTH))
-                    .flex_none()
-                    .child(
-                        div()
-                            .debug_selector(|| "csv-panel-label".into())
-                            .line_height(rem_px(TEXT_LINE))
-                            .text_color(calm.muted_text)
-                            .child(t!("csv.format.group")),
-                    )
-                    .child(radios),
-            )
-            .child(
-                v_flex()
-                    .debug_selector(|| "csv-panel-text".into())
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .debug_selector(|| "csv-panel-title".into())
-                            .line_height(rem_px(TEXT_LINE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(calm.ink)
-                            .child(title),
-                    )
-                    .child(
-                        h_flex()
-                            .debug_selector(|| "csv-panel-reason".into())
-                            .line_height(rem_px(TEXT_LINE))
-                            .gap_1p5()
-                            .items_start()
-                            .text_color(if warns { calm.ink } else { calm.muted_text })
-                            .when(warns, |line| {
-                                line.child(
-                                    div().flex_none().mt(px(2.0)).child(
-                                        Icon::new(IconName::TriangleAlert)
-                                            .size_3p5()
-                                            .text_color(theme.warning),
-                                    ),
-                                )
-                            })
-                            .child(div().flex_1().min_w_0().child(reason)),
-                    ),
-            )
+        panel_shell(&calm)
+            .child(panel_options(t!("csv.format.group"), radios, &calm))
+            .child(panel_text(title, reason, warns, cx.theme().warning, &calm))
     }
+}
+
+pub(super) fn panel_shell(calm: &Calm) -> Div {
+    h_flex()
+        .min_h(rem_px(PANEL_MIN_HEIGHT))
+        .w_full()
+        .flex_none()
+        .gap(rem_px(16.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .border_1()
+        .border_color(calm.hairline)
+        .rounded_md()
+        .bg(calm.field_bg)
+}
+
+pub(super) fn panel_options(
+    label: impl Into<SharedString>,
+    radios: impl IntoElement,
+    calm: &Calm,
+) -> Div {
+    v_flex()
+        .debug_selector(|| "csv-panel-options".into())
+        .w(rem_px(OPTION_COLUMN_WIDTH))
+        .flex_none()
+        .child(
+            div()
+                .debug_selector(|| "csv-panel-label".into())
+                .line_height(rem_px(TEXT_LINE))
+                .text_color(calm.muted_text)
+                .child(label.into()),
+        )
+        .child(radios)
+}
+
+pub(super) fn panel_text(
+    title: impl Into<SharedString>,
+    reason: impl Into<SharedString>,
+    warns: bool,
+    warning: Hsla,
+    calm: &Calm,
+) -> Div {
+    v_flex()
+        .debug_selector(|| "csv-panel-text".into())
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .debug_selector(|| "csv-panel-title".into())
+                .line_height(rem_px(TEXT_LINE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(calm.ink)
+                .child(title.into()),
+        )
+        .child(
+            h_flex()
+                .debug_selector(|| "csv-panel-reason".into())
+                .line_height(rem_px(TEXT_LINE))
+                .gap_1p5()
+                .items_start()
+                .text_color(if warns { calm.ink } else { calm.muted_text })
+                .when(warns, |line| {
+                    line.child(
+                        div().flex_none().mt(px(2.0)).child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size_3p5()
+                                .text_color(warning),
+                        ),
+                    )
+                })
+                .child(
+                    div()
+                        .debug_selector(|| "csv-panel-reason-text".into())
+                        .flex_1()
+                        .min_w_0()
+                        .child(reason.into()),
+                ),
+        )
 }

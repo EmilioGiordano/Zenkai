@@ -1,23 +1,22 @@
 use gpui_kit::*;
 
 use super::CsvPreview;
+use super::SECTION_BLOCKS;
 use super::fit;
-use super::render::RING_ROOM;
+use super::render::{
+    BLOCK_GAP, KEEP_ALL_BLOCK, NOTE_BLOCK, PANEL_BLOCK, RING_ROOM, SETTINGS_BLOCK,
+};
 
-const AROUND_THE_TABLE: [usize; 4] = [0, 1, 2, 4];
-const GAPS_IN_THE_SECTION: f32 = 4.0;
-const GAP_BETWEEN_BLOCKS: f32 = 12.0;
+const AROUND_THE_TABLE: [usize; 4] = [SETTINGS_BLOCK, KEEP_ALL_BLOCK, NOTE_BLOCK, PANEL_BLOCK];
 
 impl CsvPreview {
-    // The height the preview may take: what the middle part of the dialog has, less the blocks
-    // around the preview and the gaps between all five, as the previous frame laid them out.
-    // None until a frame has been laid out.
     fn free_height(&self, scale: f32) -> Option<f32> {
         let viewport = f32::from(self.section_scroll.bounds().size.height);
         if viewport <= 0.0 {
             return None;
         }
-        let mut taken = 2.0 * RING_ROOM + GAPS_IN_THE_SECTION * GAP_BETWEEN_BLOCKS * scale;
+        let gaps = (SECTION_BLOCKS - 1) as f32;
+        let mut taken = 2.0 * RING_ROOM + gaps * BLOCK_GAP * scale;
         for block in AROUND_THE_TABLE {
             taken += f32::from(self.section_scroll.bounds_for_item(block)?.size.height);
         }

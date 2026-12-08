@@ -8,10 +8,9 @@ use crate::calm::Calm;
 const BAND: f32 = 8.0;
 const BORDER: f32 = 1.0;
 const OUTSIDE: f32 = 4.0;
-const CORNER: f32 = 20.0;
 const CORNER_INSIDE: f32 = 16.0;
 const GRIP: f32 = 12.0;
-const GRIP_STROKE: f32 = 1.0;
+const GRIP_STROKE: f32 = 1.5;
 const GRIP_STEP: f32 = 4.0;
 const GRIP_STROKES: u8 = 3;
 
@@ -25,7 +24,6 @@ fn selector(handle: Handle) -> &'static str {
     }
 }
 
-// Three diagonal strokes in the bottom-right corner box, which is the hit box of the grip too.
 fn grip(color: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -47,21 +45,22 @@ fn grip(color: Hsla) -> impl IntoElement {
     .h(px(GRIP))
 }
 
-// Fires while a drag runs, from the window and not from the dialog, so the size keeps
-// following the pointer after it leaves the dialog.
+// Mounted for as long as the dialog is, from the window and not from the dialog: the size
+// keeps following the pointer outside the dialog, and a release between a press and the next
+// paint still ends the drag.
 fn drag_listener(preview: Entity<CsvPreview>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, (), window, _| {
             let moving = preview.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
+                if phase == DispatchPhase::Capture && moving.read(cx).drag.is_some() {
                     moving.update(cx, |this, cx| this.drag_to(event, window, cx));
                 }
             });
             let releasing = preview.clone();
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                     releasing.update(cx, |this, cx| this.end_drag(cx));
                 }
             });
@@ -71,9 +70,12 @@ fn drag_listener(preview: Entity<CsvPreview>) -> impl IntoElement {
     .size_0()
 }
 
-fn band(handle: Handle) -> Div {
+// The corner box reaches 16px inside the dialog, which the padding keeps clear at every scale
+// from 100 percent up; below it the reach shrinks with the padding.
+fn band(handle: Handle, scale: f32) -> Div {
+    let inside = CORNER_INSIDE * scale.min(1.0);
     let reach = OUTSIDE + BORDER;
-    let beside_corner = CORNER_INSIDE - BORDER;
+    let beside_corner = inside - BORDER;
     let edge = div().absolute();
     match handle {
         Handle::Left => edge
@@ -94,13 +96,13 @@ fn band(handle: Handle) -> Div {
         Handle::BottomLeft => edge
             .left(px(-reach))
             .bottom(px(-reach))
-            .w(px(CORNER))
-            .h(px(CORNER)),
+            .w(px(inside + OUTSIDE))
+            .h(px(inside + OUTSIDE)),
         Handle::BottomRight => edge
             .right(px(-reach))
             .bottom(px(-reach))
-            .w(px(CORNER))
-            .h(px(CORNER)),
+            .w(px(inside + OUTSIDE))
+            .h(px(inside + OUTSIDE)),
     }
 }
 
@@ -129,6 +131,7 @@ impl CsvPreview {
     pub(super) fn render_edges(
         &self,
         frame: &Frame,
+        scale: f32,
         calm: &Calm,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
@@ -136,7 +139,7 @@ impl CsvPreview {
             .into_iter()
             .filter_map(|handle| {
                 let pointing = frame.pointing(handle)?;
-                let edge = with_cursor(band(handle), pointing)
+                let edge = with_cursor(band(handle, scale), pointing)
                     .debug_selector(|| selector(handle).into())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -150,10 +153,21 @@ impl CsvPreview {
                 Some(edge.into_any_element())
             })
             .collect();
-        if self.drag.is_some() {
-            edges.push(drag_listener(cx.entity()).into_any_element());
-        }
+        edges.push(drag_listener(cx.entity()).into_any_element());
         edges
+    }
+
+    pub(super) fn drag_cursor_layer(&self, frame: &Frame, window: &Window) -> Option<Div> {
+        let pointing = frame.pointing(self.drag?.handle())?;
+        let viewport = window.viewport_size();
+        let layer = div()
+            .debug_selector(|| "csv-resize-cursor".into())
+            .absolute()
+            .top(px(-frame.top))
+            .left_0()
+            .w(viewport.width)
+            .h(viewport.height);
+        Some(with_cursor(layer, pointing))
     }
 
     fn begin_drag(
@@ -173,6 +187,7 @@ impl CsvPreview {
             (f32::from(event.position.x), f32::from(event.position.y)),
             frame.size(before, scale),
             before,
+            scale,
         ));
         cx.stop_propagation();
         cx.notify();
@@ -198,7 +213,6 @@ impl CsvPreview {
         }
     }
 
-    // Esc during a drag puts the size back as it was at the press and keeps the dialog open.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.drag.take() else {
             return false;
