@@ -146,7 +146,12 @@ impl Workspace {
         cx.notify();
     }
 
+    // A running job that blocks edits keeps the dialog open, so nothing is dropped silently
+    // and OK works once the job ends.
     pub(super) fn confirm_move_or_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_copy.is_some() && (self.prompts.blocks_input() || self.editing_blocked()) {
+            return;
+        }
         let Some(dialog) = self.move_copy.take() else {
             return;
         };
