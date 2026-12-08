@@ -12,6 +12,8 @@ use zenkai_types::WorkbookId;
 
 use super::super::Workspace;
 use crate::actions::*;
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_in_use;
 use crate::interface_scale::rem_px;
 use crate::panel_width::Panel;
 use crate::sidebar_item::{self, FileItem, FileState};
@@ -233,7 +235,7 @@ impl Workspace {
         cx: &App,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let on_cursor = paint.focused && self.sidebar.cursor == Some(row);
+        let on_cursor = paint.focused && self.sidebar.cursor == Some(row) && keyboard_in_use(cx);
         div()
             .id(id)
             .flex()
@@ -241,11 +243,8 @@ impl Workspace {
             .rounded(rem_px(8.0))
             .cursor_pointer()
             .border_1()
-            .border_color(if on_cursor {
-                theme.ring
-            } else {
-                gpui_kit::transparent_black()
-            })
+            .border_color(gpui_kit::transparent_black())
+            .when(on_cursor, |frame| frame.shadow(Calm::of(cx).inset_focus()))
             .hover(|style| style.bg(theme.sidebar_accent.opacity(0.6)))
     }
 

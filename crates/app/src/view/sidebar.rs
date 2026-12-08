@@ -41,7 +41,7 @@ impl SidebarState {
     pub fn new(cx: &mut App) -> SidebarState {
         SidebarState {
             visible: false,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             cursor: None,
             recent_open: false,
             renaming: None,
@@ -84,13 +84,17 @@ impl Workspace {
         cx.notify();
     }
 
-    // F6 cycles between the panes, as in Excel: the grid, then the sidebar, then back.
+    // F6 in a document that is not a workbook: the document, then the sidebar, then back.
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.visible && self.sidebar.focus.contains_focused(window, cx) {
             self.leave_sidebar(window, cx);
             return;
         }
         self.sidebar.visible = true;
+        self.enter_sidebar(window, cx);
+    }
+
+    pub(super) fn enter_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.cursor.is_none() {
             self.sidebar.cursor = self.documents.shown_id().map(Row::File);
         }

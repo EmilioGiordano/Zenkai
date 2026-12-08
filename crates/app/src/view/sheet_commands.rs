@@ -30,8 +30,10 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
+        let from_strip = self.panes.sheet_tabs.is_focused(window);
         if let Some(next) = sheet_tabs::neighbour(document.strip_ids(), document.sheet, forward) {
             self.switch_sheet(next, window, cx);
+            self.settle_tab_strip(from_strip, window, cx);
         }
     }
 

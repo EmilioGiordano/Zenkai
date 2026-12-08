@@ -27,9 +27,13 @@ impl PanelsState {
             widths: PanelWidths::default(),
             side_split: SideSplit::default(),
             dragging: None,
-            sidebar_edge: cx.focus_handle().tab_stop(true),
-            chat_edge: cx.focus_handle().tab_stop(true),
+            sidebar_edge: cx.focus_handle(),
+            chat_edge: cx.focus_handle(),
         }
+    }
+
+    pub fn sidebar_edge_is_focused(&self, window: &Window) -> bool {
+        self.sidebar_edge.is_focused(window)
     }
 
     fn edge_focus(&self, panel: Panel) -> FocusHandle {

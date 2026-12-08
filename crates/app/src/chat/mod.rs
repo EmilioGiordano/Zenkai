@@ -49,6 +49,8 @@ use zenkai_types::WorkbookId;
 
 use crate::agent_settings::AgentConfig;
 use crate::chat_layout::ChatLayout;
+use crate::pane_cycle::Step;
+use crate::tab_wrap;
 use crate::view::Workspace;
 use access::Access;
 use launch::{Live, Prepared};
@@ -367,6 +369,20 @@ impl ChatPanel {
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
+    }
+
+    // The sessions list replaces the conversation and the composer, so it is not a stop.
+    pub fn composer_shown(&self) -> bool {
+        self.view == View::Chat
+    }
+
+    // No picker, completion list or launch gate is open over the conversation.
+    pub fn at_rest(&self, cx: &App) -> bool {
+        self.composer_shown() && self.menu.is_none() && self.gate.is_none() && !self.slash_open(cx)
+    }
+
+    pub fn tab_within(&self, step: Step, window: &mut Window, cx: &mut App) {
+        tab_wrap::step_within(&self.focus, step, window, cx);
     }
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {

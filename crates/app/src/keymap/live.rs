@@ -10,6 +10,7 @@ use super::defaults::Binding;
 use super::edit::{self, Edit};
 use super::model::{Command, Model, is_guarded};
 use super::overrides::{Override, Overrides, Problem, validate};
+use crate::actions::{FocusNextPane, FocusPreviousPane};
 use crate::agent_settings;
 use crate::prompt_gate::PROMPT_OPEN_CONTEXT;
 
@@ -62,15 +63,18 @@ fn rebuild(cx: &mut App, model: &Model, overrides: &Overrides) {
         .filter(|binding| !owned.contains(binding.action().name()))
         .filter(|binding| !is_dialog_shield(binding))
         .filter(|binding| !is_prompt_shield(binding))
+        .filter(|binding| !is_palette_shield(binding))
         .cloned()
         .collect();
     let effective = model.effective(overrides);
     let shields = shield_close_dialog(&effective);
     let prompt_shields = shield_open_prompt(&effective);
+    let palette_shields = shield_palette_pane_cycle(&effective);
     let ours = effective
         .into_iter()
         .chain(shields)
         .chain(prompt_shields)
+        .chain(palette_shields)
         .filter_map(load);
     let rebuilt: Vec<KeyBinding> = others.into_iter().chain(ours).collect();
     cx.clear_key_bindings();
@@ -127,6 +131,30 @@ fn shield_open_prompt(bindings: &[Binding]) -> Vec<Binding> {
             chord: binding.chord.clone(),
             action: Box::new(NoAction),
             context: Some(PROMPT_OPEN_CONTEXT),
+        })
+        .collect()
+}
+
+fn is_palette_shield(binding: &KeyBinding) -> bool {
+    binding.action().as_any().is::<NoAction>()
+        && binding
+            .predicate()
+            .is_some_and(|predicate| mentions(&predicate, "Palette"))
+}
+
+// The palette leaves the pane keys alone: only a command it runs cycles the panes, from the
+// grid, and typing the shortcut inside it does nothing.
+fn shield_palette_pane_cycle(bindings: &[Binding]) -> Vec<Binding> {
+    bindings
+        .iter()
+        .filter(|binding| {
+            binding.action.as_any().is::<FocusNextPane>()
+                || binding.action.as_any().is::<FocusPreviousPane>()
+        })
+        .map(|binding| Binding {
+            chord: binding.chord.clone(),
+            action: Box::new(NoAction),
+            context: Some("Palette"),
         })
         .collect()
 }
@@ -326,7 +354,8 @@ mod tests {
     use gpui_kit::{KeyBinding, NoAction};
 
     use super::{
-        Chord, Model, Overrides, PROMPT_OPEN_CONTEXT, is_prompt_shield, load, shield_open_prompt,
+        Chord, Model, Overrides, PROMPT_OPEN_CONTEXT, is_palette_shield, is_prompt_shield, load,
+        shield_open_prompt, shield_palette_pane_cycle,
     };
 
     #[test]
@@ -345,6 +374,19 @@ mod tests {
             assert!(shield.action.as_any().is::<NoAction>());
             assert!(workspace_chords.contains(&shield.chord));
         }
+    }
+
+    #[test]
+    fn the_pane_keys_are_switched_off_inside_the_palette_wherever_they_are_bound() {
+        let bindings = Model::build().effective(&Overrides::default());
+        let shields = shield_palette_pane_cycle(&bindings);
+        let chords: HashSet<&str> = shields.iter().map(|shield| shield.chord.as_str()).collect();
+        assert_eq!(chords, HashSet::from(["f6", "shift-f6"]));
+        assert!(shields.iter().all(|shield| {
+            shield.context == Some("Palette") && shield.action.as_any().is::<NoAction>()
+        }));
+        let loaded: Vec<KeyBinding> = shields.into_iter().filter_map(load).collect();
+        assert!(loaded.iter().all(is_palette_shield));
     }
 
     #[test]

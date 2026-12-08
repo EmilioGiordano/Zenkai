@@ -454,7 +454,17 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-shift-t", ReopenClosedDocument, CONTEXT),
         bind("ctrl-alt-b", ToggleSidebar, CONTEXT),
         bind("ctrl-e", SearchFiles, CONTEXT),
-        bind("f6", FocusSidebar, CONTEXT),
+        bind("f6", FocusNextPane, CONTEXT),
+        bind("shift-f6", FocusPreviousPane, CONTEXT),
+        bind("escape", LeavePane, Some("PaneStop")),
+        bind("tab", NextPaneControl, Some("PaneStop")),
+        bind("shift-tab", PreviousPaneControl, Some("PaneStop")),
+        bind("tab", NextPaneControl, Some("Sidebar")),
+        bind("shift-tab", PreviousPaneControl, Some("Sidebar")),
+        bind("tab", NextPaneControl, Some("AgentChat")),
+        bind("shift-tab", PreviousPaneControl, Some("AgentChat")),
+        bind("left", PreviousSheet, Some("SheetTabs")),
+        bind("right", NextSheet, Some("SheetTabs")),
         bind("ctrl-alt-r", RenameSpace, CONTEXT),
         bind("ctrl-alt-k", CycleSpaceColor, CONTEXT),
         bind("ctrl-alt-shift-k", CustomizeSpace, CONTEXT),
@@ -898,6 +908,58 @@ mod tests {
         assert_eq!(
             action_in("ctrl-0", "WhatsNew"),
             Some(<ResetDocumentZoom as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn f6_and_shift_f6_cycle_the_panes_and_the_old_sidebar_command_is_gone() {
+        assert_eq!(
+            bound_to("f6", "Workspace"),
+            Some(<FocusNextPane as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("shift-f6", "Workspace"),
+            Some(<FocusPreviousPane as Action>::name_for_type())
+        );
+        assert!(
+            defaults()
+                .iter()
+                .all(|binding| binding.action.name() != "zenkai::FocusSidebar")
+        );
+    }
+
+    #[test]
+    fn the_pane_stops_have_escape_and_tab_and_the_sheet_tabs_have_left_and_right() {
+        let pane_stop = [
+            ("escape", <LeavePane as Action>::name_for_type()),
+            ("tab", <NextPaneControl as Action>::name_for_type()),
+            (
+                "shift-tab",
+                <PreviousPaneControl as Action>::name_for_type(),
+            ),
+        ];
+        for (chord, action) in pane_stop {
+            assert_eq!(bound_to(chord, "PaneStop"), Some(action), "{chord}");
+        }
+        for context in ["Sidebar", "AgentChat"] {
+            assert_eq!(
+                bound_to("tab", context),
+                Some(<NextPaneControl as Action>::name_for_type()),
+                "{context}"
+            );
+            assert_eq!(
+                bound_to("shift-tab", context),
+                Some(<PreviousPaneControl as Action>::name_for_type()),
+                "{context}"
+            );
+        }
+        assert_eq!(
+            bound_to("left", "SheetTabs"),
+            Some(<PreviousSheet as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "SheetTabs"),
+            Some(<NextSheet as Action>::name_for_type())
         );
     }
 
