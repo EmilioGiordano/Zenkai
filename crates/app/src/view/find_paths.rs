@@ -1,4 +1,4 @@
-use gpui_kit::TestAppContext;
+use gpui_kit::{Focusable, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, SheetId};
@@ -193,4 +193,19 @@ fn escape_closes_the_bar_and_its_options_are_remembered_on_reopen(cx: &mut TestA
     });
     assert_eq!(order, crate::find::SearchOrder::ByColumns);
     assert_eq!(row, crate::find::OptionsRow::Expanded);
+}
+
+#[gpui_kit::test]
+fn with_a_prompt_open_find_and_replace_change_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    let grid = app.update(|workspace, cx| workspace.grid.focus_handle(cx));
+    let prompt = app.update(|workspace, _| workspace.prompts.open());
+    app.press("ctrl-f");
+    app.dispatch(actions::Find);
+    app.dispatch(actions::Replace);
+    assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
+    assert!(app.is_focused(&grid));
+    drop(prompt);
+    app.dispatch(actions::Replace);
+    assert!(app.update(|workspace, _| workspace.find_bar().is_some()));
 }

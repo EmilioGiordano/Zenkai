@@ -36,6 +36,9 @@ impl Workspace {
     }
 
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompts.blocks_input() {
+            return;
+        }
         self.palette = None;
         self.revert_theme_preview(cx);
         if self.find_in_text(false, window, cx) {
@@ -48,6 +51,9 @@ impl Workspace {
     }
 
     pub(super) fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompts.blocks_input() {
+            return;
+        }
         self.palette = None;
         self.revert_theme_preview(cx);
         if self.find_in_text(true, window, cx) {
