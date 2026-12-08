@@ -538,6 +538,7 @@ pub fn defaults() -> Vec<Binding> {
             ConfirmMoveOrCopy,
             Some("MoveOrCopyDialog && !MoveOrCopyButton"),
         ),
+        bind("space", ToggleMoveCopy, Some("MoveOrCopyCheck")),
         bind("escape", CloseMoveOrCopy, Some("MoveOrCopyDialog")),
         bind("tab", FocusNextControl, Some("MoveOrCopyDialog")),
         bind("shift-tab", FocusPreviousControl, Some("MoveOrCopyDialog")),
@@ -1392,6 +1393,9 @@ mod tests {
         ] {
             assert!(list.contains(&action), "the list lacks {action}");
         }
+        assert!(
+            names(Some("MoveOrCopyCheck")).contains(&<ToggleMoveCopy as Action>::name_for_type())
+        );
         let move_copy = names(Some("MoveOrCopyDialog"));
         assert!(move_copy.contains(&<CloseMoveOrCopy as Action>::name_for_type()));
         assert!(move_copy.contains(&<FocusNextControl as Action>::name_for_type()));
