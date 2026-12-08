@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::Modifiers;
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx};
 
 use crate::grid::Selection;
 
@@ -40,9 +40,6 @@ pub(crate) struct Areas {
 }
 
 impl Areas {
-    // The areas after a press on a header, and the line a drag from it keeps as its anchor.
-    // Shift extends the active area from the active cell's line and drops the other areas;
-    // Ctrl adds the line as a new area and keeps the rest.
     pub(crate) fn pressed(&self, line: Line, press: Press) -> (Areas, Line) {
         let extend = press == Press::ExtendActive;
         let (selection, anchor) = match line {
@@ -86,8 +83,6 @@ impl Areas {
         }
     }
 
-    // Ctrl+Space: every area becomes the whole columns it touches; the active cell moves to
-    // the first row.
     pub(crate) fn whole_columns(&self) -> Areas {
         let columns_of = |area: &Range| {
             Range::new(
@@ -104,7 +99,6 @@ impl Areas {
         }
     }
 
-    // Shift+Space: the same for rows.
     pub(crate) fn whole_rows(&self) -> Areas {
         let rows_of = |area: &Range| {
             Range::new(
@@ -120,6 +114,14 @@ impl Areas {
             extras: self.extras.iter().map(rows_of).collect(),
         }
     }
+}
+
+pub fn spans_all_rows(area: &Range) -> bool {
+    area.rows() == MAX_ROWS
+}
+
+pub fn spans_all_columns(area: &Range) -> bool {
+    area.cols() == MAX_COLS
 }
 
 fn rows_between(from: RowIdx, to: RowIdx) -> Selection {
@@ -320,7 +322,7 @@ mod tests {
     }
 
     fn is_whole_line(area: &Range) -> bool {
-        area.rows() == zenkai_types::MAX_ROWS || area.cols() == zenkai_types::MAX_COLS
+        spans_all_rows(area) || spans_all_columns(area)
     }
 
     proptest! {

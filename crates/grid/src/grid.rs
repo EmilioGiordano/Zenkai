@@ -17,7 +17,7 @@ use crate::center_runs::{RunRows, RunsWindow, StartedRun};
 use crate::fill_handle::{self, FillFeedback, FillGesture};
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
-use crate::header_select::{Areas, Line, Press};
+use crate::header_select::{Areas, Line, Press, spans_all_columns, spans_all_rows};
 use crate::layout::Layout;
 use crate::paint::{self, Colors, Frame, HighContrast};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
@@ -2054,18 +2054,11 @@ fn right_click_selection(
 ) -> Option<(CellPos, CellPos)> {
     let areas = || std::iter::once(&range).chain(extra_areas);
     let in_whole_rows = |row: RowIdx| {
-        areas().any(|area| {
-            area.start.col == ColIdx::default()
-                && area.end.col == ColIdx::LAST
-                && (area.start.row..=area.end.row).contains(&row)
-        })
+        areas()
+            .any(|area| spans_all_columns(area) && (area.start.row..=area.end.row).contains(&row))
     };
     let in_whole_cols = |col: ColIdx| {
-        areas().any(|area| {
-            area.start.row == RowIdx::default()
-                && area.end.row == RowIdx::LAST
-                && (area.start.col..=area.end.col).contains(&col)
-        })
+        areas().any(|area| spans_all_rows(area) && (area.start.col..=area.end.col).contains(&col))
     };
     match *hit {
         Hit::Cell(pos) if !areas().any(|area| area.contains(pos)) => Some((pos, pos)),
