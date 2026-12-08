@@ -35,8 +35,12 @@ impl Workspace {
         }
     }
 
+    fn a_modal_is_open(&self) -> bool {
+        self.prompts.blocks_input() || self.paste_special.is_some() || self.another_dialog_is_open()
+    }
+
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompts.blocks_input() {
+        if self.a_modal_is_open() {
             return;
         }
         self.palette = None;
@@ -51,7 +55,7 @@ impl Workspace {
     }
 
     pub(super) fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompts.blocks_input() {
+        if self.a_modal_is_open() {
             return;
         }
         self.palette = None;

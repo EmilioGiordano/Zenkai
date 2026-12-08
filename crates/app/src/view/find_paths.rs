@@ -271,3 +271,14 @@ fn with_a_prompt_open_replace_all_writes_nothing(cx: &mut TestAppContext) {
     assert_eq!(app.input("A1"), "North");
     assert_eq!(undo_depth(&mut app), depth);
 }
+
+#[gpui_kit::test]
+fn with_format_cells_open_find_and_replace_change_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    app.dispatch(actions::FormatCells);
+    assert!(app.update(|workspace, _| workspace.format_dialog.is_some()));
+    app.dispatch(actions::Find);
+    app.dispatch(actions::Replace);
+    assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
+    assert!(app.update(|workspace, _| workspace.format_dialog.is_some()));
+}
