@@ -215,6 +215,13 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let height = self.find_list_height(bar, window);
         self.find_list_drawn.set(height.unwrap_or_default());
+        // A list that goes away (an edit, an option, a short window) hands the focus to Find
+        // what, so the bar's keys still reach it.
+        if height.is_none() && bar.focus.results.is_focused(window) {
+            cx.defer_in(window, |this, window, cx| {
+                this.return_to_find_field(window, cx)
+            });
+        }
         let height = height?;
         let results = bar.results.as_ref()?;
         let list = results.list.as_ref()?;

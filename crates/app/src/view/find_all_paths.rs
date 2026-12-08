@@ -306,3 +306,18 @@ fn a_row_names_its_sheet_its_book_and_a_name_on_that_one_cell(cx: &mut TestAppCo
         ]
     );
 }
+
+#[gpui_kit::test]
+fn a_list_that_goes_away_with_the_focus_hands_it_to_find_what(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North", "North"]));
+    app.select("B1");
+    app.commit_to_selection("edited");
+    find(&mut app, "north");
+    app.dispatch(actions::FindAll);
+    focus_list(&mut app);
+    app.press("down");
+    app.undo();
+    assert!(listed(&mut app).is_none());
+    app.press("escape");
+    assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
+}
