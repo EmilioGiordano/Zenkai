@@ -1,4 +1,5 @@
 use gpui_kit::base::GlobalState;
+use gpui_kit::component::RopeExt;
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::Range;
@@ -314,10 +315,13 @@ impl Workspace {
             return;
         };
         cx.stop_propagation();
-        if let Some(text) = typed {
-            bar.input
-                .update(cx, |input, cx| input.insert(text, window, cx));
-        }
+        bar.input.update(cx, |input, cx| {
+            let end = input.text().offset_to_position(input.text().len());
+            input.set_cursor_position(end, window, cx);
+            if let Some(text) = typed {
+                input.insert(text, window, cx);
+            }
+        });
     }
 
     // The sheet switch gives the focus to the grid; from the tab strip it stays on the strip,

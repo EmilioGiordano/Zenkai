@@ -319,11 +319,11 @@ fn typing_on_the_idle_formula_input_starts_editing_and_enter_enters_it_in_one_st
     app.press("tab");
     assert!(app.update(|workspace, _| workspace.formula_bar.is_none()));
     app.type_text("7");
-    assert_eq!(bar_text(&mut app).as_deref(), Some("71"));
+    assert_eq!(bar_text(&mut app).as_deref(), Some("17"));
     assert_eq!(app.input("A1"), "1");
     app.press("enter");
     assert_eq!(bar_text(&mut app), None);
-    assert_eq!(app.input("A1"), "71");
+    assert_eq!(app.input("A1"), "17");
     app.undo();
     assert_eq!(app.input("A1"), "1");
 }
@@ -480,4 +480,18 @@ fn enter_on_the_idle_formula_input_of_a_read_only_workbook_opens_nothing(cx: &mu
     app.press("enter");
     assert_eq!(bar_text(&mut app), None);
     assert_eq!(pane(&mut app), Some(Pane::FormulaBar));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_idle_formula_input_opens_the_bar_with_the_caret_at_the_end(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::FormulaBar);
+    app.press("tab");
+    app.press("enter");
+    assert_eq!(bar_text(&mut app).as_deref(), Some("1"));
+    app.type_text("5");
+    assert_eq!(bar_text(&mut app).as_deref(), Some("15"));
 }
