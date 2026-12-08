@@ -209,3 +209,65 @@ fn with_a_prompt_open_find_and_replace_change_nothing(cx: &mut TestAppContext) {
     app.dispatch(actions::Replace);
     assert!(app.update(|workspace, _| workspace.find_bar().is_some()));
 }
+
+#[gpui_kit::test]
+fn replace_all_counts_the_cells_the_engine_refuses_and_writes_the_rest(cx: &mut TestAppContext) {
+    // Nested past the engine's formula depth limit inside a formula, plain text elsewhere.
+    let deep = format!("{}y{}", "(".repeat(300), ")".repeat(300));
+    let mut app = Harness::open(cx, column(&["=1+X", "X", "X again"]));
+    open_replace(&mut app, "x", &deep);
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(
+        message(&mut app),
+        Message::Replaced {
+            cells: 2,
+            skipped: 1
+        }
+    );
+    assert_eq!(app.input("A1"), "=1+X");
+    assert_eq!(app.input("A2"), deep);
+    assert_eq!(app.input("A3"), format!("{deep} again"));
+}
+
+#[gpui_kit::test]
+fn a_read_only_workbook_refuses_replace_one_and_writes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    app.update(|workspace, _| workspace.documents.active_mut().unwrap().read_only = true);
+    open_replace(&mut app, "north", "Upper");
+    let depth = undo_depth(&mut app);
+    app.dispatch(actions::ReplaceMatch);
+    app.dispatch(actions::ReplaceMatch);
+    assert_eq!(app.input("A1"), "North");
+    assert_eq!(undo_depth(&mut app), depth);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.read_only_refused").to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn replace_and_replace_all_write_nothing_while_a_replace_is_running(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a"]));
+    open_replace(&mut app, "a", "aa");
+    app.select("A1");
+    app.dispatch_unsettled(actions::ReplaceAllMatches);
+    app.dispatch_unsettled(actions::ReplaceAllMatches);
+    app.dispatch_unsettled(actions::ReplaceMatch);
+    app.settle();
+    assert_eq!(app.input("A1"), "aa");
+    app.undo();
+    assert_eq!(app.input("A1"), "a");
+}
+
+#[gpui_kit::test]
+fn with_a_prompt_open_replace_all_writes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    open_replace(&mut app, "north", "Upper");
+    let depth = undo_depth(&mut app);
+    let prompt = app.update(|workspace, _| workspace.prompts.open());
+    app.dispatch(actions::ReplaceAllMatches);
+    app.dispatch(actions::ReplaceMatch);
+    drop(prompt);
+    assert_eq!(app.input("A1"), "North");
+    assert_eq!(undo_depth(&mut app), depth);
+}
