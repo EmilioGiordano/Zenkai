@@ -1465,6 +1465,24 @@ mod tests {
     }
 
     #[test]
+    fn moves_are_counted_per_sheet_and_for_the_sheets_of_a_replayed_step() {
+        let model = ironcalc::base::Model::new_empty("moves", "en", "UTC", "en").unwrap();
+        let book = &model.workbook;
+        let op = |axis| LineOp {
+            axis,
+            change: zenkai_types::LineChange::Insert,
+            at: 2,
+            count: 1,
+        };
+        let mut carried = Carried::default();
+        carried.lines_moved(1, op(LineAxis::Row), book);
+        carried.lines_moved(1, op(LineAxis::Column), book);
+        assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
+        carried.history_replayed([1, 2]);
+        assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));
+    }
+
+    #[test]
     fn cell_data_ends_at_its_own_end_tag_and_never_at_one_inside_markup() {
         let data = r#"<row r="1"><c r="A1"><v>1</v></c></row>"#;
         for tail in [
