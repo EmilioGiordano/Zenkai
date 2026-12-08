@@ -109,7 +109,10 @@ pub(crate) fn inner_text_range(xml: &str, node: Node<'_, '_>) -> Option<ByteRang
     None
 }
 
-pub(crate) fn splice_edits(xml: &str, mut edits: Vec<(ByteRange<usize>, String)>) -> Option<String> {
+pub(crate) fn splice_edits(
+    xml: &str,
+    mut edits: Vec<(ByteRange<usize>, String)>,
+) -> Option<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut out = String::with_capacity(xml.len());
     let mut cursor = 0;
