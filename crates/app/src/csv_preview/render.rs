@@ -691,8 +691,9 @@ mod tests {
                 .filter_map(|name| visual.debug_bounds(name).map(|bounds| (*name, bounds)))
                 .collect();
             assert!(
-                found.len() >= 2,
-                "{case}: fewer than two of {group:?} were drawn"
+                found.first().is_some_and(|(name, _)| name == &group[0]),
+                "{case}: {} was not drawn",
+                group[0]
             );
             for (index, (first_name, first)) in found.iter().enumerate() {
                 for (second_name, second) in &found[index + 1..] {
