@@ -11,7 +11,8 @@ use super::{bounds_of, init_app, is_drawn, open_preview, preview_of, settled};
 use crate::calm::Calm;
 use crate::csv_preview::columns::Format;
 use crate::csv_preview::details::{panel_options, panel_shell, panel_text};
-use crate::csv_preview::words;
+use crate::csv_preview::resize::{Choice, Dimensions};
+use crate::csv_preview::words::{self, Note};
 
 const SIBLINGS: [&[&str]; 8] = [
     &[
@@ -44,14 +45,53 @@ const INSIDE_ITS_BLOCK: [(&str, &str); 6] = [
     ("csv-note-entries", "csv-block-2"),
 ];
 
-const LONGEST_WARNING: &str = "Code,Amount\n0012,1\n12345678901234567890,2\n";
+const LONGEST_WARNING: &str = "Customer identification number,Order reference number,Tracking number of the parcel,Internal archive code\n0012,0034,12345678901234567890,0056\n";
 const MINIMUM_WINDOW: (f32, f32) = (808.0, 688.0);
-const WINDOWS: [((f32, f32), f32); 5] = [
-    (MINIMUM_WINDOW, 16.0),
-    ((1000.0, 800.0), 16.0),
-    ((1280.0, 800.0), 16.0),
-    ((1600.0, 900.0), 16.0),
-    ((1600.0, 1000.0), 24.0),
+
+struct Case {
+    window: (f32, f32),
+    rem: f32,
+    chosen: Option<(f32, f32)>,
+    dialog_width: f32,
+}
+
+const CASES: [Case; 6] = [
+    Case {
+        window: MINIMUM_WINDOW,
+        rem: 16.0,
+        chosen: None,
+        dialog_width: 760.0,
+    },
+    Case {
+        window: (1000.0, 800.0),
+        rem: 16.0,
+        chosen: Some((760.0, 640.0)),
+        dialog_width: 760.0,
+    },
+    Case {
+        window: (1280.0, 800.0),
+        rem: 16.0,
+        chosen: None,
+        dialog_width: 920.0,
+    },
+    Case {
+        window: (1280.0, 800.0),
+        rem: 16.0,
+        chosen: Some((1200.0, 734.0)),
+        dialog_width: 1200.0,
+    },
+    Case {
+        window: (1700.0, 1000.0),
+        rem: 16.0,
+        chosen: Some((1600.0, 900.0)),
+        dialog_width: 1600.0,
+    },
+    Case {
+        window: (1600.0, 1000.0),
+        rem: 24.0,
+        chosen: None,
+        dialog_width: 1380.0,
+    },
 ];
 const TEXT_SIZE: f32 = 14.0;
 const TEXT_LINE: f32 = 18.0;
@@ -157,7 +197,18 @@ fn wrapping_texts(
             line,
             padding_top,
         };
-        vec![
+        let entry_selectors = ["csv-note-entry-0", "csv-note-entry-1", "csv-note-entry-2"];
+        let entries: Vec<WrappingText> = match &note {
+            Note::Sentence(_) => Vec::new(),
+            Note::Flagged { entries, more } => entries
+                .iter()
+                .map(|entry| entry.text.clone())
+                .chain((*more > 0).then(|| t!("csv.note.more", number = *more)))
+                .zip(entry_selectors)
+                .map(|(entry, selector)| text(selector, &entry, TEXT_SIZE, TEXT_LINE, 0.0))
+                .collect(),
+        };
+        let mut texts = vec![
             text(
                 "csv-panel-label",
                 t!("csv.format.group"),
@@ -194,7 +245,9 @@ fn wrapping_texts(
                 16.0,
                 0.0,
             ),
-        ]
+        ];
+        texts.extend(entries);
+        texts
     })
 }
 
@@ -206,6 +259,9 @@ fn assert_text_fits(
     case: &str,
 ) {
     for text in wrapping_texts(cx, host) {
+        if !is_drawn(cx, window, text.selector) {
+            continue;
+        }
         let bounds = bounds_of(cx, window, text.selector);
         let needed = text.padding_top * scale
             + shaped_height(cx, window, &text, f32::from(bounds.size.width), scale);
@@ -220,9 +276,21 @@ fn assert_text_fits(
 }
 
 fn lay_out_every_window(cx: &mut TestAppContext) {
-    for (window_size, rem) in WINDOWS {
+    for Case {
+        window: window_size,
+        rem,
+        chosen,
+        dialog_width,
+    } in CASES
+    {
         let (window, host) = open_preview(cx, LONGEST_WARNING, window_size, rem);
         let preview = preview_of(cx, &host);
+        preview.update(cx, |preview, _| {
+            preview.choice = chosen.map(|(width, height)| Choice {
+                size: Dimensions { width, height },
+                scale: rem / 16.0,
+            });
+        });
         for keep_all in [false, true] {
             preview.update(cx, |preview, cx| {
                 preview.set_format(Format::General, cx);
@@ -231,10 +299,11 @@ fn lay_out_every_window(cx: &mut TestAppContext) {
                 }
             });
             settled(cx, window);
-            let case = format!("window {window_size:?} rem {rem} keep_all {keep_all}");
+            let case =
+                format!("window {window_size:?} rem {rem} chosen {chosen:?} keep_all {keep_all}");
+            let dialog = bounds_of(cx, window, "csv-dialog");
+            assert_eq!(f32::from(dialog.size.width), dialog_width, "{case}");
             if window_size == MINIMUM_WINDOW {
-                let dialog = bounds_of(cx, window, "csv-dialog");
-                assert_eq!(f32::from(dialog.size.width), 760.0, "{case}");
                 assert_eq!(f32::from(dialog.size.height), 640.0, "{case}");
             }
             assert_no_overlap(cx, window, &case);
@@ -346,6 +415,17 @@ fn the_spanish_panel_grows_its_boxes_to_its_text_at_every_width(cx: &mut TestApp
             );
         }
         let label = bounds_of(cx, window, "csv-panel-label");
+        let options = bounds_of(cx, window, "csv-panel-options");
+        assert_eq!(
+            f32::from(options.size.width),
+            240.0 * scale,
+            "{case}: the option column is not 240 px at 100%"
+        );
+        assert!(
+            f32::from(label.size.height) <= 2.0 * TEXT_LINE * scale + 0.5,
+            "{case}: the format label takes {} px, more than two lines",
+            f32::from(label.size.height)
+        );
         let radios = bounds_of(cx, window, "csv-panel-radios");
         assert!(
             label.bottom() <= radios.top() + px(0.5),

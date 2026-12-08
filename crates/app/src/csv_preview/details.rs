@@ -50,6 +50,7 @@ impl CsvPreview {
                     let focused = keyboard_focus(&self.note_stops[stop], window, cx);
                     div()
                         .id(("csv-note-entry", stop))
+                        .debug_selector(move || format!("csv-note-entry-{stop}"))
                         .key_context("CsvControl")
                         .role(Role::Button)
                         .aria_label(text.clone())
