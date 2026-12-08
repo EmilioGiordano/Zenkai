@@ -477,3 +477,18 @@ fn an_open_move_or_copy_blocks_paste_special_from_the_palette(cx: &mut TestAppCo
     assert!(app.update(|workspace, _| workspace.paste_special.is_none()));
     assert!(is_open(&mut app));
 }
+
+#[gpui_kit::test]
+fn space_on_the_copy_check_toggles_it_once_per_press(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    app.dispatch(MoveOrCopySheet);
+    app.update_in(|workspace, window, cx| {
+        let focus = workspace.move_copy.as_ref().unwrap().check_focus.clone();
+        window.focus(&focus, cx);
+    });
+    assert_eq!(copies(&mut app), Some(false));
+    app.press("space");
+    assert_eq!(copies(&mut app), Some(true));
+    app.press("space");
+    assert_eq!(copies(&mut app), Some(false));
+}
