@@ -242,3 +242,67 @@ fn a_window_too_short_for_the_list_and_the_grid_hides_the_list(cx: &mut TestAppC
     app.resize_height(800.0);
     assert!(shown(&mut app));
 }
+
+// Sheet1 has North in A1 (inside the range name Block) and in B2 (named Total); Sheet2 has
+// North in A1, named Local on Sheet2 only.
+fn named_cells() -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let first = source.add_worksheet().set_name("Sheet1").unwrap();
+    first.write_string(0, 0, "North").unwrap();
+    first.write_string(1, 1, "North").unwrap();
+    let second = source.add_worksheet().set_name("Sheet2").unwrap();
+    second.write_string(0, 0, "North").unwrap();
+    source.define_name("Block", "=Sheet1!$A$1:$A$3").unwrap();
+    source.define_name("Total", "=Sheet1!$B$2").unwrap();
+    source.define_name("Sheet2!Local", "=Sheet2!$A$1").unwrap();
+    source.save(&path).unwrap();
+    zenkai_engine::open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn a_row_names_its_sheet_its_book_and_a_name_on_that_one_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, named_cells());
+    find(&mut app, "north");
+    app.dispatch(actions::ToggleFindOptions);
+    app.update_in_window(|workspace, window, cx| {
+        workspace.pick_find_item(FindCombo::Within, 1, window, cx)
+    });
+    app.dispatch(actions::FindAll);
+    let (book, rows, document) = app.update(|workspace, _| {
+        let document = workspace.documents.active().unwrap().name();
+        let list = workspace.find_bar().unwrap().results.as_ref().unwrap();
+        let list = list.list.as_ref().unwrap();
+        let rows: Vec<(String, String, Option<String>)> = list
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.sheet.to_string(),
+                    row.found.pos.to_string(),
+                    row.name.as_ref().map(|name| name.to_string()),
+                )
+            })
+            .collect();
+        (list.book.to_string(), rows, document)
+    });
+    assert_eq!(book, document);
+    assert!(!book.is_empty());
+    assert_eq!(
+        rows,
+        [
+            ("Sheet1".to_string(), "A1".to_string(), None),
+            (
+                "Sheet1".to_string(),
+                "B2".to_string(),
+                Some("Total".to_string())
+            ),
+            (
+                "Sheet2".to_string(),
+                "A1".to_string(),
+                Some("Local".to_string())
+            ),
+        ]
+    );
+}
