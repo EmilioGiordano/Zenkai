@@ -591,6 +591,7 @@ mod tests {
         let row = |r, height| Row {
             r,
             height,
+            has_height: true,
             custom_format: false,
             custom_height: true,
             s: 0,

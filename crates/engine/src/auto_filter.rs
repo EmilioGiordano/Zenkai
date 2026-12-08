@@ -1012,6 +1012,7 @@ mod tests {
         model.set_user_input(0, 4, 1, "c".to_string()).unwrap();
         let row_entry = |r: i32, hidden: bool| Row {
             height: 15.0,
+            has_height: true,
             r,
             custom_format: false,
             custom_height: false,

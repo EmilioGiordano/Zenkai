@@ -312,6 +312,7 @@ mod tests {
         Row {
             r,
             height: 15.0,
+            has_height: false,
             custom_format,
             custom_height: false,
             s,

@@ -449,6 +449,7 @@ impl Worksheet {
             rows.iter()
                 .map(|r| Row {
                     height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
+                    has_height: false,
                     r: *r,
                     custom_format: false,
                     custom_height: false,

@@ -911,6 +911,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
                 rows.push(Row {
                     r: row_index,
                     height,
+                    has_height: has_height_attribute,
                     s: row_style,
                     custom_height,
                     custom_format,

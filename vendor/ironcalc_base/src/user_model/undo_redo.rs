@@ -502,9 +502,11 @@ impl<'a> UserModel<'a> {
                     sheet,
                     rows,
                     created,
+                    dropped,
                 } => {
                     needs_evaluation = true;
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
+                    worksheet.insert_row_entries(dropped.clone());
                     worksheet.flip_rows_hidden(rows);
                     worksheet.remove_row_entries(created);
                 }
@@ -1165,11 +1167,14 @@ impl<'a> UserModel<'a> {
                     sheet,
                     rows,
                     created,
+                    dropped,
                 } => {
                     needs_evaluation = true;
                     let worksheet = self.model.workbook.worksheet_mut(*sheet)?;
                     worksheet.add_default_rows(created);
                     worksheet.flip_rows_hidden(rows);
+                    let dropped: Vec<i32> = dropped.iter().map(|row| row.r).collect();
+                    worksheet.remove_row_entries(&dropped);
                 }
                 Diff::SetTheme {
                     old_value: _,

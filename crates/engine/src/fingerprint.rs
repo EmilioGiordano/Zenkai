@@ -226,6 +226,7 @@ fn row_style_hash(row: &Row) -> u64 {
     let Row {
         r,
         height,
+        has_height,
         custom_format,
         custom_height,
         s,
@@ -233,7 +234,17 @@ fn row_style_hash(row: &Row) -> u64 {
     } = row;
     let mut hasher = DefaultHasher::new();
     "row style".hash(&mut hasher);
-    (r, height.to_bits(), custom_format, custom_height, s, hidden).hash(&mut hasher);
+    // The export writes no height for a row without one, so its stand-in does not count.
+    (
+        r,
+        has_height.then(|| height.to_bits()),
+        has_height,
+        custom_format,
+        custom_height,
+        s,
+        hidden,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -590,6 +601,7 @@ mod tests {
         tall.workbook.worksheets[0].rows.push(Row {
             r: 20,
             height: 30.0,
+            has_height: true,
             custom_format: false,
             custom_height: true,
             s: 0,
@@ -604,6 +616,29 @@ mod tests {
             .merge_cells
             .push("A1:B1".to_string());
         assert!(!print(&merged, 0).same_frame(&before));
+    }
+
+    #[test]
+    fn the_height_of_a_row_without_one_is_not_part_of_the_print() {
+        let entry = |height, has_height| Row {
+            r: 20,
+            height,
+            has_height,
+            custom_format: false,
+            custom_height: false,
+            s: 0,
+            hidden: true,
+        };
+        let printed = |entry: Row| {
+            let mut book = model();
+            book.workbook.worksheets[0].rows.push(entry);
+            print(&book, 0)
+        };
+        let imported = printed(entry(14.5, false));
+        assert!(!changed(&imported, &printed(entry(16.0, false))));
+        let written = printed(entry(14.5, true));
+        assert!(changed(&written, &printed(entry(16.0, true))));
+        assert!(changed(&imported, &written));
     }
 
     #[test]

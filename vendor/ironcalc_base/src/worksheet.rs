@@ -111,6 +111,7 @@ impl Worksheet {
         }
         self.insert_row_entry(Row {
             height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
+            has_height: false,
             r: row,
             custom_format,
             custom_height: false,
@@ -367,6 +368,7 @@ impl Worksheet {
         }
         self.insert_row_entry(Row {
             height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
+            has_height: false,
             r: row,
             custom_format: false,
             custom_height: false,
@@ -394,11 +396,13 @@ impl Worksheet {
         let hidden = self.is_row_hidden(row)?;
         if let Some(r) = self.row_entry_mut(row) {
             r.height = height / constants::ROW_HEIGHT_FACTOR;
+            r.has_height = true;
             r.custom_height = true;
             return Ok(());
         }
         self.insert_row_entry(Row {
             height: height / constants::ROW_HEIGHT_FACTOR,
+            has_height: true,
             r: row,
             custom_format: false,
             custom_height: true,
@@ -483,6 +487,7 @@ impl Worksheet {
             Some(old) => {
                 for r in &mut self.rows[entries] {
                     r.height = old.height;
+                    r.has_height = old.has_height;
                     r.custom_height = old.custom_height;
                 }
             }
