@@ -1,12 +1,28 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_grid::{spans_all_columns, spans_all_rows};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, MAX_COLS, Range, RowIdx, SheetId};
+use zenkai_types::{
+    CellPos, ColIdx, LineAxis, LineChange, MAX_COLS, Range, RowIdx, SheetId, WorkbookId,
+};
 
 use super::areas::{Budget, in_areas_step};
 use super::{Severity, Workspace};
+use crate::document::Document;
 use crate::line_size::Lines;
+
+// An insert over several areas runs in the background; the new lines are selected once it
+// has run, and only if it did, so a refused insert leaves the selection where it was.
+pub(super) struct LinesInserting {
+    document: WorkbookId,
+    sheet: SheetId,
+    areas: Vec<Range>,
+    shifted: Vec<Range>,
+    inserted: Arc<AtomicBool>,
+}
 
 pub(super) fn whole_lines_axis(areas: &[Range]) -> Option<LineAxis> {
     let axis_of = |area: &Range| match (spans_all_rows(area), spans_all_columns(area)) {
@@ -125,16 +141,62 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
+        let Some(document) = self.documents.active().map(|document| document.id) else {
+            return;
+        };
+        let inserted = Arc::new(AtomicBool::new(false));
+        let ran = Arc::clone(&inserted);
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
         let queued = self.edit(window, cx, move |wb| {
             in_areas_step(wb, &edit_areas, Budget::Unlimited, |wb| {
                 apply_runs(wb, sheet, &edit_runs, change)
-            })
+            })?;
+            ran.store(true, Ordering::Release);
+            Ok(())
         });
         if queued && change == LineChange::Insert {
-            let shifted = after_insert(axis, &runs, &areas);
+            self.lines_inserting = Some(LinesInserting {
+                document,
+                sheet,
+                shifted: after_insert(axis, &runs, &areas),
+                areas,
+                inserted,
+            });
+        }
+    }
+
+    // Called when a batch of `id` ends. The selection moves only while it is still the one
+    // the insert was asked on.
+    pub(super) fn finish_lines_inserting(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
+        let Some(pending) = self
+            .lines_inserting
+            .take_if(|pending| pending.document == id)
+        else {
+            return;
+        };
+        if !pending.inserted.load(Ordering::Acquire) {
+            if self.documents.get(id).is_some_and(Document::has_pending) {
+                self.lines_inserting = Some(pending);
+            }
+            return;
+        }
+        let on_screen = self
+            .documents
+            .active()
+            .is_some_and(|document| document.id == id && document.sheet == pending.sheet);
+        if on_screen && self.selected_areas(cx) == pending.areas {
             self.grid
-                .update(cx, |grid, cx| grid.select_ranges(&shifted, cx));
+                .update(cx, |grid, cx| grid.select_ranges(&pending.shifted, cx));
+        }
+    }
+
+    pub(super) fn abandon_lines_inserting(&mut self, id: WorkbookId) {
+        if self
+            .lines_inserting
+            .as_ref()
+            .is_some_and(|pending| pending.document == id)
+        {
+            self.lines_inserting = None;
         }
     }
 }

@@ -382,6 +382,7 @@ pub struct Workspace {
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
+    lines_inserting: Option<line_edit::LinesInserting>,
     fill_status: fill_handle::FillStatus,
     fill_series: fill_series::Session,
     fill_series_requests: u64,
@@ -665,6 +666,7 @@ impl Workspace {
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
             fill_run: None,
+            lines_inserting: None,
             fill_status: fill_handle::FillStatus::default(),
             fill_series: fill_series::Session::default(),
             fill_series_requests: 0,
@@ -1780,6 +1782,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_lines_inserting(id);
                     this.abandon_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
@@ -1802,6 +1805,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_lines_inserting(id);
                     this.abandon_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
@@ -1860,6 +1864,7 @@ impl Workspace {
                 this.finish_paste_special(id, cx);
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_lines_inserting(id, cx);
                 this.finish_condfmt(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
