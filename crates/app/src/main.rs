@@ -73,6 +73,7 @@ mod memory;
 mod notes_tab;
 mod open_loads;
 mod palette;
+mod pane_cycle;
 mod panel_edge;
 mod panel_width;
 mod paste_special;
