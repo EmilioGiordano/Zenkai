@@ -3356,7 +3356,7 @@ impl Workspace {
                     .when(name_ring, |name_box| {
                         name_box
                             .bg(calm.field_bg)
-                            .border_color(calm.keyboard_border())
+                            .border_color(calm.focus_border)
                             .shadow(calm.flush_focus())
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.open_go_to(window, cx)))
@@ -3410,7 +3410,7 @@ impl Workspace {
                         .when(input_ring, |input| {
                             input
                                 .bg(calm.field_bg)
-                                .border_color(calm.keyboard_border())
+                                .border_color(calm.focus_border)
                                 .shadow(calm.flush_focus())
                         })
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -3532,12 +3532,14 @@ impl Workspace {
                     .key_context("PaneStop")
                     .track_focus(&self.panes.add_sheet)
                     .px_3()
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .rounded(px(4.0))
                     .text_color(theme.muted_foreground)
                     .cursor_pointer()
                     .when(add_ring, |add| {
                         add.bg(theme.tab_bar)
-                            .border_1()
-                            .border_color(calm.keyboard_border())
+                            .border_color(calm.focus_border)
                             .shadow(calm.flush_focus())
                     })
                     .child("+")

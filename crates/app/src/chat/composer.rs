@@ -282,7 +282,7 @@ impl ChatPanel {
             .bg(theme.background)
             .when(keyboard, |card| {
                 let calm = Calm::of(cx);
-                card.border_color(calm.keyboard_border())
+                card.border_color(calm.focus_border)
                     .shadow(calm.flush_focus())
             })
             .children(slash)
