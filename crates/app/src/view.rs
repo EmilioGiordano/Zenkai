@@ -89,6 +89,8 @@ mod notice_card;
 mod notices;
 mod pane_focus;
 #[cfg(test)]
+mod pane_focus_edges;
+#[cfg(test)]
 mod pane_focus_paths;
 mod paste_special_alert;
 mod paste_special_check;

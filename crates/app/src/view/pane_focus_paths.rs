@@ -15,14 +15,14 @@ use crate::pane_cycle::Pane;
 
 const SHEET: SheetId = SheetId(0);
 
-fn numbers() -> Workbook {
+pub(super) fn numbers() -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
     let rows: Vec<Vec<String>> = ["1", "2", ""].iter().map(|n| vec![n.to_string()]).collect();
     book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
     book
 }
 
-fn three_sheets() -> Workbook {
+pub(super) fn three_sheets() -> Workbook {
     let mut book = numbers();
     book.add_sheet().unwrap();
     book.add_sheet().unwrap();
@@ -37,16 +37,16 @@ fn middle_sheet_hidden() -> Workbook {
     book
 }
 
-fn pane(app: &mut Harness<'_>) -> Option<Pane> {
+pub(super) fn pane(app: &mut Harness<'_>) -> Option<Pane> {
     app.update_in_window(|workspace, window, cx| workspace.focused_pane(window, cx))
 }
 
-fn in_grid(app: &mut Harness<'_>) {
+pub(super) fn in_grid(app: &mut Harness<'_>) {
     app.update_in_window(|workspace, window, cx| workspace.leave_pane(window, cx));
     assert_eq!(pane(app), Some(Pane::Grid));
 }
 
-fn focused(app: &mut Harness<'_>) -> Option<FocusHandle> {
+pub(super) fn focused(app: &mut Harness<'_>) -> Option<FocusHandle> {
     app.update_in_window(|_, window, cx| window.focused(cx))
 }
 
@@ -54,7 +54,7 @@ fn active_sheet(app: &mut Harness<'_>) -> Option<SheetId> {
     app.update(|workspace, _| workspace.active_sheet())
 }
 
-fn press_f6_until(app: &mut Harness<'_>, target: Pane) {
+pub(super) fn press_f6_until(app: &mut Harness<'_>, target: Pane) {
     for _ in 0..6 {
         if pane(app) == Some(target) {
             return;
@@ -310,21 +310,22 @@ fn f6_while_editing_in_the_formula_bar_enters_the_text_and_moves_on(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn typing_on_the_idle_formula_input_starts_editing_with_that_character(cx: &mut TestAppContext) {
+fn typing_on_the_idle_formula_input_starts_editing_and_enter_enters_it_in_one_step(
+    cx: &mut TestAppContext,
+) {
     let mut app = Harness::open(cx, numbers());
     in_grid(&mut app);
     press_f6_until(&mut app, Pane::FormulaBar);
     app.press("tab");
     assert!(app.update(|workspace, _| workspace.formula_bar.is_none()));
     app.type_text("7");
-    assert!(app.update(|workspace, _| workspace.formula_bar.is_some()));
-    let text = app.update(|workspace, cx| {
-        workspace
-            .formula_bar
-            .as_ref()
-            .map(|bar| bar.input.read(cx).value().to_string())
-    });
-    assert!(text.is_some_and(|text| text.contains('7')));
+    assert_eq!(bar_text(&mut app).as_deref(), Some("71"));
+    assert_eq!(app.input("A1"), "1");
+    app.press("enter");
+    assert_eq!(bar_text(&mut app), None);
+    assert_eq!(app.input("A1"), "71");
+    app.undo();
+    assert_eq!(app.input("A1"), "1");
 }
 
 #[gpui_kit::test]
