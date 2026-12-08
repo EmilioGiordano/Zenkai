@@ -664,6 +664,10 @@ impl Grid {
         self.update_cells(changes, cx);
     }
 
+    pub fn marquee(&self) -> &[Range] {
+        &self.marquee
+    }
+
     pub fn set_marquee(&mut self, areas: &[Range], cx: &mut Context<Self>) {
         self.marquee = Arc::from(areas);
         cx.notify();

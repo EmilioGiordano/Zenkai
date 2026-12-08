@@ -105,6 +105,39 @@ fn copy_of_several_whole_columns_pastes_them_side_by_side_in_one_undo_step(
 }
 
 #[gpui_kit::test]
+fn copy_frames_each_merged_run_and_not_the_hull_around_them(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select_areas(&[&columns("E", "E"), &columns("B", "C"), &columns("C", "D")]);
+    app.press("ctrl-c");
+    let frames = app.update(|workspace, cx| workspace.grid.read(cx).marquee().to_vec());
+    assert_eq!(frames, vec![range(&columns("B", "E"))]);
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    app.press("ctrl-c");
+    let frames = app.update(|workspace, cx| workspace.grid.read(cx).marquee().to_vec());
+    assert_eq!(
+        frames,
+        vec![range(&columns("B", "C")), range(&columns("F", "F"))]
+    );
+}
+
+#[gpui_kit::test]
+fn paste_of_several_whole_lines_selects_the_pasted_block(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    app.select_areas(&[&columns("B", "C"), &columns("E", "E")]);
+    app.press("ctrl-c");
+    app.select("H1:H1");
+    app.press("ctrl-v");
+    assert_eq!(areas(&mut app), vec![range(&columns("H", "J"))]);
+    let active = app.update(|workspace, cx| workspace.grid.read(cx).selection().active);
+    assert_eq!(active, at("H1"));
+    app.select_areas(&[&rows(5, 5), &rows(2, 3)]);
+    app.press("ctrl-c");
+    app.select("A11:A11");
+    app.press("ctrl-v");
+    assert_eq!(areas(&mut app), vec![range(&rows(11, 13))]);
+}
+
+#[gpui_kit::test]
 fn copy_of_overlapping_and_touching_columns_copies_each_once(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, lettered());
     app.select_areas(&[&columns("B", "C"), &columns("C", "D"), &columns("D", "D")]);

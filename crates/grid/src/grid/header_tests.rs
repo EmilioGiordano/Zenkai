@@ -2,9 +2,9 @@ use gpui_kit::{
     Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, TestAppContext, VisualTestContext, point, px, size,
 };
-use zenkai_types::{CellPos, Range, RowIdx};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
 
-use super::{Grid, HEADER_HEIGHT, SheetView};
+use super::{Axis, Grid, HEADER_HEIGHT, SheetView};
 
 fn open(cx: &mut TestAppContext) -> (Entity<Grid>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
@@ -262,4 +262,27 @@ fn the_copy_frames_follow_every_copied_area_until_they_are_cleared(cx: &mut Test
     assert_eq!(grid.update_in(cx, |grid, _, _| grid.marquee.len()), 2);
     grid.update_in(cx, |grid, _, cx| grid.set_marquee(&[], cx));
     assert!(grid.update_in(cx, |grid, _, _| grid.marquee.is_empty()));
+}
+
+#[gpui_kit::test]
+fn selecting_several_whole_lines_by_range_does_not_scroll_along_their_axis(
+    cx: &mut TestAppContext,
+) {
+    let (grid, cx) = open(cx);
+    grid.update_in(cx, |grid, _, cx| {
+        grid.scroll_to(Axis::Vertical, 100, cx);
+        grid.select_ranges(&[columns("B", "C"), columns("F", "F")], cx);
+    });
+    assert_eq!(
+        grid.update_in(cx, |grid, _, _| grid.top),
+        RowIdx::clamped(100)
+    );
+    grid.update_in(cx, |grid, _, cx| {
+        grid.scroll_to(Axis::Horizontal, 5, cx);
+        grid.select_ranges(&[rows(3, 4), rows(9, 9)], cx);
+    });
+    assert_eq!(
+        grid.update_in(cx, |grid, _, _| grid.left),
+        ColIdx::clamped(5)
+    );
 }
