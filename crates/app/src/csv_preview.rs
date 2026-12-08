@@ -1,9 +1,14 @@
 mod columns;
 mod controls;
 mod details;
+mod edges;
 mod fit;
+mod measure;
 mod render;
+mod resize;
 mod table;
+#[cfg(test)]
+mod tests;
 mod words;
 
 use std::path::PathBuf;
@@ -92,6 +97,8 @@ pub struct CsvPreview {
     alt_held: bool,
     rows_shown: usize,
     section_scrolls: bool,
+    choice: Option<resize::Choice>,
+    drag: Option<resize::Drag>,
     sizes: Option<(Pixels, Rc<Vec<Size<Pixels>>>)>,
     focus: FocusHandle,
     strip: FocusHandle,
@@ -140,8 +147,10 @@ impl CsvPreview {
             selected,
             request: 0,
             alt_held: false,
-            rows_shown: columns::SAMPLE_ROWS,
+            rows_shown: fit::DEFAULT_ROWS,
             section_scrolls: false,
+            choice: None,
+            drag: None,
             sizes: None,
             focus: cx.focus_handle(),
             strip: cx.focus_handle().tab_stop(true),
@@ -440,5 +449,5 @@ impl CsvPreview {
 }
 
 fn columns_height(rows: usize) -> Rems {
-    crate::interface_scale::rem_px(table::HEADER_HEIGHT + rows as f32 * fit::ROW_HEIGHT)
+    crate::interface_scale::rem_px(fit::HEADER_HEIGHT + rows as f32 * fit::ROW_HEIGHT)
 }

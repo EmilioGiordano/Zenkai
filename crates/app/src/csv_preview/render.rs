@@ -8,10 +8,11 @@ use zenkai_i18n::t;
 
 use super::columns::Format;
 use super::controls::{RING_REACH, labelled};
+use super::measure::measure_listener;
+use super::resize::Choice;
 use super::words;
 use super::{
-    CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS,
-    delimiter_label, fit,
+    CANCEL_STOP, CsvPreview, DATE_STOPS, DECIMAL_STOPS, OPEN_STOP, SEPARATOR_STOPS, delimiter_label,
 };
 use crate::actions::*;
 use crate::calm::Calm;
@@ -30,12 +31,23 @@ const DELIMITERS: [Delimiter; 4] = [
 ];
 const TITLE_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 30.0;
-const SETTINGS_WRAP_GAP: f32 = 8.0;
+const SETTINGS_ROW_GAP: f32 = 8.0;
+const SETTINGS_COLUMN_GAP: f32 = 12.0;
 const FOOTER_HEIGHT: f32 = 34.0;
+const HINT_SIZE: f32 = 12.0;
+const HINT_LINE: f32 = 16.0;
+pub(super) const TEXT_LINE: f32 = 18.0;
+const KEEP_ALL_HINT_TOP: f32 = 6.0;
 // The section clips what is drawn past its edge, and the wash of an option row bleeds 8px past
 // its content and its focus ring 5px: the section is that much larger on every side, and its
 // content stays where it was.
-const RING_ROOM: f32 = 8.0;
+pub(super) const RING_ROOM: f32 = 8.0;
+pub(super) const BLOCK_GAP: f32 = 12.0;
+pub(super) const SETTINGS_BLOCK: usize = 0;
+pub(super) const KEEP_ALL_BLOCK: usize = 1;
+pub(super) const NOTE_BLOCK: usize = 2;
+pub(super) const TABLE_BLOCK: usize = 3;
+pub(super) const PANEL_BLOCK: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 struct Span {
@@ -74,10 +86,11 @@ fn activation(
 
 impl Render for CsvPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = f32::from(window.rem_size()) / 16.0;
-        let fitted = fit::fit(f32::from(window.viewport_size().height), scale);
-        self.rows_changed(fitted.rows);
-        self.section_scrolls = fitted.scrolls;
+        let (frame, scale) = Self::window_frame(window);
+        self.choice = Choice::at_scale(self.choice, scale);
+        self.drag = self.drag.filter(|drag| drag.at_scale(scale));
+        let shown = frame.size(self.choice, scale);
+        self.fit_to_measure(scale);
         self.keep_focus(window, cx);
         self.follow_focus(window, cx);
         let table = self.render_table(window, cx).into_any_element();
@@ -88,27 +101,37 @@ impl Render for CsvPreview {
         let title = self.render_title(cx);
         let footer = self.render_footer(window, cx);
         let calm = Calm::of(cx);
+        let edges = self.render_edges(&frame, scale, &calm, cx);
+        let cursor_layer = self.drag_cursor_layer(&frame, window);
+        let measure = measure_listener(cx.entity());
         let section = v_flex()
             .id("csv-section")
             .track_scroll(&self.section_scroll)
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .gap_3()
+            .gap(rem_px(BLOCK_GAP))
             .mx(px(-RING_ROOM))
             .my(px(-RING_ROOM))
             .px(px(RING_ROOM))
             .py(px(RING_ROOM))
-            .child(self.block(0, settings))
-            .child(self.block(1, keep_all))
-            .child(self.block(2, note))
-            .child(self.block(3, table))
-            .child(self.block(4, panel));
+            .child(self.block(SETTINGS_BLOCK, settings))
+            .child(self.block(KEEP_ALL_BLOCK, keep_all))
+            .child(self.block(NOTE_BLOCK, note))
+            .child(self.block(TABLE_BLOCK, table))
+            .child(self.block(PANEL_BLOCK, panel));
         let dialog = calm
             .shell(v_flex())
             .key_context("CsvPreview")
+            .debug_selector(|| "csv-dialog".into())
             .track_focus(&self.focus)
+            .relative()
             .occlude()
+            .on_action(cx.listener(|this, _: &CancelCsvImport, _, cx| {
+                if !this.cancel_drag(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &CsvColumnLeft, _, cx| this.select_offset(-1, cx)))
             .on_action(cx.listener(|this, _: &CsvColumnRight, _, cx| this.select_offset(1, cx)))
             .on_action(cx.listener(|this, _: &CsvColumnFirst, _, cx| this.select(0, cx)))
@@ -150,22 +173,25 @@ impl Render for CsvPreview {
                     cx.notify();
                 }
             }))
-            .w(rem_px(920.0))
-            .max_w_full()
-            .h(px(fitted.height))
+            .w(px(shown.width))
+            .h(px(shown.height))
             .p_4()
+            .text_sm()
             .gap_3()
             .child(title)
             .child(section)
-            .child(footer);
+            .child(footer)
+            .child(measure)
+            .children(edges);
         div()
             .absolute()
-            .top(px(fitted.top))
+            .top(px(frame.top))
             .left_0()
             .right_0()
             .flex()
             .justify_center()
             .child(dialog)
+            .children(cursor_layer)
     }
 }
 
@@ -215,6 +241,7 @@ impl CsvPreview {
     fn block(&self, index: usize, content: AnyElement) -> impl IntoElement {
         div()
             .track_focus(&self.blocks[index])
+            .debug_selector(move || format!("csv-block-{index}"))
             .flex_none()
             .child(content)
     }
@@ -226,7 +253,7 @@ impl CsvPreview {
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         div()
-            .h(rem_px(TITLE_HEIGHT))
+            .min_h(rem_px(TITLE_HEIGHT))
             .flex_none()
             .truncate()
             .text_lg()
@@ -275,6 +302,7 @@ impl CsvPreview {
                 };
                 h_flex()
                     .id(id)
+                    .debug_selector(move || id.to_string())
                     .role(Role::Group)
                     .aria_label(name)
                     .key_context("CsvControl")
@@ -326,9 +354,25 @@ impl CsvPreview {
             )
         })
         .collect();
-        let options = h_flex()
+        let summary = div()
+            .debug_selector(|| "csv-settings-summary".into())
+            .flex_none()
+            .ml_auto()
+            .whitespace_nowrap()
+            .text_color(calm.muted_text)
+            .child(t!(
+                "csv.summary",
+                encoding = self.parsed.encoding.label(),
+                rows = t!("csv.rows", count = self.parsed.rows.len()),
+                columns = t!("csv.columns", count = self.columns.len())
+            ));
+        h_flex()
+            .min_h(rem_px(ROW_HEIGHT))
+            .w_full()
+            .flex_none()
             .flex_wrap()
-            .gap_3()
+            .gap_x(rem_px(SETTINGS_COLUMN_GAP))
+            .gap_y(rem_px(SETTINGS_ROW_GAP))
             .items_center()
             .child(group(
                 "csv-separator-group",
@@ -347,27 +391,7 @@ impl CsvPreview {
                 t!("csv.dates"),
                 reading_open,
                 dates,
-            ));
-        let summary = div()
-            .flex_none()
-            .whitespace_nowrap()
-            .text_color(calm.muted_text)
-            .child(t!(
-                "csv.summary",
-                encoding = self.parsed.encoding.label(),
-                rows = t!("csv.rows", count = self.parsed.rows.len()),
-                columns = t!("csv.columns", count = self.columns.len())
-            ));
-        h_flex()
-            .min_h(rem_px(ROW_HEIGHT))
-            .w_full()
-            .flex_none()
-            .flex_wrap()
-            .justify_between()
-            .gap(rem_px(SETTINGS_WRAP_GAP))
-            .items_center()
-            .text_sm()
-            .child(options)
+            ))
             .child(summary)
     }
 
@@ -384,6 +408,7 @@ impl CsvPreview {
         let check = option_row(
             h_flex()
                 .id("csv-keep-all")
+                .debug_selector(|| "csv-keep-all-check".into())
                 .key_context("CsvControl")
                 .role(Role::CheckBox)
                 .aria_label(label)
@@ -409,18 +434,19 @@ impl CsvPreview {
             announce_disabled(calm.unavailable(check))
         };
         h_flex()
-            .h(rem_px(ROW_HEIGHT))
+            .min_h(rem_px(ROW_HEIGHT))
             .w_full()
             .flex_none()
             .gap(rem_px(OPTION_GAP))
-            .items_center()
+            .items_start()
             .child(check)
             .child(
                 div()
+                    .debug_selector(|| "csv-keep-all-hint".into())
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .line_height(rem_px(18.0))
+                    .pt(rem_px(KEEP_ALL_HINT_TOP))
+                    .line_height(rem_px(TEXT_LINE))
                     .text_color(calm.muted_text)
                     .child(words::keep_all_hint(self.keep_all)),
             )
@@ -445,185 +471,47 @@ impl CsvPreview {
             || Box::new(ConfirmCsvImport),
         );
         h_flex()
-            .h(rem_px(FOOTER_HEIGHT))
+            .min_h(rem_px(FOOTER_HEIGHT))
             .flex_none()
             .gap_2()
             .items_center()
             .child(
                 div()
+                    .debug_selector(|| "csv-footer-hint".into())
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(rem_px(12.0))
-                    .line_height(rem_px(18.0))
+                    .text_size(rem_px(HINT_SIZE))
+                    .line_height(rem_px(HINT_LINE))
                     .text_color(calm.muted_text)
                     .child(words::footer_hint(self.keep_all, self.has_columns())),
             )
-            .child(div().key_context("CsvControl").child(cancel))
-            .child(div().key_context("CsvControl").child(open))
+            .child(
+                div()
+                    .debug_selector(|| "csv-footer-cancel".into())
+                    .key_context("CsvControl")
+                    .flex_none()
+                    .child(cancel),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "csv-footer-open".into())
+                    .key_context("CsvControl")
+                    .flex_none()
+                    .child(open),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{
-        AppContext, Bounds, Context, Entity, Focusable as _, IntoElement, Modifiers,
-        ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-        WindowBounds, WindowOptions, div, point, px, size,
-    };
-
-    use super::super::Reading;
-    use super::super::controls::RING_REACH;
-    use super::super::details::{NOTE_HEIGHT, PANEL_HEIGHT};
-    use super::super::table::table_height;
-    use super::{
-        CsvPreview, FOOTER_HEIGHT, RING_ROOM, ROW_HEIGHT, SETTINGS_WRAP_GAP, Span, TITLE_HEIGHT,
-        fit, reveal_offset,
-    };
-    use crate::entry::FileSeen;
-    use crate::focus_ring::{InputMode, input_mode, pointer_listener, switch_to, take_rings_drawn};
+    use super::{RING_ROOM, Span, reveal_offset};
+    use crate::csv_preview::controls::RING_REACH;
 
     #[test]
     fn the_section_leaves_room_for_the_thin_ring() {
         assert_eq!(RING_REACH, 2.0);
         assert_eq!(RING_ROOM, 8.0);
         const { assert!(RING_ROOM > RING_REACH) };
-    }
-
-    #[gpui_kit::test]
-    fn a_csv_preview_control_rings_only_in_keyboard_mode(cx: &mut TestAppContext) {
-        struct Host {
-            preview: Entity<CsvPreview>,
-        }
-
-        impl Render for Host {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .relative()
-                    .size_full()
-                    .child(pointer_listener())
-                    .child(self.preview.clone())
-            }
-        }
-
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::keymap::init(cx);
-            crate::theme::init(cx);
-            crate::interface_scale::init_default(cx);
-            crate::focus_ring::init(cx);
-        });
-        let bytes = Arc::new(b"Product,Amount,Code\nPen,12.50,007\n".to_vec());
-        let parsed = zenkai_formats::parse_csv(&bytes, None).expect("sample csv parses");
-        let reading = Reading::of(parsed);
-        let (window, host) = cx
-            .update(|cx| {
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(1280.0), px(800.0)),
-                    })),
-                    ..Default::default()
-                };
-                gpui_kit::open_window(options, cx, |window, cx| {
-                    let preview = cx.new(|cx| {
-                        CsvPreview::new(
-                            PathBuf::from("sample.csv"),
-                            bytes,
-                            reading,
-                            FileSeen::unknown(),
-                            cx,
-                        )
-                    });
-                    let focus = preview.read(cx).focus_handle(cx);
-                    window.focus(&focus, cx);
-                    cx.new(|_| Host { preview })
-                })
-            })
-            .expect("the test window opens");
-
-        let settle = |cx: &mut TestAppContext| {
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, cx| window.render_frame(cx))
-                .expect("the test window is open");
-            cx.run_until_parked();
-        };
-
-        let rings_drawn = |cx: &mut TestAppContext| -> usize {
-            take_rings_drawn();
-            settle(cx);
-            take_rings_drawn()
-        };
-
-        let set_input_mode = |cx: &mut TestAppContext, mode: InputMode| {
-            cx.update_window(window, |_, window, cx| switch_to(mode, window, cx))
-                .expect("the test window is open");
-        };
-
-        settle(cx);
-
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Pointer);
-        assert_eq!(
-            rings_drawn(cx),
-            0,
-            "a dialog opened with no key draws no ring"
-        );
-
-        let preview = host.read_with(cx, |host, _| host.preview.clone());
-        let stops = preview.read_with(cx, |preview, _| preview.tab_stops());
-        assert!(stops > 0);
-        for stop in 0..stops {
-            cx.update_window(window, |_, window, cx| window.press("tab", cx))
-                .expect("the test window is open");
-            settle(cx);
-            assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
-            assert!(
-                rings_drawn(cx) >= 1,
-                "stop {stop} drew no ring in Keyboard mode"
-            );
-
-            set_input_mode(cx, InputMode::Pointer);
-            assert_eq!(
-                rings_drawn(cx),
-                0,
-                "stop {stop} drew a ring in Pointer mode"
-            );
-        }
-
-        cx.update_window(window, |_, window, cx| window.press("tab", cx))
-            .expect("the test window is open");
-        settle(cx);
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Keyboard);
-        assert!(
-            rings_drawn(cx) >= 1,
-            "Tab brings the ring back in Keyboard mode"
-        );
-
-        VisualTestContext::from_window(window, cx)
-            .simulate_click(point(px(640.0), px(75.0)), Modifiers::default());
-        settle(cx);
-        assert_eq!(cx.update(|cx| input_mode(cx)), InputMode::Pointer);
-        assert_eq!(rings_drawn(cx), 0, "a click hides the ring");
-    }
-
-    #[test]
-    fn the_blocks_add_up_to_the_height_of_the_dialog() {
-        let rest = TITLE_HEIGHT
-            + ROW_HEIGHT
-            + NOTE_HEIGHT
-            + table_height(12)
-            + PANEL_HEIGHT
-            + FOOTER_HEIGHT;
-        let gaps = 12.0 * 6.0;
-        let padding_and_border = 16.0 * 2.0 + 2.0;
-        let single_line = rest + ROW_HEIGHT + gaps + padding_and_border;
-        let wrapped = rest + ROW_HEIGHT * 2.0 + SETTINGS_WRAP_GAP + gaps + padding_and_border;
-        assert!(single_line < fit::DIALOG_HEIGHT);
-        assert_eq!(wrapped, fit::DIALOG_HEIGHT);
     }
 
     #[test]

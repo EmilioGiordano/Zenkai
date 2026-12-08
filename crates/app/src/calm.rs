@@ -26,7 +26,7 @@ const FIELD_DISABLED_OPACITY: f32 = 0.45;
 const BUTTON_DISABLED_OPACITY: f32 = 0.40;
 const HIGH_CONTRAST_DISABLED: u32 = 0xA0_A0_A0;
 const SHELL_PADDING: f32 = 20.0;
-const SHELL_RADIUS: f32 = 10.0;
+pub(crate) const SHELL_RADIUS: f32 = 10.0;
 const NEAR_BLACK: f32 = 10.0 / 255.0;
 
 #[derive(Clone, Copy)]

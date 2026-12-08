@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>CSV Open dialog, today (Dark, Spanish)</title>
+<style>
+*{box-sizing:border-box}
+.t-dark{--bg:#0a0a0a;--ink:#fafafa;--muted:#a3a3a3;--hair:#222222;--hairs:#353535;--field:#141414;--head:#171717;--cb:#656565;--wash:#181818;--sel:#222222;--focus:#a3a3a3;--pri:#f3f3f3;--prifg:#0a0a0a;--danger:#f87171;--warn:#facc15;--shadow:0 18px 40px -12px rgba(0,0,0,.72);--scrim:#050505;--page:#050505;--pagefg:#b5b5b5;--pagehead:#e5e5e5;--stage:#1a1a1a;--mark:#f87171}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+figure{margin:0 0 30px}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:980px}
+figcaption b{color:var(--pagehead);font-weight:600}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+.stage{position:relative;background:var(--scrim);border:1px solid var(--stage);border-radius:8px;padding:24px 16px 28px;overflow:auto}
+.dlg{position:relative;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:var(--w);height:var(--h);padding:16px;background:var(--bg);color:var(--ink);border:1px solid var(--hairs);border-radius:10px;box-shadow:var(--shadow);font-size:14px;line-height:18px}
+.ti{flex:none;height:28px;font-size:18px;line-height:28px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
+.set{flex:none;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px;min-height:30px}
+.opts{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.grp{display:flex;align-items:center;gap:8px;white-space:nowrap}.grp>span{color:var(--muted)}
+.chc{height:26px;padding:0 10px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;background:var(--bg)}
+.chc.on{background:var(--sel);font-weight:600}
+.sum{color:var(--muted);white-space:nowrap}
+.keep{flex:none;display:flex;gap:10px;align-items:center;height:30px}
+.cbx{display:flex;gap:10px;align-items:center;white-space:nowrap;flex:none}
+.box{width:16px;height:16px;border:1px solid var(--cb);border-radius:4px;background:var(--field)}
+.keep .hint{flex:1;min-width:0;color:var(--muted);line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note{flex:none;height:54px;display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border:1px solid var(--hair);border-radius:8px;background:var(--field);overflow:hidden}
+.note svg{flex:none;color:var(--muted)}
+.note .tx{flex:1;min-width:0}
+.note .in{height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note .en{height:18px;display:flex;align-items:center;white-space:nowrap;overflow:hidden}
+.note .en b{font-weight:500;text-decoration:underline}
+.note .en i{font-style:normal;padding-left:14px;margin-left:14px;border-left:1px solid var(--hair)}
+.tbl{flex:none;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:6px;background:var(--field);overflow:hidden}
+.vp{flex:1;overflow:hidden}
+table.g{border-collapse:collapse;table-layout:fixed}
+.g th{height:48px;padding:8px 10px 0;text-align:left;vertical-align:top;background:var(--head);border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);font-weight:400;line-height:16px}
+.g th .l{display:flex;justify-content:space-between;align-items:center;height:16px;font-weight:600}
+.g th .f{display:flex;align-items:center;gap:4px;height:16px;font-size:12px;color:var(--muted)}
+.g th.on{background:var(--sel);box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 2px 0 var(--ink)}
+.g th.on .l{font-weight:700}.g th.on .f{color:var(--ink)}
+.g td{height:22px;line-height:22px;padding:0 8px;border-right:1px solid var(--hair);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g tbody tr:nth-child(even) td{background:var(--wash)}
+.g td.r{text-align:right}
+.g td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink)}
+.g tbody tr:last-child td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 -2px 0 var(--ink)}
+.pill{padding:0 5px;border:1px solid currentColor;border-radius:9px;font-size:12px;font-weight:400;line-height:14px}
+.sb{height:10px;flex:none;border-top:1px solid var(--hair);position:relative}
+.sb i{position:absolute;left:2px;width:60%;top:2px;bottom:2px;border-radius:3px;background:var(--cb)}
+.pnl{flex:none;display:flex;gap:16px;height:90px;padding:8px 12px;border:1px solid var(--hair);border-radius:6px;background:var(--field)}
+.pl{flex:none;width:200px}
+.pl .lbl{height:18px;color:var(--muted)}
+.rad{display:flex;align-items:center;gap:10px;height:24px}
+.dot{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--cb);background:var(--field);display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--pri)}.dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--pri)}
+.pr{flex:1;min-width:0}
+.pr .tt{height:36px;line-height:18px;overflow:hidden;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.pr .rs{height:36px;line-height:18px;overflow:hidden;display:flex;gap:6px;align-items:flex-start}
+.pr .rs p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;flex:1;min-width:0}
+.pr .rs svg{flex:none;margin-top:2px;color:var(--warn)}
+.foot{flex:none;height:34px;display:flex;align-items:center;gap:8px}
+.foot .h{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{height:30px;min-width:80px;padding:0 14px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:500;background:var(--bg)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--prifg);font-weight:600}
+.tag{position:absolute;z-index:4;width:20px;height:20px;border-radius:10px;border:1.5px solid var(--mark);background:var(--bg);color:var(--mark);font:600 11px/17px system-ui,sans-serif;text-align:center}
+.ring{position:absolute;z-index:3;border:1.5px dashed var(--mark);border-radius:4px;pointer-events:none}
+ol.key{margin:10px 0 0;padding-left:22px;font-size:12px;line-height:1.55;max-width:980px}
+.cut{display:flex;justify-content:center;color:var(--muted);font-size:12px;height:18px;align-items:center}
+</style></head><body class="t-dark">
+<h1>CSV Open dialog, today (Dark, Spanish, 100%)</h1>
+<p class="lead">What the app draws now (<code>crates/app/src/csv_preview/</code>), reproduced with its real sizes: dialog 920 px wide and 734 px tall (<code>fit::DIALOG_HEIGHT</code>), shell padding 16 px, block gap 12 px, note 54 px, panel 90 px with a 200 px option column, footer 34 px. The dialog cannot be resized. Numbered marks are defects; each is explained below the figure. Marks are numbers inside a ring, so they do not rely on colour.</p>
+
+<figure><div class="stage"><div class="dlg" style="--w:920px;--h:734px" role="dialog" aria-label="Abrir clientes.csv">
+<div class="ti">Abrir clientes.csv</div>
+<div class="sec">
+<div class="set"><div class="opts">
+<div class="grp"><span>Separador</span><span class="chc on" style="color:var(--ink)">&#10003; coma</span><span class="chc">punto y coma</span><span class="chc">tabulación</span><span class="chc">barra vertical</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on" style="color:var(--ink)">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Fechas</span><span class="chc on" style="color:var(--ink)">&#10003; d/m/a</span><span class="chc">m/d/a</span></div></div>
+<div class="sum">UTF-8, 1.203 filas, 5 columnas</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div class="in">Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0)</b></div></div></div>
+<div class="tbl" style="height:324px"><div class="vp"><table class="g">
+<colgroup><col style="width:120px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A <span class="pill">auto</span></div><div class="f">Texto</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C</div><div class="f">General</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody>
+<tr><td class="on">Código</td><td>Nombre</td><td>Importe</td><td>Fecha</td><td>Ciudad</td></tr>
+<tr><td class="on">00123</td><td>Ana Ruiz</td><td class="r">1250,00</td><td class="r">04/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">00124</td><td>Luis Pons</td><td class="r">980,50</td><td class="r">04/03/2026</td><td>Sevilla</td></tr>
+<tr><td class="on">00125</td><td>Marta Gil</td><td class="r">15400,00</td><td class="r">05/03/2026</td><td>Bilbao</td></tr>
+<tr><td class="on">00126</td><td>Pedro Sanz</td><td class="r">310,25</td><td class="r">05/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">00127</td><td>Eva Ríos</td><td class="r">72,00</td><td class="r">06/03/2026</td><td>Vigo</td></tr>
+<tr><td class="on">00128</td><td>Jon Etxe</td><td class="r">2115,90</td><td class="r">06/03/2026</td><td>Bilbao</td></tr>
+<tr><td class="on">00129</td><td>Sara Vidal</td><td class="r">640,00</td><td class="r">07/03/2026</td><td>Murcia</td></tr>
+<tr><td class="on">00130</td><td>Hugo Mora</td><td class="r">88,75</td><td class="r">07/03/2026</td><td>León</td></tr>
+<tr><td class="on">00131</td><td>Nora Peña</td><td class="r">4050,00</td><td class="r">08/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">00132</td><td>Iván Soto</td><td class="r">129,99</td><td class="r">08/03/2026</td><td>Cádiz</td></tr>
+<tr><td class="on">00133</td><td>Lola Cano</td><td class="r">905,10</td><td class="r">09/03/2026</td><td>Madrid</td></tr>
+</tbody></table></div><div class="sb"></div></div>
+<div class="pnl" style="position:relative"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot"></span>General</div><div class="rad"><span class="dot on"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div class="rs"><p>Se puso como Texto automáticamente porque hay valores que empiezan con 0, por ejemplo 00123 (fila 1).</p></div></div><span class="tag" style="left:-12px;top:-12px">1</span></div>
+</div>
+<div class="foot"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span></div>
+</div></div>
+<figcaption><b>Issue #490, as reported.</b> <b>1</b>: the panel label <code>Formato de datos de la columna</code> is wider than its 200 px column, so it wraps; its box is a fixed 18 px tall (<code>div().h(18)</code>) and does not clip, so the second line is drawn over the <code>General</code> option row below it. The English label (<code>Column data format</code>) fits, which is why only Spanish shows it.</figcaption></figure>
+
+<figure><div class="stage"><div class="dlg" style="--w:920px;--h:auto;height:auto">
+<div class="cut">... same dialog, column A in General with the two warnings (leading zeros and more than 15 digits) ...</div>
+<div class="pnl" style="position:relative"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div class="rs"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg><p>Aviso: General convierte 00123 en 123 y quita todos los ceros iniciales. General redondea 12345678901234567 a 15 dígitos. Elige Texto para conservar los valores exactamente como están escritos.</p></div></div>
+<span class="tag" style="left:-12px;top:-4px">2</span></div>
+<div class="cut">...</div></div></div>
+<figcaption><b>2</b>: the reason is clamped to two lines in a fixed 36 px box (<code>line_clamp(2)</code> inside <code>h(36)</code>). With both warnings the text needs three lines, so the sentence that tells the user what to do, <code>Elige Texto para conservar los valores...</code>, is the part that is cut off. Cutting a data-loss warning is the worst place to cut.</figcaption></figure>
+
+<figure><div class="stage"><div class="dlg" style="--w:700px;height:auto">
+<div class="cut">... dialog in a 732 px wide window: <code>max_w_full</code> shrinks it to 700 px, every height stays fixed ...</div>
+<div class="keep" style="position:relative"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div><span class="tag" style="right:-6px;top:-14px">3</span></div>
+<div style="position:relative"><span class="tag" style="right:-6px;top:-10px">4</span><div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div class="in">Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0, más de 15 dígitos, ahora General)</b><i><b>C Identificador_client&hellip; (más de 15 dígitos)</b></i><i><b>+3 más</b></i></div></div></div></div>
+<div class="foot" style="position:relative"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span><span class="tag" style="left:-8px;top:-10px">5</span></div>
+</div></div>
+<figcaption><b>3</b>: the Keep everything as text hint is one line with an ellipsis, so its tail (<code>en Excel.</code>) is cut. <b>4</b>: the note's intro and its entries are one 18 px line each with <code>overflow: hidden</code>: the second and third entries are clipped without an ellipsis, and the <code>+3 más</code> link, which is a Tab stop, is invisible. <b>5</b>: the footer hint is one line with an ellipsis, so the shortcut for <code>Esc: Cancelar</code> is cut. At 920 px these fit by a few pixels; at any smaller window, UI scale of 125% or more, or a longer translation, they do not.</figcaption></figure>
+
+<ol class="key">
+<li><b>Fixed widths and heights found</b>, all in <code>csv_preview/</code>: dialog <code>w(920)</code> and <code>h(734)</code> (<code>render.rs</code>, <code>fit.rs</code>); title <code>h(28)</code>; row <code>h(30)</code>; keep-all row <code>h(30)</code>; note <code>h(54)</code> with intro <code>h(18)</code> and entries <code>h(18)</code>; table frame <code>h(48 + 22 x rows + 12)</code>; panel <code>h(90)</code> with option column <code>w(200)</code>, label <code>h(18)</code>, title <code>h(36)</code> and reason <code>h(36)</code> clamped to two lines; footer <code>h(34)</code>.</li>
+<li><b>Labels that can wrap or cut</b>: the panel label (wraps, overflows), the panel title and reason (clamped), the keep-all hint, the note intro and entries, and the footer hint (all single-line, cut).</li>
+<li><b>Why a wrapped label overlaps</b>: a text box with a fixed height and no clip sits above a sibling laid out in normal flow, so the overflow paints over it. The fix is not a wider column alone: no block that holds wrapping text may have a fixed height.</li>
+</ol>
+</body></html>

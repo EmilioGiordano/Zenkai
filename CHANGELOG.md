@@ -9,6 +9,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The CSV Open dialog no longer cuts or overlaps its texts: no block that holds wrapping text
+  has a fixed height any more, so a long label, hint, note or warning grows its block instead
+  of spilling over the next one, and the warning that tells you to choose Text is never clipped.
+  The dialog can be resized with its left, right and bottom edges and both bottom corners (a
+  grip marks the bottom-right one) between 760 x 640 and the window, and the preview shows
+  more rows and columns as it grows, up to 40 rows. The size is kept while the dialog is open
+  and Esc during a drag puts it back
+  ([#490](https://github.com/EmilioGiordano/Zenkai/issues/490)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the

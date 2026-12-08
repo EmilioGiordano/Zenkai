@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CSV Open dialog, how it resizes</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0a0a0a;--ink:#fafafa;--muted:#a3a3a3;--hairs:#353535;--cb:#656565;--sel:#222222;--scrim:#050505;--page:#050505;--pagefg:#b5b5b5;--pagehead:#e5e5e5;--mark:#f87171;--ok:#a3a3a3}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+h2{margin:26px 0 8px;font-size:13px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:520px}
+figcaption b{color:var(--pagehead);font-weight:600}
+.win{position:relative;background:var(--scrim);border:1px solid var(--hairs);border-radius:4px}
+.dl{position:absolute;background:var(--bg);border:1px solid var(--cb);border-radius:6px;color:var(--muted);font-size:11px;padding:4px 6px}
+.dl.ghost{z-index:2;background:transparent;border:1px dashed var(--ink);display:flex;align-items:flex-end;color:var(--ink)}
+.band{position:absolute;background:repeating-linear-gradient(45deg,#656565 0 2px,transparent 2px 6px);border:1px solid var(--muted);color:var(--ink);font-size:11px;display:flex;align-items:center;justify-content:center;white-space:nowrap}
+.band.off{background:none;border-style:dotted;color:var(--muted)}
+.dim{position:absolute;font-size:11px;color:var(--muted);white-space:nowrap}
+.arrow{position:absolute;font-size:16px;color:var(--ink);line-height:16px}
+table{border-collapse:collapse;font-size:12px;max-width:980px;margin-top:6px}
+th,td{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top;color:var(--pagefg)}
+th{color:var(--pagehead)}
+</style></head><body>
+<h1>CSV Open dialog, how it resizes</h1>
+<p class="lead">Pointer only, like every resize in Windows and macOS windows. Excel's own wizard has no keyboard way to resize either (see README, Decisions). Every size is in px at 100% interface scale and is multiplied by the scale. Diagrams 1 (left) and 2 are schematic; the zoom of diagram 1 and every table are exact.</p>
+
+<h2>1. Handles</h2>
+<div class="row"><figure>
+<div class="win" style="width:520px;height:330px">
+<div class="dl" style="left:60px;top:40px;width:400px;height:240px">dialog 920 x 734 (default)</div>
+<div class="band" style="left:54px;top:40px;width:12px;height:218px;writing-mode:vertical-rl">left edge</div>
+<div class="band" style="left:454px;top:40px;width:12px;height:218px;writing-mode:vertical-rl">right edge</div>
+<div class="band" style="left:82px;top:274px;width:356px;height:12px">bottom edge</div>
+<div class="band" style="left:54px;top:258px;width:28px;height:28px"></div>
+<div class="band" style="left:438px;top:258px;width:28px;height:28px"></div>
+<svg style="position:absolute;left:438px;top:258px" width="17" height="17" viewBox="0 0 12 12" fill="none" stroke="#fafafa" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+<span class="arrow" style="left:470px;top:150px">&#8596;</span>
+<span class="arrow" style="left:30px;top:150px">&#8596;</span>
+<span class="arrow" style="left:240px;top:292px">&#8597;</span>
+<span class="arrow" style="left:470px;top:288px">&#10529;</span>
+<span class="arrow" style="left:34px;top:288px">&#10530;</span>
+<div class="dim" style="left:60px;top:14px">no handle on the top edge or the top corners: the top stays where it is</div>
+</div>
+<figcaption><b>Handles.</b> Left and right edges (horizontal arrows), bottom edge (vertical arrow), bottom-left and bottom-right corners (diagonal arrows). The hatched areas are the hit areas, drawn here 1.4 times thicker than they are so they can be seen; they are not drawn in the app, only the cursor changes. The side bands run from the top edge of the dialog down to the top of the corner boxes. The bottom-right corner box holds the grip, the one visible cue.</figcaption></figure>
+
+<figure>
+<svg width="320" height="320" viewBox="0 0 40 40" shape-rendering="crispEdges" role="img" aria-label="Zoom of the bottom-right corner, 8 times">
+<rect width="40" height="40" fill="#050505"/>
+<rect width="28" height="28" fill="#0a0a0a"/>
+<rect x="27" y="0" width="1" height="28" fill="#656565"/>
+<rect x="0" y="27" width="28" height="1" fill="#656565"/>
+<rect x="0" y="0" width="11" height="9" rx="1" fill="#0a0a0a" stroke="#656565" stroke-width=".25"/>
+<rect x="24" y="0" width="8" height="12" fill="rgba(163,163,163,.25)" stroke="#a3a3a3" stroke-width=".15" stroke-dasharray=".6 .4"/>
+<rect x="0" y="24" width="12" height="8" fill="rgba(163,163,163,.25)" stroke="#a3a3a3" stroke-width=".15" stroke-dasharray=".6 .4"/>
+<rect x="12" y="12" width="20" height="20" fill="rgba(250,250,250,.16)" stroke="#fafafa" stroke-width=".2"/>
+<g transform="translate(12 12)" fill="none" stroke="#fafafa" stroke-width="1.5" stroke-linecap="round"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></g>
+<g font-family="system-ui,sans-serif" font-size="2.1" font-weight="600" fill="#fafafa" text-anchor="middle"><text x="28" y="7">R</text><text x="6" y="29.1">B</text><text x="29.5" y="31.1">C</text></g>
+<g font-family="system-ui,sans-serif" font-size="1.7" fill="#a3a3a3"><text x="1" y="5">Open</text><text x="1" y="7.2">button</text></g>
+</svg>
+<figcaption><b>Zoom, bottom-right corner, 8 times.</b> Origin at the dialog's corner. <b>R</b> right band, <b>B</b> bottom band, <b>C</b> corner box (the grip, three strokes, sits inside it). The thin line is the 1 px border. The Open button ends 17 px from the right border and 19 px from the bottom border, so the 3 px gap above the corner box and 1 px gap beside it keep it clear.</figcaption></figure></div>
+
+<table>
+<tr><th>Part</th><th>Hit box, from the dialog's border box (width W, height H; negative or beyond W and H is outside)</th><th>Cursor</th></tr>
+<tr><td>Left band</td><td>x -4 to 4, y 0 to H - 16 (8 px wide: 4 outside, 4 inside, from the top edge down to the corner box)</td><td>horizontal resize</td></tr>
+<tr><td>Right band</td><td>x W - 4 to W + 4, y 0 to H - 16</td><td>horizontal resize</td></tr>
+<tr><td>Bottom band</td><td>x 16 to W - 16, y H - 4 to H + 4 (8 px high)</td><td>vertical resize</td></tr>
+<tr><td>Bottom-right corner</td><td>x W - 16 to W + 4, y H - 16 to H + 4: one box, 20 x 20 px, 16 inside and 4 outside. It covers the grip entirely</td><td>diagonal resize, top-left to bottom-right</td></tr>
+<tr><td>Bottom-left corner</td><td>x -4 to 16, y H - 16 to H + 4: 20 x 20 px, the mirror image</td><td>diagonal resize, top-right to bottom-left</td></tr>
+<tr><td>Grip</td><td>drawn only: 12 x 12 px at x W - 16 to W - 4, y H - 16 to H - 4 (4 px in from the corner), three diagonal strokes 1.5 px, in the control border colour (3.40:1 Dark, 3.36:1 Light, white in High Contrast). No hit box of its own: pressing it is pressing the bottom-right corner box. <code>aria-hidden</code>, no Tab stop, no role</td><td>as the corner box</td></tr>
+<tr><td>Top edge and top corners</td><td>none</td><td>none</td></tr>
+</table>
+<p class="lead" style="margin-top:8px">The bands start inside the shell's 16 px padding, where the dialog holds no control, so they never cover a control. Their 4 px outside the border are children of the dialog that is not clipped, so they still receive the pointer.</p>
+
+<h2>2. Where the dialog stays while it grows</h2>
+<div class="row"><figure>
+<div class="win" style="width:480px;height:300px">
+<div class="dl" style="left:48px;top:14px;width:384px;height:265px">after: right edge dragged +180 px, bottom edge +150 px (1280 x 884)</div>
+<div class="dl ghost" style="left:102px;top:14px;width:276px;height:220px">before: 920 x 734</div>
+</div>
+<figcaption><b>Centred, top fixed.</b> Drawn at 0.3 in a window of 1600 x 1000. The dialog is horizontally centred in the window and sits 48 px from the top (24 px in a window under 768 px tall), as it does today. Dragging the right edge by 180 px therefore widens it by 360 px: the left edge follows by 180 px the other way, and the edge under the pointer stays under the pointer. Dragging the bottom edge by 150 px makes it 150 px taller; the top does not move.</figcaption></figure>
+<div><table>
+<tr><th>Drag</th><th>New width</th><th>New height</th></tr>
+<tr><td>Right edge</td><td><code>clamp(w0 + 2 (x - x0))</code></td><td>unchanged</td></tr>
+<tr><td>Left edge</td><td><code>clamp(w0 - 2 (x - x0))</code></td><td>unchanged</td></tr>
+<tr><td>Bottom edge</td><td>unchanged</td><td><code>clamp(h0 + (y - y0))</code></td></tr>
+<tr><td>Bottom-right corner</td><td>as the right edge</td><td>as the bottom edge</td></tr>
+<tr><td>Bottom-left corner</td><td>as the left edge</td><td>as the bottom edge</td></tr>
+</table>
+<p class="lead" style="margin-top:8px"><code>(x0, y0)</code> is the pointer at the press and <code>(w0, h0)</code> the size the dialog had at the press, so the new size equals the old one at the instant of the press, wherever in the 8 px band or the corner box the user grabbed. <code>clamp</code> is per axis to that axis's minimum and maximum (section 3). The formula keeps no state: after the pointer goes past a limit and comes back, the dialog starts changing again only where the pointer crosses the limit position.</p></div></div>
+
+<h2>3. Limits, per axis</h2>
+<table>
+<tr><th>Case</th><th>Width</th><th>Height</th></tr>
+<tr><td>Default when the dialog opens</td><td>920 px, or the window less 48 px if narrower</td><td>734 px, or the window less top and bottom margins if shorter (rows drop first, then the middle part scrolls: unchanged from today)</td></tr>
+<tr><td>Minimum</td><td>760 px</td><td>640 px</td></tr>
+<tr><td>Maximum</td><td>window width less 24 px on each side</td><td>window height less the top margin (48 or 24 px) less 24 px at the bottom; no other cap</td></tr>
+<tr><td>Axis is free</td><td colspan="2">when its minimum is smaller than its maximum. Both are multiplied by the interface scale first, so a window can leave one axis free and lock the other (diagram 3)</td></tr>
+<tr><td>Axis is locked</td><td colspan="2">when its minimum is not smaller than its maximum: the dialog is as large on that axis as the window allows. The handles of that axis do nothing and show no resize cursor; the middle part scrolls when the content is taller</td></tr>
+<tr><td>Corner box, one axis locked</td><td colspan="2">resizes the free axis only and shows the cursor of that axis (horizontal or vertical)</td></tr>
+<tr><td>Grip</td><td colspan="2">visible while at least one axis is free; hidden only when both axes are locked (Edge.html, figure 4). The corner box is still there but shows no cursor</td></tr>
+<tr><td>Size kept</td><td colspan="2">in logical px (not multiplied by the scale) for as long as the dialog is open. Each layout draws the kept size times the scale, clamped to the window. The clamp never overwrites the kept size, so a window that grows back gives the chosen size back; a drag starts from the size on screen and stores the new one</td></tr>
+<tr><td>Interface scale changes</td><td colspan="2">the kept size is dropped and the dialog goes back to the default size at the new scale. Nothing tries to convert a chosen size across scales</td></tr>
+<tr><td>Pointer past a limit</td><td colspan="2">the dialog stops at the limit and the cursor keeps its resize shape until the button is released; nothing jumps</td></tr>
+</table>
+
+<div class="row" style="margin-top:14px"><figure>
+<div class="win" style="width:400px;height:225px">
+<div class="dl" style="left:27px;top:12px;width:345px;height:207px">dialog 1380 x 828 (drawn at 0.25)</div>
+<div class="band" style="left:23px;top:12px;width:8px;height:185px"></div>
+<div class="band" style="left:368px;top:12px;width:8px;height:185px"></div>
+<div class="band off" style="left:44px;top:215px;width:312px;height:8px"></div>
+<div class="band" style="left:27px;top:197px;width:20px;height:20px"></div>
+<div class="band" style="left:353px;top:197px;width:20px;height:20px"></div>
+<svg style="position:absolute;left:355px;top:199px" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#fafafa" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div>
+<figcaption><b>3. One axis locked.</b> A 1600 x 900 window at an interface scale of 150%. Width: minimum 1140 is smaller than the maximum 1552, so the side bands resize it (arrow cursor). Height: minimum 960 is not smaller than the maximum 828 (900 less 48 less 24), so the height is locked at 828 and the dotted bottom band has no cursor. The corner boxes resize the width only and show the horizontal cursor; the grip stays because one axis is free.</figcaption></figure></div>
+
+<h2>4. While dragging</h2>
+<table>
+<tr><th>Event</th><th>Result</th></tr>
+<tr><td>Press on a handle</td><td>the resize starts; no focus ring (a pointer press, <code>InputMode::Pointer</code>). If keyboard focus is outside the <code>CsvPreview</code> key context (the dialog has no scrim, so it can be), the dialog takes focus on the press so that <code>Esc</code> reaches it; if focus is already on a control inside, it stays there</td></tr>
+<tr><td>Move</td><td>live: the dialog is laid out at the new size every frame; the preview shows more or fewer rows and columns, the text blocks re-wrap; no outline ghost</td></tr>
+<tr><td>Release, also outside the window</td><td>the size is kept for as long as the dialog stays open (reading the file again after a separator change keeps it)</td></tr>
+<tr><td>Esc while the button is down</td><td>the drag is cancelled and the size returns to what it was at the press; the dialog stays open. Esc with no drag in progress cancels the import, as today</td></tr>
+<tr><td>Open the next file</td><td>starts at the default size: the size is not saved</td></tr>
+</table>
+</body></html>
