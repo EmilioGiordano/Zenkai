@@ -1,8 +1,12 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use gpui_kit::{FocusHandle, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::EditMode;
 use zenkai_types::{CellPos, SheetId};
 
+use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
 use super::harness::Harness;
 use crate::actions;
 use crate::agent_settings::AgentConfig;
@@ -336,4 +340,143 @@ fn every_stop_draws_its_ring_for_the_keyboard_only(cx: &mut TestAppContext) {
         assert_eq!(app.rings_drawn(), 0, "{stop:?} draws a ring for a click");
         app.set_input_mode(InputMode::Keyboard);
     }
+}
+
+fn start_cell_edit(app: &mut Harness<'_>, text: &str) {
+    let text = text.to_string();
+    app.update_in_window(move |workspace, _, cx| {
+        workspace.grid.update(cx, |grid, cx| {
+            grid.begin_edit(CellPos::default(), text, 2, EditMode::Edit, cx)
+        })
+    });
+}
+
+fn editor_text(app: &mut Harness<'_>) -> Option<String> {
+    app.update(|workspace, cx| {
+        workspace
+            .grid
+            .read(cx)
+            .editor()
+            .map(|editor| editor.text.clone())
+    })
+}
+
+fn make_read_only(app: &mut Harness<'_>) {
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.read_only = true;
+        }
+    });
+}
+
+fn start_a_job_that_blocks_editing(app: &mut Harness<'_>) {
+    app.update(|workspace, _| {
+        let Some(document) = workspace.documents.active() else {
+            return;
+        };
+        let conversion = Conversion {
+            document: document.id,
+            sheet: SHEET,
+            slot: ConversionSlot::new(),
+            mark: document.edit_mark(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            request: 0,
+            phase: ConversionPhase::Scanning,
+            kind: ScanKind::Convert,
+        };
+        workspace.conversion = Some(conversion);
+    });
+}
+
+fn bar_text(app: &mut Harness<'_>) -> Option<String> {
+    app.update(|workspace, cx| {
+        workspace
+            .formula_bar
+            .as_ref()
+            .map(|bar| bar.input.read(cx).value().to_string())
+    })
+}
+
+#[gpui_kit::test]
+fn f6_in_a_cell_edit_of_a_workbook_turned_read_only_writes_nothing_and_keeps_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    start_cell_edit(&mut app, "42");
+    make_read_only(&mut app);
+    app.press("f6");
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(editor_text(&mut app).as_deref(), Some("42"));
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
+}
+
+#[gpui_kit::test]
+fn f6_in_a_cell_edit_while_a_job_blocks_editing_writes_nothing_and_keeps_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    start_cell_edit(&mut app, "42");
+    start_a_job_that_blocks_editing(&mut app);
+    app.press("f6");
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(editor_text(&mut app).as_deref(), Some("42"));
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
+}
+
+#[gpui_kit::test]
+fn f6_in_the_formula_bar_of_a_workbook_turned_read_only_writes_nothing_and_keeps_the_bar(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::FormulaBar);
+    app.press("tab");
+    app.press("enter");
+    app.update_in_window(|workspace, window, cx| {
+        if let Some(bar) = &workspace.formula_bar {
+            bar.input
+                .update(cx, |input, cx| input.set_value("9", window, cx));
+        }
+    });
+    make_read_only(&mut app);
+    app.press("f6");
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(bar_text(&mut app).as_deref(), Some("9"));
+    assert_eq!(pane(&mut app), Some(Pane::FormulaBar));
+}
+
+#[gpui_kit::test]
+fn f6_in_the_formula_bar_while_a_job_blocks_editing_writes_nothing_and_keeps_the_bar(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::FormulaBar);
+    app.press("tab");
+    app.press("enter");
+    app.update_in_window(|workspace, window, cx| {
+        if let Some(bar) = &workspace.formula_bar {
+            bar.input
+                .update(cx, |input, cx| input.set_value("9", window, cx));
+        }
+    });
+    start_a_job_that_blocks_editing(&mut app);
+    app.press("f6");
+    assert_eq!(app.input("A1"), "1");
+    assert_eq!(bar_text(&mut app).as_deref(), Some("9"));
+    assert_eq!(pane(&mut app), Some(Pane::FormulaBar));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_idle_formula_input_of_a_read_only_workbook_opens_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::FormulaBar);
+    app.press("tab");
+    make_read_only(&mut app);
+    app.press("enter");
+    assert_eq!(bar_text(&mut app), None);
+    assert_eq!(pane(&mut app), Some(Pane::FormulaBar));
 }

@@ -1,7 +1,8 @@
 use gpui_kit::*;
+use zenkai_i18n::t;
 use zenkai_types::Range;
 
-use super::{Workspace, display};
+use super::{Severity, Workspace, display};
 use crate::pane_cycle::{self, Pane, Shown, Step};
 
 pub(super) struct PaneFocus {
@@ -105,24 +106,73 @@ impl Workspace {
         };
         match from {
             Pane::Grid if !self.commit_grid_edit(window, cx) => return,
-            Pane::FormulaBar => self.close_formula_bar(true, window, cx),
+            Pane::FormulaBar if !self.leave_formula_bar_edit(window, cx) => return,
             _ => {}
         }
         let to = pane_cycle::step(from, self.shown_panes(cx), step);
         self.focus_pane(to, window, cx);
     }
 
-    // The cell being typed in is entered as Enter would, without moving; false when the
-    // workbook refused it, and then the focus stays where it is.
+    // What an entry needs to be written: the workbook is not read-only and no job holds it.
+    fn can_enter_text(&self) -> bool {
+        !self.prompts.blocks_input()
+            && !self.editing_blocked()
+            && self
+                .documents
+                .active()
+                .is_some_and(|document| !document.read_only)
+    }
+
+    fn refuse_text_entry(&mut self, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .active()
+            .is_some_and(|document| document.read_only)
+        {
+            self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+        }
+    }
+
+    // The cell being typed in is entered as Enter would, without moving. When the workbook
+    // would refuse it the draft stays in the cell, the focus stays, and this says false.
     fn commit_grid_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.grid.read(cx).editor().is_none() {
+            return true;
+        }
+        if !self.can_enter_text() {
+            self.refuse_text_entry(cx);
+            return false;
+        }
         let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) else {
             return true;
         };
         let Some(sheet) = self.active_sheet() else {
             return true;
         };
-        self.forget_review_range(sheet, Range::single(pos), cx);
-        self.commit_text(sheet, pos, text, window, cx)
+        let entered = self.commit_text(sheet, pos, text, window, cx);
+        if entered {
+            self.forget_review_range(sheet, Range::single(pos), cx);
+        }
+        entered
+    }
+
+    // The bar's text is entered as leaving it does; when the workbook would refuse it the
+    // bar stays open with its text and keeps the focus.
+    fn leave_formula_bar_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(bar) = &self.formula_bar else {
+            return true;
+        };
+        let enters = bar.input.read(cx).value() != bar.original
+            && self
+                .documents
+                .active()
+                .is_some_and(|document| document.generation() == bar.generation);
+        if enters && !self.can_enter_text() {
+            self.refuse_text_entry(cx);
+            return false;
+        }
+        self.close_formula_bar(true, window, cx);
+        true
     }
 
     fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,9 +278,12 @@ impl Workspace {
             };
             Some(text)
         };
-        cx.stop_propagation();
         self.open_formula_bar(window, cx);
-        if let (Some(text), Some(bar)) = (typed, self.formula_bar.as_ref()) {
+        let Some(bar) = self.formula_bar.as_ref() else {
+            return;
+        };
+        cx.stop_propagation();
+        if let Some(text) = typed {
             bar.input
                 .update(cx, |input, cx| input.insert(text, window, cx));
         }
