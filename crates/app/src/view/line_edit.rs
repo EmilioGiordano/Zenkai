@@ -122,6 +122,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_read_only(cx) {
+            return;
+        }
         match whole_lines_axis(&areas) {
             None => {
                 self.refuse_several_areas(cx);
