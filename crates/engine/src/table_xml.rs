@@ -549,14 +549,17 @@ mod tests {
     #[test]
     fn overlong_formula_in_table_xml_returns_none() {
         let huge = "1.".repeat(MAX_FORMULA_CHARS / 2 + 1);
-        let xml = format!(concat!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Big" displayName="Big" ref="B2:C4" headerRowCount="1">"#,
-            r#"<tableColumns count="2">"#,
-            r#"<tableColumn id="1" name="A"/>"#,
-            r#"<tableColumn id="2" name="B"><calculatedColumnFormula>{huge}</calculatedColumnFormula></tableColumn>"#,
-            r#"</tableColumns></table>"#,
-        ));
+        let xml = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Big" displayName="Big" ref="B2:C4" headerRowCount="1">"#,
+                r#"<tableColumns count="2">"#,
+                r#"<tableColumn id="1" name="A"/>"#,
+                r#"<tableColumn id="2" name="B"><calculatedColumnFormula>{huge}</calculatedColumnFormula></tableColumn>"#,
+                r#"</tableColumns></table>"#,
+            ),
+            huge = huge
+        );
         let parsed = parse_table(&xml).unwrap();
         let op = LineOp {
             axis: LineAxis::Row,

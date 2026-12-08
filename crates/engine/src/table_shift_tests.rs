@@ -729,6 +729,7 @@ fn overlong_table_formula_drops_and_reports_table_on_move() {
             r#"</tableColumns></table>"#
         ),
         MAIN = MAIN,
+        huge = huge,
     );
     write_book_with_tables(
         &path,
@@ -790,6 +791,7 @@ fn calculated_column_formula_stays_anchored_at_first_data_row_and_drops_when_amb
                 r#"</tableColumns></table>"#
             ),
             MAIN = MAIN,
+            formula = formula,
         );
         write_book_with_tables(
             p,
