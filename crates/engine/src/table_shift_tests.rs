@@ -897,11 +897,13 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
     let reused = book.add_sheet().unwrap();
     assert_eq!(book.sheet_key(reused), Some(orig_s2_id));
     book.set_input(reused, pos("C3"), "999").unwrap();
+    // Renaming the reused sheet resyncs the parser tables, which used to bring Sales back.
+    book.rename_sheet(reused, "Other").unwrap();
     book.set_input(s1, pos("A3"), "=SUM(Sales[Price])").unwrap();
     assert_eq!(book.cell(s1, pos("A3")).kind, ValueKind::Error);
 
     // Undo back to before delete_sheet: Sales must resolve again.
-    for _ in 0..5 {
+    for _ in 0..6 {
         book.undo().unwrap();
     }
     assert_eq!(book.sheet_key(s2), Some(orig_s2_id));
