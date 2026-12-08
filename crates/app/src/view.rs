@@ -73,6 +73,8 @@ mod filter_paths;
 mod filters;
 mod find_bar;
 mod find_jobs;
+#[cfg(test)]
+mod find_paths;
 mod find_render;
 #[cfg(test)]
 mod focus_ring_paths;
