@@ -447,6 +447,30 @@ fn a_cancel_before_the_busy_state_returns_to_find_what(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn options_stay_as_they_are_while_a_job_runs(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    open_replace(&mut app, "north", "Upper");
+    app.dispatch(actions::ToggleFindOptions);
+    let before = app.update(|workspace, _| workspace.find_bar().unwrap().options);
+    app.dispatch_unsettled(actions::ReplaceAllMatches);
+    app.update_in(|workspace, window, cx| {
+        workspace.toggle_find_case(cx);
+        workspace.toggle_find_extent(cx);
+        workspace.toggle_find_list(FindCombo::Within, window, cx);
+        workspace.pick_find_item(FindCombo::Within, 1, window, cx);
+        workspace.toggle_find_options(window, cx);
+    });
+    let (options, list, row) = app.update(|workspace, _| {
+        let bar = workspace.find_bar().unwrap();
+        (bar.options, bar.open_list, bar.row)
+    });
+    assert_eq!(options, before);
+    assert_eq!(list, None);
+    assert_eq!(row, crate::find::OptionsRow::Expanded);
+    app.settle();
+}
+
+#[gpui_kit::test]
 fn enter_in_replace_with_finds_the_next_match_and_writes_nothing(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, column(&["South", "North"]));
     app.select("A1");

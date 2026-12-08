@@ -30,6 +30,12 @@ impl Workspace {
         self.documents.active_mut()?.find.as_mut()
     }
 
+    // The bar while no job runs: a running job locks every option.
+    fn idle_find_bar_mut(&mut self) -> Option<&mut FindBar> {
+        self.find_bar_mut()
+            .filter(|bar| bar.job.running().is_none())
+    }
+
     pub(super) fn forget_find_results(&mut self) {
         if let Some(bar) = self.find_bar_mut() {
             bar.results = None;
@@ -217,12 +223,9 @@ impl Workspace {
     }
 
     pub(super) fn toggle_find_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bar) = self.find_bar_mut() else {
+        let Some(bar) = self.idle_find_bar_mut() else {
             return;
         };
-        if bar.job.running().is_some() {
-            return;
-        }
         bar.row = match bar.row {
             OptionsRow::Collapsed => OptionsRow::Expanded,
             OptionsRow::Expanded => OptionsRow::Collapsed,
@@ -234,21 +237,23 @@ impl Workspace {
     }
 
     pub(super) fn toggle_find_case(&mut self, cx: &mut Context<Self>) {
-        if let Some(bar) = self.find_bar_mut() {
-            bar.toggle_case();
-            bar.open_list = None;
-            Self::forget_find_outcome(bar);
-        }
+        let Some(bar) = self.idle_find_bar_mut() else {
+            return;
+        };
+        bar.toggle_case();
+        bar.open_list = None;
+        Self::forget_find_outcome(bar);
         self.remember_find_options();
         cx.notify();
     }
 
     pub(super) fn toggle_find_extent(&mut self, cx: &mut Context<Self>) {
-        if let Some(bar) = self.find_bar_mut() {
-            bar.toggle_extent();
-            bar.open_list = None;
-            Self::forget_find_outcome(bar);
-        }
+        let Some(bar) = self.idle_find_bar_mut() else {
+            return;
+        };
+        bar.toggle_extent();
+        bar.open_list = None;
+        Self::forget_find_outcome(bar);
         self.remember_find_options();
         cx.notify();
     }
@@ -259,7 +264,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(bar) = self.find_bar_mut() else {
+        let Some(bar) = self.idle_find_bar_mut() else {
             return;
         };
         window.focus(find_combo_focus(bar, combo), cx);
@@ -278,7 +283,10 @@ impl Workspace {
     }
 
     pub(super) fn move_find_list(&mut self, movement: ListMove, cx: &mut Context<Self>) {
-        let Some(open) = self.find_bar_mut().and_then(|bar| bar.open_list.as_mut()) else {
+        let Some(open) = self
+            .idle_find_bar_mut()
+            .and_then(|bar| bar.open_list.as_mut())
+        else {
             return;
         };
         let last = open.combo.labels().len() - 1;
@@ -298,7 +306,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(bar) = self.find_bar_mut() else {
+        let Some(bar) = self.idle_find_bar_mut() else {
             return;
         };
         combo.pick(&mut bar.options, index);
