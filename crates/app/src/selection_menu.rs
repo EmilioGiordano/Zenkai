@@ -58,6 +58,7 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
     match target {
         MenuTarget::Cells => {}
         MenuTarget::RowHeader => entries.extend([
+            item(t!("menu.format_cells"), actions::FormatCells),
             item(t!("menu.row_height"), actions::RowHeight),
             item(t!("menu.autofit_row_height"), actions::AutoFitRowHeight),
             item(t!("menu.hide_rows"), actions::HideRows),
@@ -65,6 +66,7 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
             Entry::Separator,
         ]),
         MenuTarget::ColumnHeader => entries.extend([
+            item(t!("menu.format_cells"), actions::FormatCells),
             item(t!("menu.column_width"), actions::ColumnWidth),
             item(t!("menu.autofit_column_width"), actions::AutoFitColumnWidth),
             item(t!("menu.hide_columns"), actions::HideColumns),
@@ -75,6 +77,8 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
     entries.extend([
         item(t!("menu.sort_ascending"), actions::SortAscending),
         item(t!("menu.sort_descending"), actions::SortDescending),
+        Entry::Separator,
+        item(t!("menu.format_cells"), actions::FormatCells),
         Entry::Separator,
         item(t!("menu.remove_duplicates"), actions::RemoveDuplicates),
         item(t!("menu.text_to_columns"), actions::TextToColumns),
@@ -87,11 +91,14 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
 }
 
 // Actions go to the grid so they act on the selection the right click just set.
+// The cell menu is taller than a short window, so every grid menu scrolls instead of
+// running past its bottom edge; a menu that fits is not scrolled.
 pub fn build(
     menu: PopupMenu,
     grid_focus: FocusHandle,
     target: MenuTarget,
     show_errors: bool,
+    window: &Window,
 ) -> PopupMenu {
     entries(target, show_errors)
         .into_iter()
@@ -99,6 +106,8 @@ pub fn build(
             Entry::Item(label, action) => menu.menu(label, action),
             Entry::Separator => menu.separator(),
         })
+        .scrollable(true)
+        .max_h(window.viewport_size().height - px(16.0))
 }
 
 #[cfg(test)]
@@ -154,6 +163,8 @@ mod tests {
                 "Sort A to Z",
                 "Sort Z to A",
                 "-",
+                "Format cells…",
+                "-",
                 "Remove duplicates…",
                 "Text to columns…",
                 "-",
@@ -168,12 +179,13 @@ mod tests {
     fn the_column_header_menu_adds_width_and_visibility_between_clear_and_sort() {
         let labels = labels(MenuTarget::ColumnHeader);
         assert_eq!(
-            labels[9..20],
+            labels[9..21],
             [
                 "Clear contents",
                 "Clear formats",
                 "Clear all",
                 "-",
+                "Format cells…",
                 "Column width…",
                 "AutoFit column width",
                 "Hide columns",
@@ -194,12 +206,13 @@ mod tests {
     fn the_row_header_menu_adds_height_and_visibility_between_clear_and_sort() {
         let labels = labels(MenuTarget::RowHeader);
         assert_eq!(
-            labels[9..20],
+            labels[9..21],
             [
                 "Clear contents",
                 "Clear formats",
                 "Clear all",
                 "-",
+                "Format cells…",
                 "Row height…",
                 "AutoFit row height",
                 "Hide rows",
@@ -229,9 +242,11 @@ mod tests {
                 .position(|label| *label == "Remove duplicates…")
                 .unwrap();
             assert_eq!(
-                labels[at - 2..at + 6],
+                labels[at - 4..at + 6],
                 [
                     "Sort Z to A",
+                    "-",
+                    "Format cells…",
                     "-",
                     "Remove duplicates…",
                     "Text to columns…",
@@ -283,6 +298,54 @@ mod tests {
             );
             assert_eq!(action_of(target, "Ignore error"), "zenkai::IgnoreError");
         }
+    }
+
+    #[test]
+    fn format_cells_has_its_own_group_after_sort_in_the_cell_menu() {
+        let labels = labels(MenuTarget::Cells);
+        let at = labels
+            .iter()
+            .position(|label| *label == "Format cells…")
+            .unwrap();
+        assert_eq!(
+            labels[at - 2..at + 3],
+            [
+                "Sort Z to A",
+                "-",
+                "Format cells…",
+                "-",
+                "Remove duplicates…"
+            ]
+        );
+        assert_eq!(
+            action_of(MenuTarget::Cells, "Format cells…"),
+            "zenkai::FormatCells"
+        );
+    }
+
+    #[test]
+    fn format_cells_comes_first_in_the_header_size_and_visibility_groups() {
+        for target in [MenuTarget::RowHeader, MenuTarget::ColumnHeader] {
+            let labels = labels(target);
+            let at = labels
+                .iter()
+                .position(|label| *label == "Format cells…")
+                .unwrap();
+            assert_eq!(labels[at - 1], "-");
+            assert_eq!(action_of(target, "Format cells…"), "zenkai::FormatCells");
+        }
+        let row = labels(MenuTarget::RowHeader);
+        let at = row
+            .iter()
+            .position(|label| *label == "Format cells…")
+            .unwrap();
+        assert_eq!(row[at + 1], "Row height…");
+        let column = labels(MenuTarget::ColumnHeader);
+        let at = column
+            .iter()
+            .position(|label| *label == "Format cells…")
+            .unwrap();
+        assert_eq!(column[at + 1], "Column width…");
     }
 
     #[test]

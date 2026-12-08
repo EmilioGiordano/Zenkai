@@ -4546,7 +4546,7 @@ impl Workspace {
                             .context_menu({
                                 let grid = self.grid.clone();
                                 let grid_focus = grid.focus_handle(cx);
-                                move |menu, _, cx| {
+                                move |menu, window, cx| {
                                     let grid = grid.read(cx);
                                     let show_errors = error_convert::error_tag_at(grid).is_some();
                                     selection_menu::build(
@@ -4554,6 +4554,7 @@ impl Workspace {
                                         grid_focus.clone(),
                                         grid.menu_target(),
                                         show_errors,
+                                        window,
                                     )
                                 }
                             }),
