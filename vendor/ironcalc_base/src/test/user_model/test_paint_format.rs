@@ -435,6 +435,7 @@ fn paint_format_leaves_rows_outside_the_sheet_alone_and_applies_whole() {
         ws.rows.push(Row {
             r: 0,
             height: 15.0,
+            has_height: false,
             custom_format: true,
             custom_height: false,
             s: 0,
@@ -493,6 +494,7 @@ fn paint_format_clears_the_first_of_repeated_row_entries_in_place() {
             ws.rows.push(Row {
                 r: 5,
                 height: DEFAULT_ROW_HEIGHT / ROW_HEIGHT_FACTOR,
+                has_height: false,
                 custom_format: true,
                 custom_height: false,
                 s,

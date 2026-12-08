@@ -194,6 +194,7 @@ fn row(r: i32, height: f64, hidden: bool) -> Row {
     Row {
         r,
         height,
+        has_height: true,
         custom_format: false,
         custom_height: true,
         s: 0,

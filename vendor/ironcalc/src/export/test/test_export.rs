@@ -696,6 +696,7 @@ fn chosen_rows_are_written_with_the_caller_s_shared_formulas() {
     worksheet.rows.push(Row {
         r: 7,
         height: 30.0,
+        has_height: true,
         custom_format: false,
         custom_height: true,
         s: 0,

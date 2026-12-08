@@ -70,6 +70,7 @@ fn random_entries(random: &mut Random, styles: &[i32; 3]) -> Vec<Row> {
         .map(|_| Row {
             r: random.below(HIGHEST_ROW as u64 + 1),
             height: [10.0, 20.0, 30.0][random.below(3) as usize],
+            has_height: false,
             custom_format: random.flag(),
             custom_height: random.flag(),
             s: styles[random.below(3) as usize],
@@ -206,6 +207,7 @@ fn a_row_named_by_many_entries_is_read_and_edited_through_the_first() {
     let entry = |r: i32, height: f64| Row {
         r,
         height,
+        has_height: true,
         custom_format: false,
         custom_height: true,
         s: 0,
@@ -256,6 +258,7 @@ fn a_change_whose_entry_names_another_row_keeps_the_entries_in_order() {
     let entry = |r: i32| Row {
         r,
         height: 10.0,
+        has_height: true,
         custom_format: false,
         custom_height: true,
         s: 0,

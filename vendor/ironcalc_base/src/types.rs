@@ -307,10 +307,30 @@ pub struct Row {
     /// Row index
     pub r: i32,
     pub height: f64,
+    // Whether the file gave the row a height, or a person did. Without one `height` is only
+    // the default, and the row is saved with no `ht`.
+    pub has_height: bool,
     pub custom_format: bool,
     pub custom_height: bool,
     pub s: i32,
     pub hidden: bool,
+}
+
+impl Row {
+    // An entry that says nothing the sheet does not already say, such as the one hiding a
+    // row creates: showing the row takes it back.
+    pub(crate) fn is_bare(&self) -> bool {
+        let Row {
+            r: _,
+            height: _,
+            has_height,
+            custom_format,
+            custom_height,
+            s,
+            hidden,
+        } = self;
+        !has_height && !custom_format && !custom_height && *s == 0 && !hidden
+    }
 }
 
 // ECMA-376-1:2016 section 18.3.1.13

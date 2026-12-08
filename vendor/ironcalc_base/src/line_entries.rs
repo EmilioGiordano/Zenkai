@@ -88,12 +88,14 @@ impl Worksheet {
                     .unwrap_or(Row {
                         r: row,
                         height: 0.0,
+                        has_height: true,
                         custom_format: false,
                         custom_height: true,
                         s: 0,
                         hidden: false,
                     });
                 new.height = height / constants::ROW_HEIGHT_FACTOR;
+                new.has_height = true;
                 new.custom_height = true;
                 index.change(row, Some(new))
             })
@@ -103,7 +105,8 @@ impl Worksheet {
     }
 
     /// The changes that hide or show the rows `first` to `last`. Showing touches only the
-    /// rows that have an entry; hiding gives the others one.
+    /// rows that have an entry, and takes back one that hiding made; hiding gives the others
+    /// one.
     pub(crate) fn plan_rows_hidden(&self, first: i32, last: i32, hidden: bool) -> Vec<RowChange> {
         let (first, last) = (first.max(1), last.min(LAST_ROW));
         let index = RowIndex::of(&self.rows);
@@ -112,13 +115,13 @@ impl Worksheet {
             .iter()
             .filter(|(row, entry)| (first..=last).contains(row) && entry.hidden != hidden)
             .filter_map(|(row, entry)| {
-                index.change(
-                    *row,
-                    Some(Row {
-                        hidden,
-                        ..(*entry).clone()
-                    }),
-                )
+                let shown = Row {
+                    hidden,
+                    ..(*entry).clone()
+                };
+                // The first entry of a repeated row going would put the next in force.
+                let bare = !hidden && shown.is_bare() && !index.repeated.contains(row);
+                index.change(*row, (!bare).then_some(shown))
             })
             .collect();
         if hidden {
@@ -132,6 +135,7 @@ impl Worksheet {
                                 r: row,
                                 height: constants::DEFAULT_ROW_HEIGHT
                                     / constants::ROW_HEIGHT_FACTOR,
+                                has_height: false,
                                 custom_format: false,
                                 custom_height: false,
                                 s: 0,
@@ -434,7 +438,6 @@ impl Worksheet {
         limit: usize,
     ) -> Option<Vec<RowChange>> {
         let index = RowIndex::of(&self.rows);
-        let default_height = constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR;
         let mut changes: Vec<RowChange> = Vec::new();
         for (row, style) in styles {
             if !(1..=LAST_ROW).contains(&row) {
@@ -449,7 +452,8 @@ impl Worksheet {
                 }
                 (None, Some(s)) => Some(Row {
                     r: row,
-                    height: default_height,
+                    height: constants::DEFAULT_ROW_HEIGHT / constants::ROW_HEIGHT_FACTOR,
+                    has_height: false,
                     custom_format: true,
                     custom_height: false,
                     s,
@@ -458,10 +462,8 @@ impl Worksheet {
                 (Some(mut entry), None) => {
                     entry.custom_format = false;
                     entry.s = 0;
-                    let is_default =
-                        !entry.custom_height && !entry.hidden && entry.height == default_height;
                     // Dropping the first of a row's repeated entries would put the next in force.
-                    (!is_default || index.repeated.contains(&row)).then_some(entry)
+                    (!entry.is_bare() || index.repeated.contains(&row)).then_some(entry)
                 }
                 (None, None) => None,
             };

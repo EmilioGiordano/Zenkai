@@ -400,10 +400,15 @@ fn row_style_attributes(row_style: Option<&Row>) -> String {
             } else {
                 ""
             };
+            let height_str = if row_style.has_height {
+                format!(r#" ht="{}""#, row_style.height)
+            } else {
+                String::new()
+            };
             format!(
-                r#" s="{}" ht="{}" customHeight="{}" customFormat="{}"{}"#,
+                r#" s="{}"{} customHeight="{}" customFormat="{}"{}"#,
                 row_style.s,
-                row_style.height,
+                height_str,
                 i32::from(row_style.custom_height),
                 i32::from(row_style.custom_format),
                 hidden_str,

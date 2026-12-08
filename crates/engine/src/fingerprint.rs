@@ -226,6 +226,7 @@ fn row_style_hash(row: &Row) -> u64 {
     let Row {
         r,
         height,
+        has_height,
         custom_format,
         custom_height,
         s,
@@ -233,7 +234,16 @@ fn row_style_hash(row: &Row) -> u64 {
     } = row;
     let mut hasher = DefaultHasher::new();
     "row style".hash(&mut hasher);
-    (r, height.to_bits(), custom_format, custom_height, s, hidden).hash(&mut hasher);
+    (
+        r,
+        height.to_bits(),
+        has_height,
+        custom_format,
+        custom_height,
+        s,
+        hidden,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -590,6 +600,7 @@ mod tests {
         tall.workbook.worksheets[0].rows.push(Row {
             r: 20,
             height: 30.0,
+            has_height: true,
             custom_format: false,
             custom_height: true,
             s: 0,
