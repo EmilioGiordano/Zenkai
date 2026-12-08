@@ -8,7 +8,7 @@ use super::{Severity, Workspace, display};
 use crate::pane_cycle::{self, Pane, Shown, Step};
 use crate::tab_wrap;
 
-const OVERLAY_CONTEXTS: [&str; 17] = [
+const OVERLAY_CONTEXTS: [&str; 20] = [
     "Palette",
     "FindBar",
     "RenameBar",
@@ -26,6 +26,9 @@ const OVERLAY_CONTEXTS: [&str; 17] = [
     "AgentApproval",
     "PdfFindBar",
     "PdfOutline",
+    "NameBox",
+    "FilterList",
+    "ChartOpen",
 ];
 
 pub(super) struct PaneFocus {
