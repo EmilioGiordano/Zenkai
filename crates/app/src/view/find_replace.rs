@@ -7,8 +7,8 @@ use zenkai_types::WorkbookId;
 
 use super::{Severity, Workspace};
 use crate::find::{
-    self, Busy, Cancelled, Direction, FindResults, Found, Job, Message, Mode, ReplaceKind,
-    ReplaceSlot, Replaced, Replacing, Running, Search,
+    self, Busy, Cancelled, Direction, FindResults, Found, Job, Leftover, Message, Mode,
+    ReplaceKind, ReplaceSlot, Replaced, Replacing, Running, Search,
 };
 
 enum Ready {
@@ -191,7 +191,8 @@ impl Workspace {
         let outcome = match replacing.slot.take() {
             Some(outcome) => outcome,
             None if queued => return,
-            None => Replaced::Failed,
+            // Every queued edit of a batch runs, so an empty slot means this one never did.
+            None => Replaced::Failed(Leftover::Nothing),
         };
         let Job::Replacing(running, replacing) = std::mem::replace(&mut bar.job, Job::Idle) else {
             return;
@@ -216,7 +217,10 @@ impl Workspace {
                 bar.message = Message::ReplaceCancelled;
                 false
             }
-            Replaced::Failed => true,
+            Replaced::Failed(leftover) => {
+                bar.message = Message::ReplaceFailed;
+                leftover == Leftover::Unknown
+            }
             Replaced::One {
                 refused: error,
                 next,

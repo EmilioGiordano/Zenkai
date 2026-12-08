@@ -21,11 +21,19 @@ pub enum Replaced {
     },
     Cancelled,
     // The engine refused the edit and reported it through the edit batch.
-    Failed,
+    Failed(Leftover),
     One {
         refused: Option<EngineError>,
         next: Result<Vec<Found>, Cancelled>,
     },
+}
+
+// What a failed Replace All left in the workbook: the step taken back, or a take-back that
+// failed too, so some cells may be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leftover {
+    Nothing,
+    Unknown,
 }
 
 type Plan = Vec<(SheetId, Vec<(CellPos, String)>)>;
@@ -112,7 +120,7 @@ pub fn replace_all(
     if (stopped || written.is_err())
         && let Err(error) = workbook.take_back_past(depth)
     {
-        return (Replaced::Failed, Err(error));
+        return (Replaced::Failed(Leftover::Unknown), Err(error));
     }
     match written {
         Ok(_) if stopped => (Replaced::Cancelled, Ok(())),
@@ -123,7 +131,7 @@ pub fn replace_all(
             },
             Ok(()),
         ),
-        Err(error) => (Replaced::Failed, Err(error)),
+        Err(error) => (Replaced::Failed(Leftover::Nothing), Err(error)),
     }
 }
 

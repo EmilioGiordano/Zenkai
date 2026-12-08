@@ -33,6 +33,7 @@ pub enum Message {
     },
     SearchCancelled,
     ReplaceCancelled,
+    ReplaceFailed,
 }
 
 impl Message {
@@ -68,6 +69,7 @@ impl Message {
             ),
             Message::SearchCancelled => (Tone::Info, t!("find.search_cancelled").into()),
             Message::ReplaceCancelled => (Tone::Info, t!("find.replace_cancelled").into()),
+            Message::ReplaceFailed => (Tone::Warning, t!("find.replace_failed").into()),
         };
         Some(said)
     }

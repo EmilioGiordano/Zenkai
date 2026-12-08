@@ -11,7 +11,7 @@ pub use bar::{
     Replacing, Running, Tone,
 };
 pub use matcher::Matcher;
-pub use replace::{MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
+pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
 pub use scan::{Cancelled, next_index, search};
 
 pub const MAX_MATCHES: usize = 100_000;
