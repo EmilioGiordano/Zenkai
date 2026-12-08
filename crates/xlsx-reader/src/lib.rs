@@ -39,7 +39,7 @@ pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, relationships_part};
+pub use links::{SheetLink, SheetLinks, normalized_part_name, relationships_part};
 pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
 pub use splice::{AnchorKind, ReachingAnchor, RowSpan, cannot_splice, is_cannot_splice};

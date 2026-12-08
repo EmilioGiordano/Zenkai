@@ -412,3 +412,30 @@ fn a_threaded_comment_without_its_note_drops_and_reports_the_notes() {
     );
     assert_eq!(part(&saved.bytes, SHEET_RELS), None);
 }
+
+// A part name spelled with an empty segment names the same part, so its notes still move.
+#[test]
+fn a_note_part_spelled_another_way_is_written_where_the_package_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    write_source(&source, &[cell(1, 1)], false);
+    let spelled = "xl//comments1.xml";
+    let mut parts = entries(&std::fs::read(&source).unwrap());
+    let comments = parts.iter_mut().find(|(name, _)| name == COMMENTS).unwrap();
+    comments.0 = spelled.to_string();
+    edit_part(&mut parts, SHEET_RELS, |rels| {
+        assert!(rels.contains("\"../comments1.xml\""), "{rels}");
+        rels.replace("\"../comments1.xml\"", "\"..//comments1.xml\"")
+    });
+    std::fs::write(&source, zipped(&parts)).unwrap();
+    let mut book = open_xlsx(&source).unwrap().workbook;
+    book.insert_rows(SHEET, RowIdx::new(0).unwrap(), 1).unwrap();
+    let saved = save(&book, &dir.path().join("book.xlsx"));
+    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+    let written = part(&saved.bytes, spelled).unwrap();
+    assert!(written.contains(r#"ref="B3""#), "{written}");
+    assert_eq!(
+        shape_cells(&part(&saved.bytes, DRAWING).unwrap()),
+        BTreeSet::from([(2, 1)])
+    );
+}

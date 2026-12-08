@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ironcalc::export::{get_filter_database_xml, get_shared_string_item_xml};
 use zenkai_xlsx_reader::{
     BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, WORKBOOK_PART, Written,
-    is_cannot_splice, relationships_part,
+    is_cannot_splice, normalized_part_name, relationships_part,
 };
 
 use crate::error::EngineError;
@@ -388,7 +388,9 @@ pub(crate) fn write_patch<W: Write + Seek>(
             }
         } else if rels.contains(&name) || dropped.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
             continue;
-        } else if let Some(bytes) = notes.remove(&name.to_ascii_lowercase()) {
+        } else if !notes.is_empty()
+            && let Some(bytes) = notes.remove(&normalized_part_name(&name))
+        {
             let _span = tracing::debug_span!("save_part", kind = "notes", part = %name).entered();
             parts.start_generated(&name)?;
             parts.write_all(&bytes).map_err(rejected)?;

@@ -9,7 +9,8 @@ use std::io::{Read, Seek};
 use crate::ReadError;
 use crate::layout::names_in_order;
 use crate::links::{
-    MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized, relationships_part, resolve,
+    MAX_RELATIONSHIPS_BYTES, SheetLink, SheetLinks, normalized_part_name, relationships_part,
+    resolve,
 };
 use crate::nesting::NestingCheck;
 use crate::stream::{Budgets, CompressedMeter, read_part};
@@ -23,7 +24,7 @@ pub const MAX_WORKBOOK_NOTE_BYTES: usize = 4 * MAX_NOTE_PART_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotePart {
-    // As the package spells it, lowercase.
+    // As `normalized_part_name` spells it, which is how a save finds it again.
     pub name: String,
     pub text: String,
 }
@@ -158,7 +159,7 @@ impl<R: Read + Seek> Reader<'_, R> {
     // A sheet without a relationships part points at nothing; None when it has one that
     // cannot be read.
     fn relationships(&mut self, sheet: &str) -> Result<Option<Vec<Relationship>>, ReadError> {
-        let name = normalized(&relationships_part(sheet));
+        let name = normalized_part_name(&relationships_part(sheet));
         if !self.names.contains_key(&name) {
             return Ok(Some(Vec::new()));
         }
@@ -228,7 +229,7 @@ pub(crate) fn sheet_notes<R: Read + Seek>(
     let mut names: HashMap<String, Option<usize>> = HashMap::new();
     for (index, name) in names_in_order(archive)?.into_iter().enumerate() {
         names
-            .entry(normalized(&name))
+            .entry(normalized_part_name(&name))
             .and_modify(|stored| *stored = None)
             .or_insert(Some(index));
     }
