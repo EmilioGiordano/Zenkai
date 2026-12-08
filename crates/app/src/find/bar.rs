@@ -318,6 +318,15 @@ mod tests {
     }
 
     #[test]
+    fn too_many_groups_the_count_like_the_limit() {
+        let (_, text) = Message::TooMany { count: 123_456 }
+            .text(OptionsRow::Collapsed)
+            .unwrap();
+        assert!(text.starts_with("123,456 "), "{text}");
+        assert!(text.contains("100,000"), "{text}");
+    }
+
+    #[test]
     fn the_replace_all_message_counts_cells_and_adds_the_skipped_ones() {
         let one = Message::Replaced {
             cells: 1,
