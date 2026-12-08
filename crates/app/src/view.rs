@@ -3212,8 +3212,8 @@ impl Workspace {
             .cloned();
         let (height, width) = match &source {
             Some(clip) => (
-                i64::from(clip.shape.row_count()),
-                i64::from(clip.shape.col_count()),
+                i64::from(clip.cells.row_count()),
+                i64::from(clip.cells.col_count()),
             ),
             None => {
                 let rows = clipboard::values_only(&text);
