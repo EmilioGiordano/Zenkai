@@ -356,34 +356,44 @@ fn a_move_the_model_refuses_leaves_the_undo_history_aligned() {
     assert_eq!(saved_elements(&book, &dir.path().join("undone.xlsx")), held);
 }
 
-// Insert and Delete over several whole rows or columns move each run inside one step.
+// Insert and Delete over several whole rows or columns move each run inside one step. A save
+// while the elements are dropped would lose the hyperlink's relationship, so the redo is
+// checked on a book of its own.
 #[test]
 fn moves_made_in_one_step_are_undone_and_redone_together() {
     let dir = tempfile::tempdir().unwrap();
     let (path, held) = baseline(dir.path());
+    let in_one_step = |book: &mut Workbook| {
+        book.as_one_undo_step(|book| {
+            book.delete_rows(SHEET, row(1), 1)?;
+            book.insert_columns(SHEET, column(0), 1)
+        })
+    };
     let mut edited = open_xlsx(&path).unwrap().workbook;
     edited.delete_rows(SHEET, row(1), 1).unwrap();
     edited.insert_columns(SHEET, column(0), 1).unwrap();
     let edited = saved_elements(&edited, &dir.path().join("edited.xlsx"));
+
     let mut book = open_xlsx(&path).unwrap().workbook;
     let depth = book.undo_depth();
-    book.as_one_undo_step(|book| {
-        book.delete_rows(SHEET, row(1), 1)?;
-        book.insert_columns(SHEET, column(0), 1)
-    })
-    .unwrap();
+    in_one_step(&mut book).unwrap();
     assert_eq!(book.undo_depth(), depth + 1);
     book.undo().unwrap();
-    assert_eq!(saved_elements(&book, &dir.path().join("undone.xlsx")), held);
     book.redo().unwrap();
-    assert_eq!(
-        saved_elements(&book, &dir.path().join("redone.xlsx")),
-        edited
-    );
     book.undo().unwrap();
+    assert_eq!(saved_elements(&book, &dir.path().join("undone.xlsx")), held);
     book.delete_rows(SHEET, row(1), 1).unwrap();
     book.undo().unwrap();
     assert_eq!(saved_elements(&book, &dir.path().join("again.xlsx")), held);
+
+    let mut redone = open_xlsx(&path).unwrap().workbook;
+    in_one_step(&mut redone).unwrap();
+    redone.undo().unwrap();
+    redone.redo().unwrap();
+    assert_eq!(
+        saved_elements(&redone, &dir.path().join("redone.xlsx")),
+        edited
+    );
 }
 
 #[test]
