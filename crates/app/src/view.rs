@@ -435,6 +435,8 @@ pub struct Workspace {
     // Saves ahead of closing a tab or the app; `None` when no close waits on a save.
     departure: Option<Departure>,
     close_dialog: Option<close_dialog::CloseDialog>,
+    // The next edit batch shows no Calculating label or pill: its job shows its own progress.
+    quiet_next_batch: bool,
     prompts: PromptGate,
     saved_session: Option<Session>,
     unwritten_session: Option<(PathBuf, Session, SaveOrder)>,
@@ -713,6 +715,7 @@ impl Workspace {
             pending_goal: None,
             departure: None,
             close_dialog: None,
+            quiet_next_batch: false,
             prompts: PromptGate::default(),
             saved_session: None,
             unwritten_session: None,
@@ -1521,6 +1524,7 @@ impl Workspace {
     }
 
     fn flush_edits(&mut self, id: WorkbookId, cx: &mut Context<Self>) {
+        let quiet = std::mem::take(&mut self.quiet_next_batch);
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
@@ -1535,8 +1539,10 @@ impl Workspace {
             viewport: self.grid.read(cx).cached_ranges(),
         };
         self.previews.batch_started(generation);
-        self.busy = Some(t!("busy.calculating").into());
-        self.start_long_job(LongJob::Calculating, cx);
+        if !quiet {
+            self.busy = Some(t!("busy.calculating").into());
+            self.start_long_job(LongJob::Calculating, cx);
+        }
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
             let errors = cx
@@ -1557,7 +1563,7 @@ impl Workspace {
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
-                    this.clear_calculating(cx);
+                    this.clear_calculating(quiet, cx);
                     return;
                 };
                 let sheets_before = document.sheets.len();
@@ -1580,7 +1586,7 @@ impl Workspace {
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
                     this.abandon_conversion(id, cx);
-                    this.clear_calculating(cx);
+                    this.clear_calculating(quiet, cx);
                     return;
                 }
                 let lossy_changed = lossy_state(document) != lossy_before;
@@ -1625,11 +1631,11 @@ impl Workspace {
                     this.refresh_cells(cx);
                     this.refresh_stats(cx);
                     this.refresh_chart();
-                    this.forget_find_results();
                 } else {
                     this.finish_pending_paints(id, generation, false, cx);
                 }
-                this.clear_calculating(cx);
+                this.forget_find_results_of(id);
+                this.clear_calculating(quiet, cx);
                 this.finish_removal(id, cx);
                 this.finish_paste_special(id, cx);
                 this.finish_text_split(id, cx);
@@ -1654,8 +1660,10 @@ impl Workspace {
     }
 
     // Another document may still be recalculating; the label stays until all are done.
-    fn clear_calculating(&mut self, cx: &mut Context<Self>) {
-        self.job_pill.end(LongJob::Calculating);
+    fn clear_calculating(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        if !quiet {
+            self.job_pill.end(LongJob::Calculating);
+        }
         if !self.documents.iter().any(Document::has_pending) {
             self.clear_busy(t!("busy.calculating"), cx);
         }
