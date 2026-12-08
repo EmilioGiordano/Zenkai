@@ -8,6 +8,7 @@ use zenkai_i18n::t;
 use super::Workspace;
 use super::dialog_controls::list_option;
 use crate::calm::Calm;
+use crate::chat::MONO;
 use crate::find::{FindBar, Found, absolute};
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
@@ -23,7 +24,6 @@ const MIN_HEIGHT: f32 = 74.0;
 const GRID_KEEPS: f32 = 118.0;
 // Book, Sheet, Name, Cell and Value; Formula takes the rest.
 const COLUMN_WIDTHS: [f32; 5] = [150.0, 100.0, 120.0, 64.0, 230.0];
-const MONO: &str = "IBM Plex Mono";
 
 #[derive(Clone, Copy)]
 pub(super) enum RowMove {
