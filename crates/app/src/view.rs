@@ -1366,8 +1366,8 @@ impl Workspace {
             return;
         };
         let sheet = document.sheet;
-        let range = selection.range();
-        let inline = range.cell_count() <= stats::INLINE_CELLS;
+        let areas = self.grid.read(cx).selected_areas();
+        let inline = stats::cells_in(&areas) <= stats::INLINE_CELLS;
         if !inline {
             self.stats = None;
         }
@@ -1378,7 +1378,7 @@ impl Workspace {
                 self.stats = stats::compute(
                     &wb,
                     sheet,
-                    range,
+                    &areas,
                     crate::filter::visible::filtered_out(self.filter_view()),
                 );
             }
@@ -1405,14 +1405,14 @@ impl Workspace {
     // A result is dropped when the selection or the document changed while it ran; a
     // queued request then reruns on the selection as it is at that point.
     fn start_stats_job(&mut self, cx: &mut Context<Self>) {
-        let range = self.grid.read(cx).selection().range();
+        let areas = self.grid.read(cx).selected_areas();
         let Some(document) = self.documents.active() else {
             self.stats_job = StatsJob::Idle;
             return;
         };
         let sheet = document.sheet;
         let shared = document.begin_read();
-        let Some(shared) = shared.filter(|_| range.cell_count() > stats::INLINE_CELLS) else {
+        let Some(shared) = shared.filter(|_| stats::cells_in(&areas) > stats::INLINE_CELLS) else {
             self.stats_job = StatsJob::Idle;
             return;
         };
@@ -1425,7 +1425,7 @@ impl Workspace {
                     stats::compute(
                         &document::read_shared(&shared),
                         sheet,
-                        range,
+                        &areas,
                         crate::filter::visible::filtered_out(
                             filter.as_deref().map(|bar| &bar.view),
                         ),

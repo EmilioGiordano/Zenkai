@@ -87,46 +87,51 @@ fn extreme(a: Option<f64>, b: Option<f64>, pick: fn(f64, f64) -> f64) -> Option<
     }
 }
 
+// What the selection holds in all, before it is clipped to the used area.
+pub fn cells_in(areas: &[Range]) -> u64 {
+    areas.iter().map(Range::cell_count).sum()
+}
+
 // `skipped` are the runs of rows an AutoFilter hides, which the totals leave out as in Excel.
+// A cell inside two areas counts twice, as in Excel.
 pub fn compute(
     workbook: &Workbook,
     sheet: SheetId,
-    selection: Range,
+    areas: &[Range],
     skipped: &[(RowIdx, RowIdx)],
 ) -> Option<SelectionStats> {
     let end = workbook.used_end(sheet);
-    let Some(clipped) = selection.clip_to(end) else {
-        return Some(SelectionStats::default());
-    };
-    if clipped.cell_count() > MAX_SCANNED {
+    let clipped: Vec<Range> = areas.iter().filter_map(|area| area.clip_to(end)).collect();
+    let scanned = cells_in(&clipped);
+    if scanned > MAX_SCANNED {
         return None;
     }
     let contents = contents_of(workbook, sheet)?;
-    let workers = if clipped.cell_count() < PARALLEL_CELLS {
+    let workers = if scanned < PARALLEL_CELLS {
         1
     } else {
         thread::available_parallelism().map_or(1, NonZero::get) as u32
     };
     if workers == 1 {
-        return Some(tally(clipped, &contents, skipped));
+        let tallies = clipped.iter().map(|area| tally(*area, &contents, skipped));
+        return Some(tallies.fold(SelectionStats::default(), SelectionStats::merge));
     }
-    let band_rows = clipped.rows().div_ceil(workers);
-    let bands: Vec<Range> = (0..workers)
-        .filter_map(|band| {
-            let first = clipped.start.row.get() + band * band_rows;
-            (first <= clipped.end.row.get()).then(|| {
-                let last = (first + band_rows - 1).min(clipped.end.row.get());
-                Range::new(
-                    CellPos::new(RowIdx::clamped(i64::from(first)), clipped.start.col),
-                    CellPos::new(RowIdx::clamped(i64::from(last)), clipped.end.col),
-                )
-            })
-        })
+    let bands: Vec<Range> = clipped
+        .iter()
+        .flat_map(|area| bands_of(*area, workers))
         .collect();
+    let per_thread = bands.len().div_ceil(workers as usize).max(1);
     let totals = thread::scope(|scope| {
         let handles: Vec<_> = bands
-            .iter()
-            .map(|band| scope.spawn(|| tally(*band, &contents, skipped)))
+            .chunks(per_thread)
+            .map(|group| {
+                scope.spawn(|| {
+                    group
+                        .iter()
+                        .map(|band| tally(*band, &contents, skipped))
+                        .fold(SelectionStats::default(), SelectionStats::merge)
+                })
+            })
             .collect();
         handles
             .into_iter()
@@ -138,6 +143,22 @@ pub fn compute(
             .fold(SelectionStats::default(), SelectionStats::merge)
     });
     Some(totals)
+}
+
+fn bands_of(area: Range, workers: u32) -> Vec<Range> {
+    let band_rows = area.rows().div_ceil(workers);
+    (0..workers)
+        .filter_map(|band| {
+            let first = area.start.row.get() + band * band_rows;
+            (first <= area.end.row.get()).then(|| {
+                let last = (first + band_rows - 1).min(area.end.row.get());
+                Range::new(
+                    CellPos::new(RowIdx::clamped(i64::from(first)), area.start.col),
+                    CellPos::new(RowIdx::clamped(i64::from(last)), area.end.col),
+                )
+            })
+        })
+        .collect()
 }
 
 fn tally(
@@ -201,7 +222,7 @@ mod tests {
         let stats = compute(
             &workbook,
             SheetId(0),
-            Range::parse_a1("A1:A10").unwrap(),
+            &[Range::parse_a1("A1:A10").unwrap()],
             &[],
         )
         .unwrap();
@@ -274,7 +295,7 @@ mod tests {
             (RowIdx::clamped(1), RowIdx::clamped(3)),
             (RowIdx::clamped(9), RowIdx::clamped(9)),
         ];
-        let stats = compute(&workbook, SheetId(0), all, &hidden).unwrap();
+        let stats = compute(&workbook, SheetId(0), &[all], &hidden).unwrap();
         assert_eq!((stats.count, stats.sum), (6, 36.0));
     }
 
@@ -285,13 +306,92 @@ mod tests {
             compute(
                 &workbook,
                 SheetId(9),
-                Range::parse_a1("A1:A10").unwrap(),
+                &[Range::parse_a1("A1:A10").unwrap()],
                 &[]
             ),
             None
         );
     }
 
+    fn column_of_numbers(rows: u32) -> Workbook {
+        let mut workbook = Workbook::new_empty().unwrap();
+        let cells: Vec<Vec<String>> = (1..=rows)
+            .map(|n| vec![n.to_string(), "x".into(), (n * 2).to_string()])
+            .collect();
+        workbook
+            .set_inputs(SheetId(0), CellPos::default(), &cells)
+            .unwrap();
+        workbook
+    }
+
+    #[test]
+    fn several_areas_are_summed_together() {
+        let workbook = column_of_numbers(10);
+        let areas = [
+            Range::parse_a1("A1:A10").unwrap(),
+            Range::parse_a1("C1:C10").unwrap(),
+        ];
+        let stats = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        assert_eq!((stats.count, stats.numbers, stats.sum), (20, 20, 165.0));
+    }
+
+    #[test]
+    fn a_cell_in_two_areas_counts_once_per_area() {
+        let workbook = column_of_numbers(10);
+        let areas = [
+            Range::parse_a1("A1:A10").unwrap(),
+            Range::parse_a1("A1:XFD1").unwrap(),
+        ];
+        let stats = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        assert_eq!(stats.count, 10 + 3);
+        assert_eq!(stats.sum, 55.0 + 1.0 + 2.0);
+    }
+
+    #[test]
+    fn whole_columns_are_summed_where_the_sheet_has_data() {
+        let workbook = column_of_numbers(10);
+        let areas = [
+            Range::parse_a1("A1:A1048576").unwrap(),
+            Range::parse_a1("C1:C1048576").unwrap(),
+        ];
+        let stats = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        assert_eq!((stats.count, stats.sum), (20, 165.0));
+    }
+
+    #[test]
+    fn areas_that_add_up_past_the_scan_limit_have_no_stats() {
+        let mut workbook = Workbook::new_empty().unwrap();
+        for (cell, text) in [("A1", "1"), ("C200000", "7"), ("C400000", "5")] {
+            let cell = CellPos::parse_a1(cell).unwrap();
+            workbook.set_input(SheetId(0), cell, text).unwrap();
+        }
+        let areas = [
+            Range::parse_a1("A1:A300000").unwrap(),
+            Range::parse_a1("C1:C300000").unwrap(),
+        ];
+        assert_eq!(compute(&workbook, SheetId(0), &areas, &[]), None);
+        let fits = [
+            Range::parse_a1("A1:A200000").unwrap(),
+            Range::parse_a1("C1:C200000").unwrap(),
+        ];
+        let stats = compute(&workbook, SheetId(0), &fits, &[]).unwrap();
+        assert_eq!((stats.count, stats.sum), (2, 8.0));
+    }
+
+    #[test]
+    fn many_small_areas_add_up_across_threads() {
+        let workbook = column_of_numbers(60);
+        let areas: Vec<Range> = (1..=60)
+            .map(|row| Range::parse_a1(&format!("A{row}:C{row}")).unwrap())
+            .collect();
+        assert!(cells_in(&areas) < PARALLEL_CELLS);
+        let doubled: Vec<Range> = areas.iter().cycle().take(3_000).copied().collect();
+        assert!(cells_in(&doubled) >= PARALLEL_CELLS);
+        let once = compute(&workbook, SheetId(0), &areas, &[]).unwrap();
+        let many = compute(&workbook, SheetId(0), &doubled, &[]).unwrap();
+        assert_eq!(many.count, once.count * 50);
+        assert_eq!(many.sum, once.sum * 50.0);
+    }
     #[test]
     fn a_large_selection_adds_up_across_threads() {
         let mut workbook = Workbook::new_empty().unwrap();
@@ -302,7 +402,7 @@ mod tests {
             .set_inputs(SheetId(0), CellPos::default(), &rows)
             .unwrap();
         let all = Range::parse_a1("A1:B30000").unwrap();
-        let stats = compute(&workbook, SheetId(0), all, &[]).unwrap();
+        let stats = compute(&workbook, SheetId(0), &[all], &[]).unwrap();
         assert_eq!(stats.count, 60_000);
         assert_eq!(stats.numbers, 30_000);
         assert_eq!(stats.sum, 450_015_000.0);
