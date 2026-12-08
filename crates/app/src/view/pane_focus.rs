@@ -8,7 +8,7 @@ use super::{Severity, Workspace, display};
 use crate::pane_cycle::{self, Pane, Shown, Step};
 use crate::tab_wrap;
 
-const OVERLAY_CONTEXTS: [&str; 9] = [
+const OVERLAY_CONTEXTS: [&str; 17] = [
     "Palette",
     "FindBar",
     "RenameBar",
@@ -18,6 +18,14 @@ const OVERLAY_CONTEXTS: [&str; 9] = [
     "Menu",
     "Slash",
     "AgentLaunchGate",
+    "SpaceRename",
+    "SpacePanel",
+    "MessagesPanel",
+    "NoticeCard",
+    "HeldSettings",
+    "AgentApproval",
+    "PdfFindBar",
+    "PdfOutline",
 ];
 
 pub(super) struct PaneFocus {
@@ -75,7 +83,12 @@ impl Workspace {
         Shown {
             formula_bar: display::formula_bar_shown(cx),
             sidebar: self.sidebar.visible,
-            chat: self.chat.open && self.chat.panel.is_some(),
+            chat: self.chat.open
+                && self
+                    .chat
+                    .panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.read(cx).composer_shown()),
         }
     }
 
@@ -245,6 +258,10 @@ impl Workspace {
     }
 
     pub(super) fn leave_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::popup_is_open(cx) {
+            cx.propagate();
+            return;
+        }
         self.focus_pane(Pane::Grid, window, cx);
     }
 

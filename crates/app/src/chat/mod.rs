@@ -371,9 +371,14 @@ impl ChatPanel {
         self.focus.contains_focused(window, cx)
     }
 
+    // The sessions list replaces the conversation and the composer, so it is not a stop.
+    pub fn composer_shown(&self) -> bool {
+        self.view == View::Chat
+    }
+
     // No picker, completion list or launch gate is open over the conversation.
     pub fn at_rest(&self, cx: &App) -> bool {
-        self.menu.is_none() && self.gate.is_none() && !self.slash_open(cx)
+        self.composer_shown() && self.menu.is_none() && self.gate.is_none() && !self.slash_open(cx)
     }
 
     pub fn tab_within(&self, step: Step, window: &mut Window, cx: &mut App) {
