@@ -71,6 +71,9 @@ mod fill_series_run;
 #[cfg(test)]
 mod filter_paths;
 mod filters;
+mod find_bar;
+mod find_jobs;
+mod find_render;
 #[cfg(test)]
 mod focus_ring_paths;
 mod format_alignment_tab;
@@ -173,7 +176,7 @@ use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
 use crate::filter::texts::records_found;
 use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
-use crate::find::{self, FindBar, FindResults};
+use crate::find::FindMemory;
 use crate::focus_ring;
 use crate::font_draft::STANDARD_SIZES;
 use crate::font_names::SystemFonts;
@@ -295,7 +298,6 @@ const CHANGED_FILE_REPLACE: usize = 1;
 const CHANGED_FILE_SAVE_AS: usize = 2;
 const MAX_AUTOSUM_SCAN: usize = 10_000;
 
-const MAX_REPLACE_CELLS: usize = 100_000;
 // A single copied cell pasted over this many visible cells or fewer keeps its formats.
 const MAX_FORMATTED_FILL: u64 = 5_000;
 
@@ -383,6 +385,8 @@ pub struct Workspace {
     error_tag_hovered: bool,
     error_focus: FocusHandle,
     undo_transient: Option<(WorkbookId, EditMark, error_convert::UndoSlot)>,
+    // The Find options and whether their row shows, kept for the session across close and reopen.
+    find_memory: FindMemory,
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
@@ -666,6 +670,7 @@ impl Workspace {
             error_tag_hovered: false,
             error_focus: cx.focus_handle(),
             undo_transient: None,
+            find_memory: FindMemory::default(),
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
             fill_run: None,
@@ -1031,251 +1036,11 @@ impl Workspace {
         ))
     }
 
-    fn forget_find_results(&mut self) {
-        if let Some(bar) = self
-            .documents
-            .active_mut()
-            .and_then(|document| document.find.as_mut())
-        {
-            bar.results = FindResults::default();
-        }
-    }
-
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self.revert_theme_preview(cx);
-        if self.find_in_text(false, window, cx) {
-            return;
-        }
-        if self.forward_to_pdf(window, cx, |view, window, cx| view.open_find(window, cx)) {
-            return;
-        }
-        let Some(document) = self.documents.active_mut() else {
-            return;
-        };
-        let input = match &document.find {
-            Some(bar) => bar.input.clone(),
-            None => {
-                let input =
-                    cx.new(|cx| InputState::new(window, cx).placeholder(t!("find.placeholder")));
-                let subscription = cx.subscribe_in(&input, window, Self::on_find_event);
-                self._subscriptions.push(subscription);
-                document.find = Some(FindBar {
-                    input: input.clone(),
-                    replace: None,
-                    results: FindResults::default(),
-                });
-                input
-            }
-        };
-        let focus = input.focus_handle(cx);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find_in_text(true, window, cx) {
-            return;
-        }
-        self.open_find(window, cx);
-        let Some(bar) = self
-            .documents
-            .active_mut()
-            .and_then(|document| document.find.as_mut())
-        else {
-            return;
-        };
-        if bar.replace.is_none() {
-            let input = cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("find.replace_placeholder")));
-            let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.replace_all(window, cx);
-                }
-            });
-            self._subscriptions.push(subscription);
-            bar.replace = Some(input);
-        }
-        cx.notify();
-    }
-
-    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        let Some(bar) = &document.find else {
-            return;
-        };
-        let query = bar.input.read(cx).value().to_string();
-        let replacement = bar
-            .replace
-            .as_ref()
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default();
-        if query.is_empty() {
-            return;
-        }
-        let sheet = document.sheet;
-        // The scan reads every filled cell, so it runs with the edit, off the UI thread.
-        self.edit(window, cx, move |wb| {
-            let changes = find::replacements(wb, sheet, &query, &replacement);
-            if changes.is_empty() {
-                return Err(EngineError::Rejected(t!("find.no_match", query = query)));
-            }
-            // Every replaced cell is one undo entry, so huge replacements are refused
-            // whole rather than cut short.
-            if changes.len() > MAX_REPLACE_CELLS {
-                return Err(EngineError::Rejected(t!(
-                    "find.too_many",
-                    count = changes.len(),
-                    limit = zenkai_i18n::number(MAX_REPLACE_CELLS as u64)
-                )));
-            }
-            wb.set_scattered_inputs(sheet, &changes)
-        });
-    }
-
     fn close_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chart = None;
         let focus = self.grid.focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.active_mut() {
-            document.find = None;
-        }
-        let focus = self.grid.focus_handle(cx);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn on_find_event(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let InputEvent::PressEnter { shift, .. } = event else {
-            return;
-        };
-        let query = input.read(cx).value().to_string();
-        let Some(bar) = self
-            .documents
-            .active_mut()
-            .and_then(|document| document.find.as_mut())
-        else {
-            return;
-        };
-        if bar.results.query == query {
-            if let Some(pos) = bar.results.step(*shift) {
-                self.grid.update(cx, |grid, cx| grid.select(pos, pos, cx));
-            }
-            cx.notify();
-            return;
-        }
-        self.run_find(query, cx);
-    }
-
-    fn run_find(&mut self, query: String, cx: &mut Context<Self>) {
-        let Some(document) = self.documents.active() else {
-            return;
-        };
-        if document.has_pending() {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        }
-        let Some(shared) = document.begin_read() else {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
-            return;
-        };
-        let (id, sheet, generation) = (document.id, document.sheet, document.generation());
-        self.busy = Some(t!("busy.searching").into());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let task_query = query.clone();
-            let matches =
-                cx.background_executor()
-                    .spawn(async move {
-                        find::search(&document::read_shared(&shared), sheet, &task_query)
-                    })
-                    .await;
-            let update = this.update(cx, |this, cx| {
-                this.clear_busy(t!("busy.searching"), cx);
-                let shown = this.documents.active_id() == Some(id);
-                let Some(document) = this.documents.get_mut(id) else {
-                    return;
-                };
-                if !document.is_current(generation) {
-                    return;
-                }
-                if let Some(bar) = &mut document.find {
-                    bar.results = FindResults {
-                        query,
-                        matches,
-                        current: 0,
-                    };
-                    let first = bar.results.matches.first().copied();
-                    if let Some(pos) = first.filter(|_| shown) {
-                        this.grid.update(cx, |grid, cx| grid.select(pos, pos, cx));
-                    }
-                }
-                cx.notify();
-            });
-            if let Err(error) = update {
-                tracing::debug!(%error, "workspace closed during search");
-            }
-        })
-        .detach();
-    }
-
-    fn render_find(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let bar = self.documents.active()?.find.as_ref()?;
-        let theme = cx.theme();
-        Some(
-            h_flex()
-                .key_context("FindBar")
-                .h(rem_px(36.0))
-                .px_2()
-                .gap_2()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(div().w(rem_px(260.0)).child(Input::new(&bar.input)))
-                .children(bar.replace.as_ref().map(|replace| {
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().w(rem_px(220.0)).child(Input::new(replace)))
-                        .child(
-                            Button::new("replace-all")
-                                .small()
-                                .label(t!("find.replace_all"))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.replace_all(window, cx)),
-                                ),
-                        )
-                }))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(bar.results.status()),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .id("close-find")
-                        .px_2()
-                        .cursor_pointer()
-                        .text_color(theme.muted_foreground)
-                        .child("✕")
-                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
-                ),
-        )
     }
 
     fn insert_chart(&mut self, cx: &mut Context<Self>) {
@@ -1802,6 +1567,7 @@ impl Workspace {
                 };
                 let lossy_before = lossy_state(document);
                 if !document.finish_batch(generation) {
+                    this.abandon_find_replace(id);
                     this.abandon_removal(id, cx);
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
@@ -1865,6 +1631,7 @@ impl Workspace {
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
                 this.finish_condfmt(id, cx);
+                this.finish_find_replace(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
                 this.finish_undo_transient(id, cx);
@@ -4527,7 +4294,7 @@ impl Workspace {
             )
             .children(self.render_agent_review(cx))
             .children(self.render_held_settings(cx))
-            .children(self.render_find(cx))
+            .children(self.render_find(window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -4607,6 +4374,7 @@ impl Render for Workspace {
         let root = Self::with_goal_seek_actions(root, cx);
         let root = Self::with_fill_series_actions(root, cx);
         let root = Self::with_paste_special_actions(root, cx);
+        let root = Self::with_find_actions(root, cx);
         let theme = cx.theme();
         root.relative()
             .map(|root| pdfs::pdf_actions(root, cx))
@@ -5083,8 +4851,6 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &NewSheet, window, cx| this.add_sheet(window, cx)))
             .on_action(cx.listener(|this, _: &InsertChart, _, cx| this.insert_chart(cx)))
-            .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_replace(window, cx)))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .on_action(
                 cx.listener(|this, _: &RenameSheet, window, cx| this.open_rename(window, cx)),
             )
@@ -5184,7 +4950,6 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &CloseSearch, window, cx| this.close_search(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
             .on_action(cx.listener(|this, _: &ChartColumn, _, cx| {
                 this.set_chart_kind(ChartKind::Column, cx)
             }))
