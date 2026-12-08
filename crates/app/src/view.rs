@@ -4329,7 +4329,12 @@ impl Workspace {
                             .min_w_0()
                             .h_full()
                             .child(self.grid.clone())
-                            .child(self.measure_find_room(cx))
+                            .children(
+                                self.find_bar()
+                                    .and_then(|bar| bar.results.as_ref())
+                                    .filter(|results| results.list.is_some())
+                                    .map(|_| self.measure_find_room(cx)),
+                            )
                             .children(self.render_review_popover(cx))
                             .children(self.render_error_tag(cx))
                             .children(self.render_error_menu(cx))
