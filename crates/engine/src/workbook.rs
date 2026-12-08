@@ -1843,8 +1843,10 @@ impl Workbook {
     // Called after `rows_moved` or `columns_moved`, which take the sheet's elements as they
     // were.
     fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
+        // Inside an edit group the model holds the move once the group ends, one step deeper.
+        let depth = self.model.undo_depth() + usize::from(self.model.is_edit_group_open());
         if let Some(id) = self.sheet_key(sheet)
-            && Arc::make_mut(&mut self.ignored).lines_moved(id, op, self.model.undo_depth())
+            && Arc::make_mut(&mut self.ignored).lines_moved(id, op, depth)
         {
             self.rebuild_ignored_xml(sheet);
         }
