@@ -23,7 +23,8 @@ use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings};
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::Carried;
 use crate::table_headers::{headers_match, tables_on};
-use crate::table_shift::{SheetTables, tables_valid_on_sheet};
+use crate::table_range::tables_valid_on_sheet;
+use crate::table_shift::SheetTables;
 
 enum SheetPatch {
     Whole(Box<SheetJob>),
@@ -310,13 +311,14 @@ fn tables_intact(data: ModelData<'_>, carried: &Carried, held: &Held, index: usi
             }
             tables_valid_on_sheet(tables, data.book, sheet)
         }
-        Some(SheetTables::Unmanaged { .. }) | None => {
+        Some(SheetTables::Unmanaged { .. }) => {
             // A table part IronCalc did not read cannot be checked.
             if held.links_to(index, Unsupported::Tables) && tables_on(data.book, sheet).is_empty() {
                 return false;
             }
             headers_match(data.book, sheet)
         }
+        None => !held.links_to(index, Unsupported::Tables),
     }
 }
 

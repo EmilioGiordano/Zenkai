@@ -4,6 +4,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
+use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
 use crate::file::{Unsupported, open_xlsx};
 use crate::save::{SaveTarget, save_xlsx};
@@ -696,4 +697,219 @@ fn dropping_one_of_two_tables_on_a_sheet_keeps_the_other_shifted() {
     );
     let t2_xml = read_zip_text(&path, "xl/tables/table2.xml").unwrap();
     assert!(t2_xml.contains(r#"ref="E2:G6""#), "{t2_xml}");
+}
+
+#[test]
+fn overlong_table_formula_drops_and_reports_table_on_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overlong.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
+    let s1 = SheetId(0);
+    let s2 = SheetId(1);
+    book.set_inputs(
+        s1,
+        pos("B2"),
+        &[
+            vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
+            vec!["A".to_string(), "10".to_string(), "20".to_string()],
+            vec!["B".to_string(), "20".to_string(), "40".to_string()],
+        ],
+    )
+    .unwrap();
+    let huge = "1.".repeat(MAX_FORMULA_CHARS / 2 + 1);
+    let table_xml = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<table xmlns="{MAIN}" id="1" name="Big" displayName="Big" ref="B2:D4" headerRowCount="1">"#,
+            r#"<tableColumns count="3">"#,
+            r#"<tableColumn id="1" name="Item"/>"#,
+            r#"<tableColumn id="2" name="Price"/>"#,
+            r#"<tableColumn id="3" name="Total"><calculatedColumnFormula>{huge}</calculatedColumnFormula></tableColumn>"#,
+            r#"</tableColumns></table>"#
+        ),
+        MAIN = MAIN,
+    );
+    write_book_with_tables(
+        &path,
+        &book,
+        &[ExtraSheetParts {
+            sheet_index: 0,
+            merge_cells: Vec::new(),
+            table_parts: vec![(
+                "rId1".to_string(),
+                "xl/tables/table1.xml".to_string(),
+                table_xml,
+            )],
+            drawing_rel: None,
+        }],
+    );
+
+    let mut same = open_xlsx(&path).unwrap().workbook;
+    same.insert_rows(s1, RowIdx::new(0).unwrap(), 1).unwrap();
+    let snap = same.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snap.dropped().contains(&Unsupported::Tables));
+
+    let mut other = open_xlsx(&path).unwrap().workbook;
+    other.insert_rows(s2, RowIdx::new(0).unwrap(), 1).unwrap();
+    let snap = other.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snap.dropped().contains(&Unsupported::Tables));
+    save_xlsx(snap).unwrap();
+    let sheet_xml = read_zip_text(&path, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(!sheet_xml.contains("<tableParts"), "{sheet_xml}");
+}
+
+#[test]
+fn calculated_column_formula_stays_anchored_at_first_data_row_and_drops_when_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("anchor.xlsx");
+    let build = |p: &Path, formula: &str| {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        book.set_input(sheet, pos("G1"), "2").unwrap();
+        book.set_inputs(
+            sheet,
+            pos("B2"),
+            &[
+                vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
+                vec!["A".to_string(), "10".to_string(), "=C3*$G$1".to_string()],
+                vec!["B".to_string(), "20".to_string(), "=C4*$G$1".to_string()],
+                vec!["C".to_string(), "30".to_string(), "=C5*$G$1".to_string()],
+                vec!["Total".to_string(), "60".to_string(), "120".to_string()],
+            ],
+        )
+        .unwrap();
+        let table_xml = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<table xmlns="{MAIN}" id="1" name="Sales" displayName="Sales" ref="B2:D6" headerRowCount="1" totalsRowCount="1">"#,
+                r#"<tableColumns count="3">"#,
+                r#"<tableColumn id="1" name="Item"/>"#,
+                r#"<tableColumn id="2" name="Price"/>"#,
+                r#"<tableColumn id="3" name="Total"><calculatedColumnFormula>{formula}</calculatedColumnFormula></tableColumn>"#,
+                r#"</tableColumns></table>"#
+            ),
+            MAIN = MAIN,
+        );
+        write_book_with_tables(
+            p,
+            &book,
+            &[ExtraSheetParts {
+                sheet_index: 0,
+                merge_cells: Vec::new(),
+                table_parts: vec![(
+                    "rId1".to_string(),
+                    "xl/tables/table1.xml".to_string(),
+                    table_xml,
+                )],
+                drawing_rel: None,
+            }],
+        );
+    };
+
+    build(&path, "C3*$G$1");
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    // Insert at the first data row (row 3): C3 must stay anchored to C3.
+    book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snap.dropped().is_empty(), "{:?}", snap.dropped());
+    save_xlsx(snap).unwrap();
+    let xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
+    assert!(xml.contains(r#"ref="B2:D7""#), "{xml}");
+    assert!(
+        xml.contains("<calculatedColumnFormula>C3*$G$1</calculatedColumnFormula>"),
+        "{xml}"
+    );
+
+    // Delete the first data row (row 3): C3 must stay anchored to C3 instead of #REF!.
+    book.delete_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    let snap = book.save_snapshot(&path, SaveTarget::Document).unwrap();
+    assert!(snap.dropped().is_empty(), "{:?}", snap.dropped());
+    save_xlsx(snap).unwrap();
+    let xml = read_zip_text(&path, "xl/tables/table1.xml").unwrap();
+    assert!(xml.contains(r#"ref="B2:D6""#), "{xml}");
+    assert!(
+        xml.contains("<calculatedColumnFormula>C3*$G$1</calculatedColumnFormula>"),
+        "{xml}"
+    );
+
+    // Cross-row relative formula cannot be anchored unambiguously on a first-data-row move.
+    let amb_path = dir.path().join("ambiguous.xlsx");
+    build(&amb_path, "C2+C3");
+    let mut book = open_xlsx(&amb_path).unwrap().workbook;
+    book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    let snap = book.save_snapshot(&amb_path, SaveTarget::Document).unwrap();
+    assert!(snap.dropped().contains(&Unsupported::Tables));
+    save_xlsx(snap).unwrap();
+    let sheet_xml = read_zip_text(&amb_path, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(!sheet_xml.contains("<tableParts"), "{sheet_xml}");
+}
+
+#[test]
+fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_sheet.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
+    let s1 = SheetId(0);
+    let s2 = SheetId(1);
+    book.set_inputs(
+        s2,
+        pos("B2"),
+        &[
+            vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
+            vec!["A".to_string(), "10".to_string(), "20".to_string()],
+            vec!["B".to_string(), "20".to_string(), "40".to_string()],
+            vec!["C".to_string(), "30".to_string(), "60".to_string()],
+            vec!["Total".to_string(), "60".to_string(), "120".to_string()],
+        ],
+    )
+    .unwrap();
+    let table_xml = sample_table_xml(1, "Sales", "B2:D6", "B2:D5", "B3:D5", "C3:C5");
+    write_book_with_tables(
+        &path,
+        &book,
+        &[ExtraSheetParts {
+            sheet_index: 1,
+            merge_cells: Vec::new(),
+            table_parts: vec![(
+                "rId1".to_string(),
+                "xl/tables/table1.xml".to_string(),
+                table_xml,
+            )],
+            drawing_rel: None,
+        }],
+    );
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let orig_s2_id = book.sheet_key(s2).unwrap();
+    book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
+    assert_eq!(book.cell(s1, pos("A1")).number, Some(60.0));
+
+    book.delete_sheet(s2).unwrap();
+    book.set_input(s1, pos("A2"), "=SUM(Sales[Price])").unwrap();
+    assert_eq!(book.cell(s1, pos("A2")).kind, ValueKind::Error);
+
+    // Adding a new sheet reuses the deleted sheet's id and name; it must not inherit Sales.
+    let reused = book.add_sheet().unwrap();
+    assert_eq!(book.sheet_key(reused), Some(orig_s2_id));
+    book.set_input(reused, pos("C3"), "999").unwrap();
+    book.set_input(s1, pos("A3"), "=SUM(Sales[Price])").unwrap();
+    assert_eq!(book.cell(s1, pos("A3")).kind, ValueKind::Error);
+
+    // Undo back to before delete_sheet: Sales must resolve again.
+    for _ in 0..5 {
+        book.undo().unwrap();
+    }
+    assert_eq!(book.sheet_key(s2), Some(orig_s2_id));
+    book.set_input(s1, pos("A4"), "=SUM(Sales[Price])").unwrap();
+    assert_eq!(book.cell(s1, pos("A4")).number, Some(60.0));
+
+    // Deleting, undoing, and redoing delete_sheet must clear Sales again on redo.
+    book.delete_sheet(s2).unwrap();
+    book.undo().unwrap();
+    book.redo().unwrap();
+    book.set_input(s1, pos("A5"), "=SUM(Sales[Price])").unwrap();
+    assert_eq!(book.cell(s1, pos("A5")).kind, ValueKind::Error);
 }

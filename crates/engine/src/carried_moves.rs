@@ -51,6 +51,15 @@ pub(crate) struct MoveTaken {
     pub(crate) kinds: Vec<LostKind>,
 }
 
+// Tables removed when a sheet is deleted, keyed by the model's undo depth before the delete
+// so undoing and redoing that step swaps them back.
+#[derive(Clone, Debug)]
+pub(crate) struct DeletedSheetTables {
+    pub(crate) id: u32,
+    pub(crate) from: usize,
+    pub(crate) tables: Option<SheetTables>,
+}
+
 // What each row or column move took, for the undo and redo of that move. The entries line
 // up with the moves in the model's own history, so every move must be its own undo step
 // (the workbook never groups them) and only a new edit empties the redo side.

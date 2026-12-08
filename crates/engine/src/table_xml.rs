@@ -1,11 +1,16 @@
 use std::ops::Range as ByteRange;
 
 use roxmltree::Node;
-use zenkai_types::{CellPos, ColIdx, LineAxis, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx};
+use zenkai_types::{
+    CellPos, ColIdx, LineAxis, LineChange, LineOp, MAX_COLS, MAX_ROWS, Range, RowIdx,
+};
+use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
-use crate::table_formula::{shift_formula, shift_span};
-
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+use crate::table_formula::{RowAnchor, shift_formula};
+use crate::table_range::shift_span;
+use crate::table_xml_edit::{
+    escape_xml_text, find_attribute_value_range, inner_text_range, is_main, splice_edits,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedTable {
@@ -99,6 +104,7 @@ pub(crate) fn rewrite_table_same_sheet(
         table_sheet,
         moved_sheet: table_sheet,
         all_sheets,
+        calc_anchor: calculated_column_anchor(parsed, new_range, op),
     };
     edit_column_formulas(xml, root, formula_move, &mut edits)?;
     splice_edits(xml, edits)
@@ -125,6 +131,7 @@ pub(crate) fn rewrite_table_other_sheet(
         table_sheet,
         moved_sheet,
         all_sheets,
+        calc_anchor: RowAnchor::Normal,
     };
     edit_column_formulas(xml, root, formula_move, &mut edits)?;
     if edits.is_empty() {
@@ -139,10 +146,30 @@ struct FormulaMove<'a> {
     table_sheet: &'a str,
     moved_sheet: &'a str,
     all_sheets: &'a [String],
+    calc_anchor: RowAnchor,
 }
 
-fn is_main(node: Node<'_, '_>, name: &str) -> bool {
-    node.is_element() && node.has_tag_name((MAIN, name))
+fn calculated_column_anchor(parsed: &ParsedTable, new_range: Range, op: LineOp) -> RowAnchor {
+    if op.axis != LineAxis::Row || op.count == 0 {
+        return RowAnchor::Normal;
+    }
+    let old_first_data = parsed.range.start.row.get() + parsed.header_rows;
+    let new_first_data = new_range.start.row.get() + parsed.header_rows;
+    let touches_first_data = match op.change {
+        LineChange::Insert => parsed.header_rows > 0 && op.at == old_first_data,
+        LineChange::Delete => {
+            let del_last = op.at.saturating_add(op.count).saturating_sub(1);
+            op.at <= old_first_data && del_last >= old_first_data
+        }
+    };
+    if touches_first_data {
+        RowAnchor::FirstDataRow {
+            old_row: old_first_data,
+            new_row: new_first_data,
+        }
+    } else {
+        RowAnchor::Normal
+    }
 }
 
 fn shift_auto_filter_range(
@@ -283,11 +310,15 @@ fn edit_column_formulas(
         return Some(());
     };
     for col in cols.children().filter(|n| is_main(*n, "tableColumn")) {
-        for child in col
-            .children()
-            .filter(|n| is_main(*n, "calculatedColumnFormula") || is_main(*n, "totalsRowFormula"))
-        {
-            edit_formula_node(xml, child, formula_move, edits)?;
+        for child in col.children() {
+            let anchor = if is_main(child, "calculatedColumnFormula") {
+                formula_move.calc_anchor
+            } else if is_main(child, "totalsRowFormula") {
+                RowAnchor::Normal
+            } else {
+                continue;
+            };
+            edit_formula_node(xml, child, formula_move, anchor, edits)?;
         }
     }
     Some(())
@@ -297,9 +328,14 @@ fn edit_formula_node(
     xml: &str,
     node: Node<'_, '_>,
     formula_move: FormulaMove<'_>,
+    anchor: RowAnchor,
     edits: &mut Vec<(ByteRange<usize>, String)>,
 ) -> Option<()> {
     if !node.children().all(|c| c.is_text()) {
+        return None;
+    }
+    let text_bytes: usize = node.children().filter_map(|c| c.text()).map(str::len).sum();
+    if text_bytes > MAX_FORMULA_CHARS * 4 {
         return None;
     }
     let original: String = node.children().filter_map(|c| c.text()).collect();
@@ -312,6 +348,7 @@ fn edit_formula_node(
         formula_move.table_sheet,
         formula_move.moved_sheet,
         formula_move.all_sheets,
+        anchor,
     )?;
     if shifted != original {
         let inner = inner_text_range(xml, node)?;
@@ -320,126 +357,10 @@ fn edit_formula_node(
     Some(())
 }
 
-fn escape_xml_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#13;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn find_attribute_value_range(
-    xml: &str,
-    node: Node<'_, '_>,
-    attr_name: &str,
-) -> Option<ByteRange<usize>> {
-    let node_range = node.range();
-    let slice = &xml[node_range.clone()];
-    let bytes = slice.as_bytes();
-    if bytes.first() != Some(&b'<') {
-        return None;
-    }
-    let mut i = 1;
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
-    {
-        i += 1;
-    }
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
-            return None;
-        }
-        let name_start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
-            i += 1;
-        }
-        let name_end = i;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) != Some(&b'=') {
-            return None;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let quote = *bytes.get(i)?;
-        if quote != b'"' && quote != b'\'' {
-            return None;
-        }
-        i += 1;
-        let val_start = i;
-        while i < bytes.len() && bytes[i] != quote {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            return None;
-        }
-        let val_end = i;
-        i += 1;
-        if &slice[name_start..name_end] == attr_name {
-            return Some((node_range.start + val_start)..(node_range.start + val_end));
-        }
-    }
-    None
-}
-
-fn inner_text_range(xml: &str, node: Node<'_, '_>) -> Option<ByteRange<usize>> {
-    let node_range = node.range();
-    let slice = &xml[node_range.clone()];
-    let bytes = slice.as_bytes();
-    let mut i = 0;
-    let mut quote = 0u8;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if quote != 0 {
-            if b == quote {
-                quote = 0;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = b;
-        } else if b == b'>' {
-            if i > 0 && bytes[i - 1] == b'/' {
-                return None;
-            }
-            let open_end = i + 1;
-            let close_start = slice.rfind("</")?;
-            return (open_end <= close_start)
-                .then_some((node_range.start + open_end)..(node_range.start + close_start));
-        }
-        i += 1;
-    }
-    None
-}
-
-fn splice_edits(xml: &str, mut edits: Vec<(ByteRange<usize>, String)>) -> Option<String> {
-    edits.sort_by_key(|(range, _)| (range.start, range.end));
-    let mut out = String::with_capacity(xml.len());
-    let mut cursor = 0;
-    for (range, replacement) in edits {
-        if range.start < cursor || range.end > xml.len() {
-            return None;
-        }
-        out.push_str(&xml[cursor..range.start]);
-        out.push_str(&replacement);
-        cursor = range.end;
-    }
-    out.push_str(&xml[cursor..]);
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use zenkai_types::{LineAxis, LineChange, LineOp, Range};
+    use zenkai_xlsx_reader::limits::MAX_FORMULA_CHARS;
 
     use super::{parse_table, rewrite_table_other_sheet, rewrite_table_same_sheet};
 
@@ -529,5 +450,135 @@ mod tests {
             r#"<calculatedColumnFormula>IF([@Price]&lt;$G$1,[@Price]*Sheet2!$A$4,0)</calculatedColumnFormula>"#
         ));
         assert!(rewritten.contains(r#"<totalsRowFormula>SUM(C3:C5)</totalsRowFormula>"#));
+    }
+
+    #[test]
+    fn anchors_calculated_column_formula_on_first_data_row_moves_and_drops_ambiguous() {
+        let xml = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="B2:D6" headerRowCount="1" totalsRowCount="1">"#,
+            r#"<tableColumns count="3">"#,
+            r#"<tableColumn id="1" name="Item"/>"#,
+            r#"<tableColumn id="2" name="Price"><totalsRowFormula>SUM(C3:C5)</totalsRowFormula></tableColumn>"#,
+            r#"<tableColumn id="3" name="Total"><calculatedColumnFormula>C3*2+$G$1+$G$3</calculatedColumnFormula></tableColumn>"#,
+            r#"</tableColumns></table>"#,
+        );
+        let parsed = parse_table(xml).unwrap();
+        let sheets = vec!["Sheet1".to_string()];
+        let insert_first = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Insert,
+            at: 2,
+            count: 1,
+        };
+        let inserted = rewrite_table_same_sheet(
+            xml,
+            &parsed,
+            Range::parse_a1("B2:D7").unwrap(),
+            insert_first,
+            "Sheet1",
+            &sheets,
+        )
+        .unwrap();
+        assert!(
+            inserted
+                .contains("<calculatedColumnFormula>C3*2+$G$1+$G$4</calculatedColumnFormula>")
+        );
+        assert!(inserted.contains("<totalsRowFormula>SUM(C4:C6)</totalsRowFormula>"));
+
+        let delete_first = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Delete,
+            at: 2,
+            count: 1,
+        };
+        let deleted = rewrite_table_same_sheet(
+            xml,
+            &parsed,
+            Range::parse_a1("B2:D5").unwrap(),
+            delete_first,
+            "Sheet1",
+            &sheets,
+        )
+        .unwrap();
+        assert!(
+            deleted.contains("<calculatedColumnFormula>C3*2+$G$1+#REF!</calculatedColumnFormula>")
+        );
+
+        let ambiguous = xml.replace("C3*2+$G$1+$G$3", "C2+C3");
+        let parsed_amb = parse_table(&ambiguous).unwrap();
+        assert!(
+            rewrite_table_same_sheet(
+                &ambiguous,
+                &parsed_amb,
+                Range::parse_a1("B2:D7").unwrap(),
+                insert_first,
+                "Sheet1",
+                &sheets,
+            )
+            .is_none()
+        );
+
+        let headerless = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="H" displayName="H" ref="B2:D5" headerRowCount="0">"#,
+            r#"<tableColumns count="3">"#,
+            r#"<tableColumn id="1" name="Item"/>"#,
+            r#"<tableColumn id="2" name="Price"/>"#,
+            r#"<tableColumn id="3" name="Total"><calculatedColumnFormula>C2*2</calculatedColumnFormula></tableColumn>"#,
+            r#"</tableColumns></table>"#,
+        );
+        let parsed_hl = parse_table(headerless).unwrap();
+        let delete_top = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Delete,
+            at: 0,
+            count: 2,
+        };
+        let shifted_hl = rewrite_table_same_sheet(
+            headerless,
+            &parsed_hl,
+            Range::parse_a1("B1:D3").unwrap(),
+            delete_top,
+            "Sheet1",
+            &sheets,
+        )
+        .unwrap();
+        assert!(shifted_hl.contains("<calculatedColumnFormula>C1*2</calculatedColumnFormula>"));
+    }
+
+    #[test]
+    fn overlong_formula_in_table_xml_returns_none() {
+        let huge = "1.".repeat(MAX_FORMULA_CHARS / 2 + 1);
+        let xml = format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Big" displayName="Big" ref="B2:C4" headerRowCount="1">"#,
+                r#"<tableColumns count="2">"#,
+                r#"<tableColumn id="1" name="A"/>"#,
+                r#"<tableColumn id="2" name="B"><calculatedColumnFormula>{huge}</calculatedColumnFormula></tableColumn>"#,
+                r#"</tableColumns></table>"#,
+            )
+        );
+        let parsed = parse_table(&xml).unwrap();
+        let op = LineOp {
+            axis: LineAxis::Row,
+            change: LineChange::Insert,
+            at: 0,
+            count: 1,
+        };
+        let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+        assert!(
+            rewrite_table_same_sheet(
+                &xml,
+                &parsed,
+                Range::parse_a1("B3:C5").unwrap(),
+                op,
+                "Sheet1",
+                &sheets,
+            )
+            .is_none()
+        );
+        assert!(rewrite_table_other_sheet(&xml, op, "Sheet1", "Sheet2", &sheets).is_none());
     }
 }

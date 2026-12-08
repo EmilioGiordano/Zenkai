@@ -1674,7 +1674,8 @@ impl Workbook {
         book: ironcalc::base::types::Workbook,
     ) -> Result<Workbook, EngineError> {
         let model = engine_model(book, &AtomicBool::new(false))?;
-        evaluated(model, Carried::default(), SavedSlot::default(), Vec::new())
+        let carried = unmanaged_tables(&model);
+        evaluated(model, carried, SavedSlot::default(), Vec::new())
     }
 
     // `settings` are by position among the file's worksheets, the order IronCalc loads them
@@ -1833,9 +1834,8 @@ impl Workbook {
                 .get(&orig.sheet_name.to_ascii_lowercase())
                 .copied();
             let keep_unmodified = match owner.and_then(|id| self.carried.sheet_tables(id)) {
-                Some(SheetTables::Tracked(_)) => false,
+                Some(SheetTables::Tracked(_)) | None => false,
                 Some(SheetTables::Unmanaged { dropped_by_move }) => !dropped_by_move,
-                None => owner.is_some(),
             };
             if keep_unmodified {
                 parser_tables.insert(key.clone(), orig.clone());
@@ -1875,10 +1875,12 @@ impl Workbook {
             }
         }
         if replayed {
+            self.carried.sheet_delete_replayed(step, depth);
             for id in Arc::make_mut(&mut self.ignored).replayed(step, depth) {
                 self.write_ignored_xml(id);
             }
         } else {
+            self.carried.sheet_delete_replay_failed(step, depth);
             Arc::make_mut(&mut self.ignored).replay_failed(step, depth);
         }
         let sheet_ids = match moved.filter(|_| replayed) {
@@ -3751,6 +3753,7 @@ impl Engine for Workbook {
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
         self.model.new_sheet().map_err(rejected)?;
         self.last_sheet_change = SheetChangeCause::Command;
+        self.sync_parser_tables();
         let count = self.model.get_worksheets_properties().len();
         Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
     }
@@ -3761,6 +3764,7 @@ impl Engine for Workbook {
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
+        self.sync_parser_tables();
         Ok(())
     }
 
@@ -3788,10 +3792,11 @@ impl Engine for Workbook {
         let id = self.sheet_key(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
-        if let Some(id) = id
-            && Arc::make_mut(&mut self.ignored).delete_sheet(id, depth)
-        {
-            self.write_ignored_xml(id);
+        if let Some(id) = id {
+            self.carried.delete_sheet(id, depth);
+            if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
+                self.write_ignored_xml(id);
+            }
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
@@ -4333,6 +4338,26 @@ fn ignored_from_carried(model: &UserModel<'static>, carried: &Carried) -> Ignore
     IgnoredNumbers::from_parts(parts)
 }
 
+fn unmanaged_tables(model: &Model<'_>) -> Carried {
+    if model.workbook.tables.is_empty() {
+        return Carried::default();
+    }
+    let tables = model
+        .workbook
+        .worksheets
+        .iter()
+        .map(|sheet| {
+            (
+                sheet.sheet_id,
+                SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                },
+            )
+        })
+        .collect();
+    Carried::with_tables(std::collections::HashMap::new(), tables)
+}
+
 fn carried_by_position(
     model: &Model<'_>,
     settings: Vec<SheetSettings>,
@@ -4350,7 +4375,7 @@ fn carried_by_position(
             read = settings.len(),
             "sheet settings do not match the loaded sheets; they are not kept"
         );
-        return Carried::default();
+        return unmanaged_tables(model);
     }
     let aligned_tables = sheet_tables.len() == ids.len();
     let mut carried_tables = std::collections::HashMap::new();
@@ -4365,6 +4390,13 @@ fn carried_by_position(
             let kept = settings.elements.relationships() != Relationships::Dropped;
             let parts = sheet_tables.get(index).and_then(Option::as_deref);
             carried_tables.insert(sheet.sheet_id, build_sheet_tables(parts, &rel_ids, kept));
+        } else if !model.workbook.tables.is_empty() {
+            carried_tables.insert(
+                sheet.sheet_id,
+                SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                },
+            );
         }
         carried_settings.insert(sheet.sheet_id, settings);
     }

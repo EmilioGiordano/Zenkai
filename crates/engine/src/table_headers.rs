@@ -33,18 +33,13 @@ pub(crate) fn header_matches_at(
     if columns.len() != usize::from(range.cols()) {
         return false;
     }
-    let Ok(row) = i32::try_from(range.start.row.get() + 1) else {
-        return false;
-    };
-    let first_column = u32::from(range.start.col.get()) + 1;
-    columns.iter().enumerate().all(|(offset, name)| {
-        let cell = u32::try_from(offset)
-            .ok()
-            .and_then(|offset| first_column.checked_add(offset))
-            .and_then(|column| i32::try_from(column).ok())
-            .and_then(|column| sheet.sheet_data.get(row, column));
-        cell_text(book, cell).as_deref() == Some(name.as_str())
-    })
+    header_row_matches(
+        book,
+        sheet,
+        range.start.row.get() + 1,
+        u32::from(range.start.col.get()) + 1,
+        columns.iter().map(String::as_str),
+    )
 }
 
 fn header_matches(book: &Workbook, sheet: &Worksheet, table: &Table) -> bool {
@@ -55,13 +50,32 @@ fn header_matches(book: &Workbook, sheet: &Worksheet, table: &Table) -> bool {
     let Some((row, first_column)) = first else {
         return false;
     };
-    table.columns.iter().enumerate().all(|(offset, column)| {
+    header_row_matches(
+        book,
+        sheet,
+        row,
+        first_column,
+        table.columns.iter().map(|column| column.name.as_str()),
+    )
+}
+
+fn header_row_matches<'a>(
+    book: &Workbook,
+    sheet: &Worksheet,
+    row: u32,
+    first_column: u32,
+    names: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let Ok(row) = i32::try_from(row) else {
+        return false;
+    };
+    names.into_iter().enumerate().all(|(offset, name)| {
         let cell = u32::try_from(offset)
             .ok()
             .and_then(|offset| first_column.checked_add(offset))
-            .and_then(|column| Some((i32::try_from(row).ok()?, i32::try_from(column).ok()?)))
-            .and_then(|(row, column)| sheet.sheet_data.get(row, column));
-        cell_text(book, cell).as_deref() == Some(column.name.as_str())
+            .and_then(|column| i32::try_from(column).ok())
+            .and_then(|column| sheet.sheet_data.get(row, column));
+        cell_text(book, cell).as_deref() == Some(name)
     })
 }
 
@@ -83,8 +97,9 @@ fn cell_text(book: &Workbook, cell: Option<&Cell>) -> Option<String> {
 mod tests {
     use ironcalc::base::Model;
     use ironcalc::base::types::{Table, TableColumn, TableStyleInfo};
+    use zenkai_types::Range;
 
-    use super::headers_match;
+    use super::{header_matches_at, headers_match};
 
     fn table(reference: &str, header_row_count: u32, names: &[&str]) -> Table {
         let columns = names
@@ -146,5 +161,30 @@ mod tests {
         assert!(!matches(&formula, table("B2:C5", 1, &["Name", "2020"])));
         assert!(matches(&[], table("B2:C5", 0, &["Name", "2020"])));
         assert!(!matches(&header, table("not a range", 1, &["Name"])));
+    }
+
+    #[test]
+    fn header_matches_at_checks_shifted_range_and_column_count() {
+        let mut model = Model::new_empty("b", "en", "UTC", "en").unwrap();
+        model.set_user_input(0, 4, 3, "Name".to_string()).unwrap();
+        model.set_user_input(0, 4, 4, "2020".to_string()).unwrap();
+        let ws = &model.workbook.worksheets[0];
+        let cols = vec!["Name".to_string(), "2020".to_string()];
+        let range = Range::parse_a1("C4:D7").unwrap();
+        assert!(header_matches_at(&model.workbook, ws, range, 1, &cols));
+        assert!(!header_matches_at(
+            &model.workbook,
+            ws,
+            Range::parse_a1("C4:E7").unwrap(),
+            1,
+            &cols,
+        ));
+        assert!(header_matches_at(
+            &model.workbook,
+            ws,
+            Range::parse_a1("A1:B2").unwrap(),
+            0,
+            &cols,
+        ));
     }
 }
