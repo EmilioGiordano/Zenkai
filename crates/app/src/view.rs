@@ -22,8 +22,8 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline, VAlign,
-    WorkbookId,
+    LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange,
+    Underline, VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -257,10 +257,7 @@ struct FormulaBarEdit {
 
 #[derive(Clone, Copy)]
 enum StructureEdit {
-    InsertRows,
-    DeleteRows,
-    InsertColumns,
-    DeleteColumns,
+    Lines(LineAxis, LineChange),
     FreezePanes,
 }
 
@@ -279,14 +276,12 @@ fn sort_verdict(workspace: &Workspace, _: &App) -> Verdict {
     Verdict::Go
 }
 
-fn selection_edit(insert: bool, selection: Range) -> Option<StructureEdit> {
+fn selection_edit(change: LineChange, selection: Range) -> Option<StructureEdit> {
     let whole_columns = selection.rows() == zenkai_types::MAX_ROWS;
     let whole_rows = selection.cols() == zenkai_types::MAX_COLS;
-    match (whole_columns, whole_rows, insert) {
-        (true, false, true) => Some(StructureEdit::InsertColumns),
-        (true, false, false) => Some(StructureEdit::DeleteColumns),
-        (false, true, true) => Some(StructureEdit::InsertRows),
-        (false, true, false) => Some(StructureEdit::DeleteRows),
+    match (whole_columns, whole_rows) {
+        (true, false) => Some(StructureEdit::Lines(LineAxis::Column, change)),
+        (false, true) => Some(StructureEdit::Lines(LineAxis::Row, change)),
         _ => None,
     }
 }
@@ -3550,10 +3545,10 @@ impl Workspace {
         let active = self.grid.read(cx).selection().active;
         let selection = match action {
             StructureEdit::FreezePanes => self.primary_area(cx),
-            _ => {
+            StructureEdit::Lines(axis, change) => {
                 let areas = self.selected_areas(cx);
                 if areas.len() > 1 && self.documents.sheet_on_screen().is_some() {
-                    self.edit_lines_of_areas(action, areas, window, cx);
+                    self.edit_lines_of_areas(axis, change, areas, window, cx);
                     return;
                 }
                 let Some(selection) = self.single_area(cx) else {
@@ -3567,8 +3562,8 @@ impl Workspace {
         let whole_sheet_rows = rows == zenkai_types::MAX_ROWS;
         let whole_sheet_cols = cols == zenkai_types::MAX_COLS;
         let refused = match action {
-            StructureEdit::InsertRows | StructureEdit::DeleteRows => whole_sheet_rows,
-            StructureEdit::InsertColumns | StructureEdit::DeleteColumns => whole_sheet_cols,
+            StructureEdit::Lines(LineAxis::Row, _) => whole_sheet_rows,
+            StructureEdit::Lines(LineAxis::Column, _) => whole_sheet_cols,
             StructureEdit::FreezePanes => false,
         };
         if refused {
@@ -3576,22 +3571,22 @@ impl Workspace {
             return;
         }
         match action {
-            StructureEdit::InsertRows => {
+            StructureEdit::Lines(LineAxis::Row, LineChange::Insert) => {
                 self.edit(window, cx, move |wb| {
                     wb.insert_rows(sheet, selection.start.row, rows)
                 });
             }
-            StructureEdit::DeleteRows => {
+            StructureEdit::Lines(LineAxis::Row, LineChange::Delete) => {
                 self.edit(window, cx, move |wb| {
                     wb.delete_rows(sheet, selection.start.row, rows)
                 });
             }
-            StructureEdit::InsertColumns => {
+            StructureEdit::Lines(LineAxis::Column, LineChange::Insert) => {
                 self.edit(window, cx, move |wb| {
                     wb.insert_columns(sheet, selection.start.col, cols)
                 });
             }
-            StructureEdit::DeleteColumns => {
+            StructureEdit::Lines(LineAxis::Column, LineChange::Delete) => {
                 self.edit(window, cx, move |wb| {
                     wb.delete_columns(sheet, selection.start.col, cols)
                 });
@@ -3624,7 +3619,7 @@ impl Workspace {
     // Ctrl+- and Ctrl++ reach the grid while a cell is being typed in; they must not edit the sheet.
     fn insert_or_delete_selection(
         &mut self,
-        insert: bool,
+        change: LineChange,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3633,13 +3628,13 @@ impl Workspace {
         }
         let areas = self.selected_areas(cx);
         if let Some(axis) = line_edit::whole_lines_axis(&areas).filter(|_| areas.len() > 1) {
-            self.structure_edit(window, cx, line_edit::lines_edit(axis, insert));
+            self.structure_edit(window, cx, StructureEdit::Lines(axis, change));
             return;
         }
         let Some(selection) = self.single_area(cx) else {
             return;
         };
-        match selection_edit(insert, selection) {
+        match selection_edit(change, selection) {
             Some(edit) => self.structure_edit(window, cx, edit),
             None => self.notify(Severity::Warning, t!("notice.select_rows_or_columns"), cx),
         }
@@ -5178,22 +5173,38 @@ impl Render for Workspace {
                 cx.listener(|this, _: &InsertTime, window, cx| this.insert_now(true, window, cx)),
             )
             .on_action(cx.listener(|this, _: &InsertRows, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::InsertRows)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Row, LineChange::Insert),
+                )
             }))
             .on_action(cx.listener(|this, _: &DeleteRows, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::DeleteRows)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Row, LineChange::Delete),
+                )
             }))
             .on_action(cx.listener(|this, _: &InsertColumns, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::InsertColumns)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Column, LineChange::Insert),
+                )
             }))
             .on_action(cx.listener(|this, _: &DeleteColumns, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::DeleteColumns)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Column, LineChange::Delete),
+                )
             }))
             .on_action(cx.listener(|this, _: &InsertSelection, window, cx| {
-                this.insert_or_delete_selection(true, window, cx)
+                this.insert_or_delete_selection(LineChange::Insert, window, cx)
             }))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
-                this.insert_or_delete_selection(false, window, cx)
+                this.insert_or_delete_selection(LineChange::Delete, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FreezePanes, window, cx| {
                 this.structure_edit(window, cx, StructureEdit::FreezePanes)
@@ -5729,7 +5740,9 @@ mod tests {
     use crate::files::TargetProbe;
     use zenkai_engine::{Engine, Workbook};
     use zenkai_i18n::t;
-    use zenkai_types::{CellPos, ColIdx, DEFAULT_COL_WIDTH, Range, RowIdx, SheetId};
+    use zenkai_types::{
+        CellPos, ColIdx, DEFAULT_COL_WIDTH, LineAxis, LineChange, Range, RowIdx, SheetId,
+    };
 
     #[test]
     fn save_as_target_follows_the_probe_in_the_order_excel_asks() {
@@ -5800,25 +5813,25 @@ mod tests {
         let row = Range::new(at(4, 0), at(5, max_col));
         let cells = Range::new(at(1, 1), at(2, 2));
         assert!(matches!(
-            selection_edit(false, column),
-            Some(StructureEdit::DeleteColumns)
+            selection_edit(LineChange::Delete, column),
+            Some(StructureEdit::Lines(LineAxis::Column, LineChange::Delete))
         ));
         assert!(matches!(
-            selection_edit(true, column),
-            Some(StructureEdit::InsertColumns)
+            selection_edit(LineChange::Insert, column),
+            Some(StructureEdit::Lines(LineAxis::Column, LineChange::Insert))
         ));
         assert!(matches!(
-            selection_edit(false, row),
-            Some(StructureEdit::DeleteRows)
+            selection_edit(LineChange::Delete, row),
+            Some(StructureEdit::Lines(LineAxis::Row, LineChange::Delete))
         ));
         assert!(matches!(
-            selection_edit(true, row),
-            Some(StructureEdit::InsertRows)
+            selection_edit(LineChange::Insert, row),
+            Some(StructureEdit::Lines(LineAxis::Row, LineChange::Insert))
         ));
         let sheet = Range::new(at(0, 0), at(max_row, max_col));
-        for insert in [true, false] {
-            assert!(selection_edit(insert, cells).is_none());
-            assert!(selection_edit(insert, sheet).is_none());
+        for change in [LineChange::Insert, LineChange::Delete] {
+            assert!(selection_edit(change, cells).is_none());
+            assert!(selection_edit(change, sheet).is_none());
         }
     }
 

@@ -1,16 +1,15 @@
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
+use zenkai_grid::{spans_all_columns, spans_all_rows};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, LineAxis, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, LineAxis, LineChange, MAX_COLS, Range, RowIdx, SheetId};
 
 use super::areas::{Budget, in_areas_step};
-use super::{Severity, StructureEdit, Workspace};
+use super::{Severity, Workspace};
 use crate::line_size::Lines;
 
-// The axis every area spans whole: several rows, or several columns, and nothing else. A
-// column next to a row, cells, or the whole sheet have none.
 pub(super) fn whole_lines_axis(areas: &[Range]) -> Option<LineAxis> {
-    let axis_of = |area: &Range| match (area.rows() == MAX_ROWS, area.cols() == MAX_COLS) {
+    let axis_of = |area: &Range| match (spans_all_rows(area), spans_all_columns(area)) {
         (false, true) => Some(LineAxis::Row),
         (true, false) => Some(LineAxis::Column),
         _ => None,
@@ -40,41 +39,30 @@ pub(super) fn copyable_lines(areas: &[Range]) -> Option<LinesCopy> {
     Some(LinesCopy { axis, runs, hull })
 }
 
-pub(super) fn lines_edit(axis: LineAxis, insert: bool) -> StructureEdit {
-    match (axis, insert) {
-        (LineAxis::Row, true) => StructureEdit::InsertRows,
-        (LineAxis::Row, false) => StructureEdit::DeleteRows,
-        (LineAxis::Column, true) => StructureEdit::InsertColumns,
-        (LineAxis::Column, false) => StructureEdit::DeleteColumns,
-    }
-}
-
-fn axis_and_direction(edit: StructureEdit) -> Option<(LineAxis, bool)> {
-    match edit {
-        StructureEdit::InsertRows => Some((LineAxis::Row, true)),
-        StructureEdit::DeleteRows => Some((LineAxis::Row, false)),
-        StructureEdit::InsertColumns => Some((LineAxis::Column, true)),
-        StructureEdit::DeleteColumns => Some((LineAxis::Column, false)),
-        StructureEdit::FreezePanes => None,
-    }
-}
-
 // Runs go from the last to the first, so the positions of the earlier ones still hold.
 fn apply_runs(
     workbook: &mut Workbook,
     sheet: SheetId,
     runs: &[Lines],
-    insert: bool,
+    change: LineChange,
 ) -> Result<(), EngineError> {
     for run in runs.iter().rev() {
-        let row = RowIdx::clamped(i64::from(run.first));
-        let col = ColIdx::clamped(i64::from(run.first));
-        let columns = u16::try_from(run.count()).unwrap_or(MAX_COLS);
-        match (run.axis, insert) {
-            (LineAxis::Row, true) => workbook.insert_rows(sheet, row, run.count())?,
-            (LineAxis::Row, false) => workbook.delete_rows(sheet, row, run.count())?,
-            (LineAxis::Column, true) => workbook.insert_columns(sheet, col, columns)?,
-            (LineAxis::Column, false) => workbook.delete_columns(sheet, col, columns)?,
+        match run.axis {
+            LineAxis::Row => {
+                let row = RowIdx::clamped(i64::from(run.first));
+                match change {
+                    LineChange::Insert => workbook.insert_rows(sheet, row, run.count())?,
+                    LineChange::Delete => workbook.delete_rows(sheet, row, run.count())?,
+                }
+            }
+            LineAxis::Column => {
+                let col = ColIdx::clamped(i64::from(run.first));
+                let count = u16::try_from(run.count()).unwrap_or(MAX_COLS);
+                match change {
+                    LineChange::Insert => workbook.insert_columns(sheet, col, count)?,
+                    LineChange::Delete => workbook.delete_columns(sheet, col, count)?,
+                }
+            }
         }
     }
     Ok(())
@@ -112,14 +100,12 @@ impl Workspace {
     // asked for, and every merged run is done in one undo step.
     pub(super) fn edit_lines_of_areas(
         &mut self,
-        action: StructureEdit,
+        axis: LineAxis,
+        change: LineChange,
         areas: Vec<Range>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((axis, insert)) = axis_and_direction(action) else {
-            return;
-        };
         match whole_lines_axis(&areas) {
             None => {
                 self.refuse_several_areas(cx);
@@ -142,10 +128,10 @@ impl Workspace {
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
         let queued = self.edit(window, cx, move |wb| {
             in_areas_step(wb, &edit_areas, Budget::Unlimited, |wb| {
-                apply_runs(wb, sheet, &edit_runs, insert)
+                apply_runs(wb, sheet, &edit_runs, change)
             })
         });
-        if queued && insert {
+        if queued && change == LineChange::Insert {
             let shifted = after_insert(axis, &runs, &areas);
             self.grid
                 .update(cx, |grid, cx| grid.select_ranges(&shifted, cx));
