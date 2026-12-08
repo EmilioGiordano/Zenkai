@@ -4537,4 +4537,94 @@ mod tests {
         assert_eq!(update_result, Ok(()));
         assert_eq!(model._get_formula("A1"), *"=-A2*2");
     }
+
+    #[test]
+    fn test_set_parser_tables_updates_structured_references_and_display() {
+        use std::collections::HashMap;
+
+        use crate::expressions::types::CellReferenceRC;
+        use crate::types::{FormulaValue, Table, TableColumn, TableStyleInfo};
+        use crate::UserModel;
+
+        let table = Table {
+            name: "Sales".to_string(),
+            display_name: "Sales".to_string(),
+            sheet_name: "Sheet1".to_string(),
+            reference: "B4:C6".to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns: vec![
+                TableColumn {
+                    id: 1,
+                    name: "Item".to_string(),
+                    totals_row_label: None,
+                    header_row_dxf_id: None,
+                    data_dxf_id: None,
+                    totals_row_dxf_id: None,
+                    totals_row_function: None,
+                },
+                TableColumn {
+                    id: 2,
+                    name: "Price".to_string(),
+                    totals_row_label: None,
+                    header_row_dxf_id: None,
+                    data_dxf_id: None,
+                    totals_row_dxf_id: None,
+                    totals_row_function: None,
+                },
+            ],
+            style_info: TableStyleInfo {
+                name: None,
+                show_first_column: false,
+                show_last_column: false,
+                show_row_stripes: true,
+                show_column_stripes: false,
+            },
+            has_filters: false,
+        };
+
+        let mut model = new_empty_model();
+        model._set("C5", "10");
+        model._set("C6", "20");
+
+        let mut tables = HashMap::new();
+        tables.insert("Sales".to_string(), table);
+        model.set_parser_tables(tables);
+        assert!(model.workbook.tables.is_empty());
+
+        model._set("A1", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "30");
+
+        let context = CellReferenceRC {
+            sheet: "Sheet1".to_string(),
+            row: 1,
+            column: 1,
+        };
+        assert_eq!(
+            model.internal_formula_to_display("=SUM(Sales[Price])", &context),
+            "=SUM($C$5:$C$6)"
+        );
+
+        let mut user = UserModel::from_model(model);
+        user.set_parser_tables(HashMap::new());
+        assert_eq!(
+            user.get_model()
+                .internal_formula_to_display("=SUM(Sales[Price])", &context),
+            "=SUM(Sales[Price])"
+        );
+        user.set_user_input(0, 1, 2, "=SUM(Sales[Price])")
+            .expect("set B1");
+        let cell = user
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .expect("sheet 0")
+            .cell(1, 2)
+            .expect("cell B1");
+        assert!(matches!(cell.formula_value(), Some(FormulaValue::Error(_))));
+    }
 }
