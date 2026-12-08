@@ -364,13 +364,10 @@ impl Workspace {
     // Everything tied to the workbook on screen is put away or dropped: a pending copy,
     // the Format Cells dialog and open bars would otherwise act on the next one.
     pub(super) fn park_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.active_sheet() else {
+        if self.active_sheet().is_none() {
             return;
-        };
-        self.close_formula_bar(true, window, cx);
-        if let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) {
-            self.commit_text(sheet, pos, text, window, cx);
         }
+        self.commit_edit_text(window, cx);
         let view = self.grid.read(cx).view_state();
         if let Some(document) = self.documents.active_mut() {
             document.view = view;

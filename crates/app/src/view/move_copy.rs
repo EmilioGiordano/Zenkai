@@ -58,9 +58,6 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return;
         }
-        if self.fill_series_is_open() || self.condfmt_sheet_locked() {
-            return;
-        }
         let sheets = listed_sheets(&document.sheets);
         let own = sheets.iter().position(|sheet| sheet.id == document.sheet);
         let Some(own) = own else {
@@ -123,13 +120,17 @@ impl Workspace {
         if document.read_only {
             return false;
         }
+        self.commit_edit_text(window, cx);
+        true
+    }
+
+    pub(super) fn commit_edit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_formula_bar(true, window, cx);
         if let Some(sheet) = self.active_sheet()
             && let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx))
         {
             self.commit_text(sheet, pos, text, window, cx);
         }
-        true
     }
 
     // A refused cell commit keeps the edit open, and then the tab menu stays closed.
