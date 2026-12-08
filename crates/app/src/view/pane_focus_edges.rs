@@ -91,26 +91,19 @@ fn f6_does_nothing_in_the_full_window_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tab_wraps_inside_the_sidebar_in_both_directions(cx: &mut TestAppContext) {
+fn tab_keeps_the_focus_on_the_sidebar_and_f6_still_leaves_it(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, numbers());
     app.dispatch(actions::ToggleSidebar);
     in_grid(&mut app);
     press_f6_until(&mut app, Pane::Sidebar);
     let first = focused(&mut app);
-    for _ in 0..3 {
-        app.press("tab");
-        assert_eq!(pane(&mut app), Some(Pane::Sidebar));
-        let second = focused(&mut app);
-        assert!(second != first);
-        app.press("tab");
-        assert_eq!(pane(&mut app), Some(Pane::Sidebar));
-        assert!(focused(&mut app) == first);
+    for key in ["tab", "tab", "shift-tab", "shift-tab"] {
+        app.press(key);
+        assert_eq!(pane(&mut app), Some(Pane::Sidebar), "{key}");
+        assert!(focused(&mut app) == first, "{key}");
     }
-    app.press("shift-tab");
-    assert_eq!(pane(&mut app), Some(Pane::Sidebar));
-    assert!(focused(&mut app) != first);
-    app.press("shift-tab");
-    assert!(focused(&mut app) == first);
+    app.press("f6");
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
 }
 
 #[gpui_kit::test]
@@ -225,4 +218,69 @@ fn the_formula_input_the_add_button_and_the_chat_draw_rings_for_keys_only(cx: &m
     show_chat(&mut app);
     assert_eq!(pane(&mut app), Some(Pane::Chat));
     assert_rings_for_keys_only(&mut app, "the chat composer");
+}
+
+#[gpui_kit::test]
+fn the_sessions_list_of_the_chat_is_not_a_stop_and_f6_does_nothing_in_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    show_chat(&mut app);
+    app.dispatch(actions::ShowChatSessions);
+    assert_eq!(pane(&mut app), None);
+    let before = focused(&mut app);
+    app.press("f6");
+    app.press("shift-f6");
+    assert!(focused(&mut app) == before);
+
+    in_grid(&mut app);
+    for expected in [Pane::Toolbar, Pane::FormulaBar, Pane::SheetTabs, Pane::Grid] {
+        app.press("f6");
+        assert_eq!(pane(&mut app), Some(expected));
+    }
+}
+
+#[gpui_kit::test]
+fn f6_does_nothing_in_the_space_rename_over_a_document_that_is_not_a_workbook(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, numbers());
+    close_the_workbook(&mut app);
+    app.dispatch(actions::RenameSpace);
+    assert!(app.update(|workspace, _| workspace.sidebar.renaming.is_some()));
+    let before = focused(&mut app);
+    app.press("f6");
+    app.press("shift-f6");
+    assert!(focused(&mut app) == before);
+    assert!(app.update(|workspace, _| workspace.sidebar.renaming.is_some()));
+}
+
+#[gpui_kit::test]
+fn escape_leaves_an_open_toolbar_menu_to_the_menu(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::Toolbar);
+    let before = focused(&mut app);
+    let open_menu = app.update_app(GlobalState::register_deferred_popover);
+    app.press("escape");
+    assert!(focused(&mut app) == before);
+    assert_eq!(pane(&mut app), Some(Pane::Toolbar));
+    drop(open_menu);
+    app.press("escape");
+    assert_eq!(pane(&mut app), Some(Pane::Grid));
+}
+
+#[gpui_kit::test]
+fn a_modifier_on_enter_or_space_does_not_press_the_add_sheet_button(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, numbers());
+    in_grid(&mut app);
+    press_f6_until(&mut app, Pane::SheetTabs);
+    app.press("tab");
+    let sheets = |app: &mut Harness<'_>| {
+        app.update(|workspace, _| workspace.documents.active().map(|doc| doc.sheets.len()))
+    };
+    let before = sheets(&mut app);
+    app.press("ctrl-enter");
+    app.press("ctrl-space");
+    assert_eq!(sheets(&mut app), before);
+    app.press("enter");
+    assert_eq!(sheets(&mut app), before.map(|count| count + 1));
 }
