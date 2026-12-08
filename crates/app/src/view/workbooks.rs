@@ -383,6 +383,7 @@ impl Workspace {
         self.format_dialog = None;
         self.tab_color = None;
         self.unhide = None;
+        self.move_copy = None;
         self.size_dialog = None;
         self.paste_special = None;
         self.reset_paste_special_run(cx);

@@ -83,6 +83,7 @@ mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
 mod messages;
+mod move_copy;
 #[cfg(test)]
 mod multi_area_paths;
 mod notice_card;
@@ -185,6 +186,7 @@ use crate::jump::jump_target;
 use crate::keymap;
 use crate::line_size::Lines;
 use crate::memory;
+use crate::move_copy_dialog::MoveCopyDialog;
 use crate::open_loads::OpenLoads;
 use crate::palette;
 use crate::panel_width::{Panel, Resize};
@@ -361,6 +363,7 @@ pub struct Workspace {
     system_fonts: SystemFonts,
     tab_color: Option<TabColorCard>,
     unhide: Option<UnhideDialog>,
+    move_copy: Option<MoveCopyDialog>,
     // A dialog closed without a window at hand, so the next frame gives the grid focus back.
     pub(super) refocus_grid: bool,
     size_dialog: Option<SizeDialog>,
@@ -645,6 +648,7 @@ impl Workspace {
             system_fonts: SystemFonts::default(),
             tab_color: None,
             unhide: None,
+            move_copy: None,
             refocus_grid: false,
             size_dialog: None,
             paste_special: None,
@@ -3234,6 +3238,7 @@ impl Workspace {
         document.sheet = sheet;
         self.tab_color = None;
         self.unhide = None;
+        self.move_copy = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
         self.reset_goal_seek(cx);
@@ -3414,17 +3419,21 @@ impl Workspace {
             (document.can_hide(), document.has_hidden_sheets())
         });
         let bar_edge = theme.muted_foreground;
+        let menu_entity = entity.clone();
         let tabs = strip.iter().map(|shown| {
             let entity = entity.clone();
             let id = shown.id;
-            // Excel activates a tab on right click, so its menu acts on that sheet.
+            // Excel activates a tab on right click, so its menu acts on that sheet. A cell
+            // being edited is committed first, as clicking another cell commits it.
             let tab = Tab::new()
                 .label(shown.label.clone())
                 .aria_label(shown.description.clone())
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                    if let Err(error) =
-                        entity.update(cx, |this, cx| this.switch_sheet(id, window, cx))
-                    {
+                    if let Err(error) = entity.update(cx, |this, cx| {
+                        if this.commit_open_edit(window, cx) {
+                            this.switch_sheet(id, window, cx);
+                        }
+                    }) {
                         tracing::debug!(%error, "workspace dropped");
                     }
                 })
@@ -3485,7 +3494,18 @@ impl Workspace {
                     )
                     .context_menu({
                         let grid_focus = self.grid.focus_handle(cx);
-                        move |menu, _, _| sheet_menu(menu, grid_focus.clone(), can_hide, can_unhide)
+                        move |menu, _, cx| {
+                            // A refused cell commit keeps the edit open, and then the menu
+                            // stays closed.
+                            let suppressed = menu_entity.upgrade().is_some_and(|workspace| {
+                                workspace.read(cx).tab_menu_suppressed(cx)
+                            });
+                            if suppressed {
+                                menu
+                            } else {
+                                sheet_menu(menu, grid_focus.clone(), can_hide, can_unhide)
+                            }
+                        }
                     }),
             )
             .child(
@@ -4601,6 +4621,7 @@ impl Render for Workspace {
         let root = Self::leave_full_window_for_sheet_commands(v_flex(), cx);
         let root = Self::with_tab_color_actions(root, cx);
         let root = Self::with_unhide_actions(root, cx);
+        let root = Self::with_move_copy_actions(root, cx);
         let root = Self::with_duplicates_actions(root, cx);
         let root = Self::with_condfmt_actions(root, cx);
         let root = Self::with_text_columns_actions(root, cx);
@@ -5082,6 +5103,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &UnhideSheet, window, cx| this.open_unhide(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &MoveOrCopySheet, window, cx| {
+                this.open_move_or_copy(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewSheet, window, cx| this.add_sheet(window, cx)))
             .on_action(cx.listener(|this, _: &InsertChart, _, cx| this.insert_chart(cx)))
             .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_replace(window, cx)))
@@ -5430,6 +5454,7 @@ impl Render for Workspace {
             .children(self.render_format_dialog(window, cx))
             .children(self.render_tab_color(window, cx))
             .children(self.render_unhide(window, cx))
+            .children(self.render_move_copy(window, cx))
             .children(self.render_size_dialog(window, cx))
             .children(self.render_paste_special(window, cx))
             .children(self.render_paste_warning(window, cx))
@@ -5495,6 +5520,7 @@ fn sheet_menu(
     menu.action_context(grid_focus)
         .menu(t!("menu.insert_sheet"), Box::new(NewSheet))
         .menu(t!("menu.rename"), Box::new(RenameSheet))
+        .menu(t!("menu.move_or_copy"), Box::new(MoveOrCopySheet))
         .menu(t!("menu.duplicate"), Box::new(DuplicateSheet))
         .menu(t!("menu.delete"), Box::new(DeleteSheet))
         .separator()
