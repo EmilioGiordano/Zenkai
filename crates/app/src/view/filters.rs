@@ -289,7 +289,7 @@ impl Workspace {
             return;
         };
         if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let outcome = Arc::new(JobOutcome::default());

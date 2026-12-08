@@ -10,6 +10,7 @@ mod filter_button;
 mod formula_refs;
 mod general;
 mod grid;
+mod header_select;
 mod layout;
 mod paint;
 mod paint_failure;

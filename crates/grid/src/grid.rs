@@ -17,6 +17,7 @@ use crate::center_runs::{RunRows, RunsWindow, StartedRun};
 use crate::fill_handle::{self, FillFeedback, FillGesture};
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
+use crate::header_select::{Areas, Line, Press};
 use crate::layout::Layout;
 use crate::paint::{self, Colors, Frame, HighContrast};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
@@ -315,7 +316,8 @@ pub struct Grid {
     editor: Option<Editor>,
     zoom: f32,
     dragging: bool,
-    marquee: Option<Range>,
+    marquee: Arc<[Range]>,
+    header_drag: Option<Line>,
     pending: Option<Range>,
     review_marks: Rc<HashSet<CellPos>>,
     tab_start: Option<ColIdx>,
@@ -391,7 +393,8 @@ impl Grid {
             editor: None,
             zoom: 1.0,
             dragging: false,
-            marquee: None,
+            marquee: Arc::default(),
+            header_drag: None,
             pending: None,
             review_marks: Rc::new(HashSet::new()),
             tab_start: None,
@@ -558,7 +561,7 @@ impl Grid {
         self.left = self.layout.col_from(ColIdx::default());
         self.editor = None;
         self.suggestion.reset();
-        self.marquee = None;
+        self.marquee = Arc::default();
         self.painting_drag = None;
         self.selection = Selection {
             active: CellPos::default(),
@@ -661,8 +664,8 @@ impl Grid {
         self.update_cells(changes, cx);
     }
 
-    pub fn set_marquee(&mut self, range: Option<Range>, cx: &mut Context<Self>) {
-        self.marquee = range;
+    pub fn set_marquee(&mut self, areas: &[Range], cx: &mut Context<Self>) {
+        self.marquee = Arc::from(areas);
         cx.notify();
     }
 
@@ -763,7 +766,12 @@ impl Grid {
             corner: first.end,
         };
         self.extra_ranges = Arc::from(rest);
-        self.scroll_into_view(first.start, cx);
+        let (row, col) = reveal_axes(first.start, first.end);
+        self.reveal(
+            row.map(|_| first.start.row),
+            col.map(|_| first.start.col),
+            cx,
+        );
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
     }
@@ -773,6 +781,24 @@ impl Grid {
         self.selection = Selection { active, corner };
         self.clear_extra_ranges();
         let (row, col) = reveal_axes(active, corner);
+        self.reveal(row, col, cx);
+        cx.emit(GridEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    fn areas(&self) -> Areas {
+        Areas {
+            selection: self.selection,
+            extras: Arc::clone(&self.extra_ranges),
+        }
+    }
+
+    fn place_areas(&mut self, areas: Areas, cx: &mut Context<Self>) {
+        self.tab_start = None;
+        let Areas { selection, extras } = areas;
+        self.selection = selection;
+        self.extra_ranges = extras;
+        let (row, col) = reveal_axes(selection.active, selection.corner);
         self.reveal(row, col, cx);
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
@@ -1473,44 +1499,36 @@ impl Grid {
                     self.painting_drag = Some(PaintDrag::All);
                 }
             }
-            Hit::RowHeader(row) => {
-                if extend && painting {
-                    self.select(
-                        CellPos::new(self.selection.active.row, ColIdx::default()),
-                        CellPos::new(row, ColIdx::LAST),
-                        cx,
-                    );
+            Hit::RowHeader(row) if painting => {
+                let from = if extend {
+                    self.selection.active.row
                 } else {
-                    self.select(
-                        CellPos::new(row, ColIdx::default()),
-                        CellPos::new(row, ColIdx::LAST),
-                        cx,
-                    );
-                }
-                if painting {
-                    self.dragging = !extend;
-                    self.painting_drag = Some(PaintDrag::Rows(row));
-                }
+                    row
+                };
+                self.select(
+                    CellPos::new(from, ColIdx::default()),
+                    CellPos::new(row, ColIdx::LAST),
+                    cx,
+                );
+                self.dragging = !extend;
+                self.painting_drag = Some(PaintDrag::Rows(row));
             }
-            Hit::ColHeader(col) => {
-                if extend && painting {
-                    self.select(
-                        CellPos::new(RowIdx::default(), self.selection.active.col),
-                        CellPos::new(RowIdx::LAST, col),
-                        cx,
-                    );
+            Hit::ColHeader(col) if painting => {
+                let from = if extend {
+                    self.selection.active.col
                 } else {
-                    self.select(
-                        CellPos::new(RowIdx::default(), col),
-                        CellPos::new(RowIdx::LAST, col),
-                        cx,
-                    );
-                }
-                if painting {
-                    self.dragging = !extend;
-                    self.painting_drag = Some(PaintDrag::Cols(col));
-                }
+                    col
+                };
+                self.select(
+                    CellPos::new(RowIdx::default(), from),
+                    CellPos::new(RowIdx::LAST, col),
+                    cx,
+                );
+                self.dragging = !extend;
+                self.painting_drag = Some(PaintDrag::Cols(col));
             }
+            Hit::RowHeader(row) => self.press_header(Line::Row(row), &event.modifiers, cx),
+            Hit::ColHeader(col) => self.press_header(Line::Column(col), &event.modifiers, cx),
             Hit::Cell(pos) if extend => {
                 self.select(self.selection.active, pos, cx);
                 if painting {
@@ -1595,6 +1613,14 @@ impl Grid {
             });
             return;
         }
+        if let Some(anchor) = self.header_drag {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.drag_header(anchor, event.position, cx);
+            } else {
+                self.header_drag = None;
+            }
+            return;
+        }
         let fill_hover = self.on_fill_handle(event.position);
         if fill_hover != self.fill_hover {
             self.change_fill(cx, |grid| grid.fill_hover = fill_hover);
@@ -1668,6 +1694,17 @@ impl Grid {
                     cx.notify();
                 }
             }
+        }
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.dragging = false;
+        self.header_drag = None;
+        self.end_scroll_drag(cx);
+        self.finish_edge_drag(cx);
+        self.finish_fill_drag(event.position, FillGesture::of(&event.modifiers), cx);
+        if self.painting_drag.take().is_some() && self.painter != PainterMode::Off {
+            cx.emit(GridEvent::FormatPainterPaint(self.selection.range()));
         }
     }
 
@@ -1953,6 +1990,28 @@ impl Grid {
         self.merges.iter().find(|m| m.contains(pos)).copied()
     }
 
+    fn press_header(&mut self, line: Line, modifiers: &Modifiers, cx: &mut Context<Self>) {
+        let (areas, anchor) = self.areas().pressed(line, Press::of(modifiers));
+        self.header_drag = Some(anchor);
+        self.place_areas(areas, cx);
+    }
+
+    fn drag_header(&mut self, anchor: Line, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let to = match (anchor, self.hit(position)) {
+            (Line::Row(_), Hit::RowHeader(row)) => Line::Row(row),
+            (Line::Row(_), Hit::Cell(pos)) => Line::Row(pos.row),
+            (Line::Column(_), Hit::ColHeader(col)) => Line::Column(col),
+            (Line::Column(_), Hit::Cell(pos)) => Line::Column(pos.col),
+            _ => return,
+        };
+        let selection = self.areas().dragged(anchor, to).selection;
+        if selection != self.selection {
+            self.selection = selection;
+            cx.emit(GridEvent::SelectionChanged);
+            cx.notify();
+        }
+    }
+
     fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selection = Selection {
             active: CellPos::new(RowIdx::default(), ColIdx::default()),
@@ -1986,36 +2045,38 @@ enum Hit {
 }
 
 // What a right click selects first, so the menu acts on what it was opened over. A cell
-// inside any selected area keeps the whole selection; headers only look at the first area.
+// inside any selected area keeps the whole selection; a header does when it lies in a whole
+// row or whole column area of its own axis, whichever area that is.
 fn right_click_selection(
     hit: &Hit,
     range: Range,
     extra_areas: &[Range],
 ) -> Option<(CellPos, CellPos)> {
-    let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
-    let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
+    let areas = || std::iter::once(&range).chain(extra_areas);
+    let in_whole_rows = |row: RowIdx| {
+        areas().any(|area| {
+            area.start.col == ColIdx::default()
+                && area.end.col == ColIdx::LAST
+                && (area.start.row..=area.end.row).contains(&row)
+        })
+    };
+    let in_whole_cols = |col: ColIdx| {
+        areas().any(|area| {
+            area.start.row == RowIdx::default()
+                && area.end.row == RowIdx::LAST
+                && (area.start.col..=area.end.col).contains(&col)
+        })
+    };
     match *hit {
-        Hit::Cell(pos)
-            if !range.contains(pos) && !extra_areas.iter().any(|area| area.contains(pos)) =>
-        {
-            Some((pos, pos))
-        }
-        Hit::RowHeader(row)
-            if !(whole_rows && (range.start.row..=range.end.row).contains(&row)) =>
-        {
-            Some((
-                CellPos::new(row, ColIdx::default()),
-                CellPos::new(row, ColIdx::LAST),
-            ))
-        }
-        Hit::ColHeader(col)
-            if !(whole_cols && (range.start.col..=range.end.col).contains(&col)) =>
-        {
-            Some((
-                CellPos::new(RowIdx::default(), col),
-                CellPos::new(RowIdx::LAST, col),
-            ))
-        }
+        Hit::Cell(pos) if !areas().any(|area| area.contains(pos)) => Some((pos, pos)),
+        Hit::RowHeader(row) if !in_whole_rows(row) => Some((
+            CellPos::new(row, ColIdx::default()),
+            CellPos::new(row, ColIdx::LAST),
+        )),
+        Hit::ColHeader(col) if !in_whole_cols(col) => Some((
+            CellPos::new(RowIdx::default(), col),
+            CellPos::new(RowIdx::LAST, col),
+        )),
         Hit::Corner | Hit::Cell(_) | Hit::RowHeader(_) | Hit::ColHeader(_) => None,
     }
 }
@@ -2112,7 +2173,7 @@ impl Render for Grid {
             extra_selections: Arc::clone(&self.extra_ranges),
             active: self.selection.active,
             editor: self.editor.clone(),
-            marquee: self.marquee,
+            marquee: Arc::clone(&self.marquee),
             pending: self.pending,
             review_marks: self.review_marks.clone(),
             fill_target: self.fill_target,
@@ -2234,24 +2295,10 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &SelectPageUp, _, cx| g.page(false, true, cx)))
             .on_action(cx.listener(|g, _: &SelectAll, _, cx| g.select_all(cx)))
             .on_action(cx.listener(|g, _: &SelectColumn, _, cx| {
-                let col = g.selection.active.col;
-                g.selection = Selection {
-                    active: CellPos::new(RowIdx::default(), col),
-                    corner: CellPos::new(RowIdx::LAST, g.selection.corner.col),
-                };
-                g.clear_extra_ranges();
-                cx.emit(GridEvent::SelectionChanged);
-                cx.notify();
+                g.place_areas(g.areas().whole_columns(), cx);
             }))
             .on_action(cx.listener(|g, _: &SelectRow, _, cx| {
-                let row = g.selection.active.row;
-                g.selection = Selection {
-                    active: CellPos::new(row, ColIdx::default()),
-                    corner: CellPos::new(g.selection.corner.row, ColIdx::LAST),
-                };
-                g.clear_extra_ranges();
-                cx.emit(GridEvent::SelectionChanged);
-                cx.notify();
+                g.place_areas(g.areas().whole_rows(), cx);
             }))
             .on_action(cx.listener(|g, _: &ConfirmInSelection, _, cx| {
                 // Excel's Ctrl+Enter: the entry goes into every selected cell and the
@@ -2313,22 +2360,22 @@ impl Render for Grid {
                 if g.editor.is_some() {
                     g.cancel_fill(cx);
                     g.cancel_edit(cx);
-                    g.set_marquee(None, cx);
+                    g.set_marquee(&[], cx);
                     return;
                 }
                 if g.painter != PainterMode::Off {
                     g.painter = PainterMode::Off;
                     g.painting_drag = None;
-                    g.set_marquee(None, cx);
+                    g.set_marquee(&[], cx);
                     cx.emit(GridEvent::FormatPainterCancelled);
                     return;
                 }
-                if g.fill_target.is_none() && g.marquee.is_none() {
+                if g.fill_target.is_none() && g.marquee.is_empty() {
                     cx.propagate();
                     return;
                 }
                 g.cancel_fill(cx);
-                g.set_marquee(None, cx);
+                g.set_marquee(&[], cx);
             }))
             .on_action(
                 cx.listener(|g, _: &DeleteForward, _, cx| match &mut g.editor {
@@ -2381,18 +2428,7 @@ impl Render for Grid {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|g, event: &MouseUpEvent, _, cx| {
-                    g.dragging = false;
-                    g.end_scroll_drag(cx);
-                    g.finish_edge_drag(cx);
-                    g.finish_fill_drag(event.position, FillGesture::of(&event.modifiers), cx);
-                    if g.painting_drag.take().is_some() && g.painter != PainterMode::Off {
-                        cx.emit(GridEvent::FormatPainterPaint(g.selection.range()));
-                    }
-                }),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_modifiers_changed(cx.listener(|g, event: &ModifiersChangedEvent, _, cx| {
                 if g.fill_target.is_some() {
                     let gesture = FillGesture::of(&event.modifiers);
@@ -2750,6 +2786,9 @@ fn reveal_axes(active: CellPos, corner: CellPos) -> (Option<RowIdx>, Option<ColI
 mod scroll_tests;
 
 #[cfg(test)]
+mod header_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         Direction, GridCell, HEADER_HEIGHT, Headers, Hidden, MAX_FROZEN_COLS, MAX_FROZEN_ROWS,
@@ -2822,6 +2861,43 @@ mod tests {
             ))
         );
         assert_eq!(right_click_selection(&Hit::Corner, rows, &[]), None);
+    }
+
+    #[test]
+    fn a_right_click_on_a_header_in_any_whole_line_area_keeps_every_area() {
+        let columns = |first: u16, last: u16| {
+            Range::new(
+                CellPos::new(RowIdx::default(), ColIdx::clamped(i64::from(first))),
+                CellPos::new(RowIdx::LAST, ColIdx::clamped(i64::from(last))),
+            )
+        };
+        let row = Range::new(
+            CellPos::new(RowIdx::clamped(2), ColIdx::default()),
+            CellPos::new(RowIdx::clamped(2), ColIdx::LAST),
+        );
+        let extras = [columns(1, 2), columns(5, 5)];
+        let hit = |col: u16| Hit::ColHeader(ColIdx::clamped(i64::from(col)));
+        assert_eq!(
+            right_click_selection(&hit(5), columns(0, 0), &extras),
+            None,
+            "a column of the last area added"
+        );
+        assert_eq!(right_click_selection(&hit(2), columns(0, 0), &extras), None);
+        assert_eq!(
+            right_click_selection(&hit(3), columns(0, 0), &extras),
+            Some((
+                CellPos::new(RowIdx::default(), ColIdx::clamped(3)),
+                CellPos::new(RowIdx::LAST, ColIdx::clamped(3))
+            ))
+        );
+        assert_eq!(
+            right_click_selection(&hit(1), row, &[]),
+            Some((
+                CellPos::new(RowIdx::default(), ColIdx::clamped(1)),
+                CellPos::new(RowIdx::LAST, ColIdx::clamped(1))
+            )),
+            "a selected row does not count as selecting a column"
+        );
     }
 
     #[test]

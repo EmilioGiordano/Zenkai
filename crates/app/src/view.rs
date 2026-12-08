@@ -1706,7 +1706,7 @@ impl Workspace {
         // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
         // sheets that changed since the copy.
         if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         }
         let Some(id) = self.documents.active_id() else {
             return false;
@@ -2972,7 +2972,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
                 self.clipboard_source = Some(Arc::new(clip));
                 self.grid
-                    .update(cx, |grid, cx| grid.set_marquee(Some(range), cx));
+                    .update(cx, |grid, cx| grid.set_marquee(&[range], cx));
             }
             Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
         }
@@ -3073,7 +3073,7 @@ impl Workspace {
             self.forget_review_range(sheet, source, cx);
         }
         self.grid.update(cx, |grid, cx| {
-            grid.set_marquee(None, cx);
+            grid.set_marquee(&[], cx);
             grid.select(origin, end, cx);
         });
     }
@@ -3130,7 +3130,7 @@ impl Workspace {
             (None, None) => Ok(()),
         });
         self.clipboard_source = keep;
-        self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+        self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
     }
 
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
@@ -3203,7 +3203,7 @@ impl Workspace {
             });
             self.clipboard_source = keep;
             self.forget_review_range(sheet, selection, cx);
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
             return;
         }
         self.edit(window, cx, move |wb| {
@@ -3216,7 +3216,7 @@ impl Workspace {
         self.clipboard_source = keep;
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         self.grid.update(cx, |grid, cx| {
-            grid.set_marquee(None, cx);
+            grid.set_marquee(&[], cx);
             grid.select(origin, end, cx);
         });
     }
