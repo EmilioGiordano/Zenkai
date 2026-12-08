@@ -227,6 +227,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
   working with no button pressed
   ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
+- F6 and Shift+F6 move the keyboard focus between the panes of a workbook, as in Excel: the
+  grid, the toolbar, the Name Box and formula bar, the sheet tabs, the sidebar and the chat,
+  skipping the ones that are closed. Each stop shows a focus ring for keyboard use only, Esc
+  returns to the grid, Tab stays inside a pane, and Left and Right on the sheet tabs switch
+  sheets. F6 while typing in a cell or the formula bar enters the text first, and it does
+  nothing inside a dialog, a menu or another bar. F6 no longer opens a closed sidebar; Ctrl+Alt+B
+  does. A keymap entry for the old "Move focus between the grid and the sidebar" command now
+  rebinds "Move focus to the next pane"
+  ([#218](https://github.com/EmilioGiordano/Zenkai/issues/218)).
 
 ### Safety
 
