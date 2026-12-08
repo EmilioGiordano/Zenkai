@@ -3,15 +3,20 @@ use std::sync::atomic::AtomicBool;
 
 use gpui_kit::SharedString;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, GoToTarget, parse_go_to};
+use zenkai_types::{CellPos, DefinedName, GoToTarget, SheetId, SheetInfo, parse_go_to};
 
 use super::Found;
 use super::scan::{Cancelled, checkpoint};
+
+// A row shows this many characters of a value or formula at most: a cell can hold 32,767, and
+// 100,000 such rows kept whole would take gigabytes.
+const SHOWN_CHARS: usize = 256;
 
 // One line of the Find All list, read off the UI thread so drawing it reads memory only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResultRow {
     pub found: Found,
+    pub sheet: SharedString,
     pub name: Option<SharedString>,
     pub value: SharedString,
     // Only for a cell that holds a formula.
@@ -27,11 +32,29 @@ pub fn absolute(pos: CellPos) -> String {
     format!("${}${}", &plain[..digits], &plain[digits..])
 }
 
+// The text as a row shows it, cut with an ellipsis past `SHOWN_CHARS`.
+fn shown(text: &str) -> SharedString {
+    match text.char_indices().nth(SHOWN_CHARS) {
+        None => SharedString::from(text.to_string()),
+        Some((cut, _)) => {
+            let kept = text[..cut]
+                .char_indices()
+                .nth(SHOWN_CHARS - 1)
+                .map_or(cut, |(at, _)| at);
+            SharedString::from(format!("{}…", &text[..kept]))
+        }
+    }
+}
+
 // Names that point at a single cell, by that cell; the first one listed wins.
-fn cell_names(workbook: &Workbook) -> HashMap<Found, SharedString> {
-    let sheets = workbook.sheets();
+fn cell_names(
+    defined: Vec<DefinedName>,
+    sheets: &HashMap<&str, SheetId>,
+    cancel: &AtomicBool,
+) -> Result<HashMap<Found, SharedString>, Cancelled> {
     let mut names = HashMap::new();
-    for defined in workbook.defined_names() {
+    for (index, defined) in defined.into_iter().enumerate() {
+        checkpoint(index, cancel)?;
         let target = parse_go_to(defined.refers_to.trim_start_matches('='));
         let Some(GoToTarget::Cells {
             sheet: Some(sheet),
@@ -40,12 +63,12 @@ fn cell_names(workbook: &Workbook) -> HashMap<Found, SharedString> {
         else {
             continue;
         };
-        let Some(info) = sheets.iter().find(|info| info.name == sheet) else {
+        let Some(&sheet) = sheets.get(sheet.as_str()) else {
             continue;
         };
         if range.start == range.end {
             let found = Found {
-                sheet: info.id,
+                sheet,
                 pos: range.start,
             };
             names
@@ -53,7 +76,7 @@ fn cell_names(workbook: &Workbook) -> HashMap<Found, SharedString> {
                 .or_insert_with(|| SharedString::from(defined.name));
         }
     }
-    names
+    Ok(names)
 }
 
 pub fn result_rows(
@@ -61,16 +84,27 @@ pub fn result_rows(
     matches: &[Found],
     cancel: &AtomicBool,
 ) -> Result<Vec<ResultRow>, Cancelled> {
-    let names = cell_names(workbook);
+    let infos: Vec<SheetInfo> = workbook.sheets();
+    let ids: HashMap<&str, SheetId> = infos
+        .iter()
+        .map(|info| (info.name.as_str(), info.id))
+        .collect();
+    let sheet_names: HashMap<SheetId, SharedString> = infos
+        .iter()
+        .map(|info| (info.id, SharedString::from(info.name.clone())))
+        .collect();
+    let names = cell_names(workbook.defined_names(), &ids, cancel)?;
     let mut rows = Vec::with_capacity(matches.len());
     for (index, &found) in matches.iter().enumerate() {
         checkpoint(index, cancel)?;
+        // The engine hands back whole strings; only the cut copy outlives this row.
         let input = workbook.input(found.sheet, found.pos);
         rows.push(ResultRow {
             found,
+            sheet: sheet_names.get(&found.sheet).cloned().unwrap_or_default(),
             name: names.get(&found).cloned(),
-            value: workbook.cell(found.sheet, found.pos).text.into(),
-            formula: input.starts_with('=').then(|| input.into()),
+            value: shown(&workbook.cell(found.sheet, found.pos).text),
+            formula: input.starts_with('=').then(|| shown(&input)),
         });
     }
     Ok(rows)
@@ -83,7 +117,7 @@ mod tests {
     use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{CellPos, SheetId};
 
-    use super::{absolute, result_rows};
+    use super::{SHOWN_CHARS, absolute, result_rows};
     use crate::find::Found;
 
     #[test]
@@ -99,9 +133,30 @@ mod tests {
         let found = result_rows(&book, &[at("A1"), at("B1")], &AtomicBool::new(false)).unwrap();
         assert_eq!(found[0].value.as_ref(), "North");
         assert_eq!(found[0].formula, None);
+        assert_eq!(found[0].sheet.as_ref(), book.sheets()[0].name);
         assert_eq!(found[1].value.as_ref(), "3");
         assert_eq!(found[1].formula.as_ref().map(|f| f.as_ref()), Some("=1+2"));
         assert_eq!(absolute(CellPos::parse_a1("AB12").unwrap()), "$AB$12");
+    }
+
+    #[test]
+    fn a_long_value_is_kept_cut_with_an_ellipsis() {
+        let mut book = Workbook::new_empty().unwrap();
+        let long = "ñ".repeat(32_767);
+        let formula = format!("=\"{}\"", "a".repeat(1_000));
+        let rows = vec![vec![long, formula]];
+        book.set_inputs(SheetId(0), CellPos::default(), &rows)
+            .unwrap();
+        let at = |a1: &str| Found {
+            sheet: SheetId(0),
+            pos: CellPos::parse_a1(a1).unwrap(),
+        };
+        let found = result_rows(&book, &[at("A1"), at("B1")], &AtomicBool::new(false)).unwrap();
+        assert_eq!(found[0].value.chars().count(), SHOWN_CHARS);
+        assert!(found[0].value.ends_with('…'));
+        let formula = found[1].formula.as_ref().unwrap();
+        assert_eq!(formula.chars().count(), SHOWN_CHARS);
+        assert!(formula.starts_with("=\"aaa"));
     }
 
     #[test]

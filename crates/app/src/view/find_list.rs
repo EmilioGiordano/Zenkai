@@ -158,24 +158,13 @@ impl Workspace {
     }
 
     fn find_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(document) = self.documents.active() else {
-            return Vec::new();
-        };
-        let Some(results) = document.find.as_ref().and_then(|bar| bar.results.as_ref()) else {
+        let Some(results) = self.find_bar().and_then(|bar| bar.results.as_ref()) else {
             return Vec::new();
         };
         let Some(list) = &results.list else {
             return Vec::new();
         };
         let calm = Calm::of(cx);
-        let sheet_name = |found: &Found| {
-            document
-                .sheets
-                .iter()
-                .find(|info| info.id == found.sheet)
-                .map(|info| SharedString::from(info.name.clone()))
-                .unwrap_or_default()
-        };
         let end = range.end.min(list.rows.len());
         let start = range.start.min(end);
         list.rows[start..end]
@@ -198,7 +187,7 @@ impl Workspace {
                     .cursor_pointer();
                 let cells = [
                     column_cell(list.book.clone()),
-                    column_cell(sheet_name(&row.found)),
+                    column_cell(row.sheet.clone()),
                     column_cell(row.name.clone().unwrap_or_default()),
                     column_cell(absolute(row.found.pos)).font_family(MONO),
                     column_cell(row.value.clone()),
