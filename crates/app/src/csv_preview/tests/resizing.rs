@@ -7,6 +7,7 @@ use super::{
     Host, bounds_of, is_drawn, move_pointer, open_preview, press_key, press_left, preview_of,
     settle_window, settled,
 };
+use crate::calm::SHELL_RADIUS;
 use crate::csv_preview::fit;
 
 const FILE: &str = "Code,Amount\n0012,1\n12345678901234567890,2\n";
@@ -242,4 +243,26 @@ fn an_empty_file_draws_the_preview_frame_at_the_height_of_its_rows(cx: &mut Test
     settled(cx, window);
     let empty_rows = rows_shown(cx, &host);
     assert_eq!(table_height(cx, window), fit::frame_height(empty_rows, 1.0));
+}
+
+#[gpui_kit::test]
+fn the_grip_stays_inside_the_rounded_corner_at_every_interface_scale(cx: &mut TestAppContext) {
+    for rem in [12.0, 16.0, 24.0] {
+        let (window, _host) = open_preview(cx, FILE, (1700.0, 1000.0), rem);
+        settled(cx, window);
+        let scale = rem / 16.0;
+        let radius = SHELL_RADIUS * scale;
+        let dialog = bounds_of(cx, window, "csv-dialog");
+        let grip = bounds_of(cx, window, "csv-resize-grip");
+        let corner = bounds_of(cx, window, "csv-resize-bottom-right");
+        assert!(grip.left() >= corner.left() - px(0.5), "rem {rem}");
+        assert!(grip.top() >= corner.top() - px(0.5), "rem {rem}");
+        let centre_x = f32::from(dialog.right()) - radius;
+        let centre_y = f32::from(dialog.bottom()) - radius;
+        let reach = (f32::from(grip.right()) - centre_x).hypot(f32::from(grip.bottom()) - centre_y);
+        assert!(
+            reach <= radius - 0.75,
+            "rem {rem}: the grip corner {grip:?} is {reach} px from the arc centre of a {radius} px radius"
+        );
+    }
 }

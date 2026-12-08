@@ -24,25 +24,32 @@ fn selector(handle: Handle) -> &'static str {
     }
 }
 
-fn grip(color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-            let mut builder = PathBuilder::stroke(px(GRIP_STROKE));
-            for stroke in 1..=GRIP_STROKES {
-                let reach = GRIP_STEP * f32::from(stroke);
-                builder.move_to(at(GRIP, GRIP - reach));
-                builder.line_to(at(GRIP - reach, GRIP));
-            }
-            match builder.build() {
-                Ok(path) => window.paint_path(path, color),
-                Err(error) => tracing::debug!(%error, "the resize grip could not be drawn"),
-            }
-        },
-    )
-    .w(px(GRIP))
-    .h(px(GRIP))
+fn grip(color: Hsla, scale: f32) -> impl IntoElement {
+    let side = GRIP * scale;
+    div()
+        .debug_selector(|| "csv-resize-grip".into())
+        .w(px(side))
+        .h(px(side))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let at =
+                        |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+                    let mut builder = PathBuilder::stroke(px(GRIP_STROKE));
+                    for stroke in 1..=GRIP_STROKES {
+                        let reach = GRIP_STEP * scale * f32::from(stroke);
+                        builder.move_to(at(side, side - reach));
+                        builder.line_to(at(side - reach, side));
+                    }
+                    match builder.build() {
+                        Ok(path) => window.paint_path(path, color),
+                        Err(error) => tracing::debug!(%error, "the resize grip could not be drawn"),
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 // Mounted for as long as the dialog is, from the window and not from the dialog: the size
@@ -70,10 +77,10 @@ fn drag_listener(preview: Entity<CsvPreview>) -> impl IntoElement {
     .size_0()
 }
 
-// The corner box reaches 16px inside the dialog, which the padding keeps clear at every scale
-// from 100 percent up; below it the reach shrinks with the padding.
+// The corner box and the grip scale with the padding and the rounded corner, so the box stays
+// clear of the buttons and the grip inside the corner at every interface scale.
 fn band(handle: Handle, scale: f32) -> Div {
-    let inside = CORNER_INSIDE * scale.min(1.0);
+    let inside = CORNER_INSIDE * scale;
     let reach = OUTSIDE + BORDER;
     let beside_corner = inside - BORDER;
     let edge = div().absolute();
@@ -148,7 +155,7 @@ impl CsvPreview {
                         }),
                     )
                     .when(handle == Handle::BottomRight, |corner| {
-                        corner.child(grip(calm.control_border))
+                        corner.child(grip(calm.control_border, scale))
                     });
                 Some(edge.into_any_element())
             })
