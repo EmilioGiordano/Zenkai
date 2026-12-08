@@ -563,6 +563,7 @@ impl Grid {
         self.suggestion.reset();
         self.marquee = Arc::default();
         self.painting_drag = None;
+        self.header_drag = None;
         self.selection = Selection {
             active: CellPos::default(),
             corner: CellPos::default(),

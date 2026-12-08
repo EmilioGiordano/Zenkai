@@ -151,6 +151,17 @@ fn dragging_across_column_headers_selects_one_area_and_the_pointer_can_enter_the
 }
 
 #[gpui_kit::test]
+fn a_reset_during_a_header_drag_ends_the_drag(cx: &mut TestAppContext) {
+    let (grid, cx) = open(cx);
+    let from = at(&grid, cx, |grid| over_column(grid, "B"));
+    press(&grid, cx, from, Modifiers::default());
+    grid.update_in(cx, |grid, _, cx| grid.reset(SheetView::default(), cx));
+    let to = at(&grid, cx, |grid| over_column(grid, "E"));
+    drag_to(&grid, cx, to);
+    assert_eq!(areas(&grid, cx), vec![Range::single(CellPos::default())]);
+}
+
+#[gpui_kit::test]
 fn dragging_across_row_headers_selects_the_rows(cx: &mut TestAppContext) {
     let (grid, cx) = open(cx);
     let from = at(&grid, cx, |grid| over_row(grid, 2));
