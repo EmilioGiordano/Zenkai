@@ -56,32 +56,26 @@ impl MoveCopyDialog {
     }
 
     fn clamp(&self, row: isize) -> usize {
-        usize::try_from(row)
-            .unwrap_or(0)
-            .min(self.rows().saturating_sub(1))
-    }
-
-    fn select_clamped(&mut self, row: usize) {
-        self.selected = row.min(self.rows().saturating_sub(1));
+        usize::try_from(row).unwrap_or(0).min(self.sheets.len())
     }
 
     // Up and Down move the one selected row.
     pub(crate) fn step(&mut self, delta: isize) {
-        self.select_clamped(self.clamp(self.selected as isize + delta));
+        self.selected = self.clamp(self.selected as isize + delta);
     }
 
     pub(crate) fn first(&mut self) {
-        self.select_clamped(0);
+        self.selected = 0;
     }
 
     pub(crate) fn last(&mut self) {
-        self.select_clamped(self.rows().saturating_sub(1));
+        self.selected = self.sheets.len();
     }
 
     // PageUp and PageDown move by the rows the list shows at once.
     pub(crate) fn page(&mut self, delta: isize) {
         let shown = VISIBLE_ROWS as isize * delta.signum();
-        self.select_clamped(self.clamp(self.selected as isize + shown));
+        self.selected = self.clamp(self.selected as isize + shown);
     }
 
     pub(crate) fn click(&mut self, row: usize) {
