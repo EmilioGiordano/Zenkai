@@ -9,8 +9,8 @@ use zenkai_types::WorkbookId;
 use super::{Severity, Workspace};
 use crate::document;
 use crate::find::{
-    self, Busy, Cancelled, Direction, FindResults, Found, Job, Matcher, Message, ResultList,
-    ResultRow, Running, Scope, Search,
+    self, Busy, Cancelled, Direction, FindResults, Found, Job, Matcher, Matches, Message,
+    ResultList, ResultRow, Running, Scope, Search,
 };
 
 // A search or replace shorter than this shows nothing in the bar.
@@ -170,7 +170,9 @@ impl Workspace {
                     let workbook = document::read_shared(&shared);
                     let matches = find::search(&workbook, &task_search, &task_cancel)?;
                     let rows = match goal {
-                        Goal::All => Some(find::result_rows(&workbook, &matches, &task_cancel)?),
+                        Goal::All => {
+                            Some(find::result_rows(&workbook, &matches.found, &task_cancel)?)
+                        }
                         Goal::Step(_) => None,
                     };
                     Ok((matches, rows))
@@ -228,7 +230,7 @@ impl Workspace {
                 bar.results = None;
                 None
             }
-            Ok((matches, _)) if matches.is_empty() => {
+            Ok((matches, _)) if matches.found.is_empty() => {
                 bar.results = None;
                 bar.message = missing;
                 None
@@ -241,7 +243,8 @@ impl Workspace {
                 });
                 let mut results = FindResults {
                     search: step.search,
-                    matches,
+                    matches: matches.found,
+                    more: matches.more,
                     current: 0,
                     list,
                 };
@@ -376,5 +379,5 @@ struct Searched {
     edit_count: u64,
     book: SharedString,
     step: Step,
-    found: Result<(Vec<Found>, Option<Vec<ResultRow>>), Cancelled>,
+    found: Result<(Matches, Option<Vec<ResultRow>>), Cancelled>,
 }

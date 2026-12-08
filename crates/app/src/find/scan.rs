@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, RowIdx, SheetId};
 
-use super::{Direction, Found, LookIn, MAX_MATCHES, Search, SearchOrder};
+use super::{Direction, Found, LookIn, MAX_MATCHES, Matches, Search, SearchOrder};
 
 const CHECK_EVERY: usize = 1024;
 
@@ -67,12 +67,12 @@ pub(super) fn each_cell(
 }
 
 // The matches in the order Find Next visits them: sheet by sheet in tab order, then by rows or
-// by columns. Stops at `MAX_MATCHES`.
+// by columns. Stops one past `MAX_MATCHES`, so a full list is told from a cut one.
 pub fn search(
     workbook: &Workbook,
     search: &Search,
     cancel: &AtomicBool,
-) -> Result<Vec<Found>, Cancelled> {
+) -> Result<Matches, Cancelled> {
     let mut found = Vec::new();
     for &sheet in search.scope.sheets() {
         let mut on_sheet = Vec::new();
@@ -85,12 +85,13 @@ pub fn search(
             on_sheet.sort_unstable_by_key(|pos| SearchOrder::ByColumns.key(*pos));
         }
         found.extend(on_sheet.into_iter().map(|pos| Found { sheet, pos }));
-        if found.len() >= MAX_MATCHES {
-            found.truncate(MAX_MATCHES);
+        if found.len() > MAX_MATCHES {
             break;
         }
     }
-    Ok(found)
+    let more = found.len() > MAX_MATCHES;
+    found.truncate(MAX_MATCHES);
+    Ok(Matches { found, more })
 }
 
 // The index of the first match after `from` (or before it, going back), wrapping around.
@@ -137,7 +138,7 @@ mod tests {
 
     use super::{Cancelled, next_index, search};
     use crate::find::{
-        Case, Direction, Extent, Found, LookIn, Matcher, Scope, Search, SearchOrder,
+        Case, Direction, Extent, Found, LookIn, MAX_MATCHES, Matcher, Scope, Search, SearchOrder,
     };
 
     const SHEET: SheetId = SheetId(0);
@@ -161,6 +162,7 @@ mod tests {
         };
         search(book, &search_for, &AtomicBool::new(false))
             .unwrap()
+            .found
             .iter()
             .map(|found| found.pos.to_string())
             .collect()
@@ -214,6 +216,7 @@ mod tests {
         };
         let found: Vec<String> = search(&book, &search_for, &AtomicBool::new(false))
             .unwrap()
+            .found
             .iter()
             .map(|found| found.pos.to_string())
             .collect();
@@ -232,7 +235,9 @@ mod tests {
             order: SearchOrder::ByRows,
             scope: Scope::Sheets(vec![second, SHEET]),
         };
-        let found = search(&book, &search_for, &AtomicBool::new(false)).unwrap();
+        let found = search(&book, &search_for, &AtomicBool::new(false))
+            .unwrap()
+            .found;
         assert_eq!(
             found,
             [
@@ -284,5 +289,24 @@ mod tests {
             next_index(&[], &sheets, rows, at(one, "A1"), Direction::Next),
             None
         );
+    }
+
+    #[test]
+    fn exactly_the_cap_is_not_more_and_one_past_it_is() {
+        let search_for = Search {
+            matcher: Matcher::new("a", Case::Ignore, Extent::Part).unwrap(),
+            look_in: LookIn::Formulas,
+            order: SearchOrder::ByRows,
+            scope: Scope::Sheets(vec![SHEET]),
+        };
+        let mut book = Workbook::new_empty().unwrap();
+        let rows = vec![vec!["a".to_string()]; MAX_MATCHES];
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        let full = search(&book, &search_for, &AtomicBool::new(false)).unwrap();
+        assert_eq!((full.found.len(), full.more), (MAX_MATCHES, false));
+        let past = CellPos::parse_a1("B1").unwrap();
+        book.set_input(SHEET, past, "a").unwrap();
+        let cut = search(&book, &search_for, &AtomicBool::new(false)).unwrap();
+        assert_eq!((cut.found.len(), cut.more), (MAX_MATCHES, true));
     }
 }

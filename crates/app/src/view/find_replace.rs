@@ -232,14 +232,15 @@ impl Workspace {
                 refused = error;
                 match next {
                     Err(Cancelled) => bar.message = Message::SearchCancelled,
-                    Ok(matches) if matches.is_empty() => {
+                    Ok(matches) if matches.found.is_empty() => {
                         bar.results = None;
                         bar.message = Message::NothingToReplace;
                     }
                     Ok(matches) => {
                         let mut results = FindResults {
                             search: replacing.search,
-                            matches,
+                            matches: matches.found,
+                            more: matches.more,
                             current: 0,
                             list: None,
                         };

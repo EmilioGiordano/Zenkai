@@ -165,9 +165,17 @@ pub struct Found {
     pub pos: CellPos,
 }
 
+// What a search found, stopped at `MAX_MATCHES`; `more` tells a full list from a cut one.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Matches {
+    pub found: Vec<Found>,
+    pub more: bool,
+}
+
 pub struct FindResults {
     pub search: Search,
     pub matches: Vec<Found>,
+    pub more: bool,
     pub current: usize,
     // Find All's list: one row per match, in the same order, so the list highlight is
     // `current` and follows Find Next.
@@ -175,13 +183,9 @@ pub struct FindResults {
 }
 
 impl FindResults {
-    pub fn capped(&self) -> bool {
-        self.matches.len() >= MAX_MATCHES
-    }
-
     // Find All's count line, a warning once the list stops at the cap.
     pub fn count_line(&self) -> (Tone, String) {
-        if self.capped() {
+        if self.more {
             let limit = zenkai_i18n::number(MAX_MATCHES as u64);
             (Tone::Warning, t!("find.results.capped", limit = limit))
         } else {
@@ -191,7 +195,7 @@ impl FindResults {
 
     pub fn status(&self) -> String {
         let count = self.matches.len();
-        let total = if self.capped() {
+        let total = if self.more {
             format!("{}+", zenkai_i18n::number(MAX_MATCHES as u64))
         } else {
             zenkai_i18n::number(count as u64)
@@ -291,6 +295,7 @@ mod tests {
                 scope: Scope::Sheets(vec![SheetId(0)]),
             },
             matches: vec![found("A1"), found("B2")],
+            more: false,
             current: 0,
             list: None,
         };
