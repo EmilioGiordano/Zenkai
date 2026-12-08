@@ -342,3 +342,24 @@ fn a_new_default_row_height_leaves_the_rows_that_were_shown_without_a_height_of_
         );
     }
 }
+
+#[test]
+fn a_filter_saved_and_reopened_clears_without_writing_heights() {
+    for reader in READERS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filtered.xlsx");
+        let mut book = table();
+        filtered_by_x(&mut book);
+        save_to(&book, &path);
+        let filtered = file_xml(&path);
+        assert!(
+            row_tag(&filtered, 3).contains(r#"hidden="1""#),
+            "{filtered}"
+        );
+        assert!(!filtered.contains(" ht=\""), "{filtered}");
+        let mut reopened = open_xlsx_with(&path, reader).unwrap().workbook;
+        reopened.clear_filters(SHEET).unwrap();
+        save_to(&reopened, &path);
+        assert_no_row_has_a_height(&file_xml(&path));
+    }
+}
