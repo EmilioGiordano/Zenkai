@@ -1,9 +1,23 @@
+use gpui_kit::base::GlobalState;
 use gpui_kit::*;
 use zenkai_i18n::t;
 use zenkai_types::Range;
 
 use super::{Severity, Workspace, display};
 use crate::pane_cycle::{self, Pane, Shown, Step};
+use crate::tab_wrap;
+
+const OVERLAY_CONTEXTS: [&str; 9] = [
+    "Palette",
+    "FindBar",
+    "RenameBar",
+    "ThemePicker",
+    "SearchOverlay",
+    "CloseDialog",
+    "Menu",
+    "Slash",
+    "AgentLaunchGate",
+];
 
 pub(super) struct PaneFocus {
     pub toolbar: FocusHandle,
@@ -46,6 +60,10 @@ fn typed_text(keystroke: &Keystroke) -> Option<String> {
         .filter(|text| !text.chars().any(char::is_control))
 }
 
+fn is_plain_enter(keystroke: &Keystroke) -> bool {
+    keystroke.key == "enter" && !keystroke.modifiers.modified()
+}
+
 impl Workspace {
     // The cycle belongs to a workbook; any other document keeps the old jump to the sidebar.
     fn pane_cycle_applies(&self) -> bool {
@@ -85,23 +103,54 @@ impl Workspace {
         {
             return Some(Pane::Sidebar);
         }
-        let in_chat = self
-            .chat
-            .panel
-            .as_ref()
-            .is_some_and(|panel| panel.read(cx).has_focus(window, cx));
+        let in_chat = self.chat.panel.as_ref().is_some_and(|panel| {
+            let panel = panel.read(cx);
+            panel.has_focus(window, cx) && panel.at_rest(cx)
+        });
         (self.chat.open && in_chat).then_some(Pane::Chat)
     }
 
+    // A toolbar menu, colour picker or popover holds the keys while it is open.
+    fn popup_is_open(cx: &App) -> bool {
+        GlobalState::is_in_deferred_context(cx)
+    }
+
+    fn palette_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.palette
+            .as_ref()
+            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    fn focus_is_in_overlay(window: &Window) -> bool {
+        window.context_stack().iter().any(|context| {
+            OVERLAY_CONTEXTS
+                .iter()
+                .any(|overlay| context.contains(overlay))
+        })
+    }
+
+    // Running the command from the palette starts from the grid, where closing the palette
+    // would have put the focus.
     pub(super) fn step_pane(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_fills_window()
+            || Self::popup_is_open(cx)
+            || self.panels.sidebar_edge_is_focused(window)
+        {
+            return;
+        }
+        let from_palette = self.palette_holds_focus(window, cx);
         if !self.pane_cycle_applies() {
-            self.focus_sidebar(window, cx);
+            if from_palette || !Self::focus_is_in_overlay(window) {
+                self.focus_sidebar(window, cx);
+            }
             return;
         }
-        if self.chat_fills_window() {
-            return;
-        }
-        let Some(from) = self.focused_pane(window, cx) else {
+        let from = if from_palette {
+            Some(Pane::Grid)
+        } else {
+            self.focused_pane(window, cx)
+        };
+        let Some(from) = from else {
             return;
         };
         match from {
@@ -198,28 +247,8 @@ impl Workspace {
         self.focus_pane(Pane::Grid, window, cx);
     }
 
-    // The toolbar handle sits before its buttons in the tab order, so the next stop after
-    // it is the first tool.
     fn focus_first_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.panes.toolbar, cx);
-        window.focus_next(cx);
-    }
-
-    fn focus_last_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let toolbar = self.panes.toolbar.clone();
-        window.focus(&toolbar, cx);
-        let mut last = None;
-        loop {
-            window.focus_next(cx);
-            let Some(now) = window.focused(cx) else {
-                break;
-            };
-            if !toolbar.contains_focused(window, cx) || last.as_ref() == Some(&now) {
-                break;
-            }
-            last = Some(now);
-        }
-        window.focus(&last.unwrap_or(toolbar), cx);
+        tab_wrap::focus_first(&self.panes.toolbar, window, cx);
     }
 
     // Tab and Shift+Tab stay inside the pane and wrap at its edges; only F6 leaves it.
@@ -229,19 +258,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if Self::popup_is_open(cx) {
+            cx.propagate();
+            return;
+        }
         match self.focused_pane(window, cx) {
-            Some(Pane::Toolbar) => {
-                match step {
-                    Step::Next => window.focus_next(cx),
-                    Step::Previous => window.focus_prev(cx),
-                }
-                if !self.panes.toolbar.contains_focused(window, cx) {
-                    match step {
-                        Step::Next => self.focus_first_tool(window, cx),
-                        Step::Previous => self.focus_last_tool(window, cx),
-                    }
-                }
-            }
+            Some(Pane::Toolbar) => tab_wrap::step_within(&self.panes.toolbar, step, window, cx),
             Some(Pane::FormulaBar) => {
                 let target = if self.panes.name_box.is_focused(window) {
                     &self.panes.formula_input
@@ -258,7 +280,16 @@ impl Workspace {
                 };
                 window.focus(target, cx);
             }
-            _ => {}
+            Some(Pane::Sidebar) => tab_wrap::step_within(&self.sidebar.focus, step, window, cx),
+            Some(Pane::Chat) => {
+                if let Some(panel) = self.chat.panel.clone() {
+                    panel.update(cx, |panel, cx| panel.tab_within(step, window, cx));
+                }
+            }
+            Some(Pane::Grid) | None => {
+                cx.propagate();
+                return;
+            }
         }
         cx.notify();
     }
@@ -270,7 +301,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = if event.keystroke.key == "enter" {
+        let typed = if is_plain_enter(&event.keystroke) {
             None
         } else {
             let Some(text) = typed_text(&event.keystroke) else {

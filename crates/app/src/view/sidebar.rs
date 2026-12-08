@@ -41,7 +41,7 @@ impl SidebarState {
     pub fn new(cx: &mut App) -> SidebarState {
         SidebarState {
             visible: false,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             cursor: None,
             recent_open: false,
             renaming: None,

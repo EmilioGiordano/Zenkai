@@ -15,6 +15,7 @@ use zenkai_i18n::t;
 
 use super::{ChatPanel, MONO};
 use crate::actions::*;
+use crate::pane_cycle::Step;
 
 const SHORTEST_DURATION_SHOWN: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -257,8 +258,12 @@ impl ChatPanel {
                     this.copy_tool_result(id, cx)
                 }
             }))
-            .on_action(|_: &FocusNextToolCall, window, cx| window.focus_next(cx))
-            .on_action(|_: &FocusPreviousToolCall, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &FocusNextToolCall, window, cx| {
+                this.tab_within(Step::Next, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousToolCall, window, cx| {
+                this.tab_within(Step::Previous, window, cx)
+            }))
     }
 
     pub(super) fn render_call(

@@ -105,6 +105,7 @@ mod start_view;
 mod stats;
 mod tab_color_card;
 mod tab_colors;
+mod tab_wrap;
 mod text_disk;
 mod text_document;
 mod text_file;

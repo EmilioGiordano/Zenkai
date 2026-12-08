@@ -32,6 +32,10 @@ impl PanelsState {
         }
     }
 
+    pub fn sidebar_edge_is_focused(&self, window: &Window) -> bool {
+        self.sidebar_edge.is_focused(window)
+    }
+
     fn edge_focus(&self, panel: Panel) -> FocusHandle {
         match panel {
             Panel::Sidebar => self.sidebar_edge.clone(),

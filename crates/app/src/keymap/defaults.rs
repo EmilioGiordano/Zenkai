@@ -459,6 +459,10 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", LeavePane, Some("PaneStop")),
         bind("tab", NextPaneControl, Some("PaneStop")),
         bind("shift-tab", PreviousPaneControl, Some("PaneStop")),
+        bind("tab", NextPaneControl, Some("Sidebar")),
+        bind("shift-tab", PreviousPaneControl, Some("Sidebar")),
+        bind("tab", NextPaneControl, Some("AgentChat")),
+        bind("shift-tab", PreviousPaneControl, Some("AgentChat")),
         bind("left", PreviousSheet, Some("SheetTabs")),
         bind("right", NextSheet, Some("SheetTabs")),
         bind("ctrl-alt-r", RenameSpace, CONTEXT),
@@ -936,6 +940,18 @@ mod tests {
         ];
         for (chord, action) in pane_stop {
             assert_eq!(bound_to(chord, "PaneStop"), Some(action), "{chord}");
+        }
+        for context in ["Sidebar", "AgentChat"] {
+            assert_eq!(
+                bound_to("tab", context),
+                Some(<NextPaneControl as Action>::name_for_type()),
+                "{context}"
+            );
+            assert_eq!(
+                bound_to("shift-tab", context),
+                Some(<PreviousPaneControl as Action>::name_for_type()),
+                "{context}"
+            );
         }
         assert_eq!(
             bound_to("left", "SheetTabs"),
