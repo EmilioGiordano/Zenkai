@@ -85,6 +85,8 @@ mod goal_seek_dialog;
 mod messages;
 mod move_copy;
 #[cfg(test)]
+mod move_copy_paths;
+#[cfg(test)]
 mod multi_area_paths;
 mod notice_card;
 mod notices;

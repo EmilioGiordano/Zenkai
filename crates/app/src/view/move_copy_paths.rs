@@ -1,0 +1,279 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use gpui_kit::TestAppContext;
+use zenkai_engine::{Engine, Workbook};
+use zenkai_grid::EditMode;
+use zenkai_i18n::t;
+use zenkai_types::SheetId;
+
+use super::error_convert::{Conversion, ConversionPhase, ConversionSlot, ScanKind};
+use super::harness::Harness;
+use crate::actions::{
+    CloseLineSizeDialog, ConfirmMoveOrCopy, MoveCopyDown, MoveCopyFirst, MoveCopyLast,
+    MoveCopyPageDown, MoveCopyPageUp, MoveCopyUp, MoveOrCopySheet, NewSheet, RowHeight,
+    ToggleMoveCopy,
+};
+
+fn three_sheets() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.add_sheet().unwrap();
+    book.add_sheet().unwrap();
+    book
+}
+
+fn names(app: &mut Harness<'_>) -> Vec<String> {
+    app.with_workbook(|workbook, _| {
+        workbook
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.name.clone())
+            .collect()
+    })
+}
+
+fn active(app: &mut Harness<'_>) -> SheetId {
+    app.with_workbook(|_, sheet| sheet)
+}
+
+fn undo_depth(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|workbook, _| workbook.undo_depth())
+}
+
+fn is_open(app: &mut Harness<'_>) -> bool {
+    app.update(|workspace, _| workspace.move_copy.is_some())
+}
+
+fn selected(app: &mut Harness<'_>) -> Option<usize> {
+    app.update(|workspace, _| workspace.move_copy.as_ref().map(|dialog| dialog.selected))
+}
+
+fn copies(app: &mut Harness<'_>) -> Option<bool> {
+    app.update(|workspace, _| workspace.move_copy.as_ref().map(|dialog| dialog.copy))
+}
+
+fn choose(app: &mut Harness<'_>, row: usize, copy: bool) {
+    app.update(|workspace, _| {
+        if let Some(dialog) = workspace.move_copy.as_mut() {
+            dialog.selected = row;
+            dialog.copy = copy;
+        }
+    });
+}
+
+// A running numbers job, which blocks every edit until it ends.
+fn block_editing(app: &mut Harness<'_>) {
+    app.update(|workspace, _| {
+        let id = workspace.documents.active_id().unwrap();
+        let sheet = workspace.documents.active().unwrap().sheet;
+        let mark = workspace.documents.active_mut().unwrap().edit_mark();
+        workspace.conversion = Some(Conversion {
+            document: id,
+            sheet,
+            slot: ConversionSlot::new(),
+            mark,
+            cancel: Arc::new(AtomicBool::new(false)),
+            request: 0,
+            phase: ConversionPhase::Scanning,
+            kind: ScanKind::Convert,
+        });
+    });
+}
+
+fn unblock_editing(app: &mut Harness<'_>) {
+    app.update(|workspace, _| workspace.conversion = None);
+}
+
+#[gpui_kit::test]
+fn move_before_a_chosen_sheet_keeps_the_moved_sheet_active(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    let before = names(&mut app);
+    assert_eq!(active(&mut app), SheetId(0));
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+    assert_eq!(selected(&mut app), Some(0));
+    choose(&mut app, 2, false);
+    let depth = undo_depth(&mut app);
+    app.dispatch(ConfirmMoveOrCopy);
+    assert!(!is_open(&mut app));
+    assert_eq!(
+        names(&mut app),
+        [before[1].clone(), before[0].clone(), before[2].clone()]
+    );
+    assert_eq!(active(&mut app), SheetId(1));
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(names(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn copy_to_a_chosen_slot_is_one_undo_step_named_like_duplicate(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    let before = names(&mut app);
+    app.dispatch(MoveOrCopySheet);
+    choose(&mut app, 3, true);
+    let depth = undo_depth(&mut app);
+    app.dispatch(ConfirmMoveOrCopy);
+    assert!(!is_open(&mut app));
+    let copy = format!("{} (1)", before[0]);
+    assert_eq!(
+        names(&mut app),
+        [
+            before[0].clone(),
+            before[1].clone(),
+            before[2].clone(),
+            copy.clone()
+        ]
+    );
+    assert_eq!(active(&mut app), SheetId(3));
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.undo();
+    assert_eq!(names(&mut app), before);
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().sheet = SheetId(0);
+    });
+    app.dispatch(MoveOrCopySheet);
+    choose(&mut app, 3, true);
+    app.dispatch(ConfirmMoveOrCopy);
+    assert_eq!(active(&mut app), SheetId(3));
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().sheet = SheetId(0);
+    });
+    app.dispatch(MoveOrCopySheet);
+    choose(&mut app, 4, true);
+    app.dispatch(ConfirmMoveOrCopy);
+    let again = format!("{} (2)", before[0]);
+    assert_eq!(
+        names(&mut app),
+        [
+            before[0].clone(),
+            before[1].clone(),
+            before[2].clone(),
+            copy,
+            again
+        ]
+    );
+    assert_eq!(active(&mut app), SheetId(4));
+}
+
+#[gpui_kit::test]
+fn choosing_its_own_slot_or_the_next_one_is_no_edit(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    let before = names(&mut app);
+    let depth = undo_depth(&mut app);
+    for row in [0, 1] {
+        app.dispatch(MoveOrCopySheet);
+        assert!(is_open(&mut app));
+        choose(&mut app, row, false);
+        app.dispatch(ConfirmMoveOrCopy);
+        assert!(!is_open(&mut app));
+        assert_eq!(names(&mut app), before);
+        assert_eq!(undo_depth(&mut app), depth);
+    }
+}
+
+#[gpui_kit::test]
+fn the_list_moves_with_the_keys_and_the_checkbox_toggles(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    app.dispatch(MoveOrCopySheet);
+    app.dispatch(MoveCopyDown);
+    assert_eq!(selected(&mut app), Some(1));
+    app.dispatch(MoveCopyUp);
+    assert_eq!(selected(&mut app), Some(0));
+    app.dispatch(MoveCopyPageDown);
+    assert_eq!(selected(&mut app), Some(3));
+    app.dispatch(MoveCopyPageUp);
+    assert_eq!(selected(&mut app), Some(0));
+    app.dispatch(MoveCopyLast);
+    assert_eq!(selected(&mut app), Some(3));
+    app.dispatch(MoveCopyFirst);
+    assert_eq!(selected(&mut app), Some(0));
+    assert_eq!(copies(&mut app), Some(false));
+    app.dispatch(ToggleMoveCopy);
+    assert_eq!(copies(&mut app), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_changed_sheet_list_closes_the_dialog_with_no_change(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    let mut before = names(&mut app);
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+    app.dispatch(NewSheet);
+    assert!(!is_open(&mut app));
+    before.push(names(&mut app).last().cloned().unwrap());
+    assert_eq!(names(&mut app), before);
+    app.dispatch(ConfirmMoveOrCopy);
+    assert_eq!(names(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn a_blocked_edit_refuses_to_open_and_to_confirm(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    let before = names(&mut app);
+    block_editing(&mut app);
+    app.dispatch(MoveOrCopySheet);
+    assert!(!is_open(&mut app));
+    unblock_editing(&mut app);
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+    choose(&mut app, 2, false);
+    block_editing(&mut app);
+    app.dispatch(ConfirmMoveOrCopy);
+    assert!(!is_open(&mut app));
+    assert_eq!(names(&mut app), before);
+    unblock_editing(&mut app);
+}
+
+#[gpui_kit::test]
+fn choosing_from_the_palette_commits_an_open_cell_edit_first(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    app.select("A1");
+    app.update_in(|workspace, _, cx| {
+        let pos = workspace.grid.read(cx).selection().active;
+        workspace.grid.update(cx, |grid, cx| {
+            grid.begin_edit(pos, "9".to_string(), 1, EditMode::Enter, cx);
+        });
+    });
+    block_editing(&mut app);
+    app.dispatch(MoveOrCopySheet);
+    assert!(!is_open(&mut app));
+    assert_eq!(app.input("A1"), "");
+    unblock_editing(&mut app);
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+    assert_eq!(app.input("A1"), "9");
+}
+
+#[gpui_kit::test]
+fn read_only_refuses_with_a_notice_and_no_dialog(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().read_only = true;
+    });
+    app.dispatch(MoveOrCopySheet);
+    assert!(!is_open(&mut app));
+    assert!(
+        app.notice_texts()
+            .iter()
+            .any(|notice| notice == t!("notice.read_only_refused"))
+    );
+    app.update(|workspace, _| {
+        workspace.documents.active_mut().unwrap().read_only = false;
+    });
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+}
+
+#[gpui_kit::test]
+fn an_open_row_height_dialog_blocks_the_palette_path(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, three_sheets());
+    app.select("A1");
+    app.dispatch(RowHeight);
+    assert!(app.update(|workspace, _| workspace.size_dialog.is_some()));
+    app.dispatch(MoveOrCopySheet);
+    assert!(!is_open(&mut app));
+    app.dispatch(CloseLineSizeDialog);
+    app.dispatch(MoveOrCopySheet);
+    assert!(is_open(&mut app));
+}
