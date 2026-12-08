@@ -87,7 +87,6 @@ fn extreme(a: Option<f64>, b: Option<f64>, pick: fn(f64, f64) -> f64) -> Option<
     }
 }
 
-// What the selection holds in all, before it is clipped to the used area.
 pub fn cells_in(areas: &[Range]) -> u64 {
     areas.iter().map(Range::cell_count).sum()
 }
@@ -392,6 +391,7 @@ mod tests {
         assert_eq!(many.count, once.count * 50);
         assert_eq!(many.sum, once.sum * 50.0);
     }
+
     #[test]
     fn a_large_selection_adds_up_across_threads() {
         let mut workbook = Workbook::new_empty().unwrap();
