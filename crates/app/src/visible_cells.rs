@@ -134,6 +134,18 @@ impl CopyShape {
     }
 
     // The number of rectangles `blocks` would build, known without building them.
+    pub fn touches(&self, range: Range) -> bool {
+        let rows = self
+            .rows
+            .iter()
+            .any(|(first, last)| *first <= range.end.row && range.start.row <= *last);
+        let cols = self
+            .cols
+            .iter()
+            .any(|(first, last)| *first <= range.end.col && range.start.col <= *last);
+        rows && cols
+    }
+
     pub fn block_count(&self) -> u64 {
         self.rows.len() as u64 * self.cols.len() as u64
     }

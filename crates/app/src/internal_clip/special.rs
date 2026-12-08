@@ -199,7 +199,8 @@ impl InternalClip {
             return Err(Refusal::Shape { rows, cols });
         };
         if orientation == Orientation::Transposed {
-            let over_the_source = self.sheet == sheet && target.intersects(&self.range);
+            // The gaps between the copied areas were never copied, so they are not the source.
+            let over_the_source = self.sheet == sheet && self.shape.touches(target);
             let over_merged = merges
                 .target
                 .iter()
