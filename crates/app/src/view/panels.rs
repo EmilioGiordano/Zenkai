@@ -27,7 +27,7 @@ impl PanelsState {
             widths: PanelWidths::default(),
             side_split: SideSplit::default(),
             dragging: None,
-            sidebar_edge: cx.focus_handle().tab_stop(true),
+            sidebar_edge: cx.focus_handle(),
             chat_edge: cx.focus_handle().tab_stop(true),
         }
     }
