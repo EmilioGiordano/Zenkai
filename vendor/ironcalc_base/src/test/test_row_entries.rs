@@ -69,8 +69,8 @@ fn random_entries(random: &mut Random, styles: &[i32; 3]) -> Vec<Row> {
     (0..random.below(16))
         .map(|_| Row {
             r: random.below(HIGHEST_ROW as u64 + 1),
-            height: [10.0, 20.0, 30.0][random.below(3) as usize],
-            has_height: false,
+            height: [10.0, 14.5, 16.0, 20.0, 30.0][random.below(5) as usize],
+            has_height: random.flag(),
             custom_format: random.flag(),
             custom_height: random.flag(),
             s: styles[random.below(3) as usize],

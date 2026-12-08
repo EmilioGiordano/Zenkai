@@ -202,11 +202,12 @@ fn row(r: i32, height: f64, hidden: bool) -> Row {
     }
 }
 
+// As both readers make a row the file gives no `ht`.
 fn without_height(r: i32, hidden: bool) -> Row {
     Row {
         has_height: false,
         custom_height: false,
-        ..row(r, 25.0 / 1.5625, hidden)
+        ..row(r, 14.5, hidden)
     }
 }
 

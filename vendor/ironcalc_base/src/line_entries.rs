@@ -150,20 +150,21 @@ impl Worksheet {
     }
 
     /// Takes back the entries of `rows`, which were just shown, that say nothing any more,
-    /// and lists them in row order. A row whose entry a file repeats keeps it.
-    pub(crate) fn drop_bare_rows(&mut self, rows: &[i32]) -> Vec<i32> {
+    /// and lists them, as they stood, in row order. A row whose entry a file repeats keeps it.
+    pub(crate) fn drop_bare_rows(&mut self, rows: &[i32]) -> Vec<Row> {
         let wanted: HashSet<i32> = rows.iter().copied().collect();
         let index = RowIndex::of(&self.rows);
-        let mut dropped: Vec<i32> = index
+        let mut dropped: Vec<Row> = index
             .first
             .iter()
             .filter(|(row, entry)| {
                 wanted.contains(row) && entry.is_bare() && !index.repeated.contains(row)
             })
-            .map(|(row, _)| *row)
+            .map(|(_, entry)| (*entry).clone())
             .collect();
-        dropped.sort_unstable();
-        self.remove_row_entries(&dropped);
+        dropped.sort_by_key(|entry| entry.r);
+        let removed: Vec<i32> = dropped.iter().map(|entry| entry.r).collect();
+        self.remove_row_entries(&removed);
         dropped
     }
 
