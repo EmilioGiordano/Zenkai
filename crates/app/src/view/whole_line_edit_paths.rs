@@ -220,6 +220,7 @@ fn paste_values_of_several_whole_columns_lands_side_by_side_at_the_active_cell(
     app.select("H2:H2");
     app.press("ctrl-shift-v");
     assert_pasted_at_h2(&mut app);
+    assert_eq!(areas(&mut app), vec![range("H2:J9")]);
 }
 
 fn paste_special(app: &mut Harness<'_>, content: Content, operation: Operation) {
@@ -329,4 +330,53 @@ fn a_paste_refused_in_a_read_only_workbook_keeps_the_frames_and_the_selection(
         assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
         assert_eq!(app.input("H2"), "");
     }
+}
+
+#[gpui_kit::test]
+fn paste_special_of_whole_columns_over_whole_columns_lands_once_at_their_start(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, lettered());
+    copy_columns_b_c_and_e(&mut app);
+    app.select_areas(&[&columns("H", "M")]);
+    paste_special(&mut app, Content::Values, Operation::None);
+    assert_eq!(
+        ["H1", "I1", "J1", "J8", "K1", "H9", "M1"].map(|a1| app.input(a1)),
+        ["b1", "c1", "e1", "e8", "", "", ""]
+    );
+}
+
+#[gpui_kit::test]
+fn an_insert_refused_in_a_read_only_workbook_keeps_the_frames_and_the_clip(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, lettered());
+    copy_columns_b_c_and_e(&mut app);
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.read_only = true;
+        }
+    });
+    app.dispatch(actions::InsertColumns);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.read_only_refused").to_string())
+    );
+    let copied = vec![range(&columns("B", "C")), range(&columns("E", "E"))];
+    assert_eq!(frames(&mut app), copied);
+    assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
+    assert_eq!(app.input("B1"), "b1");
+}
+
+#[gpui_kit::test]
+fn the_whole_sheet_among_the_areas_shows_the_whole_lines_card(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    let depth = undo_depth(&mut app);
+    app.select_areas(&["A1:XFD1048576", &columns("B", "B")]);
+    app.dispatch(actions::InsertColumns);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.select_rows_or_columns").to_string())
+    );
+    assert_eq!(undo_depth(&mut app), depth);
 }
