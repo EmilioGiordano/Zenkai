@@ -71,9 +71,12 @@ mod fill_series_run;
 #[cfg(test)]
 mod filter_paths;
 mod filters;
+#[cfg(test)]
+mod find_all_paths;
 mod find_bar;
 mod find_controls;
 mod find_jobs;
+mod find_list;
 #[cfg(test)]
 mod find_paths;
 mod find_render;
@@ -180,7 +183,7 @@ use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
 use crate::filter::texts::records_found;
 use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
-use crate::find::FindMemory;
+use crate::find::{FindBar, FindMemory};
 use crate::focus_ring;
 use crate::font_draft::STANDARD_SIZES;
 use crate::font_names::SystemFonts;
@@ -4311,6 +4314,11 @@ impl Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    // With Find All's list open the grid keeps its header and four rows; the
+                    // list shrinks first.
+                    .when(self.find_bar().is_some_and(FindBar::list_shown), |area| {
+                        area.min_h(rem_px(118.0))
+                    })
                     .child(
                         div()
                             .id("grid-area")

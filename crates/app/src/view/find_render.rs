@@ -10,7 +10,7 @@ use super::Workspace;
 use super::dialog_button::{ButtonLook, dialog_button, disabled_dialog_button};
 use super::dialog_controls::{FieldState, announce_disabled, text_field};
 use crate::actions::{
-    CancelFind, CloseFind, FindNext, ReplaceAllMatches, ReplaceMatch, ToggleFindOptions,
+    CancelFind, CloseFind, FindAll, FindNext, ReplaceAllMatches, ReplaceMatch, ToggleFindOptions,
 };
 use crate::calm::{Calm, FieldMode, field_surface};
 use crate::find::{FindBar, Job, Mode, OptionsRow, Tone};
@@ -133,9 +133,10 @@ fn message_row(bar: &FindBar, facts: Facts, cx: &App) -> Stateful<Div> {
         .message
         .text(bar.row)
         .or_else(|| {
-            bar.results
-                .as_ref()
-                .map(|results| (Tone::Info, results.status()))
+            bar.results.as_ref().map(|results| match results.list {
+                Some(_) => results.count_line(),
+                None => (Tone::Info, results.status()),
+            })
         })
         .or_else(|| {
             (bar.mode == Mode::Replace && facts.read_only)
@@ -220,7 +221,8 @@ impl Workspace {
                     .items_center()
                     .child(message_row(bar, facts, cx))
                     .child(find_buttons(bar, facts, window, cx)),
-            );
+            )
+            .children(self.render_find_list(bar, window, cx));
         Some(panel.into_any_element())
     }
 
@@ -314,6 +316,14 @@ fn find_buttons(bar: &FindBar, facts: Facts, window: &Window, cx: &App) -> Div {
                 || Box::new(ReplaceMatch),
             ))
         })
+        .child(button(
+            "find-all",
+            t!("find.find_all"),
+            &bar.focus.find_all,
+            ButtonLook::Standard,
+            usable,
+            || Box::new(FindAll),
+        ))
         .child(button(
             "find-next",
             t!("find.find_next"),

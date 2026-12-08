@@ -6,8 +6,8 @@ use zenkai_types::WorkbookId;
 
 use super::Workspace;
 use crate::actions::{
-    CancelFind, CloseFind, Find, FindNext, FindPrevious, FocusNextControl, FocusPreviousControl,
-    Replace, ReplaceAllMatches, ReplaceMatch, ToggleFindOptions,
+    CancelFind, CloseFind, Find, FindAll, FindNext, FindPrevious, FocusNextControl,
+    FocusPreviousControl, Replace, ReplaceAllMatches, ReplaceMatch, ToggleFindOptions,
 };
 use crate::find::{
     Direction, FindBar, FindCombo, FindFocus, Job, Message, Mode, OpenList, OptionsRow,
@@ -381,6 +381,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ReplaceAllMatches, window, cx| {
                 this.replace_all_matches(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &FindAll, window, cx| this.find_all(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleFindOptions, window, cx| {
                 this.toggle_find_options(window, cx)
             }))
