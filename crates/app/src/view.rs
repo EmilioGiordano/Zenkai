@@ -72,10 +72,12 @@ mod fill_series_run;
 mod filter_paths;
 mod filters;
 mod find_bar;
+mod find_controls;
 mod find_jobs;
 #[cfg(test)]
 mod find_paths;
 mod find_render;
+mod find_replace;
 #[cfg(test)]
 mod focus_ring_paths;
 mod format_alignment_tab;
