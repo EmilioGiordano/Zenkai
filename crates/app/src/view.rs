@@ -17,7 +17,7 @@ use zenkai_engine::{
 };
 use zenkai_grid::{
     CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
-    MAX_TYPED_PREVIEW_CELLS, SheetView,
+    MAX_TYPED_PREVIEW_CELLS, SheetView, spans_all_columns, spans_all_rows,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -277,9 +277,7 @@ fn sort_verdict(workspace: &Workspace, _: &App) -> Verdict {
 }
 
 fn selection_edit(change: LineChange, selection: Range) -> Option<StructureEdit> {
-    let whole_columns = selection.rows() == zenkai_types::MAX_ROWS;
-    let whole_rows = selection.cols() == zenkai_types::MAX_COLS;
-    match (whole_columns, whole_rows) {
+    match (spans_all_rows(&selection), spans_all_columns(&selection)) {
         (true, false) => Some(StructureEdit::Lines(LineAxis::Column, change)),
         (false, true) => Some(StructureEdit::Lines(LineAxis::Row, change)),
         _ => None,
@@ -3559,8 +3557,8 @@ impl Workspace {
         };
         let rows = selection.rows();
         let cols = selection.cols();
-        let whole_sheet_rows = rows == zenkai_types::MAX_ROWS;
-        let whole_sheet_cols = cols == zenkai_types::MAX_COLS;
+        let whole_sheet_rows = spans_all_rows(&selection);
+        let whole_sheet_cols = spans_all_columns(&selection);
         let refused = match action {
             StructureEdit::Lines(LineAxis::Row, _) => whole_sheet_rows,
             StructureEdit::Lines(LineAxis::Column, _) => whole_sheet_cols,
