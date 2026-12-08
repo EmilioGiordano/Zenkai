@@ -2871,14 +2871,21 @@ impl Workspace {
         }
     }
 
-    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if cut
-            && self
-                .documents
-                .sheet_on_screen()
-                .is_some_and(|document| document.read_only)
-        {
+    // Checked before anything changes, so a refused command keeps the copy frames and the
+    // selection as they were.
+    fn refuse_read_only(&mut self, cx: &mut Context<Self>) -> bool {
+        let read_only = self
+            .documents
+            .sheet_on_screen()
+            .is_some_and(|document| document.read_only);
+        if read_only {
             self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+        }
+        read_only
+    }
+
+    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if cut && self.refuse_read_only(cx) {
             return;
         }
         let lines = if cut {
@@ -3035,6 +3042,9 @@ impl Workspace {
         let Some(selection) = self.single_area(cx) else {
             return;
         };
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3089,18 +3099,26 @@ impl Workspace {
             }
             PasteRoute::Plain => {}
         }
-        if let Some(rows) = external {
-            self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));
-        }
         let cut_source = internal
             .as_ref()
             .filter(|clip| clip.cut)
             .map(|clip| clip.range);
-        if let Some(clip) = internal {
-            let keep = (!clip.cut).then(|| clip.clone());
-            self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
-            // Pasting a copy keeps copy mode, so the same cells can be pasted again.
-            self.clipboard_source = keep;
+        let written = match (internal, external) {
+            (Some(clip), _) => {
+                let kept = Arc::clone(&clip);
+                let written = self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
+                // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
+                // paste that was refused keeps a cut too.
+                self.clipboard_source = (!written || !kept.cut).then_some(kept);
+                written
+            }
+            (None, Some(rows)) => {
+                self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows))
+            }
+            (None, None) => false,
+        };
+        if !written {
+            return;
         }
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         if let Some(source) = cut_source {
@@ -3176,6 +3194,9 @@ impl Workspace {
         let Some(selection) = self.single_area(cx) else {
             return;
         };
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3223,7 +3244,7 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            self.edit(window, cx, move |wb| {
+            let written = self.edit(window, cx, move |wb| {
                 let rows = match source {
                     Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
@@ -3235,18 +3256,24 @@ impl Workspace {
                     .unwrap_or_default();
                 wb.fill_with(sheet, origin, &value, selection)
             });
+            if !written {
+                return;
+            }
             self.clipboard_source = keep;
             self.forget_review_range(sheet, selection, cx);
             self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
             return;
         }
-        self.edit(window, cx, move |wb| {
+        let written = self.edit(window, cx, move |wb| {
             let rows = match source {
                 Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
             };
             wb.set_inputs(sheet, origin, &rows)
         });
+        if !written {
+            return;
+        }
         self.clipboard_source = keep;
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         self.grid.update(cx, |grid, cx| {
