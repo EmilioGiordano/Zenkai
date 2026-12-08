@@ -17,19 +17,6 @@ const ORDER: [Pane; 6] = [
     Pane::Chat,
 ];
 
-impl Pane {
-    fn index(self) -> usize {
-        match self {
-            Pane::Grid => 0,
-            Pane::Toolbar => 1,
-            Pane::FormulaBar => 2,
-            Pane::SheetTabs => 3,
-            Pane::Sidebar => 4,
-            Pane::Chat => 5,
-        }
-    }
-}
-
 // The panes that are drawn and can hold the focus beyond the three that always are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
@@ -57,16 +44,18 @@ pub(crate) enum Step {
 
 // The grid is always shown, so the walk ends at the latest on the pane it started from.
 pub(crate) fn step(from: Pane, shown: Shown, step: Step) -> Pane {
-    let mut index = from.index();
-    loop {
-        index = match step {
-            Step::Next => (index + 1) % ORDER.len(),
-            Step::Previous => (index + ORDER.len() - 1) % ORDER.len(),
-        };
-        if shown.includes(ORDER[index]) {
-            return ORDER[index];
-        }
+    match step {
+        Step::Next => first_shown_after(ORDER.iter().cycle(), from, shown),
+        Step::Previous => first_shown_after(ORDER.iter().rev().cycle(), from, shown),
     }
+}
+
+fn first_shown_after<'a>(walk: impl Iterator<Item = &'a Pane>, from: Pane, shown: Shown) -> Pane {
+    walk.skip_while(|pane| **pane != from)
+        .skip(1)
+        .find(|pane| shown.includes(**pane))
+        .copied()
+        .unwrap_or(from)
 }
 
 #[cfg(test)]
