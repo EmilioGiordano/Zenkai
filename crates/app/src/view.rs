@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -183,7 +184,7 @@ use crate::failure::{Failure, offer_another_location, save_failure};
 use crate::files;
 use crate::filter::texts::records_found;
 use crate::filter::visible::{PasteAction, PasteRoute, filtered_out, paste_route};
-use crate::find::{FindBar, FindMemory};
+use crate::find::FindMemory;
 use crate::focus_ring;
 use crate::font_draft::STANDARD_SIZES;
 use crate::font_names::SystemFonts;
@@ -440,6 +441,10 @@ pub struct Workspace {
     close_dialog: Option<close_dialog::CloseDialog>,
     // The next edit batch shows no Calculating label or pill: its job shows its own progress.
     quiet_next_batch: bool,
+    // The height Find All's list and the grid share, measured a frame late, and the list's
+    // height in the frame drawn last; the list takes what leaves the grid five rows.
+    find_room: Option<Pixels>,
+    find_list_drawn: Rc<Cell<Pixels>>,
     prompts: PromptGate,
     saved_session: Option<Session>,
     unwritten_session: Option<(PathBuf, Session, SaveOrder)>,
@@ -719,6 +724,8 @@ impl Workspace {
             departure: None,
             close_dialog: None,
             quiet_next_batch: false,
+            find_room: None,
+            find_list_drawn: Rc::default(),
             prompts: PromptGate::default(),
             saved_session: None,
             unwritten_session: None,
@@ -4314,11 +4321,6 @@ impl Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    // With Find All's list open the grid keeps its header and four rows; the
-                    // list shrinks first.
-                    .when(self.find_bar().is_some_and(FindBar::list_shown), |area| {
-                        area.min_h(rem_px(118.0))
-                    })
                     .child(
                         div()
                             .id("grid-area")
@@ -4327,6 +4329,7 @@ impl Workspace {
                             .min_w_0()
                             .h_full()
                             .child(self.grid.clone())
+                            .child(self.measure_find_room(cx))
                             .children(self.render_review_popover(cx))
                             .children(self.render_error_tag(cx))
                             .children(self.render_error_menu(cx))

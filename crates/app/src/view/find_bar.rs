@@ -333,6 +333,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let list = self
+            .find_bar()
+            .and_then(|bar| self.find_list_height(bar, window))
+            .is_some();
         let Some(document) = self.documents.active_mut() else {
             return;
         };
@@ -342,7 +346,8 @@ impl Workspace {
         };
         bar.open_list = None;
         let has_query = !bar.input.read(cx).value().is_empty();
-        let (focus, stops) = (bar.focus.bar.clone(), bar.tab_stops(has_query, read_only));
+        let stops = bar.tab_stops(has_query, read_only, list);
+        let focus = bar.focus.bar.clone();
         crate::dialog_focus::cycle(&focus, stops, forward, window, cx);
         cx.notify();
     }

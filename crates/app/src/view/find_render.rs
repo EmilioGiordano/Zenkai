@@ -167,6 +167,8 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // No list drawn unless the list sets its height below.
+        self.find_list_drawn.set(Pixels::default());
         let document = self.documents.active()?;
         let bar = document.find.as_ref()?;
         let calm = Calm::of(cx);

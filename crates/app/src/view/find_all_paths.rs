@@ -223,3 +223,22 @@ fn tab_reaches_find_all_and_the_list(cx: &mut TestAppContext) {
     });
     assert!(app.is_focused(&input));
 }
+
+#[gpui_kit::test]
+fn a_window_too_short_for_the_list_and_the_grid_hides_the_list(cx: &mut TestAppContext) {
+    let values = vec!["North"; 20];
+    let mut app = Harness::open(cx, column(&values));
+    find(&mut app, "north");
+    app.dispatch(actions::FindAll);
+    let shown = |app: &mut Harness<'_>| app.drawn_bounds("find-results").is_some();
+    app.resize_height(800.0);
+    assert!(shown(&mut app));
+    app.resize_height(300.0);
+    assert!(!shown(&mut app), "the grid keeps its five rows");
+    assert!(
+        listed(&mut app).is_some(),
+        "Find Next still has the matches"
+    );
+    app.resize_height(800.0);
+    assert!(shown(&mut app));
+}

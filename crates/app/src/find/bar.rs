@@ -273,12 +273,6 @@ pub struct FindBar {
 }
 
 impl FindBar {
-    pub fn list_shown(&self) -> bool {
-        self.results
-            .as_ref()
-            .is_some_and(|results| results.list.is_some())
-    }
-
     pub fn replace_enabled(&self, read_only: bool) -> bool {
         self.mode == Mode::Replace && !read_only
     }
@@ -299,7 +293,7 @@ impl FindBar {
 
     // How many controls Tab visits, in the order they are drawn; disabled ones are skipped and
     // a busy bar locks every control but Cancel.
-    pub fn tab_stops(&self, has_query: bool, read_only: bool) -> usize {
+    pub fn tab_stops(&self, has_query: bool, read_only: bool, list: bool) -> usize {
         if self.job.is_busy_shown() {
             return 1;
         }
@@ -312,8 +306,7 @@ impl FindBar {
         let fields = 2 + usize::from(replace);
         let replace_buttons = if replace && has_query { 2 } else { 0 };
         let find_buttons = if has_query { 2 } else { 0 };
-        let list = usize::from(self.list_shown());
-        fields + options + replace_buttons + find_buttons + 1 + list
+        fields + options + replace_buttons + find_buttons + 1 + usize::from(list)
     }
 }
 

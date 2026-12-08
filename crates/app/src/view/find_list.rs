@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::*;
@@ -16,8 +17,10 @@ const ROW_HEIGHT: f32 = 24.0;
 // Eight rows under the header; past that the list scrolls inside.
 const MAX_HEIGHT: f32 = 218.0;
 const PAGE_ROWS: usize = 8;
-// The header and two rows: the list never shrinks below this.
+// The header and two rows: below this the list is not shown at all.
 const MIN_HEIGHT: f32 = 74.0;
+// The grid's header and four rows, which the list never takes.
+const GRID_KEEPS: f32 = 118.0;
 // Book, Sheet, Name, Cell and Value; Formula takes the rest.
 const COLUMN_WIDTHS: [f32; 5] = [150.0, 100.0, 120.0, 64.0, 230.0];
 const MONO: &str = "IBM Plex Mono";
@@ -51,6 +54,49 @@ fn column_cell(text: impl Into<SharedString>) -> Div {
 }
 
 impl Workspace {
+    // The list's height: its rows up to eight, less whatever would leave the grid under five
+    // rows; None when that is under the header and two rows, and the list is not shown.
+    pub(super) fn find_list_height(&self, bar: &FindBar, window: &Window) -> Option<Pixels> {
+        let list = bar.results.as_ref()?.list.as_ref()?;
+        let rem = window.rem_size();
+        let pixels = |value: f32| rem_px(value).to_pixels(rem);
+        let rows = HEADER_HEIGHT + ROW_HEIGHT * list.rows.len() as f32;
+        let content = pixels(rows.min(MAX_HEIGHT));
+        let height = match self.find_room {
+            Some(room) => content.min(room - pixels(GRID_KEEPS)),
+            None => content,
+        };
+        (height >= content.min(pixels(MIN_HEIGHT))).then_some(height)
+    }
+
+    // Reads the grid's height after layout; a change redraws once so the list fits the room.
+    pub(super) fn measure_find_room(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = cx.entity().downgrade();
+        let drawn = Rc::clone(&self.find_list_drawn);
+        canvas(
+            move |bounds, _, _| bounds.size.height,
+            move |_, grid, _, cx| {
+                let room = grid + drawn.get();
+                cx.defer(move |cx| {
+                    let updated = workspace.update(cx, |this, cx| {
+                        let moved = this
+                            .find_room
+                            .is_none_or(|old| (f32::from(old) - f32::from(room)).abs() > 0.5);
+                        if moved {
+                            this.find_room = Some(room);
+                            cx.notify();
+                        }
+                    });
+                    if let Err(error) = updated {
+                        tracing::debug!(%error, "workspace closed before the grid was measured");
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     // The match at `index` becomes the current one, for the list and Find Next alike.
     fn select_find_row(&mut self, index: usize) -> Option<Found> {
         let results = self.find_bar_mut()?.results.as_mut()?;
@@ -178,12 +224,13 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let height = self.find_list_height(bar, window);
+        self.find_list_drawn.set(height.unwrap_or_default());
+        let height = height?;
         let results = bar.results.as_ref()?;
         let list = results.list.as_ref()?;
         let calm = Calm::of(cx);
         let count = list.rows.len();
-        let content = HEADER_HEIGHT + ROW_HEIGHT * count as f32;
-        let height = content.min(MAX_HEIGHT);
         let focus = &bar.focus.results;
         let ring = keyboard_focus(focus, window, cx);
         let header = columns(
@@ -227,15 +274,14 @@ impl Workspace {
         });
         let element = v_flex()
             .id("find-results")
+            .debug_selector(|| "find-results".to_string())
             .role(Role::Grid)
             .aria_label(t!("find.results_name"))
             .track_focus(focus)
             .relative()
             .w_full()
-            .h(rem_px(height))
-            .min_h(rem_px(height.min(MIN_HEIGHT)))
-            .max_h(rem_px(MAX_HEIGHT))
-            .flex_shrink(1.0)
+            .h(height)
+            .flex_none()
             .bg(calm.field_bg)
             .border_t_1()
             .border_color(calm.hairline)
