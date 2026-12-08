@@ -284,7 +284,7 @@ impl Workspace {
                         this.land_on_match(found, window, cx);
                     }
                     if refocus {
-                        this.focus_find_field(window, cx);
+                        this.return_to_find_field(window, cx);
                     }
                 })
             });

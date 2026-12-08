@@ -212,7 +212,7 @@ impl Workspace {
             self.land_on_match(found, window, cx);
         }
         if busy_was_shown || cancelled {
-            self.focus_find_field(window, cx);
+            self.return_to_find_field(window, cx);
         }
         // The workbook changed while it was read: what was found describes cells gone, so the
         // step runs again on the cells as they are now.

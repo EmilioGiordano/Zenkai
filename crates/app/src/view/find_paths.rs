@@ -444,6 +444,11 @@ fn a_cancel_before_the_busy_state_returns_to_find_what(cx: &mut TestAppContext) 
     app.settle();
     assert_eq!(message(&mut app), Message::ReplaceCancelled);
     assert!(field_focused(&mut app));
+    let (cursor, end) = app.update(|workspace, cx| {
+        let input = workspace.find_bar().unwrap().input.read(cx);
+        (input.cursor(), input.value().len())
+    });
+    assert_eq!(cursor, end);
 }
 
 #[gpui_kit::test]

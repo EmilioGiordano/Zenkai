@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, Position};
 use gpui_kit::*;
 use zenkai_types::WorkbookId;
 
@@ -153,6 +153,16 @@ impl Workspace {
         input.update(cx, |state, cx| {
             state.select_all(window, cx);
             state.focus(window, cx);
+        });
+    }
+
+    // After a job Find what gets the focus back with the caret at the end, as Excel leaves it.
+    pub(super) fn return_to_find_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.find_bar().map(|bar| bar.input.clone()) else {
+            return;
+        };
+        input.update(cx, |state, cx| {
+            state.set_cursor_position(Position::new(0, u32::MAX), window, cx)
         });
     }
 
