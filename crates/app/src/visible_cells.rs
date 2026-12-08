@@ -1,5 +1,7 @@
 use zenkai_grid::Layout;
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx};
+use zenkai_types::{CellPos, ColIdx, LineAxis, Range, RowIdx};
+
+use crate::line_size::Lines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyScope {
@@ -26,11 +28,42 @@ impl CopyShape {
     // The one place that says which hidden lines a copy leaves out. Excel's plain copy takes
     // manually hidden lines and skips rows a filter hides, which `leaving_out_rows` removes.
     pub fn of(range: Range, scope: CopyScope, layout: &Layout) -> CopyShape {
-        match scope {
-            CopyScope::Plain => CopyShape::whole(range),
-            CopyScope::VisibleOnly => CopyShape {
-                rows: layout.shown_row_runs(range.start.row, range.end.row),
-                cols: layout.shown_col_runs(range.start.col, range.end.col),
+        CopyShape {
+            rows: row_runs(range.start.row, range.end.row, scope, layout),
+            cols: col_runs(range.start.col, range.end.col, scope, layout),
+        }
+    }
+
+    // Several whole rows or whole columns, already merged and in sheet order: they paste
+    // next to each other with no gap where one area ended.
+    pub fn of_lines(
+        axis: LineAxis,
+        runs: &[Lines],
+        scope: CopyScope,
+        layout: &Layout,
+    ) -> CopyShape {
+        match axis {
+            LineAxis::Column => CopyShape {
+                rows: row_runs(RowIdx::default(), RowIdx::LAST, scope, layout),
+                cols: runs
+                    .iter()
+                    .flat_map(|run| {
+                        let first = ColIdx::clamped(i64::from(run.first));
+                        let last = ColIdx::clamped(i64::from(run.last));
+                        col_runs(first, last, scope, layout)
+                    })
+                    .collect(),
+            },
+            LineAxis::Row => CopyShape {
+                rows: runs
+                    .iter()
+                    .flat_map(|run| {
+                        let first = RowIdx::clamped(i64::from(run.first));
+                        let last = RowIdx::clamped(i64::from(run.last));
+                        row_runs(first, last, scope, layout)
+                    })
+                    .collect(),
+                cols: col_runs(ColIdx::default(), ColIdx::LAST, scope, layout),
             },
         }
     }
@@ -158,6 +191,30 @@ impl CopyShape {
             row_offset += last_row.get() - first_row.get() + 1;
         }
         blocks
+    }
+}
+
+fn row_runs(
+    first: RowIdx,
+    last: RowIdx,
+    scope: CopyScope,
+    layout: &Layout,
+) -> Vec<(RowIdx, RowIdx)> {
+    match scope {
+        CopyScope::Plain => vec![(first, last)],
+        CopyScope::VisibleOnly => layout.shown_row_runs(first, last),
+    }
+}
+
+fn col_runs(
+    first: ColIdx,
+    last: ColIdx,
+    scope: CopyScope,
+    layout: &Layout,
+) -> Vec<(ColIdx, ColIdx)> {
+    match scope {
+        CopyScope::Plain => vec![(first, last)],
+        CopyScope::VisibleOnly => layout.shown_col_runs(first, last),
     }
 }
 
@@ -398,6 +455,43 @@ mod tests {
         assert_eq!(shape.block_count(), 20_000 * 100);
         assert_eq!(shape.row_count(), 20_000);
         assert_eq!(shape.col_count(), 100);
+    }
+
+    #[test]
+    fn several_whole_columns_paste_side_by_side_without_the_gap_between_them() {
+        let layout = layout_hiding(&[], &[]);
+        let runs = [
+            Lines::of(LineAxis::Column, range("B1:C1048576")),
+            Lines::of(LineAxis::Column, range("F1:F1048576")),
+        ];
+        let shape = CopyShape::of_lines(LineAxis::Column, &runs, CopyScope::Plain, &layout);
+        assert_eq!(col_numbers(&shape), vec![2, 3, 6]);
+        assert_eq!(shape.row_count(), 1_048_576);
+        assert_eq!(shape.block_count(), 2);
+        let offsets: Vec<(Range, u32, u16)> = shape
+            .blocks()
+            .into_iter()
+            .map(|block| (block.source, block.row_offset, block.col_offset))
+            .collect();
+        assert_eq!(
+            offsets,
+            vec![(range("B1:C1048576"), 0, 0), (range("F1:F1048576"), 0, 2)]
+        );
+    }
+
+    #[test]
+    fn several_whole_rows_stack_and_visible_only_leaves_hidden_lines_out() {
+        let layout = layout_hiding(&[2], &[1]);
+        let runs = [
+            Lines::of(LineAxis::Row, range("A2:XFD4")),
+            Lines::of(LineAxis::Row, range("A8:XFD8")),
+        ];
+        let plain = CopyShape::of_lines(LineAxis::Row, &runs, CopyScope::Plain, &layout);
+        assert_eq!(row_numbers(&plain), vec![2, 3, 4, 8]);
+        assert_eq!(plain.col_count(), 16_384);
+        let visible = CopyShape::of_lines(LineAxis::Row, &runs, CopyScope::VisibleOnly, &layout);
+        assert_eq!(row_numbers(&visible), vec![2, 4, 8]);
+        assert_eq!(visible.col_count(), 16_383);
     }
 
     #[test]

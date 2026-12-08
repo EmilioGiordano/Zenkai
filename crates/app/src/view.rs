@@ -215,12 +215,15 @@ mod generate;
 #[cfg(test)]
 mod harness;
 mod lifecycle;
+mod line_edit;
 mod main_window;
 mod panels;
 mod prompt;
 mod search;
 mod sidebar;
 mod theme_picker;
+#[cfg(test)]
+mod whole_line_paths;
 mod workbooks;
 use crate::job_pill::{JobPill, LongJob, SHOW_AFTER};
 use gpui_kit::component::Icon;
@@ -2871,33 +2874,61 @@ impl Workspace {
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let Some(range) = self.single_area(cx) else {
+        if cut
+            && self
+                .documents
+                .sheet_on_screen()
+                .is_some_and(|document| document.read_only)
+        {
+            self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
             return;
+        }
+        let lines = if cut {
+            None
+        } else {
+            line_edit::copyable_lines(&self.selected_areas(cx))
+        };
+        let (range, marquee) = match &lines {
+            Some(lines) => (
+                lines.hull,
+                lines.runs.iter().map(|run| run.range()).collect::<Vec<_>>(),
+            ),
+            None => {
+                let Some(range) = self.single_area(cx) else {
+                    return;
+                };
+                (range, vec![range])
+            }
         };
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.copy_request += 1;
         let scope = self.visible_mark.copy_scope();
-        let shape = CopyShape::of(range, scope, self.grid.read(cx).layout())
-            .leaving_out_rows(filtered_out(self.filter_view()));
+        let layout = self.grid.read(cx).layout();
+        let shape = match &lines {
+            Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, scope, layout),
+            None => CopyShape::of(range, scope, layout),
+        }
+        .leaving_out_rows(filtered_out(self.filter_view()));
         let Some(document) = self.documents.active() else {
             return;
         };
         let sheet = document.sheet;
         // Several rectangles are several engine copies: they run off the UI thread.
         if shape.block_count() > 1 {
-            self.copy_in_background(range, shape, cut, cx);
+            self.copy_in_background(range, marquee, shape, cut, cx);
             return;
         }
         let outcome = document
             .workbook_mut()
             .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
-        self.finish_copy(outcome, range, cx);
+        self.finish_copy(outcome, &marquee, cx);
     }
 
     fn copy_in_background(
         &mut self,
         range: Range,
+        marquee: Vec<Range>,
         shape: CopyShape,
         cut: bool,
         cx: &mut Context<Self>,
@@ -2925,7 +2956,7 @@ impl Workspace {
             let update = this.update(cx, |this, cx| {
                 this.end_long_job(LongJob::Calculating, cx);
                 if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), range, cx);
+                    this.finish_copy(Some(outcome), &marquee, cx);
                 }
             });
             if let Err(error) = update {
@@ -2947,7 +2978,7 @@ impl Workspace {
     fn finish_copy(
         &mut self,
         outcome: Option<Result<CopyOutcome, EngineError>>,
-        range: Range,
+        marquee: &[Range],
         cx: &mut Context<Self>,
     ) {
         match outcome {
@@ -2972,7 +3003,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
                 self.clipboard_source = Some(Arc::new(clip));
                 self.grid
-                    .update(cx, |grid, cx| grid.set_marquee(&[range], cx));
+                    .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
             }
             Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
         }
@@ -3520,6 +3551,11 @@ impl Workspace {
         let selection = match action {
             StructureEdit::FreezePanes => self.primary_area(cx),
             _ => {
+                let areas = self.selected_areas(cx);
+                if areas.len() > 1 && self.documents.sheet_on_screen().is_some() {
+                    self.edit_lines_of_areas(action, areas, window, cx);
+                    return;
+                }
                 let Some(selection) = self.single_area(cx) else {
                     return;
                 };
@@ -3593,6 +3629,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.grid.read(cx).editor().is_some() {
+            return;
+        }
+        let areas = self.selected_areas(cx);
+        if let Some(axis) = line_edit::whole_lines_axis(&areas).filter(|_| areas.len() > 1) {
+            self.structure_edit(window, cx, line_edit::lines_edit(axis, insert));
             return;
         }
         let Some(selection) = self.single_area(cx) else {
