@@ -1913,9 +1913,9 @@ impl Workbook {
         Ok(())
     }
 
-    // `edit` must not fill, extend or move rows or columns: a fill opens its own undo step
-    // and the carried row data counts one move per step. Inside a step that is open, the
-    // edits join it.
+    // `edit` must not fill or extend: a fill opens its own undo step. It may move rows or
+    // columns; what those moves took is joined into the one entry of the step. Inside a
+    // step that is open, the edits join it.
     pub fn as_one_undo_step<T>(
         &mut self,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
@@ -1923,6 +1923,7 @@ impl Workbook {
         if self.model.is_edit_group_open() {
             return edit(self);
         }
+        let moves_before = self.carried.moves_taken();
         self.model
             .edit_keeping_cells(|model| {
                 model.begin_edit_group()?;
@@ -1937,6 +1938,7 @@ impl Workbook {
             .model
             .edit_keeping_cells(|model| model.end_edit_group())
             .map_err(rejected);
+        self.carried.join_moves_since(moves_before);
         self.settle_ignores();
         let value = edited?;
         ended?;
