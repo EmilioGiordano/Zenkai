@@ -282,3 +282,243 @@ fn with_format_cells_open_find_and_replace_change_nothing(cx: &mut TestAppContex
     assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
     assert!(app.update(|workspace, _| workspace.format_dialog.is_some()));
 }
+
+fn on_sheet(app: &mut Harness<'_>, sheet: SheetId, a1: &str) -> String {
+    let pos = CellPos::parse_a1(a1).unwrap();
+    app.with_workbook(|workbook, _| workbook.input(sheet, pos))
+}
+
+fn pick(app: &mut Harness<'_>, combo: FindCombo, index: usize) {
+    app.update_in_window(|workspace, window, cx| {
+        workspace.pick_find_item(combo, index, window, cx)
+    });
+}
+
+fn field_focused(app: &mut Harness<'_>) -> bool {
+    app.update_in(|workspace, window, cx| {
+        let input = workspace.find_bar().unwrap().input.clone();
+        input.read(cx).focus_handle(cx).is_focused(window)
+    })
+}
+
+#[gpui_kit::test]
+fn going_back_to_within_sheet_after_a_workbook_match_replaces_on_the_sheet_only(
+    cx: &mut TestAppContext,
+) {
+    let mut book = column(&["North"]);
+    let second = book.add_sheet().unwrap();
+    book.set_input(second, CellPos::parse_a1("B2").unwrap(), "North")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    open_replace(&mut app, "north", "Upper");
+    app.dispatch(actions::ToggleFindOptions);
+    pick(&mut app, FindCombo::Within, 1);
+    app.dispatch(actions::FindNext);
+    assert_eq!(active(&mut app), "B2");
+    pick(&mut app, FindCombo::Within, 0);
+    app.dispatch(actions::ReplaceAllMatches);
+    assert_eq!(on_sheet(&mut app, second, "B2"), "Upper");
+    assert_eq!(on_sheet(&mut app, SHEET, "A1"), "North");
+}
+
+#[gpui_kit::test]
+fn a_replace_shows_no_calculating_status_beside_the_bar(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    open_replace(&mut app, "north", "Upper");
+    app.dispatch_unsettled(actions::ReplaceAllMatches);
+    let busy = app.update(|workspace, _| workspace.busy.clone());
+    assert_eq!(busy, None);
+    app.settle();
+    assert_eq!(app.input("A1"), "Upper");
+    assert_eq!(app.update(|workspace, _| workspace.busy.clone()), None);
+}
+
+#[gpui_kit::test]
+fn find_and_replace_while_a_job_runs_change_nothing_and_keep_the_focus(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North", "South"]));
+    app.dispatch(actions::Find);
+    app.type_text("north");
+    app.dispatch_unsettled(actions::FindNext);
+    app.update_in(|workspace, window, cx| {
+        let close = workspace.find_bar().unwrap().focus.close.clone();
+        window.focus(&close, cx);
+    });
+    app.dispatch_unsettled(actions::Replace);
+    app.dispatch_unsettled(actions::Find);
+    let (mode, close_focused) = app.update_in(|workspace, window, _| {
+        let bar = workspace.find_bar().unwrap();
+        (bar.mode, bar.focus.close.is_focused(window))
+    });
+    assert_eq!(mode, crate::find::Mode::Find);
+    assert!(close_focused);
+    app.settle();
+}
+
+#[gpui_kit::test]
+fn a_replace_finished_after_a_tab_switch_leaves_the_new_tab_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North", "North", "North"]));
+    app.select("A1");
+    open_replace(&mut app, "north", "Upper");
+    app.dispatch_unsettled(actions::ReplaceMatch);
+    app.dispatch_unsettled(actions::NewWorkbook);
+    app.settle();
+    assert_eq!(active(&mut app), "A1");
+    assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
+}
+
+#[gpui_kit::test]
+fn replace_says_nothing_to_replace_when_nothing_matches_or_after_the_last(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["South", "North"]));
+    app.select("A2");
+    open_replace(&mut app, "north", "Upper");
+    app.dispatch(actions::ReplaceMatch);
+    assert_eq!(app.input("A2"), "Upper");
+    assert_eq!(message(&mut app), Message::NothingToReplace);
+    app.dispatch(actions::ReplaceMatch);
+    assert_eq!(message(&mut app), Message::NothingToReplace);
+}
+
+#[gpui_kit::test]
+fn a_refused_replace_keeps_the_cell_and_says_why(cx: &mut TestAppContext) {
+    // Nested past the engine's formula depth limit inside a formula.
+    let deep = format!("{}y{}", "(".repeat(300), ")".repeat(300));
+    let mut app = Harness::open(cx, column(&["=1+X", "X"]));
+    app.select("A1");
+    open_replace(&mut app, "x", &deep);
+    let notices = app.notice_texts().len();
+    app.dispatch(actions::ReplaceMatch);
+    assert_eq!(app.input("A1"), "=1+X");
+    assert!(app.notice_texts().len() > notices);
+}
+
+#[gpui_kit::test]
+fn a_click_outside_an_open_list_only_closes_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    app.dispatch(actions::Find);
+    app.dispatch(actions::ToggleFindOptions);
+    app.mouse_down_center("find-within");
+    let open =
+        |app: &mut Harness<'_>| app.update(|workspace, _| workspace.find_bar().unwrap().open_list);
+    assert!(open(&mut app).is_some());
+    app.mouse_down_center("find-search");
+    assert_eq!(open(&mut app), None);
+}
+
+#[gpui_kit::test]
+fn with_goal_seek_open_find_changes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["1", "=A1*2"]));
+    app.select("A2");
+    app.dispatch(actions::GoalSeek);
+    app.dispatch(actions::Find);
+    app.dispatch(actions::Replace);
+    assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
+}
+
+#[gpui_kit::test]
+fn clearing_find_what_asks_for_a_query_again(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    app.dispatch(actions::Find);
+    app.type_text("zebra");
+    app.press("enter");
+    assert_eq!(message(&mut app), Message::NotFound);
+    app.press("ctrl-a");
+    app.press("backspace");
+    assert_eq!(message(&mut app), Message::None);
+    app.type_text("north");
+    app.press("enter");
+    app.press("ctrl-a");
+    app.press("backspace");
+    assert!(app.update(|workspace, _| workspace.find_bar().unwrap().results.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_cancel_before_the_busy_state_returns_to_find_what(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    open_replace(&mut app, "north", "Upper");
+    app.update_in(|workspace, window, cx| {
+        let button = workspace.find_bar().unwrap().focus.replace_all.clone();
+        window.focus(&button, cx);
+    });
+    app.dispatch_unsettled(actions::ReplaceAllMatches);
+    app.dispatch_unsettled(actions::CloseFind);
+    app.settle();
+    assert_eq!(message(&mut app), Message::ReplaceCancelled);
+    assert!(field_focused(&mut app));
+}
+
+#[gpui_kit::test]
+fn enter_in_replace_with_finds_the_next_match_and_writes_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["South", "North"]));
+    app.select("A1");
+    open_replace(&mut app, "north", "Upper");
+    app.update_in_window(|workspace, window, cx| {
+        let replace = workspace.find_bar().unwrap().replace.clone();
+        replace.update(cx, |state, cx| state.focus(window, cx));
+    });
+    app.press("enter");
+    assert_eq!(active(&mut app), "A2");
+    assert_eq!(app.input("A2"), "North");
+}
+
+#[gpui_kit::test]
+fn find_next_over_the_workbook_crosses_to_the_next_sheet(cx: &mut TestAppContext) {
+    let mut book = column(&["North"]);
+    let second = book.add_sheet().unwrap();
+    book.set_input(second, CellPos::parse_a1("C3").unwrap(), "North")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.dispatch(actions::Find);
+    app.type_text("north");
+    app.dispatch(actions::ToggleFindOptions);
+    pick(&mut app, FindCombo::Within, 1);
+    app.dispatch(actions::FindNext);
+    let sheet = app.update(|workspace, _| workspace.documents.active().unwrap().sheet);
+    assert_eq!(sheet, second);
+    assert_eq!(active(&mut app), "C3");
+    app.dispatch(actions::FindNext);
+    let sheet = app.update(|workspace, _| workspace.documents.active().unwrap().sheet);
+    assert_eq!(sheet, SHEET);
+    assert_eq!(active(&mut app), "A1");
+}
+
+#[gpui_kit::test]
+fn escape_closes_an_open_list_then_cancels_a_job_then_the_bar(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    open_replace(&mut app, "north", "Upper");
+    app.dispatch(actions::ToggleFindOptions);
+    app.update_in_window(|workspace, window, cx| {
+        workspace.toggle_find_list(FindCombo::Within, window, cx)
+    });
+    app.dispatch(actions::CloseFind);
+    let bar_open =
+        |app: &mut Harness<'_>| app.update(|workspace, _| workspace.find_bar().is_some());
+    assert!(bar_open(&mut app));
+    assert!(app.update(|workspace, _| workspace.find_bar().unwrap().open_list.is_none()));
+    app.dispatch_unsettled(actions::ReplaceAllMatches);
+    app.dispatch_unsettled(actions::CloseFind);
+    app.settle();
+    assert!(bar_open(&mut app));
+    assert_eq!(app.input("A1"), "North");
+    app.dispatch(actions::CloseFind);
+    assert!(!bar_open(&mut app));
+}
+
+#[gpui_kit::test]
+fn tab_walks_the_bar_and_wraps(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["North"]));
+    app.dispatch(actions::Find);
+    app.type_text("north");
+    app.press("tab");
+    let options = app.update(|workspace, _| workspace.find_bar().unwrap().focus.options.clone());
+    assert!(app.is_focused(&options));
+    app.press("tab");
+    let next = app.update(|workspace, _| workspace.find_bar().unwrap().focus.find_next.clone());
+    assert!(app.is_focused(&next));
+    app.press("tab");
+    let close = app.update(|workspace, _| workspace.find_bar().unwrap().focus.close.clone());
+    assert!(app.is_focused(&close));
+    app.press("tab");
+    assert!(field_focused(&mut app));
+    app.press("shift-tab");
+    assert!(app.is_focused(&close));
+}
