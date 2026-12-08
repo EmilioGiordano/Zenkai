@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
+use super::matcher::Rewrite;
 use super::scan::{self, Cancelled};
 use super::{Found, LookIn, Matcher, Scope, Search};
 
@@ -38,16 +39,22 @@ pub enum Leftover {
 
 type Plan = Vec<(SheetId, Vec<(CellPos, String)>)>;
 
-// Every cell of the scope whose input changes, with the count of all of them; past the limit
-// the cells are only counted.
+struct Planned {
+    plan: Plan,
+    // Every cell whose input would change, the ones too long to write included.
+    count: usize,
+    too_long: usize,
+}
+
+// Every cell of the scope whose input changes; past the limit the cells are only counted.
 fn plan(
     workbook: &Workbook,
     matcher: &Matcher,
     with: &str,
     scope: &Scope,
     cancel: &AtomicBool,
-) -> Result<(Plan, usize), Cancelled> {
-    let mut count = 0;
+) -> Result<Planned, Cancelled> {
+    let (mut count, mut too_long) = (0, 0);
     let mut plan = Vec::new();
     for &sheet in scope.sheets() {
         let mut cells = Vec::new();
@@ -55,16 +62,27 @@ fn plan(
             if !scope.covers(pos) {
                 return;
             }
-            if let Some(replaced) = matcher.replaced(text, with) {
-                count += 1;
-                if count <= MAX_REPLACE_CELLS {
-                    cells.push((pos, replaced));
+            match matcher.rewrite(text, with) {
+                Rewrite::Unchanged => {}
+                Rewrite::TooLong => {
+                    count += 1;
+                    too_long += 1;
+                }
+                Rewrite::Text(replaced) => {
+                    count += 1;
+                    if count <= MAX_REPLACE_CELLS {
+                        cells.push((pos, replaced));
+                    }
                 }
             }
         })?;
         plan.push((sheet, cells));
     }
-    Ok((plan, count))
+    Ok(Planned {
+        plan,
+        count,
+        too_long,
+    })
 }
 
 // The engine refuses a whole batch for one cell it cannot take (a formula past its limits, a
@@ -96,7 +114,12 @@ pub fn replace_all(
     scope: &Scope,
     cancel: &AtomicBool,
 ) -> (Replaced, Result<(), EngineError>) {
-    let Ok((plan, count)) = plan(workbook, matcher, with, scope, cancel) else {
+    let Ok(Planned {
+        plan,
+        count,
+        too_long,
+    }) = plan(workbook, matcher, with, scope, cancel)
+    else {
         return (Replaced::Cancelled, Ok(()));
     };
     if count == 0 {
@@ -107,14 +130,14 @@ pub fn replace_all(
     }
     let depth = workbook.undo_depth();
     let written = workbook.as_one_undo_step(|workbook| {
-        let mut skipped = 0;
+        let mut refused = 0;
         for (sheet, cells) in &plan {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            skipped += write(workbook, *sheet, cells)?;
+            refused += write(workbook, *sheet, cells)?;
         }
-        Ok(skipped)
+        Ok(refused)
     });
     let stopped = cancel.load(Ordering::Relaxed);
     if (stopped || written.is_err())
@@ -124,10 +147,10 @@ pub fn replace_all(
     }
     match written {
         Ok(_) if stopped => (Replaced::Cancelled, Ok(())),
-        Ok(skipped) => (
+        Ok(refused) => (
             Replaced::All {
-                cells: count - skipped,
-                skipped,
+                cells: count - refused - too_long,
+                skipped: refused + too_long,
             },
             Ok(()),
         ),
@@ -235,6 +258,32 @@ mod tests {
         assert_eq!(input(&book, SHEET, "A4"), format!("{deep} again"));
         book.undo().unwrap();
         assert_eq!(input(&book, SHEET, "A2"), "X");
+    }
+
+    #[test]
+    fn replace_all_skips_and_counts_a_cell_the_text_would_outgrow() {
+        let with = "x".repeat(crate::find::matcher::MAX_CELL_CHARS / 2 + 1);
+        let mut book = book(&["a", "aa"]);
+        let (outcome, result) = replace_all(
+            &mut book,
+            &matcher("a"),
+            &with,
+            &Scope::Sheets(vec![SHEET]),
+            &AtomicBool::new(false),
+        );
+        assert!(result.is_ok());
+        assert!(
+            matches!(
+                outcome,
+                Replaced::All {
+                    cells: 1,
+                    skipped: 1
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(input(&book, SHEET, "A1"), with);
+        assert_eq!(input(&book, SHEET, "A2"), "aa");
     }
 
     #[test]

@@ -10,7 +10,7 @@ pub use bar::{
     Busy, FindBar, FindCombo, FindFocus, Job, Message, OpenList, ReplaceKind, ReplaceSlot,
     Replacing, Running, Tone,
 };
-pub use matcher::Matcher;
+pub use matcher::{Matcher, Rewrite};
 pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
 pub use scan::{Cancelled, next_index, search};
 
