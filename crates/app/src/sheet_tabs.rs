@@ -225,10 +225,8 @@ pub(crate) fn move_target(sheets: &[SheetInfo], from: SheetId, left: bool) -> Op
     neighbour(&shown(sheets), from, !left).map(|sheet| sheet.0)
 }
 
-// Where the moved sheet lands for a row of the Before-sheet list: before the sheet of
-// that row, or at the end for the last row. The sheet's own row and the one just after
-// it change nothing, so they are no edit; a hidden sheet after the last listed one keeps
-// its place. The index is in the full sheet order, past any hidden sheets in between.
+// Indices are in the full sheet order, so hidden sheets between listed ones are stepped over.
+// The last row moves the sheet past any trailing hidden sheets, as Excel's (move to end).
 pub(crate) fn move_slot(
     listed: &[SheetId],
     from: SheetId,
@@ -246,9 +244,7 @@ pub(crate) fn move_slot(
     Some(if from.0 < target { target - 1 } else { target })
 }
 
-// Where the copy lands: before the sheet of that row, or at the end for the last row.
-// A copy is always an edit, even on the sheet's own row, where it lands right after the
-// source as Duplicate places it and only moves when another slot was chosen.
+// A copy on its own row lands before its source, as in Excel, so it is always an edit.
 pub(crate) fn copy_slot(listed: &[SheetId], sheets: usize, row: usize) -> u32 {
     if row >= listed.len() {
         u32::try_from(sheets).unwrap_or(0)
