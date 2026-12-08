@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
@@ -8,7 +9,7 @@ use zenkai_types::WorkbookId;
 use super::{Severity, Workspace};
 use crate::find::{
     self, Busy, Cancelled, Direction, FindResults, Found, Job, Leftover, Message, Mode,
-    ReplaceKind, ReplaceSlot, Replaced, Replacing, Running, Search,
+    ReplaceKind, ReplaceSlot, Replaced, Replacing, Rewrite, Running, Search,
 };
 
 enum Ready {
@@ -18,17 +19,15 @@ enum Ready {
     Quiet,
 }
 
+type ReplaceJob =
+    Box<dyn FnOnce(&mut Workbook, &AtomicBool) -> (Replaced, Result<(), EngineError>) + Send>;
+
 impl Workspace {
     // Replace (one) is Excel's two-phase button: an active cell that does not match is only
     // moved on from; one that matches has every occurrence replaced, then the next is selected.
     pub(super) fn replace_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (search, from) = match self.ready_to_replace(cx) {
-            Ready::Go(search, from) => (search, from),
-            Ready::Refused(notice) => {
-                self.notify(Severity::Warning, notice, cx);
-                return;
-            }
-            Ready::Quiet => return,
+        let Some((search, from)) = self.ready_to_replace(cx) else {
+            return;
         };
         let Some((document, bar)) = self
             .documents
@@ -44,47 +43,39 @@ impl Workspace {
         };
         let input = workbook.input(from.sheet, from.pos);
         drop(workbook);
-        let replaced = search
-            .scope
-            .covers(from.pos)
-            .then(|| search.matcher.replaced(&input, &with))
-            .flatten();
-        let Some(text) = replaced else {
-            self.find_step(Direction::Next, window, cx);
-            return;
+        let rewrite = if search.scope.covers(from.pos) {
+            search.matcher.rewrite(&input, &with)
+        } else {
+            Rewrite::Unchanged
         };
-        let slot = ReplaceSlot::default();
-        let running = Running::started();
-        let (task_slot, task_cancel, task_search) =
-            (slot.clone(), Arc::clone(&running.cancel), search.clone());
-        let replace = move |workbook: &mut Workbook| {
-            task_slot.fill(find::replace_one(
-                workbook,
-                from,
-                &text,
-                &task_search,
-                &task_cancel,
-            ));
-            Ok(())
+        let text = match rewrite {
+            Rewrite::Text(text) => text,
+            Rewrite::Unchanged => {
+                self.find_step_or_say(Direction::Next, Message::NothingToReplace, window, cx);
+                return;
+            }
+            Rewrite::TooLong => {
+                if let Some(bar) = self.find_bar_mut() {
+                    bar.message = Message::Replaced {
+                        cells: 0,
+                        skipped: 1,
+                    };
+                }
+                cx.notify();
+                return;
+            }
         };
-        self.start_replace(
-            ReplaceKind::One(from),
-            search,
-            (slot, running),
-            replace,
-            window,
-            cx,
-        );
+        let task_search = search.clone();
+        let job: ReplaceJob = Box::new(move |workbook, cancel| {
+            let replaced = find::replace_one(workbook, from, &text, &task_search, cancel);
+            (replaced, Ok(()))
+        });
+        self.start_replace(ReplaceKind::One(from), search, job, window, cx);
     }
 
     pub(super) fn replace_all_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = match self.ready_to_replace(cx) {
-            Ready::Go(search, _) => search,
-            Ready::Refused(notice) => {
-                self.notify(Severity::Warning, notice, cx);
-                return;
-            }
-            Ready::Quiet => return,
+        let Some((search, _)) = self.ready_to_replace(cx) else {
+            return;
         };
         let Some(with) = self
             .find_bar()
@@ -92,32 +83,32 @@ impl Workspace {
         else {
             return;
         };
-        let slot = ReplaceSlot::default();
-        let running = Running::started();
-        let (task_slot, task_cancel, task_search) =
-            (slot.clone(), Arc::clone(&running.cancel), search.clone());
-        let replace = move |workbook: &mut Workbook| {
-            let (replaced, result) = find::replace_all(
+        let task_search = search.clone();
+        let job: ReplaceJob = Box::new(move |workbook, cancel| {
+            find::replace_all(
                 workbook,
                 &task_search.matcher,
                 &with,
                 &task_search.scope,
-                &task_cancel,
-            );
-            task_slot.fill(replaced);
-            result
-        };
-        self.start_replace(
-            ReplaceKind::All,
-            search,
-            (slot, running),
-            replace,
-            window,
-            cx,
-        );
+                cancel,
+            )
+        });
+        self.start_replace(ReplaceKind::All, search, job, window, cx);
     }
 
-    fn ready_to_replace(&self, cx: &App) -> Ready {
+    // The search and the cell a replace starts from, or None after saying why not.
+    fn ready_to_replace(&mut self, cx: &mut Context<Self>) -> Option<(Search, Found)> {
+        match self.replace_readiness(cx) {
+            Ready::Go(search, from) => Some((search, from)),
+            Ready::Refused(notice) => {
+                self.notify(Severity::Warning, notice, cx);
+                None
+            }
+            Ready::Quiet => None,
+        }
+    }
+
+    fn replace_readiness(&self, cx: &App) -> Ready {
         let Some(document) = self.documents.active() else {
             return Ready::Quiet;
         };
@@ -137,12 +128,12 @@ impl Workspace {
         }
     }
 
+    // The replace runs as an edit batch of its own, quiet: the bar is its only busy sign.
     fn start_replace(
         &mut self,
         kind: ReplaceKind,
         search: Search,
-        (slot, running): (ReplaceSlot, Running),
-        replace: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
+        job: ReplaceJob,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -150,8 +141,19 @@ impl Workspace {
             return;
         };
         let (id, mark) = (document.id, document.edit_mark());
-        let cancel = Arc::clone(&running.cancel);
-        if !self.edit(window, cx, replace) {
+        let slot = ReplaceSlot::default();
+        let running = Running::started();
+        let (task_slot, cancel) = (slot.clone(), Arc::clone(&running.cancel));
+        let task_cancel = Arc::clone(&cancel);
+        let edit = move |workbook: &mut Workbook| {
+            let (replaced, result) = job(workbook, &task_cancel);
+            task_slot.fill(replaced);
+            result
+        };
+        self.quiet_next_batch = true;
+        let queued = self.edit(window, cx, edit);
+        self.quiet_next_batch = false;
+        if !queued {
             return;
         }
         let Some(bar) = self
@@ -200,6 +202,7 @@ impl Workspace {
         let replacing = *replacing;
         let mut refused = None;
         let mut landed = None;
+        let cancelled = matches!(outcome, Replaced::Cancelled);
         let wrote = match outcome {
             Replaced::All { cells, skipped } => {
                 bar.message = Message::Replaced { cells, skipped };
@@ -254,15 +257,18 @@ impl Workspace {
         if let Some(error) = refused {
             self.notify_edit_error(&error, cx);
         }
-        let refocus = running.busy == Busy::Shown || replacing.kind == ReplaceKind::All;
-        if self.documents.active_id() == Some(id) && (landed.is_some() || refocus) {
-            self.after_replace_in_window(replacing.window, landed, refocus, cx);
+        let refocus =
+            running.busy == Busy::Shown || replacing.kind == ReplaceKind::All || cancelled;
+        if landed.is_some() || refocus {
+            self.after_replace_in_window(id, replacing.window, landed, refocus, cx);
         }
         cx.notify();
     }
 
+    // Runs a frame later, so it checks again that the workbook replaced in is still the one shown.
     fn after_replace_in_window(
         &mut self,
+        id: WorkbookId,
         window: AnyWindowHandle,
         landed: Option<Found>,
         refocus: bool,
@@ -271,6 +277,9 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let done = window.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
+                    if this.documents.active_id() != Some(id) {
+                        return;
+                    }
                     if let Some(found) = landed {
                         this.land_on_match(found, window, cx);
                     }

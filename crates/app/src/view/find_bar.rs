@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
+use zenkai_types::WorkbookId;
 
 use super::Workspace;
 use crate::actions::{
@@ -39,6 +40,23 @@ impl Workspace {
         self.prompts.blocks_input() || self.paste_special.is_some() || self.another_dialog_is_open()
     }
 
+    // Every option change and a new query make the results stale, and the scope pinned by them.
+    fn forget_find_outcome(bar: &mut FindBar) {
+        bar.results = None;
+        bar.message = Message::None;
+    }
+
+    // An edit batch of `id` ended: its matches may be gone, shown or not.
+    pub(super) fn forget_find_results_of(&mut self, id: WorkbookId) {
+        if let Some(bar) = self
+            .documents
+            .get_mut(id)
+            .and_then(|document| document.find.as_mut())
+        {
+            bar.results = None;
+        }
+    }
+
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.a_modal_is_open() {
             return;
@@ -74,6 +92,14 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
+        // While a job runs the fields are locked and Cancel has the focus; Esc must still reach it.
+        if document
+            .find
+            .as_ref()
+            .is_some_and(|bar| bar.job.running().is_some())
+        {
+            return;
+        }
         if document.find.is_none() {
             let bar = self.new_find_bar(mode, window, cx);
             if let Some(document) = self.documents.active_mut() {
@@ -96,10 +122,8 @@ impl Workspace {
     fn new_find_bar(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> FindBar {
         let input = cx.new(|cx| InputState::new(window, cx));
         let replace = cx.new(|cx| InputState::new(window, cx));
-        for field in [&input, &replace] {
-            let subscription = cx.subscribe_in(field, window, Self::on_find_event);
-            self._subscriptions.push(subscription);
-        }
+        let subscriptions =
+            [&input, &replace].map(|field| cx.subscribe_in(field, window, Self::on_find_event));
         FindBar {
             input,
             replace,
@@ -111,6 +135,7 @@ impl Workspace {
             message: Message::None,
             job: Job::Idle,
             focus: FindFocus::new(cx),
+            _subscriptions: subscriptions,
         }
     }
 
@@ -155,7 +180,7 @@ impl Workspace {
 
     fn on_find_event(
         &mut self,
-        _: &Entity<InputState>,
+        field: &Entity<InputState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -169,8 +194,17 @@ impl Workspace {
                 };
                 self.find_step(direction, window, cx);
             }
-            // The buttons that need a query are drawn from its text.
-            InputEvent::Change => cx.notify(),
+            // The buttons that need a query are drawn from its text; an empty query goes back
+            // to asking for one.
+            InputEvent::Change => {
+                if let Some(bar) = self.find_bar_mut()
+                    && bar.input == *field
+                    && bar.input.read(cx).value().is_empty()
+                {
+                    Self::forget_find_outcome(bar);
+                }
+                cx.notify();
+            }
             InputEvent::Focus | InputEvent::Blur => {}
         }
     }
@@ -203,6 +237,7 @@ impl Workspace {
         if let Some(bar) = self.find_bar_mut() {
             bar.toggle_case();
             bar.open_list = None;
+            Self::forget_find_outcome(bar);
         }
         self.remember_find_options();
         cx.notify();
@@ -212,6 +247,7 @@ impl Workspace {
         if let Some(bar) = self.find_bar_mut() {
             bar.toggle_extent();
             bar.open_list = None;
+            Self::forget_find_outcome(bar);
         }
         self.remember_find_options();
         cx.notify();
@@ -231,6 +267,14 @@ impl Workspace {
         let highlighted = combo.selected(&bar.options, bar.mode);
         bar.open_list = (!closing).then_some(OpenList { combo, highlighted });
         cx.notify();
+    }
+
+    pub(super) fn close_find_list(&mut self, cx: &mut Context<Self>) {
+        if let Some(bar) = self.find_bar_mut()
+            && bar.open_list.take().is_some()
+        {
+            cx.notify();
+        }
     }
 
     pub(super) fn move_find_list(&mut self, movement: ListMove, cx: &mut Context<Self>) {
@@ -259,6 +303,7 @@ impl Workspace {
         };
         combo.pick(&mut bar.options, index);
         bar.open_list = None;
+        Self::forget_find_outcome(bar);
         window.focus(find_combo_focus(bar, combo), cx);
         self.remember_find_options();
         cx.notify();

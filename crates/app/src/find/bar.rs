@@ -257,6 +257,8 @@ pub struct FindBar {
     pub message: Message,
     pub job: Job,
     pub focus: FindFocus,
+    // Dropped with the bar, so a closed bar leaves no listener behind.
+    pub _subscriptions: [Subscription; 2],
 }
 
 impl FindBar {

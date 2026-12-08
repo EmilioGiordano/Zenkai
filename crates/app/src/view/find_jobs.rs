@@ -19,7 +19,8 @@ const BUSY_AFTER: Duration = Duration::from_millis(300);
 impl Workspace {
     // What Find Next, Replace and Replace All act on now. After a step the selection is the
     // match alone; while it still is, the scope stays the one the search ran over, so a search
-    // inside a selection keeps to it.
+    // inside a selection keeps to it. Changing an option drops the results, and with them
+    // that scope.
     pub(super) fn find_search(&self, cx: &App) -> Option<Search> {
         let document = self.documents.active()?;
         let bar = document.find.as_ref()?;
@@ -34,7 +35,9 @@ impl Workspace {
             .results
             .as_ref()
             .filter(|results| {
-                results.current() == Some(from) && selection.active == selection.corner
+                results.current() == Some(from)
+                    && areas.len() == 1
+                    && selection.active == selection.corner
             })
             .map(|results| results.search.scope.clone());
         let scope = landed.unwrap_or_else(|| {
@@ -62,6 +65,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.find_step_or_say(direction, Message::NotFound, window, cx);
+    }
+
+    // `missing` is what the bar says when nothing matches: Replace says nothing was replaced.
+    pub(super) fn find_step_or_say(
+        &mut self,
+        direction: Direction,
+        missing: Message,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .find_bar()
             .is_none_or(|bar| bar.job.running().is_some())
@@ -84,18 +98,20 @@ impl Workspace {
                 self.land_on_match(found, window, cx);
                 cx.notify();
             }
-            None => self.run_find_search(search, direction, from, window, cx),
+            None => self.run_find_search(
+                Step {
+                    search,
+                    direction,
+                    from,
+                    missing,
+                },
+                window,
+                cx,
+            ),
         }
     }
 
-    fn run_find_search(
-        &mut self,
-        search: Search,
-        direction: Direction,
-        from: Found,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_find_search(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.documents.active_mut() else {
             return;
         };
@@ -103,7 +119,7 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let (id, generation) = (document.id, document.generation());
+        let (id, edit_count) = (document.id, document.edit_count());
         let Some(bar) = document.find.as_mut() else {
             return;
         };
@@ -114,7 +130,7 @@ impl Workspace {
         self.show_find_busy_later(id, &cancel, window, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let (task_search, task_cancel) = (search.clone(), Arc::clone(&cancel));
+            let (task_search, task_cancel) = (step.search.clone(), Arc::clone(&cancel));
             let found = cx
                 .background_executor()
                 .spawn(async move {
@@ -124,11 +140,9 @@ impl Workspace {
             let update = this.update_in(cx, |this, window, cx| {
                 let searched = Searched {
                     id,
-                    generation,
-                    search,
+                    edit_count,
+                    step,
                     found,
-                    from,
-                    direction,
                 };
                 this.finish_find_search(searched, &cancel, window, cx)
             });
@@ -150,7 +164,7 @@ impl Workspace {
         let Some(document) = self.documents.get_mut(searched.id) else {
             return;
         };
-        let current = document.is_current(searched.generation);
+        let current = document.edit_count() == searched.edit_count;
         let Some(bar) = document.find.as_mut() else {
             return;
         };
@@ -162,34 +176,48 @@ impl Workspace {
         }
         let busy_was_shown = running.busy == Busy::Shown;
         bar.job = Job::Idle;
+        let step = searched.step;
+        let (direction, missing) = (step.direction, step.missing);
+        let cancelled = searched.found.is_err();
         let landed = match searched.found {
             Err(Cancelled) => {
                 bar.message = Message::SearchCancelled;
                 None
             }
-            // The workbook changed while it was read: what was found describes cells gone.
-            Ok(_) if !current => None,
+            Ok(_) if !current => {
+                bar.results = None;
+                None
+            }
             Ok(matches) if matches.is_empty() => {
                 bar.results = None;
-                bar.message = Message::NotFound;
+                bar.message = missing;
                 None
             }
             Ok(matches) => {
                 let mut results = FindResults {
-                    search: searched.search,
+                    search: step.search,
                     matches,
                     current: 0,
                 };
-                let landed = results.step_from(searched.from, searched.direction);
+                let landed = results.step_from(step.from, direction);
                 bar.results = Some(results);
                 landed
             }
         };
-        if let Some(found) = landed.filter(|_| shown) {
+        if !shown {
+            cx.notify();
+            return;
+        }
+        if let Some(found) = landed {
             self.land_on_match(found, window, cx);
         }
-        if busy_was_shown && shown {
+        if busy_was_shown || cancelled {
             self.focus_find_field(window, cx);
+        }
+        // The workbook changed while it was read: what was found describes cells gone, so the
+        // step runs again on the cells as they are now.
+        if !current && !cancelled {
+            self.find_step_or_say(direction, missing, window, cx);
         }
         cx.notify();
     }
@@ -275,11 +303,16 @@ impl Workspace {
     }
 }
 
+struct Step {
+    search: Search,
+    direction: Direction,
+    from: Found,
+    missing: Message,
+}
+
 struct Searched {
     id: WorkbookId,
-    generation: u64,
-    search: Search,
+    edit_count: u64,
+    step: Step,
     found: Result<Vec<Found>, Cancelled>,
-    from: Found,
-    direction: Direction,
 }
