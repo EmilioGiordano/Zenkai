@@ -542,6 +542,7 @@ enum Replacing {
 
 pub(crate) fn activates_button(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_str(), "enter" | "space")
+        && !event.keystroke.modifiers.modified()
 }
 
 impl Workspace {
@@ -3536,20 +3537,14 @@ impl Workspace {
                     .px_3()
                     .border_1()
                     .border_color(gpui_kit::transparent_black())
-                    .rounded(px(4.0))
                     .text_color(theme.muted_foreground)
                     .cursor_pointer()
                     .when(add_ring, |add| {
-                        add.bg(theme.tab_bar)
+                        add.bg(calm.field_bg)
                             .border_color(calm.focus_border)
                             .shadow(calm.flush_focus())
                     })
                     .child("+")
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if activates_button(event) {
-                            this.add_sheet(window, cx);
-                        }
-                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.add_sheet(window, cx))),
             )
     }
