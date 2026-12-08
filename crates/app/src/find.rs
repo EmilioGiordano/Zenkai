@@ -1,198 +1,296 @@
-use gpui_kit::component::input::InputState;
-use gpui_kit::*;
-use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
+use zenkai_types::{CellPos, Range, SheetId, SheetInfo, SheetVisibility};
+
+mod bar;
+mod matcher;
+mod replace;
+mod scan;
+
+pub use bar::{
+    Busy, FindBar, FindCombo, FindFocus, Job, Message, OpenList, ReplaceKind, ReplaceSlot,
+    Replacing, Running, Tone,
+};
+pub use matcher::{Matcher, Rewrite};
+pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
+pub use scan::{Cancelled, next_index, search};
 
 pub const MAX_MATCHES: usize = 100_000;
 
-pub struct FindBar {
-    pub input: Entity<InputState>,
-    pub replace: Option<Entity<InputState>>,
-    pub results: FindResults,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Within {
+    #[default]
+    Sheet,
+    Workbook,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchOrder {
+    #[default]
+    ByRows,
+    ByColumns,
+}
+
+impl SearchOrder {
+    pub fn key(self, pos: CellPos) -> (u32, u32) {
+        let (row, col) = (pos.row.get(), u32::from(pos.col.get()));
+        match self {
+            SearchOrder::ByRows => (row, col),
+            SearchOrder::ByColumns => (col, row),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LookIn {
+    // What the formula bar shows: the formula or the constant as typed.
+    #[default]
+    Formulas,
+    // What the cell shows, formatted.
+    Values,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Case {
+    #[default]
+    Ignore,
+    Match,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Extent {
+    #[default]
+    Part,
+    Whole,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Find,
+    Replace,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OptionsRow {
+    #[default]
+    Collapsed,
+    Expanded,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindOptions {
+    pub within: Within,
+    pub order: SearchOrder,
+    pub look_in: LookIn,
+    pub case: Case,
+    pub extent: Extent,
+}
+
+impl FindOptions {
+    // Replace only works on the cell input, so its Look in is Formulas whatever Find chose.
+    pub fn look_in_for(&self, mode: Mode) -> LookIn {
+        match mode {
+            Mode::Find => self.look_in,
+            Mode::Replace => LookIn::Formulas,
+        }
+    }
+}
+
+// What the bar remembers for the rest of the session, across close and reopen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindMemory {
+    pub options: FindOptions,
+    pub row: OptionsRow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Next,
+    Previous,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    // A selection of more than one cell on one sheet.
+    Selection(SheetId, Vec<Range>),
+    // Whole sheets, in tab order.
+    Sheets(Vec<SheetId>),
+}
+
+impl Scope {
+    pub fn new(within: Within, active: SheetId, sheets: &[SheetInfo], areas: &[Range]) -> Scope {
+        let several_cells =
+            areas.len() > 1 || areas.first().is_some_and(|area| area.start != area.end);
+        match within {
+            Within::Workbook => Scope::Sheets(
+                sheets
+                    .iter()
+                    .filter(|info| info.visibility == SheetVisibility::Visible)
+                    .map(|info| info.id)
+                    .collect(),
+            ),
+            Within::Sheet if several_cells => Scope::Selection(active, areas.to_vec()),
+            Within::Sheet => Scope::Sheets(vec![active]),
+        }
+    }
+
+    pub fn sheets(&self) -> &[SheetId] {
+        match self {
+            Scope::Selection(sheet, _) => std::slice::from_ref(sheet),
+            Scope::Sheets(sheets) => sheets,
+        }
+    }
+
+    pub fn covers(&self, pos: CellPos) -> bool {
+        match self {
+            Scope::Selection(_, areas) => areas.iter().any(|area| area.contains(pos)),
+            Scope::Sheets(_) => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub matcher: Matcher,
+    pub look_in: LookIn,
+    pub order: SearchOrder,
+    pub scope: Scope,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub sheet: SheetId,
+    pub pos: CellPos,
+}
+
 pub struct FindResults {
-    pub query: String,
-    pub matches: Vec<CellPos>,
+    pub search: Search,
+    pub matches: Vec<Found>,
     pub current: usize,
 }
 
 impl FindResults {
     pub fn status(&self) -> String {
-        match (self.query.is_empty(), self.matches.len()) {
-            (true, _) => t!("find.status_empty").to_string(),
-            (false, 0) => t!("find.status_none").to_string(),
-            (false, n) if n >= MAX_MATCHES => t!(
-                "find.status_of",
-                current = self.current + 1,
-                total = format!("{MAX_MATCHES}+")
-            ),
-            (false, n) => t!("find.status_of", current = self.current + 1, total = n),
-        }
+        let count = self.matches.len();
+        let total = if count >= MAX_MATCHES {
+            format!("{}+", zenkai_i18n::number(MAX_MATCHES as u64))
+        } else {
+            zenkai_i18n::number(count as u64)
+        };
+        t!("find.status_of", current = self.current + 1, total = total)
     }
 
-    pub fn step(&mut self, backwards: bool) -> Option<CellPos> {
-        let count = self.matches.len();
-        if count == 0 {
-            return None;
-        }
-        self.current = if backwards {
-            (self.current + count - 1) % count
-        } else {
-            (self.current + 1) % count
-        };
+    pub fn current(&self) -> Option<Found> {
         self.matches.get(self.current).copied()
     }
-}
 
-// Row by row like Excel's default "By Rows" search, matching displayed text
-// or the formula, case-insensitively.
-pub fn search(workbook: &Workbook, sheet: SheetId, query: &str) -> Vec<CellPos> {
-    let needle = query.to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
+    // The match after or before `from`, wrapping, as Find Next and Find Previous go.
+    pub fn step_from(&mut self, from: Found, direction: Direction) -> Option<Found> {
+        let index = next_index(
+            &self.matches,
+            self.search.scope.sheets(),
+            self.search.order,
+            from,
+            direction,
+        )?;
+        self.current = index;
+        self.current()
     }
-    let end = workbook.used_end(sheet);
-    let mut found = Vec::new();
-    for row in 0..=end.row.get() {
-        for col in 0..=end.col.get() {
-            let pos = CellPos::new(
-                RowIdx::clamped(i64::from(row)),
-                ColIdx::clamped(i64::from(col)),
-            );
-            let text = workbook.cell(sheet, pos).text;
-            let hit = text.to_lowercase().contains(&needle)
-                || (!text.is_empty()
-                    && workbook.input(sheet, pos).to_lowercase().contains(&needle));
-            if hit {
-                found.push(pos);
-                if found.len() >= MAX_MATCHES {
-                    return found;
-                }
-            }
-        }
-    }
-    found
-}
-
-// Every filled cell whose content contains `query` (ignoring case), with each occurrence
-// replaced, as Excel's Replace All with "Look in: Formulas".
-pub fn replacements(
-    workbook: &Workbook,
-    sheet: SheetId,
-    query: &str,
-    replacement: &str,
-) -> Vec<(CellPos, String)> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    workbook
-        .filled_cells(sheet)
-        .into_iter()
-        .filter_map(|pos| {
-            let input = workbook.input(sheet, pos);
-            let replaced = replace_ignoring_case(&input, query, replacement);
-            (replaced != input).then_some((pos, replaced))
-        })
-        .collect()
-}
-
-fn replace_ignoring_case(text: &str, query: &str, replacement: &str) -> String {
-    let lower_text = text.to_lowercase();
-    let lower_query = query.to_lowercase();
-    // Lowercasing can change a character's byte length outside ASCII, which would shift
-    // match offsets (even when the totals happen to agree); fall back to an exact match.
-    let same_widths = |s: &str| {
-        s.chars()
-            .all(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() == c.len_utf8())
-    };
-    if !same_widths(text) || !same_widths(query) {
-        return text.replace(query, replacement);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (at, _) in lower_text.match_indices(&lower_query) {
-        out.push_str(&text[last..at]);
-        out.push_str(replacement);
-        last = at + query.len();
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FindResults, replace_ignoring_case, search};
+    use zenkai_types::{CellPos, Range, SheetId, SheetInfo, SheetVisibility};
 
-    #[test]
-    fn replaces_every_occurrence_ignoring_case() {
-        // U+0130 grows and U+212A shrinks when lowercased; their sum hides the shift.
-        assert_eq!(
-            replace_ignoring_case("\u{130}\u{212A}ab", "ab", "x"),
-            "\u{130}\u{212A}x"
-        );
-        assert_eq!(
-            replace_ignoring_case("Total total TOTAL", "total", "Sum"),
-            "Sum Sum Sum"
-        );
-        assert_eq!(replace_ignoring_case("=SUM(A1)", "a1", "B2"), "=SUM(B2)");
-        assert_eq!(replace_ignoring_case("Ñandú", "ú", "u"), "Ñandu");
+    use super::{
+        Case, Direction, Extent, FindResults, Found, LookIn, Matcher, Scope, Search, SearchOrder,
+        Within,
+    };
+
+    fn info(id: u32, visibility: SheetVisibility) -> SheetInfo {
+        SheetInfo {
+            id: SheetId(id),
+            name: format!("Sheet{id}"),
+            visibility,
+            color: None,
+        }
     }
 
-    use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, SheetId};
+    fn range(a1: &str) -> Range {
+        Range::parse_a1(a1).unwrap()
+    }
 
     #[test]
-    fn finds_values_and_formulas_case_insensitively() {
-        let mut book = Workbook::new_empty().unwrap();
-        let sheet = SheetId(0);
-        let rows = vec![
-            vec!["Apple".to_string(), "banana".to_string()],
-            vec!["=SUM(1,2)".to_string(), "pineapple".to_string()],
+    fn a_workbook_scope_lists_the_visible_sheets_in_tab_order_and_skips_hidden_ones() {
+        let sheets = [
+            info(2, SheetVisibility::Visible),
+            info(0, SheetVisibility::Hidden),
+            info(1, SheetVisibility::Visible),
+            info(3, SheetVisibility::VeryHidden),
         ];
-        book.set_inputs(sheet, CellPos::default(), &rows).unwrap();
-        let hits: Vec<String> = search(&book, sheet, "APPLE")
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(hits, ["A1", "B2"]);
-        let sum: Vec<String> = search(&book, sheet, "sum(")
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(sum, ["A2"]);
-        assert!(search(&book, sheet, "").is_empty());
+        let scope = Scope::new(Within::Workbook, SheetId(1), &sheets, &[range("A1:B5")]);
+        assert_eq!(scope, Scope::Sheets(vec![SheetId(2), SheetId(1)]));
     }
 
     #[test]
-    fn steps_wrap_both_ways() {
+    fn a_sheet_scope_keeps_to_a_selection_of_several_cells_only() {
+        let sheets = [info(0, SheetVisibility::Visible)];
+        let single = Scope::new(Within::Sheet, SheetId(0), &sheets, &[range("B2")]);
+        assert_eq!(single, Scope::Sheets(vec![SheetId(0)]));
+        let block = Scope::new(Within::Sheet, SheetId(0), &sheets, &[range("B2:C3")]);
+        assert_eq!(block, Scope::Selection(SheetId(0), vec![range("B2:C3")]));
+        assert!(block.covers(CellPos::parse_a1("C3").unwrap()));
+        assert!(!block.covers(CellPos::parse_a1("D3").unwrap()));
+        let areas = Scope::new(
+            Within::Sheet,
+            SheetId(0),
+            &sheets,
+            &[range("A1"), range("D4")],
+        );
+        assert!(areas.covers(CellPos::parse_a1("D4").unwrap()));
+    }
+
+    #[test]
+    fn by_columns_orders_down_each_column_first() {
+        let a2 = CellPos::parse_a1("A2").unwrap();
+        let b1 = CellPos::parse_a1("B1").unwrap();
+        assert!(SearchOrder::ByRows.key(b1) < SearchOrder::ByRows.key(a2));
+        assert!(SearchOrder::ByColumns.key(a2) < SearchOrder::ByColumns.key(b1));
+    }
+
+    #[test]
+    fn steps_go_from_the_given_cell_and_wrap_both_ways() {
+        let found = |a1: &str| Found {
+            sheet: SheetId(0),
+            pos: CellPos::parse_a1(a1).unwrap(),
+        };
         let mut results = FindResults {
-            query: "x".to_string(),
-            matches: vec![
-                CellPos::parse_a1("A1").unwrap(),
-                CellPos::parse_a1("B2").unwrap(),
-            ],
+            search: Search {
+                matcher: Matcher::new("x", Case::Ignore, Extent::Part).unwrap(),
+                look_in: LookIn::Formulas,
+                order: SearchOrder::ByRows,
+                scope: Scope::Sheets(vec![SheetId(0)]),
+            },
+            matches: vec![found("A1"), found("B2")],
             current: 0,
         };
-        assert_eq!(results.step(false).unwrap().to_string(), "B2");
-        assert_eq!(results.step(false).unwrap().to_string(), "A1");
-        assert_eq!(results.step(true).unwrap().to_string(), "B2");
+        assert_eq!(
+            results.step_from(found("A1"), Direction::Next),
+            Some(found("B2"))
+        );
         assert_eq!(results.status(), "2 of 2");
-    }
-}
-
-#[cfg(test)]
-mod no_panic {
-    use proptest::prelude::*;
-
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 2_000, ..ProptestConfig::default() })]
-
-        #[test]
-        fn replace_accepts_any_text(text in any::<String>(), query in ".{1,4}", with in ".{0,4}") {
-            let _ = super::replace_ignoring_case(&text, &query, &with);
-        }
+        assert_eq!(
+            results.step_from(found("B2"), Direction::Next),
+            Some(found("A1"))
+        );
+        assert_eq!(
+            results.step_from(found("A1"), Direction::Previous),
+            Some(found("B2"))
+        );
+        assert_eq!(
+            results.step_from(found("A2"), Direction::Next),
+            Some(found("B2"))
+        );
+        assert_eq!(results.status(), "2 of 2");
     }
 }
