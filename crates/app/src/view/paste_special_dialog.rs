@@ -78,6 +78,10 @@ impl Workspace {
             || !matches!(self.duplicates, Duplicates::Idle)
             || self.condfmt_sheet_locked()
             || self.text_columns_open()
+            || !matches!(self.goal_seek, super::goal_seek::Session::Idle)
+            || self.close_dialog.is_some()
+            || self.csv_preview.is_some()
+            || self.space_panel.is_some()
     }
 
     // Excel's Ctrl+Alt+V: what to paste of the cells copied here, and whether to turn them over.
