@@ -6,8 +6,8 @@ use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::{
-    Case, Extent, FindOptions, FindResults, Found, LookIn, Mode, OptionsRow, Replaced, Search,
-    SearchOrder, Within,
+    Case, Extent, FindOptions, FindResults, Found, LookIn, Mode, OptionsRow, Replaced, ResultRow,
+    Search, SearchOrder, Within,
 };
 use crate::document::EditMark;
 
@@ -154,6 +154,13 @@ impl Job {
     }
 }
 
+// Find All's rows and how far the list is scrolled.
+pub struct ResultList {
+    pub book: SharedString,
+    pub rows: Vec<ResultRow>,
+    pub scroll: UniformListScrollHandle,
+}
+
 pub struct FindFocus {
     pub bar: FocusHandle,
     pub options: FocusHandle,
@@ -164,8 +171,10 @@ pub struct FindFocus {
     pub match_entire: FocusHandle,
     pub replace_all: FocusHandle,
     pub replace_one: FocusHandle,
+    pub find_all: FocusHandle,
     pub find_next: FocusHandle,
     pub close: FocusHandle,
+    pub results: FocusHandle,
 }
 
 impl FindFocus {
@@ -180,8 +189,10 @@ impl FindFocus {
             match_entire: stop(),
             replace_all: stop(),
             replace_one: stop(),
+            find_all: stop(),
             find_next: stop(),
             close: stop(),
+            results: stop(),
             bar: cx.focus_handle(),
         }
     }
@@ -262,6 +273,12 @@ pub struct FindBar {
 }
 
 impl FindBar {
+    pub fn list_shown(&self) -> bool {
+        self.results
+            .as_ref()
+            .is_some_and(|results| results.list.is_some())
+    }
+
     pub fn replace_enabled(&self, read_only: bool) -> bool {
         self.mode == Mode::Replace && !read_only
     }
@@ -294,7 +311,9 @@ impl FindBar {
         };
         let fields = 2 + usize::from(replace);
         let replace_buttons = if replace && has_query { 2 } else { 0 };
-        fields + options + replace_buttons + usize::from(has_query) + 1
+        let find_buttons = if has_query { 2 } else { 0 };
+        let list = usize::from(self.list_shown());
+        fields + options + replace_buttons + find_buttons + 1 + list
     }
 }
 

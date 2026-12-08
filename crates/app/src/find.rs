@@ -4,14 +4,16 @@ use zenkai_types::{CellPos, Range, SheetId, SheetInfo, SheetVisibility};
 mod bar;
 mod matcher;
 mod replace;
+mod rows;
 mod scan;
 
 pub use bar::{
     Busy, FindBar, FindCombo, FindFocus, Job, Message, OpenList, ReplaceKind, ReplaceSlot,
-    Replacing, Running, Tone,
+    Replacing, ResultList, Running, Tone,
 };
 pub use matcher::{Matcher, Rewrite};
 pub use replace::{Leftover, MAX_REPLACE_CELLS, Replaced, replace_all, replace_one};
+pub use rows::{ResultRow, absolute, result_rows};
 pub use scan::{Cancelled, next_index, search};
 
 pub const MAX_MATCHES: usize = 100_000;
@@ -157,7 +159,7 @@ pub struct Search {
     pub scope: Scope,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Found {
     pub sheet: SheetId,
     pub pos: CellPos,
@@ -167,12 +169,29 @@ pub struct FindResults {
     pub search: Search,
     pub matches: Vec<Found>,
     pub current: usize,
+    // Find All's list: one row per match, in the same order, so the list highlight is
+    // `current` and follows Find Next.
+    pub list: Option<ResultList>,
 }
 
 impl FindResults {
+    pub fn capped(&self) -> bool {
+        self.matches.len() >= MAX_MATCHES
+    }
+
+    // Find All's count line, a warning once the list stops at the cap.
+    pub fn count_line(&self) -> (Tone, String) {
+        if self.capped() {
+            let limit = zenkai_i18n::number(MAX_MATCHES as u64);
+            (Tone::Warning, t!("find.results.capped", limit = limit))
+        } else {
+            (Tone::Info, t!("find.results", count = self.matches.len()))
+        }
+    }
+
     pub fn status(&self) -> String {
         let count = self.matches.len();
-        let total = if count >= MAX_MATCHES {
+        let total = if self.capped() {
             format!("{}+", zenkai_i18n::number(MAX_MATCHES as u64))
         } else {
             zenkai_i18n::number(count as u64)
@@ -273,6 +292,7 @@ mod tests {
             },
             matches: vec![found("A1"), found("B2")],
             current: 0,
+            list: None,
         };
         assert_eq!(
             results.step_from(found("A1"), Direction::Next),

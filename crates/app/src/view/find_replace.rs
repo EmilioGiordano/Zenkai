@@ -241,6 +241,7 @@ impl Workspace {
                             search: replacing.search,
                             matches,
                             current: 0,
+                            list: None,
                         };
                         if let ReplaceKind::One(from) = replacing.kind {
                             landed = results.step_from(from, Direction::Next);

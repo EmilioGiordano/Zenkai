@@ -9,8 +9,8 @@ use zenkai_types::WorkbookId;
 use super::{Severity, Workspace};
 use crate::document;
 use crate::find::{
-    self, Busy, Cancelled, Direction, FindResults, Found, Job, Matcher, Message, Running, Scope,
-    Search,
+    self, Busy, Cancelled, Direction, FindResults, Found, Job, Matcher, Message, ResultList,
+    ResultRow, Running, Scope, Search,
 };
 
 // A search or replace shorter than this shows nothing in the bar.
@@ -76,13 +76,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .find_bar()
-            .is_none_or(|bar| bar.job.running().is_some())
-        {
-            return;
-        }
-        let (Some(search), Some(from)) = (self.find_search(cx), self.active_cell(cx)) else {
+        let Some((search, from)) = self.ready_to_find(cx) else {
             return;
         };
         let reused = self.find_bar_mut().and_then(|bar| {
@@ -101,13 +95,50 @@ impl Workspace {
             None => self.run_find_search(
                 Step {
                     search,
-                    direction,
+                    goal: Goal::Step(direction),
                     from,
                     missing,
                 },
                 window,
                 cx,
             ),
+        }
+    }
+
+    fn ready_to_find(&self, cx: &App) -> Option<(Search, Found)> {
+        if self
+            .find_bar()
+            .is_none_or(|bar| bar.job.running().is_some())
+        {
+            return None;
+        }
+        Some((self.find_search(cx)?, self.active_cell(cx)?))
+    }
+
+    // Find All searches again even with a list open, and replaces it.
+    pub(super) fn find_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((search, from)) = self.ready_to_find(cx) else {
+            return;
+        };
+        let step = Step {
+            search,
+            goal: Goal::All,
+            from,
+            missing: Message::NotFound,
+        };
+        self.run_find_search(step, window, cx);
+    }
+
+    fn run_goal(
+        &mut self,
+        goal: Goal,
+        missing: Message,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match goal {
+            Goal::Step(direction) => self.find_step_or_say(direction, missing, window, cx),
+            Goal::All => self.find_all(window, cx),
         }
     }
 
@@ -120,6 +151,7 @@ impl Workspace {
             return;
         };
         let (id, edit_count) = (document.id, document.edit_count());
+        let book = SharedString::from(document.name());
         let Some(bar) = document.find.as_mut() else {
             return;
         };
@@ -131,16 +163,24 @@ impl Workspace {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let (task_search, task_cancel) = (step.search.clone(), Arc::clone(&cancel));
+            let goal = step.goal;
             let found = cx
                 .background_executor()
                 .spawn(async move {
-                    find::search(&document::read_shared(&shared), &task_search, &task_cancel)
+                    let workbook = document::read_shared(&shared);
+                    let matches = find::search(&workbook, &task_search, &task_cancel)?;
+                    let rows = match goal {
+                        Goal::All => Some(find::result_rows(&workbook, &matches, &task_cancel)?),
+                        Goal::Step(_) => None,
+                    };
+                    Ok((matches, rows))
                 })
                 .await;
             let update = this.update_in(cx, |this, window, cx| {
                 let searched = Searched {
                     id,
                     edit_count,
+                    book,
                     step,
                     found,
                 };
@@ -177,7 +217,7 @@ impl Workspace {
         let busy_was_shown = running.busy == Busy::Shown;
         bar.job = Job::Idle;
         let step = searched.step;
-        let (direction, missing) = (step.direction, step.missing);
+        let (goal, missing) = (step.goal, step.missing);
         let cancelled = searched.found.is_err();
         let landed = match searched.found {
             Err(Cancelled) => {
@@ -188,18 +228,27 @@ impl Workspace {
                 bar.results = None;
                 None
             }
-            Ok(matches) if matches.is_empty() => {
+            Ok((matches, _)) if matches.is_empty() => {
                 bar.results = None;
                 bar.message = missing;
                 None
             }
-            Ok(matches) => {
+            Ok((matches, rows)) => {
+                let list = rows.map(|rows| ResultList {
+                    book: searched.book,
+                    rows,
+                    scroll: UniformListScrollHandle::new(),
+                });
                 let mut results = FindResults {
                     search: step.search,
                     matches,
                     current: 0,
+                    list,
                 };
-                let landed = results.step_from(step.from, direction);
+                let landed = match goal {
+                    Goal::Step(direction) => results.step_from(step.from, direction),
+                    Goal::All => results.current(),
+                };
                 bar.results = Some(results);
                 landed
             }
@@ -217,7 +266,7 @@ impl Workspace {
         // The workbook changed while it was read: what was found describes cells gone, so the
         // step runs again on the cells as they are now.
         if !current && !cancelled {
-            self.find_step_or_say(direction, missing, window, cx);
+            self.run_goal(goal, missing, window, cx);
         }
         cx.notify();
     }
@@ -249,6 +298,12 @@ impl Workspace {
         }
         self.grid
             .update(cx, |grid, cx| grid.select(found.pos, found.pos, cx));
+        if let Some(results) = self.find_bar().and_then(|bar| bar.results.as_ref())
+            && let Some(list) = &results.list
+        {
+            list.scroll
+                .scroll_to_item(results.current, ScrollStrategy::Nearest);
+        }
     }
 
     pub(super) fn show_find_busy_later(
@@ -303,9 +358,15 @@ impl Workspace {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Goal {
+    Step(Direction),
+    All,
+}
+
 struct Step {
     search: Search,
-    direction: Direction,
+    goal: Goal,
     from: Found,
     missing: Message,
 }
@@ -313,6 +374,7 @@ struct Step {
 struct Searched {
     id: WorkbookId,
     edit_count: u64,
+    book: SharedString,
     step: Step,
-    found: Result<Vec<Found>, Cancelled>,
+    found: Result<(Vec<Found>, Option<Vec<ResultRow>>), Cancelled>,
 }
