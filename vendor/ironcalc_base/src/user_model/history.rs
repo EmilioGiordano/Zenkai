@@ -279,11 +279,13 @@ pub(crate) enum Diff {
         flipped: FlippedRows,
     },
     // The rows whose hidden flag the step flips. `created` lists those of them that had no
-    // entry and got the one hiding a row gives, which undo removes again.
+    // entry and got the one hiding a row gives, which undo removes again; `dropped` those
+    // shown whose entry then said nothing and was taken back, which undo gives again.
     FlipRowsHidden {
         sheet: u32,
         rows: Vec<i32>,
         created: Vec<i32>,
+        dropped: Vec<i32>,
     },
     SetTheme {
         old_value: Box<Theme>,

@@ -149,6 +149,24 @@ impl Worksheet {
         changes
     }
 
+    /// Takes back the entries of `rows`, which were just shown, that say nothing any more,
+    /// and lists them in row order. A row whose entry a file repeats keeps it.
+    pub(crate) fn drop_bare_rows(&mut self, rows: &[i32]) -> Vec<i32> {
+        let wanted: HashSet<i32> = rows.iter().copied().collect();
+        let index = RowIndex::of(&self.rows);
+        let mut dropped: Vec<i32> = index
+            .first
+            .iter()
+            .filter(|(row, entry)| {
+                wanted.contains(row) && entry.is_bare() && !index.repeated.contains(row)
+            })
+            .map(|(row, _)| *row)
+            .collect();
+        dropped.sort_unstable();
+        self.remove_row_entries(&dropped);
+        dropped
+    }
+
     /// Sets each changed row to its new entry, or to its old one when `undo`. A row that
     /// has an entry changes it where it stands, so no entry moves; one that has none gets
     /// it (or loses it) in row order.

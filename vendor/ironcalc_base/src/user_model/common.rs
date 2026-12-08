@@ -2699,7 +2699,7 @@ impl<'a> UserModel<'a> {
         let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
         let mut flipped = Vec::new();
         let mut created = Vec::new();
-        for (row, hidden) in wanted {
+        for (&row, &hidden) in &wanted {
             match current.get(&row) {
                 Some(now) if *now != hidden => flipped.push(row),
                 None if hidden => {
@@ -2717,10 +2717,13 @@ impl<'a> UserModel<'a> {
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         worksheet.add_default_rows(&created);
         worksheet.flip_rows_hidden(&flipped);
+        let shown: Vec<i32> = flipped.iter().copied().filter(|row| !wanted[row]).collect();
+        let dropped = worksheet.drop_bare_rows(&shown);
         self.push_diff_list(vec![Diff::FlipRowsHidden {
             sheet,
             rows: flipped,
             created,
+            dropped,
         }]);
         // SUBTOTAL skips hidden rows, as Excel's does.
         self.evaluate_if_not_paused();
@@ -2769,10 +2772,12 @@ impl<'a> UserModel<'a> {
             .collect();
         if !rows.is_empty() {
             worksheet.flip_rows_hidden(&rows);
+            let dropped = worksheet.drop_bare_rows(&rows);
             diff_list.push(Diff::FlipRowsHidden {
                 sheet,
                 rows,
                 created: Vec::new(),
+                dropped,
             });
         }
         Ok(())
