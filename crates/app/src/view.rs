@@ -1702,6 +1702,9 @@ impl Workspace {
         if self.prompts.blocks_input() || self.editing_blocked() {
             return false;
         }
+        if self.refuse_read_only(cx) {
+            return false;
+        }
         self.cancel_filter_for_edit(cx);
         // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
         // sheets that changed since the copy.

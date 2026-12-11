@@ -122,9 +122,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.refuse_read_only(cx) {
-            return;
-        }
         // The whole sheet among the areas would take every line, which no insert or delete can.
         if areas
             .iter()
