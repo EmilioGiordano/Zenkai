@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
-    Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
+    SpillValue, Style, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -45,10 +45,10 @@ use crate::sort_header::sort_has_header;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
-    MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
-    SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
+    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp,
+    LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo,
+    SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
@@ -2073,6 +2073,10 @@ impl Workbook {
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
+    fn border_color(&self, side: &Option<BorderItem>) -> Option<Rgb> {
+        side.as_ref().and_then(|item| self.resolve(&item.color))
+    }
+
     pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
         let valign = v_align_of(style.alignment.as_ref());
@@ -2096,6 +2100,12 @@ impl Workbook {
             border_left: style.border.left.is_some(),
             border_bottom: style.border.bottom.is_some(),
             border_right: style.border.right.is_some(),
+            border_colors: BorderColors {
+                top: self.border_color(&style.border.top),
+                left: self.border_color(&style.border.left),
+                bottom: self.border_color(&style.border.bottom),
+                right: self.border_color(&style.border.right),
+            },
             num_fmt: style.num_fmt.clone(),
         }
     }

@@ -204,6 +204,12 @@ fn each_preset_draws_excels_format() {
         assert_eq!(style.fill, fill.map(Rgb), "{preset:?}");
         assert_eq!(style.font_color.filter(|_| font.is_some()), font.map(Rgb));
         assert_eq!(style.border_top && style.border_left, border, "{preset:?}");
+        let colour = style.border_colors;
+        assert_eq!(
+            [colour.top, colour.left, colour.bottom, colour.right],
+            [border.then_some(Rgb(0x9C_00_06)); 4],
+            "{preset:?}"
+        );
         assert!(
             book.cell(SHEET, pos("A1")).style.fill.is_none(),
             "own style"
