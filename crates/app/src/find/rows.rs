@@ -5,8 +5,8 @@ use gpui_kit::SharedString;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, DefinedName, GoToTarget, SheetId, SheetInfo, parse_go_to};
 
-use super::Found;
 use super::scan::{Cancelled, checkpoint};
+use super::Found;
 
 // A row shows this many characters of a value or formula at most: a cell can hold 32,767, and
 // 100,000 such rows kept whole would take gigabytes.
@@ -46,10 +46,11 @@ fn shown(text: &str) -> SharedString {
     }
 }
 
-// Names that point at a single cell, by that cell; the first one listed wins.
+// Names that point at a single cell, by that cell; the first one listed wins. `sheets` is keyed
+// by lowercase name, because Excel sheet names are case-insensitive.
 fn cell_names(
     defined: Vec<DefinedName>,
-    sheets: &HashMap<&str, SheetId>,
+    sheets: &HashMap<String, SheetId>,
     cancel: &AtomicBool,
 ) -> Result<HashMap<Found, SharedString>, Cancelled> {
     let mut names = HashMap::new();
@@ -63,7 +64,7 @@ fn cell_names(
         else {
             continue;
         };
-        let Some(&sheet) = sheets.get(sheet.as_str()) else {
+        let Some(&sheet) = sheets.get(&sheet.to_lowercase()) else {
             continue;
         };
         if range.start == range.end {
@@ -85,9 +86,9 @@ pub fn result_rows(
     cancel: &AtomicBool,
 ) -> Result<Vec<ResultRow>, Cancelled> {
     let infos: Vec<SheetInfo> = workbook.sheets();
-    let ids: HashMap<&str, SheetId> = infos
+    let ids: HashMap<String, SheetId> = infos
         .iter()
-        .map(|info| (info.name.as_str(), info.id))
+        .map(|info| (info.name.to_lowercase(), info.id))
         .collect();
     let sheet_names: HashMap<SheetId, SharedString> = infos
         .iter()
@@ -112,12 +113,13 @@ pub fn result_rows(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
 
     use zenkai_engine::{Engine, Workbook};
-    use zenkai_types::{CellPos, SheetId};
+    use zenkai_types::{CellPos, DefinedName, SheetId};
 
-    use super::{SHOWN_CHARS, absolute, result_rows};
+    use super::{SHOWN_CHARS, absolute, cell_names, result_rows};
     use crate::find::Found;
 
     #[test]
@@ -157,6 +159,22 @@ mod tests {
         let formula = found[1].formula.as_ref().unwrap();
         assert_eq!(formula.chars().count(), SHOWN_CHARS);
         assert!(formula.starts_with("=\"aaa"));
+    }
+
+    #[test]
+    fn a_name_finds_its_sheet_whatever_the_case() {
+        let sheets = HashMap::from([("sheet2".to_string(), SheetId(1))]);
+        let defined = vec![DefinedName {
+            name: "Local".to_string(),
+            scope: None,
+            refers_to: "='SHEET2'!$A$1".to_string(),
+        }];
+        let names = cell_names(defined, &sheets, &AtomicBool::new(false)).unwrap();
+        let found = Found {
+            sheet: SheetId(1),
+            pos: CellPos::parse_a1("A1").unwrap(),
+        };
+        assert_eq!(names.get(&found).map(|name| name.as_ref()), Some("Local"));
     }
 
     #[test]
