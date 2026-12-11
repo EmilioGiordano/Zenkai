@@ -6,11 +6,15 @@ use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, DefinedName, GoToTarget, SheetId, SheetInfo, parse_go_to};
 
 use super::scan::{Cancelled, checkpoint};
-use super::Found;
+use super::{Found, MAX_MATCHES};
 
 // A row shows this many characters of a value or formula at most: a cell can hold 32,767, and
 // 100,000 such rows kept whole would take gigabytes.
 const SHOWN_CHARS: usize = 256;
+
+// The list holds at most a value and a formula of SHOWN_CHARS characters, four bytes each, for
+// MAX_MATCHES rows: that stays under 256 MiB. Raising either constant must revisit this bound.
+const _: () = assert!(MAX_MATCHES * 2 * SHOWN_CHARS * 4 <= 256 * 1024 * 1024);
 
 // One line of the Find All list, read off the UI thread so drawing it reads memory only.
 #[derive(Clone, Debug, PartialEq, Eq)]
