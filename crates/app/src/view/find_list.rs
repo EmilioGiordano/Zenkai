@@ -55,17 +55,16 @@ fn column_cell(text: impl Into<SharedString>) -> Div {
 
 impl Workspace {
     // The list's height: its rows up to eight, less whatever would leave the grid under five
-    // rows; None when that is under the header and two rows, and the list is not shown.
+    // rows; None when that is under the header and two rows, or before the grid is measured, and
+    // the list is not shown.
     pub(super) fn find_list_height(&self, bar: &FindBar, window: &Window) -> Option<Pixels> {
         let list = bar.results.as_ref()?.list.as_ref()?;
         let rem = window.rem_size();
         let pixels = |value: f32| rem_px(value).to_pixels(rem);
         let rows = HEADER_HEIGHT + ROW_HEIGHT * list.rows.len() as f32;
         let content = pixels(rows.min(MAX_HEIGHT));
-        let height = match self.find_room {
-            Some(room) => content.min(room - pixels(GRID_KEEPS)),
-            None => content,
-        };
+        let room = self.find_room?;
+        let height = content.min(room - pixels(GRID_KEEPS));
         (height >= content.min(pixels(MIN_HEIGHT))).then_some(height)
     }
 
