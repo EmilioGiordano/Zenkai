@@ -282,7 +282,7 @@ impl Workspace {
             Outcome::Clear => None,
             Outcome::Set(shown) => Some(shown),
         };
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.refuse_read_only(cx) {
             return;
         }
         let Some(id) = self.documents.active_id() else {
