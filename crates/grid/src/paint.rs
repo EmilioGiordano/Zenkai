@@ -53,6 +53,16 @@ fn lifted_red_text(lift: Option<Hsla>, font: Option<Rgb>, fill: Option<Rgb>) -> 
     lift.filter(|_| font == Some(EXCEL_DARK_RED) && fill.is_none())
 }
 
+// Files store an automatic border as black, so black follows the theme as automatic text does.
+fn border_line(foreground: Hsla, lift: Option<Hsla>, color: Option<Rgb>) -> Hsla {
+    match color {
+        None | Some(Rgb(0)) => foreground,
+        Some(rgb_color) => {
+            lifted_red_text(lift, color, None).unwrap_or_else(|| rgb_to_hsla(rgb_color))
+        }
+    }
+}
+
 fn red_text_lift(is_dark: bool, high_contrast: bool) -> Option<Hsla> {
     match (is_dark, high_contrast) {
         (false, _) => None,
@@ -476,23 +486,31 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                     *y
                 };
                 let left = if *x > frame.row_header { x - 1.0 } else { *x };
+                let line = |color| border_line(c.foreground, c.red_text, color);
+                let sides = cell.style.border_colors;
                 if cell.style.border_top {
                     window.paint_quad(fill(
                         rect(origin, left, top, w + x - left, 1.0),
-                        c.foreground,
+                        line(sides.top),
                     ));
                 }
                 if cell.style.border_left {
                     window.paint_quad(fill(
                         rect(origin, left, top, 1.0, h + y - top),
-                        c.foreground,
+                        line(sides.left),
                     ));
                 }
                 if cell.style.border_bottom {
-                    window.paint_quad(fill(rect(origin, *x, y + h - 1.0, *w, 1.0), c.foreground));
+                    window.paint_quad(fill(
+                        rect(origin, *x, y + h - 1.0, *w, 1.0),
+                        line(sides.bottom),
+                    ));
                 }
                 if cell.style.border_right {
-                    window.paint_quad(fill(rect(origin, x + w - 1.0, *y, 1.0, *h), c.foreground));
+                    window.paint_quad(fill(
+                        rect(origin, x + w - 1.0, *y, 1.0, *h),
+                        line(sides.right),
+                    ));
                 }
                 // A rotated cell never joins a centre run: it paints its own cell,
                 // clipped, instead of spilling over the run.
@@ -1708,8 +1726,8 @@ fn paint_editor(
 #[cfg(test)]
 mod tests {
     use super::{
-        Columns, Rows, angled_degrees, first_visible_line, is_rotated, is_stacked, lifted_red_text,
-        overflows_right, range_rect, red_text_lift, run_span, shrink_scale,
+        Columns, Rows, angled_degrees, border_line, first_visible_line, is_rotated, is_stacked,
+        lifted_red_text, overflows_right, range_rect, red_text_lift, run_span, shrink_scale,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
@@ -1745,6 +1763,35 @@ mod tests {
         let dark = red_text_lift(true, false).unwrap();
         let contrast = red_text_lift(true, true).unwrap();
         assert_ne!(dark, contrast);
+    }
+
+    #[test]
+    fn a_border_with_a_colour_is_drawn_in_it_and_one_without_follows_the_theme() {
+        let foreground = rgb(0xEE_EE_EE).into();
+        let red = Rgb(0xFF_00_00);
+        assert_eq!(
+            border_line(foreground, None, Some(red)),
+            rgb(0xFF_00_00).into()
+        );
+        assert_eq!(border_line(foreground, None, None), foreground);
+    }
+
+    #[test]
+    fn a_border_saved_as_black_stays_automatic_like_text() {
+        let foreground = rgb(0xEE_EE_EE).into();
+        assert_eq!(border_line(foreground, None, Some(Rgb(0))), foreground);
+    }
+
+    #[test]
+    fn excels_red_border_takes_the_dark_sheet_lift_only_when_there_is_one() {
+        let foreground = rgb(0xEE_EE_EE).into();
+        let dark_red = Some(Rgb(0x9C_00_06));
+        let lift = red_text_lift(true, false);
+        assert_eq!(border_line(foreground, lift, dark_red), lift.unwrap());
+        assert_eq!(
+            border_line(foreground, None, dark_red),
+            rgb(0x9C_00_06).into()
+        );
     }
 
     fn row(index: u32) -> RowIdx {
