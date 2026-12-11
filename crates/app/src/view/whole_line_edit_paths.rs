@@ -346,10 +346,28 @@ fn paste_special_of_whole_columns_over_whole_columns_lands_once_at_their_start(
     );
 }
 
+fn assert_refused_keeping_the_copy(app: &mut Harness<'_>, depth: usize, what: &str) {
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.read_only_refused").to_string()),
+        "{what}"
+    );
+    let copied = vec![range(&columns("B", "C")), range(&columns("E", "E"))];
+    assert_eq!(frames(app), copied, "{what}");
+    assert!(
+        app.update(|workspace, _| workspace.clipboard_source.is_some()),
+        "{what}"
+    );
+    assert_eq!(app.input("B1"), "b1", "{what}");
+    assert_eq!(
+        app.with_workbook(|book, _| book.undo_depth()),
+        depth,
+        "{what}"
+    );
+}
+
 #[gpui_kit::test]
-fn an_insert_refused_in_a_read_only_workbook_keeps_the_frames_and_the_clip(
-    cx: &mut TestAppContext,
-) {
+fn an_edit_refused_in_a_read_only_workbook_keeps_the_frames_and_the_clip(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, lettered());
     copy_columns_b_c_and_e(&mut app);
     app.update(|workspace, _| {
@@ -357,15 +375,46 @@ fn an_insert_refused_in_a_read_only_workbook_keeps_the_frames_and_the_clip(
             document.read_only = true;
         }
     });
-    app.dispatch(actions::InsertColumns);
+    let depth = app.with_workbook(|book, _| book.undo_depth());
+    for several in [true, false] {
+        if several {
+            app.select_areas(&[&columns("B", "C"), &columns("E", "E")]);
+        } else {
+            app.select_areas(&[&columns("B", "C")]);
+        }
+        app.dispatch(actions::InsertColumns);
+        assert_refused_keeping_the_copy(&mut app, depth, "insert");
+        app.dispatch(actions::DeleteColumns);
+        assert_refused_keeping_the_copy(&mut app, depth, "delete");
+        app.dispatch(actions::HideColumns);
+        assert_refused_keeping_the_copy(&mut app, depth, "hide");
+        app.dispatch(actions::UnhideColumns);
+        assert_refused_keeping_the_copy(&mut app, depth, "unhide");
+    }
+    app.select_areas(&[&rows(2, 3)]);
+    app.dispatch(actions::InsertRows);
+    assert_refused_keeping_the_copy(&mut app, depth, "insert rows");
+    app.dispatch(actions::HideRows);
+    assert_refused_keeping_the_copy(&mut app, depth, "hide rows");
+}
+
+#[gpui_kit::test]
+fn paste_special_is_refused_at_open_in_a_read_only_workbook(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    copy_columns_b_c_and_e(&mut app);
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.read_only = true;
+        }
+    });
+    app.select("H2:H2");
+    app.dispatch(actions::PasteSpecial);
+    assert!(app.update(|workspace, _| workspace.paste_special.is_none()));
     assert!(
         app.notice_texts()
             .contains(&t!("notice.read_only_refused").to_string())
     );
-    let copied = vec![range(&columns("B", "C")), range(&columns("E", "E"))];
-    assert_eq!(frames(&mut app), copied);
     assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
-    assert_eq!(app.input("B1"), "b1");
 }
 
 #[gpui_kit::test]
