@@ -87,6 +87,8 @@ mod messages;
 mod multi_area_paths;
 mod notice_card;
 mod notices;
+#[cfg(test)]
+mod paste_fill_paths;
 mod paste_special_alert;
 mod paste_special_check;
 mod paste_special_dialog;

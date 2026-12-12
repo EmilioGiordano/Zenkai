@@ -1,0 +1,125 @@
+use gpui_kit::TestAppContext;
+use zenkai_engine::{Engine, Workbook};
+use zenkai_types::{CellPos, Range, SheetId};
+
+use super::harness::Harness;
+use crate::actions;
+
+const SHEET: SheetId = SheetId(0);
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn book_with(cells: &[(&str, &str)]) -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for (cell, text) in cells {
+        book.set_input(SHEET, at(cell), text).unwrap();
+    }
+    book
+}
+
+fn inputs(app: &mut Harness<'_>, cells: &[&str]) -> Vec<String> {
+    cells.iter().map(|cell| app.input(cell)).collect()
+}
+
+fn selected(app: &mut Harness<'_>) -> Range {
+    app.update(|workspace, cx| workspace.grid.read(cx).selection().range())
+}
+
+fn range(a1: &str) -> Range {
+    Range::parse_a1(a1).unwrap()
+}
+
+#[gpui_kit::test]
+fn one_copied_cell_fills_every_cell_of_the_selection_and_keeps_it(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "7")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("C3:C5");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["C2", "C3", "C4", "C5", "C6"]),
+        ["", "7", "7", "7", ""]
+    );
+    assert_eq!(selected(&mut app), range("C3:C5"));
+}
+
+#[gpui_kit::test]
+fn a_block_tiles_over_a_selection_that_holds_it_a_whole_number_of_times(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "1"), ("B1", "2")]));
+    app.select("A1:B1");
+    app.dispatch(actions::Copy);
+    app.select("D2:G3");
+    app.dispatch(actions::Paste);
+    let cells = ["D2", "E2", "F2", "G2", "D3", "E3", "F3", "G3", "H2", "D4"];
+    assert_eq!(
+        inputs(&mut app, &cells),
+        ["1", "2", "1", "2", "1", "2", "1", "2", "", ""]
+    );
+    assert_eq!(selected(&mut app), range("D2:G3"));
+}
+
+#[gpui_kit::test]
+fn a_block_over_a_selection_that_is_not_a_multiple_pastes_once_and_selects_its_size(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(
+        cx,
+        book_with(&[("A1", "1"), ("B1", "2"), ("A2", "3"), ("B2", "4")]),
+    );
+    app.select("A1:B2");
+    app.dispatch(actions::Copy);
+    app.select("D1:F3");
+    app.dispatch(actions::Paste);
+    let cells = ["D1", "E1", "F1", "D2", "E2", "F2", "D3", "E3", "F3"];
+    assert_eq!(
+        inputs(&mut app, &cells),
+        ["1", "2", "", "3", "4", "", "", "", ""]
+    );
+    assert_eq!(selected(&mut app), range("D1:E2"));
+}
+
+#[gpui_kit::test]
+fn one_undo_takes_back_a_whole_fill(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "7")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("C3:C5");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("C5"), "7");
+    app.undo();
+    assert_eq!(
+        inputs(&mut app, &["A1", "C3", "C4", "C5"]),
+        ["7", "", "", ""]
+    );
+}
+
+#[gpui_kit::test]
+fn a_cut_pastes_once_over_a_bigger_selection(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "7")]));
+    app.select("A1");
+    app.dispatch(actions::Cut);
+    app.select("C3:C5");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["A1", "C3", "C4", "C5"]),
+        ["", "7", "", ""]
+    );
+    assert_eq!(selected(&mut app), range("C3"));
+}
+
+#[gpui_kit::test]
+fn the_copy_stays_ready_after_a_fill(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "7")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("C3:C4");
+    app.dispatch(actions::Paste);
+    app.select("E1:E2");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["C3", "C4", "E1", "E2"]),
+        ["7", "7", "7", "7"]
+    );
+}
