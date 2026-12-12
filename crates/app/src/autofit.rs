@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
@@ -9,6 +10,7 @@ use zenkai_types::{
 use crate::line_size::Lines;
 
 pub const MAX_AUTOFIT_CELLS: usize = 100_000;
+const MAX_MERGED_WORK: usize = 4 * MAX_AUTOFIT_CELLS;
 pub const AUTOFIT_CHAR_WIDTH: f32 = 7.5;
 const CELL_PADDING: f32 = 12.0;
 const MIN_FITTED_WIDTH: f32 = 24.0;
@@ -162,36 +164,72 @@ pub fn fit_columns(
     wb.set_column_widths(sheet, &runs)
 }
 
-// Each merged area is spread over the rows that hold cells and looked up by column, so the
-// cost follows the cells and not the cells times the merged areas.
-fn outside_merged(wb: &Workbook, sheet: SheetId, mut cells: Vec<CellPos>) -> Vec<CellPos> {
-    let merged = wb.merged(sheet);
+// Cells sorted by row meet the merged areas sorted by first row: the areas that cover the
+// current row are the only ones kept, as column spans looked up by binary search, and they
+// are rebuilt only when that set changes. Memory follows the cells and the areas. None when
+// the rebuilds pass `budget`, so a file of many staggered merges changes no row.
+fn outside_merged_within(
+    mut cells: Vec<CellPos>,
+    mut merged: Vec<Range>,
+    budget: usize,
+) -> Option<Vec<CellPos>> {
     if merged.is_empty() {
-        return cells;
+        return Some(cells);
     }
-    let rows: BTreeSet<RowIdx> = cells.iter().map(|pos| pos.row).collect();
-    let mut spans: HashMap<RowIdx, Vec<(ColIdx, ColIdx)>> = HashMap::new();
-    for area in &merged {
-        for row in rows.range(area.start.row..=area.end.row) {
-            spans
-                .entry(*row)
-                .or_default()
-                .push((area.start.col, area.end.col));
+    merged.sort_by_key(|area| area.start.row);
+    cells.sort_unstable_by_key(|pos| (pos.row, pos.col));
+    let mut next = 0;
+    let mut active: Vec<Range> = Vec::new();
+    let mut ends: BinaryHeap<Reverse<RowIdx>> = BinaryHeap::new();
+    let mut spans: Vec<(ColIdx, ColIdx)> = Vec::new();
+    let mut reach: Vec<ColIdx> = Vec::new();
+    let mut work = 0;
+    let mut row = None;
+    let mut kept = Vec::with_capacity(cells.len());
+    for pos in cells {
+        if row != Some(pos.row) {
+            row = Some(pos.row);
+            let mut changed = false;
+            while ends.peek().is_some_and(|Reverse(end)| *end < pos.row) {
+                ends.pop();
+                changed = true;
+            }
+            while next < merged.len() && merged[next].start.row <= pos.row {
+                if merged[next].end.row >= pos.row {
+                    active.push(merged[next]);
+                    ends.push(Reverse(merged[next].end.row));
+                    changed = true;
+                }
+                next += 1;
+            }
+            if changed {
+                active.retain(|area| area.end.row >= pos.row);
+                work += active.len();
+                if work > budget {
+                    return None;
+                }
+                spans = active
+                    .iter()
+                    .map(|area| (area.start.col, area.end.col))
+                    .collect();
+                spans.sort_unstable();
+                reach.clear();
+                for (_, last) in &spans {
+                    let furthest = reach.last().map_or(*last, |far| (*far).max(*last));
+                    reach.push(furthest);
+                }
+            }
+        }
+        let before = spans.partition_point(|(first, _)| *first <= pos.col);
+        if !reach[..before].last().is_some_and(|last| pos.col <= *last) {
+            kept.push(pos);
         }
     }
-    for row in spans.values_mut() {
-        row.sort();
-    }
-    cells.retain(|pos| {
-        let Some(row) = spans.get(&pos.row) else {
-            return true;
-        };
-        let before = row.partition_point(|(first, _)| *first <= pos.col);
-        !row[..before]
-            .last()
-            .is_some_and(|(_, last)| pos.col <= *last)
-    });
-    cells
+    Some(kept)
+}
+
+fn outside_merged(wb: &Workbook, sheet: SheetId, cells: Vec<CellPos>) -> Option<Vec<CellPos>> {
+    outside_merged_within(cells, wb.merged(sheet), MAX_MERGED_WORK)
 }
 
 // Each row of the runs gets the height of its tallest wrapped or turned cell, or the sheet's
@@ -200,7 +238,10 @@ fn outside_merged(wb: &Workbook, sheet: SheetId, mut cells: Vec<CellPos>) -> Vec
 pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
     let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
-    for pos in outside_merged(wb, sheet, filled_cells_in(wb, sheet, rows)) {
+    let Some(cells) = outside_merged(wb, sheet, filled_cells_in(wb, sheet, rows)) else {
+        return Ok(());
+    };
+    for pos in cells {
         let width = measures.width(pos.col);
         if width <= 0.0 {
             continue;
@@ -230,7 +271,9 @@ pub fn grow_rows(wb: &mut Workbook, sheet: SheetId, areas: &[Range]) -> Result<(
             return Ok(());
         }
     }
-    let cells = outside_merged(wb, sheet, cells);
+    let Some(cells) = outside_merged(wb, sheet, cells) else {
+        return Ok(());
+    };
     let rows: Vec<RowIdx> = cells
         .iter()
         .map(|pos| pos.row)
@@ -284,7 +327,7 @@ mod tests {
 
     use super::{
         AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, grow_rows, height_of_lines,
-        rotated_height, wrapped_lines,
+        outside_merged_within, rotated_height, wrapped_lines,
     };
     use crate::line_size::Lines;
 
@@ -601,6 +644,60 @@ mod tests {
         assert!(heights(&book).is_empty());
         fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
         assert!(heights(&book).is_empty());
+    }
+
+    fn merged_area(first: (i64, i64), last: (i64, i64)) -> Range {
+        let corner = |(row, col)| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        Range::new(corner(first), corner(last))
+    }
+
+    fn cell_at(row: i64, col: i64) -> CellPos {
+        CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
+    }
+
+    #[test]
+    fn many_full_height_merges_beside_a_long_column_are_swept_once() {
+        let last_row = i64::from(zenkai_types::MAX_ROWS) - 1;
+        let merged: Vec<Range> = (1..16_384)
+            .map(|col| merged_area((0, col), (last_row, col)))
+            .collect();
+        let cells: Vec<CellPos> = (0..100_000).map(|row| cell_at(row, 0)).collect();
+        let budget = merged.len();
+        let kept = outside_merged_within(cells.clone(), merged, budget).unwrap();
+        assert_eq!(kept.len(), cells.len());
+    }
+
+    #[test]
+    fn merges_that_keep_changing_the_covering_set_pass_the_budget_and_give_none() {
+        let merged: Vec<Range> = (0..500)
+            .map(|row| merged_area((row, row), (row + 500, row)))
+            .collect();
+        let cells: Vec<CellPos> = (0..500).map(|row| cell_at(row, 900)).collect();
+        assert!(outside_merged_within(cells.clone(), merged.clone(), 10_000).is_none());
+        assert!(outside_merged_within(cells, merged, 500 * 500).is_some());
+    }
+
+    #[test]
+    fn the_cells_a_merge_covers_are_dropped_row_by_row() {
+        let merged = vec![merged_area((1, 1), (3, 2)), merged_area((0, 5), (0, 6))];
+        let cells = vec![
+            cell_at(0, 1),
+            cell_at(0, 5),
+            cell_at(1, 1),
+            cell_at(1, 2),
+            cell_at(3, 2),
+            cell_at(3, 3),
+            cell_at(4, 1),
+        ];
+        let kept = outside_merged_within(cells, merged, 100).unwrap();
+        assert_eq!(kept, [cell_at(0, 1), cell_at(3, 3), cell_at(4, 1)]);
+    }
+
+    #[test]
+    fn a_nested_or_overlapping_merge_does_not_hide_the_wider_one() {
+        let merged = vec![merged_area((0, 0), (0, 25)), merged_area((0, 1), (0, 2))];
+        let kept = outside_merged_within(vec![cell_at(0, 4), cell_at(0, 30)], merged, 100);
+        assert_eq!(kept, Some(vec![cell_at(0, 30)]));
     }
 
     #[test]
