@@ -51,30 +51,27 @@ maintainer additions.
 
 ## Validation on the maintainer's machine
 
-The development machine cannot build several branches at once, and the user works on it
-while agents run. Work branches get only the quick check below locally: no `cargo build`, no
-release build, no full `cargo test`, no benchmark. This replaces the contributor commands in `AGENTS.md` for the
-maintainer's own branches.
+The development machine cannot run two `cargo` processes at once, so every local build goes
+through `scripts/dev/check.sh` (user, 2026-12-02). It takes a machine-wide lock, builds a
+snapshot of the worktree in one build checkout outside OneDrive (`C:/yien-compiled/zenkai/src`,
+target dir under it), and runs with `-j 16`. Nobody calls `cargo` directly. This replaces the
+contributor commands in `AGENTS.md` for the maintainer's own branches.
 
-- Branches are validated statically: self-review of every changed signature, call site,
-  import and `match` against the code rules, tests written for the change, and the
-  reviewers' static passes.
-- Implementers never run `cargo`; they may run `rustfmt --check` on the touched files only.
-- Before every push of a work branch that changes Rust or Cargo files, review fixes
-  included, the lead runs a quick check in its worktree and fixes any red before pushing:
-  - `cargo check -p <touched crates> --all-targets` and the same `cargo clippy` with
-    `-- -D warnings`; with `--manifest-path vendor/<crate>/Cargo.toml` for a vendor crate;
-  - `cargo test -p <crate>` (or `--manifest-path`) filtered to the test files or modules
-    the push changed and the tests of the modules it changed.
-- That check runs with `-j 2` and `--target-dir C:/yien-compiled/zenkai/check`. The target
-  dir's lock only keeps two quick checks from running together; the lead never starts one
-  during a staging build or a measurement, which use other target dirs.
-- The per-branch build is still the PR's GitHub CI (`ci.yml`) on three systems. The
-  implementer's report lists what could not be verified without compiling.
+- `quick`: fmt and clippy `--all-targets -D warnings` on the touched crates and their
+  dependents. `test -- <filter>`: quick plus the named tests. `full`: quick, every test of
+  those crates with `cargo nextest`, doc tests, and the vendor suites when vendor changed.
+- Claude implementers run `quick` until green, and `test` on the tests they wrote, before
+  handing back. Muse and agy have no shell: the lead runs `quick` when they hand back, and a
+  Claude subagent limited to compiler and clippy errors in files of the diff fixes them.
+- No reviewer sees code that has not passed `quick`. Reviewers never compile.
+- The lead pushes after `quick` plus the tests the task wrote. CI runs the full tests on
+  the draft PR (Ubuntu and Windows, vendor suites when vendor changed); macOS joins when the
+  PR is ready and on `next`. A red CI caused by the diff is fixed before the deep review.
+  Local `full` is the fallback when GitHub Actions is down. (user, 2026-12-12)
 - A red unrelated to the diff is noted on the PR in one line, naming the branch that fixes
   it, and is never fixed inside that PR.
 
-Full local builds happen only in staging, once per batch: one `cargo` process at a time, `-j 4`,
+Staging builds happen once per batch: one `cargo` process at a time, `-j 16`,
 and no heavy measurement alongside a build. The repo lives in OneDrive, so every build sets
 `target-dir` under `C:/yien-compiled/zenkai/`; a target dir inside OneDrive is never allowed.
 
@@ -99,8 +96,8 @@ branch. A task split between two implementers keeps one branch and one worktree.
 1. **Design.** The rule is in `AGENTS.md` (Process). A UI task goes `ui-designer` (mockup
    in the worktree, spec in the PR description), `ux-reviewer` on the mockup,
    `frontend-implementer`, then `ux-reviewer` on the built UI with the other reviewers.
-2. **Branch.** The implementer works per the code rules and validates statically per
-   Validation above, without building. It commits in logical commits and never pushes.
+2. **Branch.** The implementer works per the code rules and runs `scripts/dev/check.sh`
+   per Validation above until green. It commits in logical commits and never pushes.
    A task split between two implementers (engine and UI, for example) starts with one
    commit on its branch, by the lead or the implementer that owns the API, before the other
    starts: the shared types, error variants and method signatures, with bodies that compile.
@@ -108,9 +105,29 @@ branch. A task split between two implementers keeps one branch and one worktree.
    then work on that branch; neither guesses a shape the other one owns.
    When the branch is ready for review, the lead pushes it and opens a draft PR with
    `scripts/pr/open.sh`.
-3. **Static review, in parallel, no builds by the reviewers.** `quality-reviewer`, `security-reviewer` and
-   `perf-auditor` read the diff against `AGENTS.md`, the security threat model and the
-   `docs/SPEC.md` performance budgets. Fixes go on the branch as new commits.
+3. **Review, no builds by the reviewers.** Reviewers read the diff against `AGENTS.md`, the
+   security threat model and the `docs/SPEC.md` performance budgets. Fixes go on the branch
+   as new commits. Depth by trigger (user, 2026-12-12):
+   - A PR with a command that writes the workbook or a file first gets a flow trace: one
+     cheap reviewer follows the command from its action to the write and lists every guard
+     with its value at that moment. A FAIL stops the round.
+   - Then ONE deep independent review, by a model of another family than the implementer's,
+     covering quality, security, perf and UX implementation together. Only trivial diffs
+     (dependency bump, text, docs) get the cheap combined pass alone.
+   - The deep review is mandatory when the diff touches the engine or vendor, xlsx-reader,
+     formats, csv, save, recovery or autosave, undo history, settings or session parsing,
+     clipboard and paste, values-host, pdf-host, the launcher and updates, agent or MCP,
+     `crates/types`, or gate files (`ci.yml`, `check.sh`, `deny.toml`, reviewer
+     definitions), and for any command that writes the workbook or a file.
+   - A separate security pass on parsers, the two hosts, the launcher and updater, MCP,
+     clipboard input and CSV export.
+   - After a review, Lows go to one roll-up follow-up issue per PR; one-line Lows in touched
+     files ride with the fix. They never trigger a re-review.
+   - A Medium fix skips re-review only when the lead sees its test red at the test commit
+     and the finding is not about what is written, saved or undone. Critical, High and
+     data Mediums always get a verify-only re-review: prior findings plus the fix diff.
+   - UX design gets at most 2 mockup review rounds. Drawing defects are Low; a High on
+     behaviour (data loss, keyboard trap, wrong Excel fact) is never waived.
    Each review and each fix round is posted on the PR (`scripts/pr/review.sh`,
    `scripts/pr/reply.sh`). The reviewers get the spec with decisions as plain statements,
    `AGENTS.md` and the diff: no reasons, no `DECISIONS.md`. The lead reconciles each finding against decisions.
@@ -128,8 +145,10 @@ branch. A task split between two implementers keeps one branch and one worktree.
    a new staging round. A fix caused only by the combination goes in its own `fix/<topic>`
    branch, never on staging.
 6. **Manual test.** The user tests the exe by hand and gives the OK in the session; every PR
-   is the user's own, so GitHub cannot record an approval. Agents never drive the GUI or
-   send input to the desktop.
+   is the user's own, so GitHub cannot record an approval. Subagents never drive the GUI or
+   send input to the desktop; the lead may, to test a built exe, only through the UI test
+   script the user allowed in `.claude/settings.local.json` (2026-11-28), on a copy of a
+   test workbook and never on a user file.
 7. **Merge.** On the user's approval the lead merges the PRs into `main` one at a time,
    in staging order, with merge commits (`--no-ff`); then `git diff staging/<date> main`
    must be empty. Staging is never merged into `main`. The lead pushes `main` and the merged
