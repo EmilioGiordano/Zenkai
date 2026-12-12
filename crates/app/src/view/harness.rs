@@ -1,8 +1,8 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
-    Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext,
+    TouchPhase, VisualTestContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use zenkai_engine::{Engine, Workbook};
 use zenkai_grid::GridEvent;
@@ -229,6 +229,101 @@ impl<'a> Harness<'a> {
             None,
             Modifiers::default(),
         );
+        self.settle();
+    }
+
+    fn grid_cell_at(&mut self, position: Point<Pixels>) -> Option<CellPos> {
+        let grid = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.grid.clone());
+        grid.read_with(self.cx, |grid, _| grid.cell_at(position))
+    }
+
+    // The top-left corner of the cells, found through the cell the grid reports under a
+    // point, so the headers' sizes are never assumed.
+    fn grid_body(&mut self) -> (Bounds<Pixels>, Point<Pixels>) {
+        let bounds = self.drawn_bounds("grid").expect("the grid is drawn");
+        let inside = |offset: f32| px(f32::from(bounds.origin.y) + offset);
+        let top = (0..200)
+            .map(|offset| offset as f32)
+            .find(|offset| {
+                let probe = point(bounds.center().x, inside(*offset));
+                self.grid_cell_at(probe).is_some()
+            })
+            .expect("the grid draws cells under its column headers");
+        let left = (0..200)
+            .map(|offset| offset as f32)
+            .find(|offset| {
+                let probe = point(px(f32::from(bounds.origin.x) + offset), inside(top + 2.0));
+                self.grid_cell_at(probe).is_some()
+            })
+            .expect("the grid draws cells beside its row headers");
+        let body = point(
+            px(f32::from(bounds.origin.x) + left),
+            px(f32::from(bounds.origin.y) + top),
+        );
+        (bounds, body)
+    }
+
+    // The right border of a column, in its header.
+    pub(super) fn column_border(&mut self, column: &str) -> Point<Pixels> {
+        let target = cell(&format!("{column}1")).col;
+        let (bounds, body) = self.grid_body();
+        let y = body.y + px(2.0);
+        let last = (0..1200)
+            .map(|offset| f32::from(body.x) + offset as f32)
+            .take_while(|x| {
+                self.grid_cell_at(point(px(*x), y))
+                    .is_some_and(|pos| pos.col <= target)
+            })
+            .last()
+            .expect("the column is drawn");
+        point(px(last + 0.5), (bounds.origin.y + body.y) / 2.0)
+    }
+
+    // The bottom border of a row, in its header.
+    pub(super) fn row_border(&mut self, row: u32) -> Point<Pixels> {
+        let target = cell(&format!("A{row}")).row;
+        let (bounds, body) = self.grid_body();
+        let x = body.x + px(2.0);
+        let last = (0..700)
+            .map(|offset| f32::from(body.y) + offset as f32)
+            .take_while(|y| {
+                self.grid_cell_at(point(x, px(*y)))
+                    .is_some_and(|pos| pos.row <= target)
+            })
+            .last()
+            .expect("the row is drawn");
+        point((bounds.origin.x + body.x) / 2.0, px(last + 0.5))
+    }
+
+    pub(super) fn mouse_press_at(&mut self, position: Point<Pixels>, click_count: usize) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        self.settle();
+    }
+
+    pub(super) fn mouse_drag_to(&mut self, position: Point<Pixels>) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
+            position,
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        self.settle();
+    }
+
+    pub(super) fn mouse_release_at(&mut self, position: Point<Pixels>, click_count: usize) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_event(MouseUpEvent {
+            position,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+        });
         self.settle();
     }
 
