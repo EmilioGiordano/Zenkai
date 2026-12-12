@@ -4,10 +4,12 @@ use std::io::{self, BufReader, Seek, Write};
 use std::ops::Range;
 use std::path::Path;
 
+use ironcalc::import::relationship_part_name;
+
 use crate::ReadError;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
-use crate::package::{part_path, read_entry, read_package};
+use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
 use crate::splice::{ReachingAnchor, RowSpan, splice_rows};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
@@ -307,10 +309,16 @@ impl BasePackage {
                 .filter_map(|node| node.attribute("Target"))
                 .map(|target| related_part(WORKBOOK_RELS_PART, target)),
         );
+        // A chain whose target names no part leaves nothing to drop beyond its relationship.
         let mut parts: Vec<String> = chains
             .iter()
-            .filter_map(|node| node.attribute("Target"))
-            .map(part_path)
+            .filter_map(|node| {
+                relationship_part_name(
+                    WORKBOOK_PART,
+                    node.attribute("Target")?,
+                    node.attribute("TargetMode"),
+                )
+            })
             .filter(|part| {
                 let part = part.to_ascii_lowercase();
                 !part.ends_with(".rels") && !needed.contains(&part)
@@ -528,7 +536,13 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let rels = RELS.replace("calcChain.xml", target);
-            let types = TYPES.replace("/xl/calcChain.xml", &format!("/{}", part_path(target)));
+            let types = TYPES.replace(
+                "/xl/calcChain.xml",
+                &format!(
+                    "/{}",
+                    relationship_part_name(WORKBOOK_PART, target, None).unwrap()
+                ),
+            );
             let mut base = package(
                 dir.path(),
                 &[

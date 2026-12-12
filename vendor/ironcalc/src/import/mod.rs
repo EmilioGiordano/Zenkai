@@ -1,6 +1,7 @@
 mod auto_filter;
 mod conditional_formatting;
 mod metadata;
+mod part_names;
 pub(crate) mod shared_strings;
 mod styles;
 mod tables;
@@ -31,6 +32,7 @@ use crate::error::XlsxError;
 use shared_strings::read_shared_strings;
 
 pub use auto_filter::is_auto_filter_damaged;
+pub use part_names::{relationship_part_name, MAX_TARGET_BYTES};
 
 use metadata::load_metadata;
 use styles::load_styles;
@@ -56,6 +58,7 @@ fn load_relationships<R: Read + std::io::Seek>(
             Relationship {
                 rel_type: get_attribute(&node, "Type")?.to_string(),
                 target: get_attribute(&node, "Target")?.to_string(),
+                target_mode: node.attribute("TargetMode").map(str::to_string),
             },
         );
     }
@@ -63,16 +66,9 @@ fn load_relationships<R: Read + std::io::Seek>(
 }
 
 fn resolve_theme_path(rels: &HashMap<String, Relationship>) -> Option<String> {
-    let target = rels
-        .values()
+    rels.values()
         .find(|r| r.rel_type.ends_with("/theme"))?
-        .target
-        .clone();
-    Some(if let Some(absolute) = target.strip_prefix('/') {
-        absolute.to_string()
-    } else {
-        format!("xl/{target}")
-    })
+        .part_name()
 }
 
 // FIXME: This is a bit of a HACK. We basically re-parse all the defined names assuming the context is `A1`
@@ -151,10 +147,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             continue;
         }
         // Same resolution as load_sheets below.
-        let path = match rel.target.strip_prefix('/') {
-            Some(path) => path.to_string(),
-            None => format!("xl/{}", rel.target),
-        };
+        let path = rel.required_part_name()?;
         oversized_part(
             &mut archive,
             &path,
