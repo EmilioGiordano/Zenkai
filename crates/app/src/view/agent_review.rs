@@ -7,7 +7,7 @@ use zenkai_i18n::t;
 use zenkai_types::{CellRef, Range, SheetId, WorkbookId};
 
 use super::Workspace;
-use super::dialog_button::{ButtonLook, bar_button, click_button, in_place};
+use super::dialog_button::{ButtonLook, bar_button, click_button, in_place, with_shortcut_tip};
 use crate::actions::*;
 use crate::agent_review::{CellChange, reject_unchanged};
 use crate::calm::Calm;
@@ -296,7 +296,14 @@ impl Workspace {
                 .border_color(calm.hairline)
                 .bg(calm.row_wash)
                 .text_color(calm.ink)
-                .child(div().w(px(AMBER_BAR)).flex_none().bg(amber))
+                .child(
+                    div()
+                        .debug_selector(|| "review-amber".to_string())
+                        .w(px(AMBER_BAR))
+                        .flex_none()
+                        .self_stretch()
+                        .bg(amber),
+                )
                 .child(
                     h_flex()
                         .flex_1()
@@ -339,19 +346,29 @@ impl Workspace {
         let agent = batch.agent.clone();
         let calm = Calm::of(cx);
         let mono = cx.theme().mono_font_family.clone();
-        let reject = click_button(
-            "review-reject",
-            keymap::labeled(cx, t!("review.reject"), &RejectAgentChange),
-            ButtonLook::Compact,
-            &calm,
-            || Box::new(RejectAgentChange),
+        let reject = with_shortcut_tip(
+            click_button(
+                "review-reject",
+                keymap::labeled(cx, t!("review.reject"), &RejectAgentChange),
+                ButtonLook::Compact,
+                &calm,
+                || Box::new(RejectAgentChange),
+            ),
+            t!("review.reject"),
+            &RejectAgentChange,
+            cx,
         );
-        let keep = click_button(
-            "review-keep",
-            keymap::labeled(cx, t!("review.keep"), &KeepAgentChange),
-            ButtonLook::CompactPrimary,
-            &calm,
-            || Box::new(KeepAgentChange),
+        let keep = with_shortcut_tip(
+            click_button(
+                "review-keep",
+                keymap::labeled(cx, t!("review.keep"), &KeepAgentChange),
+                ButtonLook::CompactPrimary,
+                &calm,
+                || Box::new(KeepAgentChange),
+            ),
+            t!("review.keep"),
+            &KeepAgentChange,
+            cx,
         );
         Some(
             calm.float(v_flex().id("review-popover"), POPOVER_RADIUS)
