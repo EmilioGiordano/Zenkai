@@ -1123,6 +1123,29 @@ mod tests {
         assert_ne!(book.cell(SHEET, at("A2")).style.num_fmt, "0.00%");
     }
 
+    fn row_pixels(book: &Workbook, a1: &str) -> f32 {
+        book.row_sizes(SHEET, &[at(a1).row])[0].pixels
+    }
+
+    #[test]
+    fn an_ok_with_wrap_and_rotation_gives_the_row_the_taller_of_the_two_in_one_undo_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        book.set_input(SHEET, at("A1"), "Quarterly revenue")
+            .unwrap();
+        let depth = book.undo_depth();
+        let alignment = [
+            StyleChange::Wrap(true),
+            StyleChange::Rotation(Rotation::Degrees(90)),
+        ];
+        apply_format(&mut book, SHEET, &[range("A1")], None, &[], &alignment).unwrap();
+        let turned = crate::autofit::rotated_height(Rotation::Degrees(90), "Quarterly revenue");
+        assert!((row_pixels(&book, "A1") - turned.unwrap()).abs() <= 1.0);
+        assert!(!book.row_sizes(SHEET, &[at("A1").row])[0].own);
+        assert_eq!(book.undo_depth(), depth + 1);
+        book.undo().unwrap();
+        assert_eq!(row_pixels(&book, "A1"), zenkai_types::DEFAULT_ROW_HEIGHT);
+    }
+
     #[test]
     fn wrap_shrink_and_rotation_from_one_ok_are_one_undo_step() {
         let mut book = two_fonts();

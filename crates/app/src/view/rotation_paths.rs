@@ -1,5 +1,5 @@
 use gpui_kit::{Action, TestAppContext};
-use zenkai_engine::{Engine, Workbook};
+use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{
     CellPos, DEFAULT_ROW_HEIGHT, LineSize, Range, Rotation, RowIdx, SheetId, StyleChange,
 };
@@ -215,4 +215,84 @@ fn auto_fit_row_height_stops_at_the_tallest_row_excel_allows(cx: &mut TestAppCon
     app.select("A1:XFD1");
     app.dispatch(actions::AutoFitRowHeight);
     assert_eq!(first_row(&mut app).pixels, 546.0);
+}
+
+#[gpui_kit::test]
+fn a_row_the_app_grew_grows_again_when_the_text_turns_further(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, header_row());
+    app.select("C1");
+    app.dispatch(actions::RotateCCW);
+    let at_45 = first_row(&mut app);
+    app.dispatch(actions::RotateUp);
+    let at_90 = first_row(&mut app);
+    assert_eq!(rotation_of(&mut app, "C1"), Rotation::Degrees(90));
+    assert!(at_90.pixels > at_45.pixels, "{at_45:?} then {at_90:?}");
+    assert!(!at_90.own, "the row is still the content's: {at_90:?}");
+}
+
+#[gpui_kit::test]
+fn a_row_grown_for_wrapped_text_grows_again_when_the_text_turns(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, header_row());
+    app.select("C1");
+    app.dispatch(actions::ToggleWrapText);
+    let wrapped = first_row(&mut app);
+    assert!(wrapped.pixels > DEFAULT_ROW_HEIGHT, "{wrapped:?}");
+    app.dispatch(actions::RotateUp);
+    let turned = first_row(&mut app);
+    assert!(
+        turned.pixels > wrapped.pixels,
+        "{wrapped:?} then {turned:?}"
+    );
+}
+
+fn merged_rotated_header() -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("merged.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    let turned = rust_xlsxwriter::Format::new().set_rotation(45);
+    sheet
+        .merge_range(0, 0, 9, 0, "Quarterly revenue", &turned)
+        .unwrap();
+    source.save(&path).unwrap();
+    open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn turning_a_merged_cell_never_grows_its_row(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, merged_rotated_header());
+    app.select("A1");
+    app.dispatch(actions::RotateUp);
+    assert_eq!(rotation_of(&mut app, "A1"), Rotation::Degrees(90));
+    assert_eq!(first_row(&mut app).pixels, DEFAULT_ROW_HEIGHT);
+}
+
+#[gpui_kit::test]
+fn auto_fit_row_height_ignores_a_merged_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, merged_rotated_header());
+    assert_eq!(rotation_of(&mut app, "A1"), Rotation::Degrees(45));
+    app.select("A1:XFD1");
+    app.dispatch(actions::AutoFitRowHeight);
+    assert_eq!(first_row(&mut app).pixels, DEFAULT_ROW_HEIGHT);
+}
+
+#[gpui_kit::test]
+fn a_grown_row_is_saved_and_read_back_as_the_content_s_height(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, header_row());
+    app.select("C1");
+    app.dispatch(actions::RotateCCW);
+    let grown = first_row(&mut app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grown.xlsx");
+    app.with_workbook(|workbook, _| {
+        save_xlsx(workbook.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+    });
+    let reopened = open_xlsx(&path).unwrap().workbook;
+    let row = reopened.row_sizes(SHEET, &[RowIdx::clamped(0)])[0];
+    assert_eq!(row.pixels, grown.pixels);
+    assert!(!row.own, "{row:?}");
+    assert_eq!(
+        reopened.sizes(SHEET).rows,
+        [(RowIdx::clamped(0), grown.pixels)]
+    );
 }
