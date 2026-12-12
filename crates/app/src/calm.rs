@@ -273,30 +273,48 @@ impl Calm {
     // The panel of a dialog: opaque, lined with a hairline and lifted by a long soft shadow
     // (none in high contrast, where the white line does the work).
     pub(crate) fn shell<E: Styled>(&self, panel: E) -> E {
-        let panel = panel
+        panel
             .px(rem_px(SHELL_PADDING))
             .py(rem_px(SHELL_PADDING))
             .bg(self.dialog_bg)
             .text_color(self.ink)
             .border_1()
             .border_color(self.hairline_strong)
-            .rounded(rem_px(SHELL_RADIUS));
+            .rounded(rem_px(SHELL_RADIUS))
+            .shadow(self.lift())
+    }
+
+    // The size tip beside a dragged border: a small label on the dialog's surface and lift.
+    pub(crate) fn tip<E: Styled>(&self, tip: E) -> E {
+        tip.px(rem_px(8.0))
+            .py(rem_px(3.0))
+            .bg(self.dialog_bg)
+            .text_color(self.ink)
+            .text_xs()
+            .whitespace_nowrap()
+            .border_1()
+            .border_color(self.control_border)
+            .rounded(rem_px(4.0))
+            .shadow(self.lift())
+    }
+
+    fn lift(&self) -> Vec<BoxShadow> {
         if self.high_contrast {
-            return panel;
+            return Vec::new();
         }
         let lift = |color: Hsla, offset: f32, blur: f32, spread: f32| {
             BoxShadow::new(px(0.0), px(offset), color)
                 .blur_radius(px(blur))
                 .spread_radius(px(spread))
         };
-        panel.shadow(if self.dark {
+        if self.dark {
             vec![lift(shade(0.0, 0.72), 18.0, 40.0, -12.0)]
         } else {
             vec![
                 lift(shade(NEAR_BLACK, 0.14), 18.0, 40.0, -12.0),
                 lift(shade(NEAR_BLACK, 0.06), 2.0, 6.0, 0.0),
             ]
-        })
+        }
     }
 
     // A lift under a light field in place of the darker fill a dark theme gives it.

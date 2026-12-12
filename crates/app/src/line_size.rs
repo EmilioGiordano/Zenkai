@@ -143,14 +143,6 @@ pub struct Lines {
 }
 
 impl Lines {
-    pub fn single(axis: LineAxis, index: u32) -> Lines {
-        Lines {
-            axis,
-            first: index,
-            last: index,
-        }
-    }
-
     pub fn of(axis: LineAxis, selection: Range) -> Lines {
         let (first, last) = match axis {
             LineAxis::Row => (selection.start.row.get(), selection.end.row.get()),
@@ -218,6 +210,46 @@ impl Lines {
     }
 }
 
+// What a command over several areas sizes: the merged runs of one axis in sheet order,
+// never empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineRuns {
+    axis: LineAxis,
+    runs: Vec<Lines>,
+}
+
+impl LineRuns {
+    pub fn of(axis: LineAxis, areas: &[Range]) -> Option<LineRuns> {
+        let runs = Lines::union_of(axis, areas);
+        (!runs.is_empty()).then_some(LineRuns { axis, runs })
+    }
+
+    pub fn axis(&self) -> LineAxis {
+        self.axis
+    }
+
+    pub fn runs(&self) -> &[Lines] {
+        &self.runs
+    }
+
+    pub fn count(&self) -> u32 {
+        self.runs.iter().map(|run| run.count()).sum()
+    }
+
+    pub fn is_all(&self) -> bool {
+        self.runs.iter().any(|run| run.is_all())
+    }
+
+    // The part of each run that falls inside first..=last.
+    fn overlaps(&self, first: u32, last: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let start = self.runs.partition_point(|run| run.last < first);
+        self.runs[start..]
+            .iter()
+            .take_while(move |run| run.first <= last)
+            .map(move |run| (run.first.max(first), run.last.min(last)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Prefill {
     Uniform(f32),
@@ -256,7 +288,7 @@ impl Seen {
 }
 
 impl Prefill {
-    pub fn of(lines: Lines, sizes: &SheetSizes) -> Prefill {
+    pub fn of(lines: &LineRuns, sizes: &SheetSizes) -> Prefill {
         let (own_default, standard) = match lines.axis {
             LineAxis::Row => (sizes.default_row_height, DEFAULT_ROW_HEIGHT),
             LineAxis::Column => (sizes.default_column_width, DEFAULT_COL_WIDTH),
@@ -267,16 +299,15 @@ impl Prefill {
         match lines.axis {
             LineAxis::Row => {
                 for (row, height) in &sizes.rows {
-                    if (lines.first..=lines.last).contains(&row.get()) {
+                    if lines.overlaps(row.get(), row.get()).next().is_some() {
                         seen.add(*height, 1);
                     }
                 }
             }
             LineAxis::Column => {
                 for span in &sizes.columns {
-                    let first = u32::from(span.first.get()).max(lines.first);
-                    let last = u32::from(span.last.get()).min(lines.last);
-                    if first <= last {
+                    let (first, last) = (u32::from(span.first.get()), u32::from(span.last.get()));
+                    for (first, last) in lines.overlaps(first, last) {
                         seen.add(span.width, u64::from(last - first) + 1);
                     }
                 }
@@ -323,7 +354,7 @@ pub enum Outcome {
     Refuse(Refusal),
 }
 
-pub fn outcome(lines: Lines, text: &str, separator: Separator) -> Outcome {
+pub fn outcome(lines: &LineRuns, text: &str, separator: Separator) -> Outcome {
     match parse(lines.axis, text, separator) {
         Err(OutOfRange) => Outcome::Refuse(Refusal::OutOfRange),
         Ok(Entry::Unchanged) => Outcome::Close,
@@ -358,7 +389,7 @@ impl Slot {
     // After a refused OK the slot shows what was wrong until the next keystroke, with the
     // alert cues; before it, the same refusal of every line is plain text.
     pub fn of(
-        lines: Lines,
+        lines: &LineRuns,
         prefill: Prefill,
         prefill_text: &str,
         text: &str,
@@ -390,8 +421,8 @@ mod tests {
     use zenkai_types::{CellPos, ColumnSpan, RowIdx};
 
     use super::{
-        Entry, Lines, MAX_CHARACTERS, MAX_ROW_POINTS, OutOfRange, Outcome, Prefill, Refusal,
-        Separator, Size, Slot, display_value, format_number, outcome, parse,
+        Entry, LineRuns, Lines, MAX_CHARACTERS, MAX_ROW_POINTS, OutOfRange, Outcome, Prefill,
+        Refusal, Separator, Size, Slot, display_value, format_number, outcome, parse,
     };
     use zenkai_types::{
         ColIdx, DEFAULT_COL_WIDTH, Language, LineAxis, MAX_COLS, MAX_ROWS, Range, SheetSizes,
@@ -545,6 +576,10 @@ mod tests {
         }
     }
 
+    fn runs(lines: Lines) -> LineRuns {
+        LineRuns::of(lines.axis, &[lines.range()]).unwrap()
+    }
+
     fn row_sizes(entries: &[(u32, f32)]) -> SheetSizes {
         SheetSizes {
             rows: entries
@@ -558,14 +593,23 @@ mod tests {
     #[test]
     fn lines_with_the_same_size_prefill_it_and_the_sheet_default_counts() {
         let sizes = row_sizes(&[(3, 40.0), (4, 40.0)]);
-        assert_eq!(Prefill::of(row_lines(3, 4), &sizes), Prefill::Uniform(40.0));
-        assert_eq!(Prefill::of(row_lines(7, 9), &sizes), Prefill::Uniform(20.0));
-        assert_eq!(Prefill::of(row_lines(2, 4), &sizes), Prefill::Mixed);
+        assert_eq!(
+            Prefill::of(&runs(row_lines(3, 4)), &sizes),
+            Prefill::Uniform(40.0)
+        );
+        assert_eq!(
+            Prefill::of(&runs(row_lines(7, 9)), &sizes),
+            Prefill::Uniform(20.0)
+        );
+        assert_eq!(Prefill::of(&runs(row_lines(2, 4)), &sizes), Prefill::Mixed);
         let wide = SheetSizes {
             default_row_height: Some(30.0),
             ..sizes
         };
-        assert_eq!(Prefill::of(row_lines(7, 9), &wide), Prefill::Uniform(30.0));
+        assert_eq!(
+            Prefill::of(&runs(row_lines(7, 9)), &wide),
+            Prefill::Uniform(30.0)
+        );
     }
 
     #[test]
@@ -575,12 +619,12 @@ mod tests {
                 columns: vec![span(1, 1, width)],
                 ..SheetSizes::default()
             };
-            let prefill = Prefill::of(column_lines(1, 1), &sizes);
+            let prefill = Prefill::of(&runs(column_lines(1, 1)), &sizes);
             assert_eq!(prefill.text(LineAxis::Column, EN), "0.14", "{width}");
         }
         let thin = row_sizes(&[(3, 0.2)]);
         assert_eq!(
-            Prefill::of(row_lines(3, 3), &thin).text(LineAxis::Row, EN),
+            Prefill::of(&runs(row_lines(3, 3)), &thin).text(LineAxis::Row, EN),
             "0.75"
         );
     }
@@ -593,15 +637,18 @@ mod tests {
                 default_column_width: Some(bad),
                 ..SheetSizes::default()
             };
-            assert_eq!(Prefill::of(column_lines(1, 1), &sizes), Prefill::Hidden);
             assert_eq!(
-                Prefill::of(column_lines(2, 2), &sizes),
+                Prefill::of(&runs(column_lines(1, 1)), &sizes),
+                Prefill::Hidden
+            );
+            assert_eq!(
+                Prefill::of(&runs(column_lines(2, 2)), &sizes),
                 Prefill::Uniform(DEFAULT_COL_WIDTH)
             );
         }
         let tiny = row_sizes(&[(3, 1.0e-30)]);
         assert_eq!(
-            Prefill::of(row_lines(3, 3), &tiny).text(LineAxis::Row, EN),
+            Prefill::of(&runs(row_lines(3, 3)), &tiny).text(LineAxis::Row, EN),
             "0.75"
         );
     }
@@ -609,16 +656,16 @@ mod tests {
     #[test]
     fn different_sizes_prefill_nothing() {
         let sizes = row_sizes(&[(3, 40.0), (4, 25.0)]);
-        assert_eq!(Prefill::of(row_lines(3, 4), &sizes), Prefill::Mixed);
+        assert_eq!(Prefill::of(&runs(row_lines(3, 4)), &sizes), Prefill::Mixed);
         assert_eq!(Prefill::Mixed.text(LineAxis::Row, EN), "");
     }
 
     #[test]
     fn hidden_lines_prefill_zero_only_when_every_one_is_hidden() {
         let sizes = row_sizes(&[(3, 0.0), (4, 0.0)]);
-        assert_eq!(Prefill::of(row_lines(3, 4), &sizes), Prefill::Hidden);
+        assert_eq!(Prefill::of(&runs(row_lines(3, 4)), &sizes), Prefill::Hidden);
         assert_eq!(Prefill::Hidden.text(LineAxis::Row, EN), "0");
-        assert_eq!(Prefill::of(row_lines(3, 5), &sizes), Prefill::Mixed);
+        assert_eq!(Prefill::of(&runs(row_lines(3, 5)), &sizes), Prefill::Mixed);
     }
 
     #[test]
@@ -628,19 +675,62 @@ mod tests {
             ..SheetSizes::default()
         };
         assert_eq!(
-            Prefill::of(column_lines(1, 3), &sizes),
+            Prefill::of(&runs(column_lines(1, 3)), &sizes),
             Prefill::Uniform(100.0)
         );
-        assert_eq!(Prefill::of(column_lines(0, 3), &sizes), Prefill::Mixed);
         assert_eq!(
-            Prefill::of(column_lines(2, 2), &sizes).text(LineAxis::Column, ES),
+            Prefill::of(&runs(column_lines(0, 3)), &sizes),
+            Prefill::Mixed
+        );
+        assert_eq!(
+            Prefill::of(&runs(column_lines(2, 2)), &sizes).text(LineAxis::Column, ES),
             "13,57"
         );
         let hidden = SheetSizes {
             columns: vec![span(2, 4, 0.0)],
             ..SheetSizes::default()
         };
-        assert_eq!(Prefill::of(column_lines(2, 4), &hidden), Prefill::Hidden);
+        assert_eq!(
+            Prefill::of(&runs(column_lines(2, 4)), &hidden),
+            Prefill::Hidden
+        );
+    }
+
+    fn several(axis: LineAxis, areas: &[&str]) -> LineRuns {
+        let areas: Vec<Range> = areas.iter().map(|text| area(text)).collect();
+        LineRuns::of(axis, &areas).unwrap()
+    }
+
+    #[test]
+    fn several_runs_prefill_the_size_they_share_or_nothing() {
+        let sizes = SheetSizes {
+            columns: vec![span(1, 2, 96.0), span(5, 5, 96.0)],
+            ..SheetSizes::default()
+        };
+        let b_c_and_f = several(LineAxis::Column, &["F1:F1048576", "B1:C1048576"]);
+        assert_eq!(b_c_and_f.count(), 3);
+        assert_eq!(Prefill::of(&b_c_and_f, &sizes), Prefill::Uniform(96.0));
+        let b_c_and_g = several(LineAxis::Column, &["B1:C1048576", "G1:G1048576"]);
+        assert_eq!(Prefill::of(&b_c_and_g, &sizes), Prefill::Mixed);
+        let heights = row_sizes(&[(1, 40.0), (5, 40.0), (7, 0.0), (9, 0.0)]);
+        let rows_2_and_6 = several(LineAxis::Row, &["A2:XFD2", "A6:XFD6"]);
+        assert_eq!(Prefill::of(&rows_2_and_6, &heights), Prefill::Uniform(40.0));
+        let rows_2_3_and_6 = several(LineAxis::Row, &["A2:XFD3", "A6:XFD6"]);
+        assert_eq!(Prefill::of(&rows_2_3_and_6, &heights), Prefill::Mixed);
+        let hidden = several(LineAxis::Row, &["A8:XFD8", "A10:XFD10"]);
+        assert_eq!(Prefill::of(&hidden, &heights), Prefill::Hidden);
+    }
+
+    #[test]
+    fn runs_that_together_cover_every_line_refuse_zero() {
+        let every = several(LineAxis::Column, &["A1:XFC1048576", "XFD1:XFD1048576"]);
+        assert!(every.is_all());
+        assert_eq!(
+            outcome(&every, "0", EN),
+            Outcome::Refuse(Refusal::EveryLineHidden)
+        );
+        let a_row = several(LineAxis::Column, &["B1:C1048576", "A3:XFD3"]);
+        assert!(a_row.is_all(), "a whole row touches every column");
     }
 
     #[test]
@@ -655,9 +745,9 @@ mod tests {
         );
         assert!(all.is_all());
         assert_eq!(all.count(), MAX_ROWS);
-        assert_eq!(Prefill::of(all, &sizes), Prefill::Mixed);
+        assert_eq!(Prefill::of(&runs(all), &sizes), Prefill::Mixed);
         assert_eq!(
-            Prefill::of(all, &SheetSizes::default()),
+            Prefill::of(&runs(all), &SheetSizes::default()),
             Prefill::Uniform(20.0)
         );
         let columns = Lines::of(
@@ -690,27 +780,33 @@ mod tests {
     fn ok_decides_from_the_text_and_the_lines() {
         let some = row_lines(3, 5);
         let all = row_lines(0, MAX_ROWS - 1);
-        assert_eq!(outcome(some, "", EN), Outcome::Close);
-        assert_eq!(outcome(some, "0", EN), Outcome::Apply(Size::Hidden));
-        assert_eq!(outcome(some, "15", EN), Outcome::Apply(Size::Pixels(20.0)));
+        assert_eq!(outcome(&runs(some), "", EN), Outcome::Close);
+        assert_eq!(outcome(&runs(some), "0", EN), Outcome::Apply(Size::Hidden));
         assert_eq!(
-            outcome(some, "500", EN),
+            outcome(&runs(some), "15", EN),
+            Outcome::Apply(Size::Pixels(20.0))
+        );
+        assert_eq!(
+            outcome(&runs(some), "500", EN),
             Outcome::Refuse(Refusal::OutOfRange)
         );
-        assert_eq!(outcome(all, "20", EN), Outcome::Apply(Size::Pixels(27.0)));
         assert_eq!(
-            outcome(all, "0", EN),
+            outcome(&runs(all), "20", EN),
+            Outcome::Apply(Size::Pixels(27.0))
+        );
+        assert_eq!(
+            outcome(&runs(all), "0", EN),
             Outcome::Refuse(Refusal::EveryLineHidden)
         );
         assert_eq!(
-            outcome(column_lines(0, u32::from(MAX_COLS) - 1), "0,0", ES),
+            outcome(&runs(column_lines(0, u32::from(MAX_COLS) - 1)), "0,0", ES),
             Outcome::Refuse(Refusal::EveryLineHidden)
         );
     }
 
     fn slot(lines: Lines, prefill: Prefill, text: &str, refused: Option<Refusal>) -> Slot {
         let prefill_text = prefill.text(lines.axis, EN);
-        Slot::of(lines, prefill, &prefill_text, text, refused)
+        Slot::of(&runs(lines), prefill, &prefill_text, text, refused)
     }
 
     #[test]

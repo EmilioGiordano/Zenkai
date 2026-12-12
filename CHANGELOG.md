@@ -18,6 +18,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   status bar totals cover every area; a right click on a header inside any selected line keeps
   the selection; and in a read-only workbook every editing command says so and Copy still works
   ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
+- With several whole columns or rows selected, dragging the border of one of them resizes it
+  live with a tip that reads its size as Excel does (`Width: 13.00 (96 pixels)`), and on release
+  every selected line takes that size in one undo step.
+  Double-clicking the border, AutoFit, Column Width and Row Height act on every selected line,
+  and the dialogs list the selected runs (`B:C, F, +3 more`)
+  ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
