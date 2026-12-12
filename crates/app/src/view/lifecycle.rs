@@ -248,6 +248,9 @@ impl Workspace {
         let Some(directory) = self.recovery_dir.clone() else {
             return;
         };
+        if self.goal_seek_previews(id) {
+            return;
+        }
         let Some(document) = self.documents.get_mut(id) else {
             return;
         };
