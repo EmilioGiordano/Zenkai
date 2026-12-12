@@ -53,16 +53,19 @@ fn lifted_red_text(lift: Option<Hsla>, font: Option<Rgb>, fill: Option<Rgb>) -> 
     lift.filter(|_| font == Some(EXCEL_DARK_RED) && fill.is_none())
 }
 
-// Files store an automatic border as black, so black follows the theme as automatic text does.
-fn border_line(foreground: Hsla, lift: Option<Hsla>, color: Option<Rgb>) -> Hsla {
-    match color {
-        None | Some(Rgb(0)) => foreground,
-        Some(rgb_color) => {
-            lifted_red_text(lift, color, None).unwrap_or_else(|| rgb_to_hsla(rgb_color))
-        }
-    }
+// Files store automatic text and borders as black; on a dark sheet they follow the theme,
+// unless the cell has its own fill, which was designed for the file's colours.
+fn is_automatic(color: Option<Rgb>, fill: Option<Rgb>) -> bool {
+    fill.is_none() && matches!(color, None | Some(Rgb(0)))
 }
 
+fn own_colour(lift: Option<Hsla>, color: Rgb, fill: Option<Rgb>) -> Hsla {
+    lifted_red_text(lift, Some(color), fill).unwrap_or_else(|| rgb_to_hsla(color))
+}
+
+type Side = (bool, Option<Rgb>, (f32, f32, f32, f32));
+
+#[derive(Clone, Copy)]
 struct BorderedCell<'a> {
     style: &'a CellStyle,
     x: f32,
@@ -88,30 +91,65 @@ impl Stroke {
 // Top and left lines sit on the neighbour's bottom and right pixel, so a border two adjacent
 // cells share stays one pixel thin. The first row and column have no neighbour pixel: that
 // one is the header's.
+fn cell_sides(cell: &BorderedCell, (header_height, row_header): (f32, f32)) -> [Side; 4] {
+    let BorderedCell { style, x, y, w, h } = *cell;
+    let top = if y > header_height { y - 1.0 } else { y };
+    let left = if x > row_header { x - 1.0 } else { x };
+    let colors = style.border_colors;
+    [
+        (style.border_top, colors.top, (left, top, w + x - left, 1.0)),
+        (
+            style.border_left,
+            colors.left,
+            (left, top, 1.0, h + y - top),
+        ),
+        (style.border_bottom, colors.bottom, (x, y + h - 1.0, w, 1.0)),
+        (style.border_right, colors.right, (x + w - 1.0, y, 1.0, h)),
+    ]
+}
+
+// Sides in the automatic colour come first and the coloured ones after every cell, so a
+// neighbour's automatic side never covers a coloured one on the pixel they share.
 fn for_each_border_stroke<'a>(
-    cells: impl Iterator<Item = BorderedCell<'a>>,
-    (header_height, row_header): (f32, f32),
+    cells: impl Iterator<Item = BorderedCell<'a>> + Clone,
+    header: (f32, f32),
     (foreground, lift): (Hsla, Option<Hsla>),
     mut paint: impl FnMut(Stroke),
 ) {
-    for BorderedCell { style, x, y, w, h } in cells {
-        let top = if y > header_height { y - 1.0 } else { y };
-        let left = if x > row_header { x - 1.0 } else { x };
-        let sides = style.border_colors;
-        let strokes = [
-            (style.border_top, sides.top, (left, top, w + x - left, 1.0)),
-            (style.border_left, sides.left, (left, top, 1.0, h + y - top)),
-            (style.border_bottom, sides.bottom, (x, y + h - 1.0, w, 1.0)),
-            (style.border_right, sides.right, (x + w - 1.0, y, 1.0, h)),
-        ];
-        for (drawn, color, (x, y, w, h)) in strokes {
-            if drawn {
+    let mut any_coloured = false;
+    for cell in cells.clone() {
+        for (drawn, color, (x, y, w, h)) in cell_sides(&cell, header) {
+            if !drawn {
+                continue;
+            }
+            if is_automatic(color, None) {
                 paint(Stroke {
                     x,
                     y,
                     w,
                     h,
-                    color: border_line(foreground, lift, color),
+                    color: foreground,
+                });
+            } else {
+                any_coloured = true;
+            }
+        }
+    }
+    if !any_coloured {
+        return;
+    }
+    for cell in cells {
+        for (drawn, color, (x, y, w, h)) in cell_sides(&cell, header) {
+            if let Some(color) = color
+                && drawn
+                && !is_automatic(Some(color), None)
+            {
+                paint(Stroke {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color: own_colour(lift, color, None),
                 });
             }
         }
@@ -249,15 +287,11 @@ impl Colors {
         }
     }
 
-    // Files store automatic text as black; on a dark sheet it follows the theme, unless the cell
-    // has its own fill, which was designed for the file's colours.
     pub fn cell_text(&self, kind: ValueKind, font_color: Option<Rgb>, fill: Option<Rgb>) -> Hsla {
-        let automatic_black = matches!(font_color, None | Some(Rgb(0)));
-        let lifted = lifted_red_text(self.red_text, font_color, fill);
         match (kind, font_color) {
             (ValueKind::Error, _) => self.error,
-            _ if automatic_black && fill.is_none() => self.foreground,
-            (_, Some(rgb_color)) => lifted.unwrap_or_else(|| rgb_to_hsla(rgb_color)),
+            _ if is_automatic(font_color, fill) => self.foreground,
+            (_, Some(rgb_color)) => own_colour(self.red_text, rgb_color, fill),
             (_, None) => rgb(0x000000).into(),
         }
     }
@@ -1769,14 +1803,14 @@ fn paint_editor(
 #[cfg(test)]
 mod tests {
     use super::{
-        BorderedCell, Columns, Rows, angled_degrees, border_line, first_visible_line,
-        for_each_border_stroke, is_rotated, is_stacked, lifted_red_text, overflows_right,
-        range_rect, red_text_lift, run_span, shrink_scale,
+        BorderedCell, Columns, Rows, angled_degrees, first_visible_line, for_each_border_stroke,
+        is_rotated, is_stacked, lifted_red_text, overflows_right, range_rect, red_text_lift,
+        run_span, shrink_scale,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
-    use gpui_kit::{point, px, rgb};
+    use gpui_kit::{Hsla, point, px, rgb};
     use zenkai_types::{
         BorderColors, CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, ValueKind,
     };
@@ -1809,33 +1843,52 @@ mod tests {
         assert_ne!(dark, contrast);
     }
 
+    fn right_side_color(color: Option<Rgb>, lift: Option<Hsla>) -> Hsla {
+        let style = CellStyle {
+            border_right: true,
+            border_colors: BorderColors {
+                right: color,
+                ..BorderColors::default()
+            },
+            ..CellStyle::default()
+        };
+        let cell = BorderedCell {
+            style: &style,
+            x: 44.0,
+            y: 20.0,
+            w: 100.0,
+            h: 20.0,
+        };
+        let mut painted = Vec::new();
+        for_each_border_stroke(
+            [cell].into_iter(),
+            (20.0, 44.0),
+            (rgb(0xEE_EE_EE).into(), lift),
+            |stroke| painted.push(stroke.color),
+        );
+        painted[0]
+    }
+
     #[test]
     fn a_border_with_a_colour_is_drawn_in_it_and_one_without_follows_the_theme() {
-        let foreground = rgb(0xEE_EE_EE).into();
-        let red = Rgb(0xFF_00_00);
         assert_eq!(
-            border_line(foreground, None, Some(red)),
+            right_side_color(Some(Rgb(0xFF_00_00)), None),
             rgb(0xFF_00_00).into()
         );
-        assert_eq!(border_line(foreground, None, None), foreground);
+        assert_eq!(right_side_color(None, None), rgb(0xEE_EE_EE).into());
     }
 
     #[test]
     fn a_border_saved_as_black_stays_automatic_like_text() {
-        let foreground = rgb(0xEE_EE_EE).into();
-        assert_eq!(border_line(foreground, None, Some(Rgb(0))), foreground);
+        assert_eq!(right_side_color(Some(Rgb(0)), None), rgb(0xEE_EE_EE).into());
     }
 
     #[test]
     fn excels_red_border_takes_the_dark_sheet_lift_only_when_there_is_one() {
-        let foreground = rgb(0xEE_EE_EE).into();
         let dark_red = Some(Rgb(0x9C_00_06));
         let lift = red_text_lift(true, false);
-        assert_eq!(border_line(foreground, lift, dark_red), lift.unwrap());
-        assert_eq!(
-            border_line(foreground, None, dark_red),
-            rgb(0x9C_00_06).into()
-        );
+        assert_eq!(right_side_color(dark_red, lift), lift.unwrap());
+        assert_eq!(right_side_color(dark_red, None), rgb(0x9C_00_06).into());
     }
 
     // A1 draws a red right side on the pixel B1's automatic left side also covers.
