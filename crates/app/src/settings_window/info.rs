@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui_kit::base::h_flex;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use zenkai_agent::settings::HeldChange;
 use zenkai_agent::settings_file::SettingsPaths;
@@ -10,11 +10,16 @@ use zenkai_i18n::t;
 
 use crate::actions::{ApplyHeldSettings, KeepCurrentSettings};
 use crate::agent_settings::{self, AgentConfig, BridgeStatus};
+use crate::calm::Calm;
+use crate::interface_scale::rem_px;
 use crate::keymap::KeymapState;
 use crate::updates::{self, Status};
+use crate::view::dialog_button::{ButtonLook, bar_button};
+
+const BANNER_RADIUS: f32 = 10.0;
 
 pub fn held_text(held: &HeldChange, cx: &App) -> Div {
-    let theme = cx.theme();
+    let calm = Calm::of(cx);
     let mut text = div()
         .flex_1()
         .min_w_0()
@@ -22,35 +27,47 @@ pub fn held_text(held: &HeldChange, cx: &App) -> Div {
     if let Some((failed, failure)) = &cx.global::<AgentConfig>().held_failure
         && failed == held
     {
-        text = text.child(div().text_color(theme.danger).child(format!("⚠ {failure}")));
+        text = text.child(
+            div()
+                .text_color(calm.danger_text)
+                .child(format!("⚠ {failure}")),
+        );
     }
     text
 }
 
-pub fn held_banner(held: &HeldChange, cx: &App) -> Div {
-    let theme = cx.theme();
+pub fn held_banner(held: &HeldChange, window: &mut Window, cx: &mut App) -> Div {
+    let calm = Calm::of(cx);
+    let apply = bar_button(
+        "held-apply",
+        t!("held.apply"),
+        ButtonLook::Standard,
+        window,
+        cx,
+        || Box::new(ApplyHeldSettings),
+    );
+    let keep = bar_button(
+        "held-keep",
+        t!("settings.held_keep"),
+        ButtonLook::Primary,
+        window,
+        cx,
+        || Box::new(KeepCurrentSettings),
+    );
     h_flex()
+        .rounded(rem_px(BANNER_RADIUS))
+        .border_1()
+        .border_color(calm.hairline)
+        .bg(calm.row_wash)
+        .text_color(calm.ink)
         .gap_3()
         .px_4()
         .py_3()
         .items_center()
-        .rounded_xl()
-        .bg(theme.secondary)
-        .child(div().text_color(theme.warning).child("⚠"))
+        .child(div().text_color(calm.ink).child("⚠"))
         .child(held_text(held, cx))
-        .child(
-            Button::new("held-apply")
-                .label(t!("held.apply"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ApplyHeldSettings), cx)),
-        )
-        .child(
-            Button::new("held-keep")
-                .primary()
-                .label(t!("settings.held_keep"))
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(KeepCurrentSettings), cx)
-                }),
-        )
+        .child(apply)
+        .child(keep)
 }
 
 pub fn notices(cx: &App) -> Vec<Div> {
