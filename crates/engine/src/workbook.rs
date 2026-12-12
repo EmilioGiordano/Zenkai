@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
@@ -2535,6 +2536,8 @@ impl Engine for Workbook {
         let source_sheet: u32 = serde_json::from_value(field("sheet")?).map_err(parse)?;
         let source_range: (i32, i32, i32, i32) =
             serde_json::from_value(field("range")?).map_err(parse)?;
+        let conditional_formats: Vec<(String, CfRule)> =
+            serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
         let (height, width) = (
             i64::from(last_row) - i64::from(first_row),
@@ -2561,7 +2564,13 @@ impl Engine for Workbook {
         }
         let pasted = self
             .model
-            .paste_from_clipboard(source_sheet, source_range, &data, cut)
+            .paste_from_clipboard_with_conditional_formats(
+                source_sheet,
+                source_range,
+                &data,
+                &conditional_formats,
+                cut,
+            )
             .map_err(rejected)
             .inspect(|()| {
                 if copied.styled {
