@@ -3,7 +3,6 @@
 
 use std::sync::atomic::AtomicBool;
 
-use ironcalc::base::formatter::lexer::is_likely_date_number_format;
 use ironcalc::base::number_format::get_num_fmt_str;
 use ironcalc::base::types::Worksheet;
 use zenkai_types::{CellPos, Range, SheetId};
@@ -13,7 +12,7 @@ use crate::error::EngineError;
 use crate::filtered_clear::row_styles;
 use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
-use crate::text_convert::{CellInput, TargetFormat, cell_input};
+use crate::text_convert::{CellFormatting, CellInput, TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
 use crate::workbook::{Engine, Workbook, area, col_i32, paste_run, rejected, row_i32};
@@ -77,10 +76,10 @@ impl Workbook {
                             let pos = CellPos::new(row, plan.block.start.col.offset(packed as i64));
                             let target = targets.at(ws, pos);
                             let format = job.format(*piece);
-                            let CellInput { text, format } = cell_input(
+                            let CellInput { text, formatting } = cell_input(
                                 text, format, job.marks, job.dates, spaces, days, target,
                             )?;
-                            if format.is_some() {
+                            if formatting == CellFormatting::DayMonth {
                                 day_months.push(pos);
                             }
                             Some(text)
@@ -142,9 +141,9 @@ impl Workbook {
     }
 }
 
-// Which cells of the block are formatted as Text or as a date, read as `Worksheet::get_style` does but
+// The format of each cell of the block, read as `Worksheet::get_style` does but
 // with the row and column styles looked up once, not once per cell.
-struct TargetFormats {
+pub(crate) struct TargetFormats {
     style_formats: Vec<TargetFormat>,
     row_styles: std::collections::HashMap<i32, Option<i32>>,
     first_col: i32,
@@ -152,21 +151,12 @@ struct TargetFormats {
 }
 
 impl TargetFormats {
-    fn of(book: &Workbook, ws: &Worksheet, block: Range) -> TargetFormats {
+    pub(crate) fn of(book: &Workbook, ws: &Worksheet, block: Range) -> TargetFormats {
         let styles = &book.model.get_model().workbook.styles;
         let style_formats = styles
             .cell_xfs
             .iter()
-            .map(|xf| {
-                let code = get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts);
-                if code == "@" {
-                    TargetFormat::Text
-                } else if is_likely_date_number_format(code) {
-                    TargetFormat::Date
-                } else {
-                    TargetFormat::Other
-                }
-            })
+            .map(|xf| TargetFormat::of_code(get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts)))
             .collect();
         let first_col = col_i32(block.start.col);
         let column_styles = (first_col..=col_i32(block.end.col))
@@ -186,7 +176,7 @@ impl TargetFormats {
         }
     }
 
-    fn at(&self, ws: &Worksheet, pos: CellPos) -> TargetFormat {
+    pub(crate) fn at(&self, ws: &Worksheet, pos: CellPos) -> TargetFormat {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let style = match ws.sheet_data.get(row, col) {
             Some(cell) => cell.get_style(),

@@ -1,10 +1,12 @@
 // Excel's Convert Text to Columns, step 3: what each piece becomes under its column's data
 // format, as the text a cell is given.
 
+use ironcalc::base::formatter::lexer::is_likely_date_number_format;
+
 use crate::date_system::DateSystem;
 use crate::text_numbers::{CalendarDate, read_date, read_number};
 use crate::text_split::Spaces;
-use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
+use crate::yearless_date::{YearlessDates, read_yearless_date};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportDateOrder {
@@ -113,18 +115,40 @@ pub enum Converted {
     Typed(String),
 }
 
+// The number format of the cell an input goes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
+    General,
     Text,
     Date,
     Other,
 }
 
-// `format` is a number format the cell takes before `text`, so the engine keeps it.
+impl TargetFormat {
+    pub(crate) fn of_code(code: &str) -> TargetFormat {
+        if code == "@" {
+            TargetFormat::Text
+        } else if code.eq_ignore_ascii_case("general") {
+            TargetFormat::General
+        } else if is_likely_date_number_format(code) {
+            TargetFormat::Date
+        } else {
+            TargetFormat::Other
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellFormatting {
+    Kept,
+    // The cell takes d-mmm before its text, so the engine keeps it for the date.
+    DayMonth,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CellInput {
     pub(crate) text: String,
-    pub(crate) format: Option<&'static str>,
+    pub(crate) formatting: CellFormatting,
 }
 
 pub(crate) fn kept_text(piece: &str, format: ColumnFormat, spaces: Spaces) -> &str {
@@ -177,7 +201,8 @@ pub(crate) fn convert_within(
 
 // A Text cell keeps any input as text, so it takes the piece as written; elsewhere an
 // apostrophe, which is not kept, stops the engine from reading text as something else.
-// A day and month written into a cell without a date format gives it Excel's d-mmm.
+// Excel reads a day and month as a date only in a General cell, which takes d-mmm; a date
+// format is kept, and any other format gets the piece as typed.
 pub(crate) fn cell_input(
     piece: &str,
     format: ColumnFormat,
@@ -188,7 +213,7 @@ pub(crate) fn cell_input(
     target: TargetFormat,
 ) -> Option<CellInput> {
     let converted = convert_within(piece, format, marks, dates, spaces, days)?;
-    let mut cell_format = None;
+    let mut formatting = CellFormatting::Kept;
     let text = match (converted, target) {
         (Converted::Empty, _) => String::new(),
         (Converted::Text(text) | Converted::Typed(text), TargetFormat::Text) => text,
@@ -199,17 +224,17 @@ pub(crate) fn cell_input(
         (Converted::Number(number), _) => number,
         (Converted::Date(date), _) => date.iso(),
         (Converted::YearlessDate(date), TargetFormat::Date) => date.iso(),
-        (Converted::YearlessDate(date), TargetFormat::Other) => {
-            cell_format = Some(DAY_MONTH_FORMAT);
+        (Converted::YearlessDate(date), TargetFormat::General) => {
+            formatting = CellFormatting::DayMonth;
             date.iso()
+        }
+        (Converted::YearlessDate(_), TargetFormat::Other) => {
+            kept_text(piece, format, spaces).to_string()
         }
         (Converted::Text(text), _) => format!("'{text}"),
         (Converted::Typed(text), _) => text,
     };
-    Some(CellInput {
-        text,
-        format: cell_format,
-    })
+    Some(CellInput { text, formatting })
 }
 
 // Excel's General: numbers become numbers (leading zeros and grouping go), a day and month
@@ -252,7 +277,7 @@ mod tests {
             ENGLISH_2026,
             Spaces::Kept,
             DateSystem::Date1900,
-            TargetFormat::Other,
+            TargetFormat::General,
         )
         .map(|input| input.text)
         .unwrap()
@@ -311,7 +336,7 @@ mod tests {
                 ENGLISH_2026,
                 Spaces::Kept,
                 DateSystem::Date1900,
-                TargetFormat::Other
+                TargetFormat::General
             )
             .map(|input| input.text),
             Some("5-".to_string())
@@ -330,7 +355,7 @@ mod tests {
                 ENGLISH_2026,
                 Spaces::Kept,
                 DateSystem::Date1900,
-                TargetFormat::Other,
+                TargetFormat::General,
             )
             .map(|input| input.text)
             .unwrap()
@@ -458,7 +483,7 @@ mod tests {
                 ENGLISH_2026,
                 Spaces::Trimmed,
                 DateSystem::Date1900,
-                TargetFormat::Other,
+                TargetFormat::General,
             )
             .map(|input| input.text)
             .unwrap()
@@ -474,8 +499,10 @@ mod tests {
         let dmy = ColumnFormat::Date(ImportDateOrder::Dmy);
         let days = DateSystem::Date1904;
         for (piece, written) in [("31/12/1903", "'31/12/1903"), ("1/1/1904", "1904-01-01")] {
-            for (target, expected) in [(TargetFormat::Other, written), (TargetFormat::Text, piece)]
-            {
+            for (target, expected) in [
+                (TargetFormat::General, written),
+                (TargetFormat::Text, piece),
+            ] {
                 let input = cell_input(
                     piece,
                     dmy,
@@ -492,7 +519,22 @@ mod tests {
     }
 
     #[test]
-    fn general_gives_a_day_and_month_the_d_mmm_format_unless_its_cell_has_a_date_or_text_one() {
+    fn a_cell_format_is_general_text_a_date_or_other() {
+        for (code, target) in [
+            ("general", TargetFormat::General),
+            ("General", TargetFormat::General),
+            ("@", TargetFormat::Text),
+            ("dd/mm/yyyy", TargetFormat::Date),
+            ("d-mmm", TargetFormat::Date),
+            ("# ?/?", TargetFormat::Other),
+            ("0.00", TargetFormat::Other),
+        ] {
+            assert_eq!(TargetFormat::of_code(code), target, "{code}");
+        }
+    }
+
+    #[test]
+    fn general_gives_a_day_and_month_d_mmm_only_in_a_general_cell() {
         let general = |piece, target| {
             cell_input(
                 piece,
@@ -505,22 +547,24 @@ mod tests {
             )
             .unwrap()
         };
-        let input = |text: &str, format| CellInput {
+        let input = |text: &str, formatting| CellInput {
             text: text.to_string(),
-            format,
+            formatting,
         };
+        let (kept, day_month) = (CellFormatting::Kept, CellFormatting::DayMonth);
         assert_eq!(
-            general("1-2", TargetFormat::Other),
-            input("2026-01-02", Some("d-mmm"))
+            general("1-2", TargetFormat::General),
+            input("2026-01-02", day_month)
         );
         assert_eq!(
             general("MAR1", TargetFormat::Date),
-            input("2026-03-01", None)
+            input("2026-03-01", kept)
         );
-        assert_eq!(general("1-2", TargetFormat::Text), input("1-2", None));
+        assert_eq!(general("1-2", TargetFormat::Text), input("1-2", kept));
+        assert_eq!(general("1/2", TargetFormat::Other), input("1/2", kept));
         assert_eq!(
-            general("1/2/2026", TargetFormat::Other),
-            input("1/2/2026", None)
+            general("1/2/2026", TargetFormat::General),
+            input("1/2/2026", kept)
         );
         let too_early = YearlessDates {
             this_year: 1903,
@@ -587,12 +631,12 @@ mod no_panic {
             let thousands = if decimal == '.' { ',' } else { '.' };
             let marks = NumberMarks::new(decimal, thousands, TrailingMinus::Negative).unwrap();
             let spaces = if trimmed { Spaces::Trimmed } else { Spaces::Kept };
-            let _ = cell_input(&piece, format, marks, ENGLISH_2026, spaces, DateSystem::Date1900, TargetFormat::Other);
+            let _ = cell_input(&piece, format, marks, ENGLISH_2026, spaces, DateSystem::Date1900, TargetFormat::General);
         }
 
         #[test]
         fn text_input_gives_back_the_piece_after_the_engines_apostrophe(piece in any::<String>()) {
-            let input = cell_input(&piece, ColumnFormat::Text, NumberMarks::default(), ENGLISH_2026, Spaces::Kept, DateSystem::Date1900, TargetFormat::Other).map(|input| input.text).unwrap();
+            let input = cell_input(&piece, ColumnFormat::Text, NumberMarks::default(), ENGLISH_2026, Spaces::Kept, DateSystem::Date1900, TargetFormat::General).map(|input| input.text).unwrap();
             if piece.is_empty() {
                 prop_assert_eq!(input, "");
             } else {
