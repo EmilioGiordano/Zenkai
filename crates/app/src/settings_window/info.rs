@@ -36,8 +36,11 @@ pub fn held_text(held: &HeldChange, cx: &App) -> Div {
     text
 }
 
-pub fn held_banner(held: &HeldChange, window: &mut Window, cx: &mut App) -> Div {
-    let calm = Calm::of(cx);
+pub fn held_buttons(
+    keep_label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Stateful<Div>, Stateful<Div>) {
     let apply = bar_button(
         "held-apply",
         t!("held.apply"),
@@ -48,12 +51,18 @@ pub fn held_banner(held: &HeldChange, window: &mut Window, cx: &mut App) -> Div 
     );
     let keep = bar_button(
         "held-keep",
-        t!("settings.held_keep"),
+        keep_label,
         ButtonLook::Primary,
         window,
         cx,
         || Box::new(KeepCurrentSettings),
     );
+    (apply, keep)
+}
+
+pub fn held_banner(held: &HeldChange, window: &mut Window, cx: &mut App) -> Div {
+    let calm = Calm::of(cx);
+    let (apply, keep) = held_buttons(t!("settings.held_keep"), window, cx);
     h_flex()
         .rounded(rem_px(BANNER_RADIUS))
         .border_1()

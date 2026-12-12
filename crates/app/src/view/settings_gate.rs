@@ -3,9 +3,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use super::dialog_button::{ButtonLook, bar_button};
 use super::{Severity, Workspace};
-use crate::actions::{ApplyHeldSettings, KeepCurrentSettings};
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::calm::{Calm, Rule};
 use crate::settings_window::info;
@@ -51,22 +49,7 @@ impl Workspace {
     ) -> Option<impl IntoElement> {
         let held = self.shown_held.as_ref()?;
         let calm = Calm::of(cx);
-        let apply = bar_button(
-            "held-apply",
-            t!("held.apply"),
-            ButtonLook::Standard,
-            window,
-            cx,
-            || Box::new(ApplyHeldSettings),
-        );
-        let keep = bar_button(
-            "held-keep",
-            t!("held.keep"),
-            ButtonLook::Primary,
-            window,
-            cx,
-            || Box::new(KeepCurrentSettings),
-        );
+        let (apply, keep) = info::held_buttons(t!("held.keep"), window, cx);
         let ring = self.held_focus.is_focused(window);
         Some(
             calm.band(h_flex(), Rule::Bottom)
