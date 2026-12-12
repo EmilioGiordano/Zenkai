@@ -209,10 +209,10 @@ the hidden row index or runs a filter span:
 GitHub Actions, in `.github/workflows/`:
 
 - `ci.yml` (pull requests and pushes to `main` and `next`, skipped when only docs, `scripts/pr`,
-  Markdown, `.claude` or `.agents` change; each push to `next` runs to the end): draft PRs run `cargo fmt --check` and `cargo clippy
-  --all-targets -- -D warnings` on Linux. Ready PRs and pushes to `next` add `cargo nextest
-  run` and `cargo test --doc` and run on Linux, Windows and macOS, plus the `vendor/` crates'
-  own tests when `vendor/` changed. A push to `main` only warms the cache on all three: it runs
+  Markdown, `.claude` or `.agents` change; each push to `next` runs to the end): draft PRs run `cargo fmt --check`, `cargo clippy
+  --all-targets -- -D warnings`, `cargo nextest run` and `cargo test --doc` on Linux and
+  Windows, plus the `vendor/` crates' own tests when `vendor/` changed. Ready PRs and pushes
+  to `next` run the same on Linux, Windows and macOS. A push to `main` only warms the cache on all three: it runs
   clippy and builds the test artifacts (`cargo test --workspace --no-run`); runs on `main` are
   never cancelled. The cache is saved on `main` and `next`. A manual dispatch runs everything
   on macOS. Jobs time out after 30 minutes.
