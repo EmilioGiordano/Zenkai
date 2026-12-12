@@ -294,6 +294,10 @@ impl Workbook {
         let overwrite_first = areas.first().copied();
         let overwrite_bound = bounding_of(&areas);
         let losses = self.losses(job, rows, &kept, cancel)?;
+        // Each day and month may take d-mmm, a style change undo keeps for every cell.
+        if losses.dates > styled_cells {
+            return Err(SplitRefusal::TooLarge.into());
+        }
         let wide_rows = source.rows() > 100 && rows.widest > rows.preview_widest;
         Ok(SplitPlan {
             source,
