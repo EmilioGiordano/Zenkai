@@ -101,6 +101,7 @@ pub(crate) fn bar_button(
         (&*window, &*cx),
         action,
     ))
+    .key_context("BarButton")
     .debug_selector(|| id.to_string())
 }
 
