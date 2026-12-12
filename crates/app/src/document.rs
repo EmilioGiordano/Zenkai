@@ -339,11 +339,15 @@ impl Document {
         true
     }
 
-    // For an edit and the edit that took it back. A recovery copy written in between holds
-    // the first edit's content, so the document stays marked as edited when one exists.
+    // For an edit and the edit that took it back. A recovery copy written in between, or a
+    // file job still running, holds the first edit's content, so the document stays marked as
+    // edited.
     pub fn forget_edit_taken_back(&mut self, mark: EditMark) -> bool {
         let recovery_holds_it = self.autosaved_at.is_some_and(|at| at > mark.edit_count);
-        if self.edit_count != mark.edit_count + 2 || recovery_holds_it {
+        if self.edit_count != mark.edit_count + 2
+            || recovery_holds_it
+            || self.file_job != FileJob::Idle
+        {
             return false;
         }
         self.restore(mark);
