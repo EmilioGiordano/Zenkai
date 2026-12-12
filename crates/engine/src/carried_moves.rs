@@ -33,6 +33,14 @@ impl Taken {
                 .map(|elements| std::mem::replace(&mut settings.elements, elements)),
         }
     }
+
+    // Each part is what a move found before it changed that part, so the first move that
+    // took a part holds what the step started from.
+    fn keep_first(&mut self, later: Taken) {
+        self.rows = self.rows.take().or(later.rows);
+        self.columns = self.columns.take().or(later.columns);
+        self.elements = self.elements.take().or(later.elements);
+    }
 }
 
 // A kind a move recorded as lost, with the loss count it had before (`None` if it had
@@ -49,9 +57,26 @@ pub(crate) struct MoveTaken {
     pub(crate) kinds: Vec<LostKind>,
 }
 
+impl MoveTaken {
+    fn followed_by(mut self, later: MoveTaken) -> MoveTaken {
+        for (id, taken) in later.sheets {
+            match self.sheets.iter_mut().find(|(own, _)| *own == id) {
+                Some((_, first)) => first.keep_first(taken),
+                None => self.sheets.push((id, taken)),
+            }
+        }
+        for lost in later.kinds {
+            if !self.kinds.iter().any(|own| own.kind == lost.kind) {
+                self.kinds.push(lost);
+            }
+        }
+        self
+    }
+}
+
 // What each row or column move took, for the undo and redo of that move. The entries line
-// up with the moves in the model's own history, so every move must be its own undo step
-// (the workbook never groups them) and only a new edit empties the redo side.
+// up with the steps that move rows or columns in the model's own history: the moves of one
+// step are joined into one entry (`join_since`), and only a new edit empties the redo side.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Moves {
     undone: Vec<MoveTaken>,
@@ -66,6 +91,24 @@ impl Moves {
 
     pub(crate) fn redo_emptied(&mut self) {
         self.redone.clear();
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.undone.len()
+    }
+
+    // The moves made since there were `since` entries are one step of the model, so its
+    // undo gives back what the first of them found.
+    pub(crate) fn join_since(&mut self, since: usize) {
+        if self.undone.len() <= since + 1 {
+            return;
+        }
+        let joined = self
+            .undone
+            .split_off(since)
+            .into_iter()
+            .reduce(MoveTaken::followed_by);
+        self.undone.extend(joined);
     }
 
     pub(crate) fn pop(&mut self, step: HistoryStep) -> Option<MoveTaken> {

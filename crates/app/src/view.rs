@@ -17,13 +17,13 @@ use zenkai_engine::{
 };
 use zenkai_grid::{
     CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
-    MAX_TYPED_PREVIEW_CELLS, SheetView,
+    MAX_TYPED_PREVIEW_CELLS, SheetView, spans_all_columns, spans_all_rows,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline, VAlign,
-    WorkbookId,
+    LineChange, LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange,
+    Underline, VAlign, WorkbookId,
 };
 
 mod agent_access;
@@ -215,12 +215,19 @@ mod generate;
 #[cfg(test)]
 mod harness;
 mod lifecycle;
+mod line_edit;
 mod main_window;
 mod panels;
 mod prompt;
 mod search;
 mod sidebar;
 mod theme_picker;
+#[cfg(test)]
+mod whole_line_edit_paths;
+#[cfg(test)]
+mod whole_line_insert_paths;
+#[cfg(test)]
+mod whole_line_paths;
 mod workbooks;
 use crate::job_pill::{JobPill, LongJob, SHOW_AFTER};
 use gpui_kit::component::Icon;
@@ -254,10 +261,7 @@ struct FormulaBarEdit {
 
 #[derive(Clone, Copy)]
 enum StructureEdit {
-    InsertRows,
-    DeleteRows,
-    InsertColumns,
-    DeleteColumns,
+    Lines(LineAxis, LineChange),
     FreezePanes,
 }
 
@@ -276,14 +280,10 @@ fn sort_verdict(workspace: &Workspace, _: &App) -> Verdict {
     Verdict::Go
 }
 
-fn selection_edit(insert: bool, selection: Range) -> Option<StructureEdit> {
-    let whole_columns = selection.rows() == zenkai_types::MAX_ROWS;
-    let whole_rows = selection.cols() == zenkai_types::MAX_COLS;
-    match (whole_columns, whole_rows, insert) {
-        (true, false, true) => Some(StructureEdit::InsertColumns),
-        (true, false, false) => Some(StructureEdit::DeleteColumns),
-        (false, true, true) => Some(StructureEdit::InsertRows),
-        (false, true, false) => Some(StructureEdit::DeleteRows),
+fn selection_edit(change: LineChange, selection: Range) -> Option<StructureEdit> {
+    match (spans_all_rows(&selection), spans_all_columns(&selection)) {
+        (true, false) => Some(StructureEdit::Lines(LineAxis::Column, change)),
+        (false, true) => Some(StructureEdit::Lines(LineAxis::Row, change)),
         _ => None,
     }
 }
@@ -386,6 +386,7 @@ pub struct Workspace {
     goal_seek: goal_seek::Session,
     goal_seek_requests: u64,
     fill_run: Option<fill_handle::FillDownRun>,
+    lines_inserting: Option<line_edit::LinesInserting>,
     fill_status: fill_handle::FillStatus,
     fill_series: fill_series::Session,
     fill_series_requests: u64,
@@ -669,6 +670,7 @@ impl Workspace {
             goal_seek: goal_seek::Session::default(),
             goal_seek_requests: 0,
             fill_run: None,
+            lines_inserting: None,
             fill_status: fill_handle::FillStatus::default(),
             fill_series: fill_series::Session::default(),
             fill_series_requests: 0,
@@ -1366,8 +1368,8 @@ impl Workspace {
             return;
         };
         let sheet = document.sheet;
-        let range = selection.range();
-        let inline = range.cell_count() <= stats::INLINE_CELLS;
+        let areas = self.grid.read(cx).selected_areas();
+        let inline = stats::cells_in(&areas) <= stats::INLINE_CELLS;
         if !inline {
             self.stats = None;
         }
@@ -1378,7 +1380,7 @@ impl Workspace {
                 self.stats = stats::compute(
                     &wb,
                     sheet,
-                    range,
+                    &areas,
                     crate::filter::visible::filtered_out(self.filter_view()),
                 );
             }
@@ -1405,14 +1407,14 @@ impl Workspace {
     // A result is dropped when the selection or the document changed while it ran; a
     // queued request then reruns on the selection as it is at that point.
     fn start_stats_job(&mut self, cx: &mut Context<Self>) {
-        let range = self.grid.read(cx).selection().range();
+        let areas = self.grid.read(cx).selected_areas();
         let Some(document) = self.documents.active() else {
             self.stats_job = StatsJob::Idle;
             return;
         };
         let sheet = document.sheet;
         let shared = document.begin_read();
-        let Some(shared) = shared.filter(|_| range.cell_count() > stats::INLINE_CELLS) else {
+        let Some(shared) = shared.filter(|_| stats::cells_in(&areas) > stats::INLINE_CELLS) else {
             self.stats_job = StatsJob::Idle;
             return;
         };
@@ -1425,7 +1427,7 @@ impl Workspace {
                     stats::compute(
                         &document::read_shared(&shared),
                         sheet,
-                        range,
+                        &areas,
                         crate::filter::visible::filtered_out(
                             filter.as_deref().map(|bar| &bar.view),
                         ),
@@ -1702,11 +1704,14 @@ impl Workspace {
         if self.prompts.blocks_input() || self.editing_blocked() {
             return false;
         }
+        if self.refuse_read_only(cx) {
+            return false;
+        }
         self.cancel_filter_for_edit(cx);
         // Any edit ends copy mode, as in Excel, so a later paste never reads cells or
         // sheets that changed since the copy.
         if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         }
         let Some(id) = self.documents.active_id() else {
             return false;
@@ -1784,6 +1789,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_lines_inserting(id);
                     this.abandon_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
@@ -1806,6 +1812,7 @@ impl Workspace {
                     this.abandon_paste_special(id, cx);
                     this.abandon_rotation_job(id, cx);
                     this.abandon_fill_down(id, cx);
+                    this.abandon_lines_inserting(id);
                     this.abandon_condfmt(id, cx);
                     this.abandon_text_split(id, cx);
                     this.abandon_fill_series(id, cx);
@@ -1864,6 +1871,7 @@ impl Workspace {
                 this.finish_paste_special(id, cx);
                 this.finish_text_split(id, cx);
                 this.finish_fill_down(id, cx);
+                this.finish_lines_inserting(id, cx);
                 this.finish_condfmt(id, cx);
                 this.finish_fill_series(id, cx);
                 this.finish_conversion(id, cx);
@@ -2870,34 +2878,69 @@ impl Workspace {
         }
     }
 
+    // Checked before anything changes, so a refused command keeps the copy frames and the
+    // selection as they were.
+    fn refuse_read_only(&mut self, cx: &mut Context<Self>) -> bool {
+        let read_only = self
+            .documents
+            .sheet_on_screen()
+            .is_some_and(|document| document.read_only);
+        if read_only {
+            self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+        }
+        read_only
+    }
+
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let Some(range) = self.single_area(cx) else {
+        if cut && self.refuse_read_only(cx) {
             return;
+        }
+        let lines = if cut {
+            None
+        } else {
+            line_edit::copyable_lines(&self.selected_areas(cx))
+        };
+        let (range, marquee) = match &lines {
+            Some(lines) => (
+                lines.hull,
+                lines.runs.iter().map(|run| run.range()).collect::<Vec<_>>(),
+            ),
+            None => {
+                let Some(range) = self.single_area(cx) else {
+                    return;
+                };
+                (range, vec![range])
+            }
         };
         self.disarm_format_painter(crate::format_painter::Input::CopyOrCut, cx);
         // A copy still running in the background must not land over this newer one.
         self.copy_request += 1;
         let scope = self.visible_mark.copy_scope();
-        let shape = CopyShape::of(range, scope, self.grid.read(cx).layout())
-            .leaving_out_rows(filtered_out(self.filter_view()));
+        let layout = self.grid.read(cx).layout();
+        let shape = match &lines {
+            Some(lines) => CopyShape::of_lines(lines.axis, &lines.runs, scope, layout),
+            None => CopyShape::of(range, scope, layout),
+        }
+        .leaving_out_rows(filtered_out(self.filter_view()));
         let Some(document) = self.documents.active() else {
             return;
         };
         let sheet = document.sheet;
         // Several rectangles are several engine copies: they run off the UI thread.
         if shape.block_count() > 1 {
-            self.copy_in_background(range, shape, cut, cx);
+            self.copy_in_background(range, marquee, shape, cut, cx);
             return;
         }
         let outcome = document
             .workbook_mut()
             .map(|mut workbook| InternalClip::copy(&mut workbook, sheet, range, shape, cut));
-        self.finish_copy(outcome, range, cx);
+        self.finish_copy(outcome, sheet, &marquee, cx);
     }
 
     fn copy_in_background(
         &mut self,
         range: Range,
+        marquee: Vec<Range>,
         shape: CopyShape,
         cut: bool,
         cx: &mut Context<Self>,
@@ -2925,7 +2968,7 @@ impl Workspace {
             let update = this.update(cx, |this, cx| {
                 this.end_long_job(LongJob::Calculating, cx);
                 if copy_still_current(started, this.copy_stamp()) {
-                    this.finish_copy(Some(outcome), range, cx);
+                    this.finish_copy(Some(outcome), sheet, &marquee, cx);
                 }
             });
             if let Err(error) = update {
@@ -2944,10 +2987,13 @@ impl Workspace {
         })
     }
 
+    // The frames are drawn only on the sheet copied from: a switch while a copy runs keeps
+    // the clip, as a switch after a copy does, but its frames belong to the other sheet.
     fn finish_copy(
         &mut self,
         outcome: Option<Result<CopyOutcome, EngineError>>,
-        range: Range,
+        sheet: SheetId,
+        marquee: &[Range],
         cx: &mut Context<Self>,
     ) {
         match outcome {
@@ -2971,8 +3017,10 @@ impl Workspace {
             Some(Ok(CopyOutcome::Copied(clip))) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
                 self.clipboard_source = Some(Arc::new(clip));
-                self.grid
-                    .update(cx, |grid, cx| grid.set_marquee(Some(range), cx));
+                if self.active_sheet() == Some(sheet) {
+                    self.grid
+                        .update(cx, |grid, cx| grid.set_marquee(marquee, cx));
+                }
             }
             Some(Err(error)) => self.notify(Severity::Error, error.to_string(), cx),
         }
@@ -2998,6 +3046,9 @@ impl Workspace {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let Some(selection) = self.single_area(cx) else {
             return;
         };
@@ -3055,25 +3106,33 @@ impl Workspace {
             }
             PasteRoute::Plain => {}
         }
-        if let Some(rows) = external {
-            self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));
-        }
         let cut_source = internal
             .as_ref()
             .filter(|clip| clip.cut)
             .map(|clip| clip.range);
-        if let Some(clip) = internal {
-            let keep = (!clip.cut).then(|| clip.clone());
-            self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
-            // Pasting a copy keeps copy mode, so the same cells can be pasted again.
-            self.clipboard_source = keep;
+        let written = match (internal, external) {
+            (Some(clip), _) => {
+                let kept = Arc::clone(&clip);
+                let written = self.edit(window, cx, move |wb| clip.paste(wb, sheet, origin));
+                // Pasting a copy keeps copy mode, so the same cells can be pasted again; a
+                // paste that was refused keeps a cut too.
+                self.clipboard_source = (!written || !kept.cut).then_some(kept);
+                written
+            }
+            (None, Some(rows)) => {
+                self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows))
+            }
+            (None, None) => false,
+        };
+        if !written {
+            return;
         }
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         if let Some(source) = cut_source {
             self.forget_review_range(sheet, source, cx);
         }
         self.grid.update(cx, |grid, cx| {
-            grid.set_marquee(None, cx);
+            grid.set_marquee(&[], cx);
             grid.select(origin, end, cx);
         });
     }
@@ -3106,9 +3165,8 @@ impl Workspace {
                     .flat_map(|row| cols.iter().map(move |col| CellPos::new(row, *col)))
                     .collect()
             });
-        self.forget_review_range(sheet, selection, cx);
         let keep = internal.clone();
-        self.edit(window, cx, move |wb| match (internal, external) {
+        let queued = self.edit(window, cx, move |wb| match (internal, external) {
             (Some(clip), _) => match targets {
                 Some(targets) => wb.as_one_undo_step(|wb| {
                     targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
@@ -3130,7 +3188,11 @@ impl Workspace {
             (None, None) => Ok(()),
         });
         self.clipboard_source = keep;
-        self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+        if !queued {
+            return;
+        }
+        self.forget_review_range(sheet, selection, cx);
+        self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
     }
 
     // Excel's Paste Values: the values shown in the copied cells, without formulas or
@@ -3139,6 +3201,9 @@ impl Workspace {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let Some(selection) = self.single_area(cx) else {
             return;
         };
@@ -3155,8 +3220,8 @@ impl Workspace {
             .cloned();
         let (height, width) = match &source {
             Some(clip) => (
-                i64::from(clip.shape.row_count()),
-                i64::from(clip.shape.col_count()),
+                i64::from(clip.cells.row_count()),
+                i64::from(clip.cells.col_count()),
             ),
             None => {
                 let rows = clipboard::values_only(&text);
@@ -3189,9 +3254,9 @@ impl Workspace {
         // A cut ends with its first paste, as in Excel; a copy stays ready.
         let keep = self.clipboard_source.clone().filter(|clip| !clip.cut);
         if route == PasteRoute::FillSelection {
-            self.edit(window, cx, move |wb| {
+            let written = self.edit(window, cx, move |wb| {
                 let rows = match source {
-                    Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
+                    Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                     None => clipboard::values_only(&text),
                 };
                 let value = rows
@@ -3201,22 +3266,28 @@ impl Workspace {
                     .unwrap_or_default();
                 wb.fill_with(sheet, origin, &value, selection)
             });
+            if !written {
+                return;
+            }
             self.clipboard_source = keep;
             self.forget_review_range(sheet, selection, cx);
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
             return;
         }
-        self.edit(window, cx, move |wb| {
+        let written = self.edit(window, cx, move |wb| {
             let rows = match source {
-                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.shape),
+                Some(clip) => clipboard::cell_values(wb, clip.sheet, &clip.cells),
                 None => clipboard::values_only(&text),
             };
             wb.set_inputs(sheet, origin, &rows)
         });
+        if !written {
+            return;
+        }
         self.clipboard_source = keep;
         self.forget_review_range(sheet, Range::new(origin, end), cx);
         self.grid.update(cx, |grid, cx| {
-            grid.set_marquee(None, cx);
+            grid.set_marquee(&[], cx);
             grid.select(origin, end, cx);
         });
     }
@@ -3519,7 +3590,15 @@ impl Workspace {
         let active = self.grid.read(cx).selection().active;
         let selection = match action {
             StructureEdit::FreezePanes => self.primary_area(cx),
-            _ => {
+            StructureEdit::Lines(axis, change) => {
+                if self.refuse_read_only(cx) {
+                    return;
+                }
+                let areas = self.selected_areas(cx);
+                if areas.len() > 1 && self.documents.sheet_on_screen().is_some() {
+                    self.edit_lines_of_areas(axis, change, areas, window, cx);
+                    return;
+                }
                 let Some(selection) = self.single_area(cx) else {
                     return;
                 };
@@ -3528,11 +3607,11 @@ impl Workspace {
         };
         let rows = selection.rows();
         let cols = selection.cols();
-        let whole_sheet_rows = rows == zenkai_types::MAX_ROWS;
-        let whole_sheet_cols = cols == zenkai_types::MAX_COLS;
+        let whole_sheet_rows = spans_all_rows(&selection);
+        let whole_sheet_cols = spans_all_columns(&selection);
         let refused = match action {
-            StructureEdit::InsertRows | StructureEdit::DeleteRows => whole_sheet_rows,
-            StructureEdit::InsertColumns | StructureEdit::DeleteColumns => whole_sheet_cols,
+            StructureEdit::Lines(LineAxis::Row, _) => whole_sheet_rows,
+            StructureEdit::Lines(LineAxis::Column, _) => whole_sheet_cols,
             StructureEdit::FreezePanes => false,
         };
         if refused {
@@ -3540,22 +3619,22 @@ impl Workspace {
             return;
         }
         match action {
-            StructureEdit::InsertRows => {
+            StructureEdit::Lines(LineAxis::Row, LineChange::Insert) => {
                 self.edit(window, cx, move |wb| {
                     wb.insert_rows(sheet, selection.start.row, rows)
                 });
             }
-            StructureEdit::DeleteRows => {
+            StructureEdit::Lines(LineAxis::Row, LineChange::Delete) => {
                 self.edit(window, cx, move |wb| {
                     wb.delete_rows(sheet, selection.start.row, rows)
                 });
             }
-            StructureEdit::InsertColumns => {
+            StructureEdit::Lines(LineAxis::Column, LineChange::Insert) => {
                 self.edit(window, cx, move |wb| {
                     wb.insert_columns(sheet, selection.start.col, cols)
                 });
             }
-            StructureEdit::DeleteColumns => {
+            StructureEdit::Lines(LineAxis::Column, LineChange::Delete) => {
                 self.edit(window, cx, move |wb| {
                     wb.delete_columns(sheet, selection.start.col, cols)
                 });
@@ -3588,17 +3667,22 @@ impl Workspace {
     // Ctrl+- and Ctrl++ reach the grid while a cell is being typed in; they must not edit the sheet.
     fn insert_or_delete_selection(
         &mut self,
-        insert: bool,
+        change: LineChange,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.grid.read(cx).editor().is_some() {
             return;
         }
+        let areas = self.selected_areas(cx);
+        if let Some(axis) = line_edit::whole_lines_axis(&areas).filter(|_| areas.len() > 1) {
+            self.structure_edit(window, cx, StructureEdit::Lines(axis, change));
+            return;
+        }
         let Some(selection) = self.single_area(cx) else {
             return;
         };
-        match selection_edit(insert, selection) {
+        match selection_edit(change, selection) {
             Some(edit) => self.structure_edit(window, cx, edit),
             None => self.notify(Severity::Warning, t!("notice.select_rows_or_columns"), cx),
         }
@@ -3720,6 +3804,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let areas = self.selected_areas(cx);
         let axis = if rows {
             LineAxis::Row
@@ -5137,22 +5224,38 @@ impl Render for Workspace {
                 cx.listener(|this, _: &InsertTime, window, cx| this.insert_now(true, window, cx)),
             )
             .on_action(cx.listener(|this, _: &InsertRows, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::InsertRows)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Row, LineChange::Insert),
+                )
             }))
             .on_action(cx.listener(|this, _: &DeleteRows, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::DeleteRows)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Row, LineChange::Delete),
+                )
             }))
             .on_action(cx.listener(|this, _: &InsertColumns, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::InsertColumns)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Column, LineChange::Insert),
+                )
             }))
             .on_action(cx.listener(|this, _: &DeleteColumns, window, cx| {
-                this.structure_edit(window, cx, StructureEdit::DeleteColumns)
+                this.structure_edit(
+                    window,
+                    cx,
+                    StructureEdit::Lines(LineAxis::Column, LineChange::Delete),
+                )
             }))
             .on_action(cx.listener(|this, _: &InsertSelection, window, cx| {
-                this.insert_or_delete_selection(true, window, cx)
+                this.insert_or_delete_selection(LineChange::Insert, window, cx)
             }))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
-                this.insert_or_delete_selection(false, window, cx)
+                this.insert_or_delete_selection(LineChange::Delete, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FreezePanes, window, cx| {
                 this.structure_edit(window, cx, StructureEdit::FreezePanes)
@@ -5688,7 +5791,9 @@ mod tests {
     use crate::files::TargetProbe;
     use zenkai_engine::{Engine, Workbook};
     use zenkai_i18n::t;
-    use zenkai_types::{CellPos, ColIdx, DEFAULT_COL_WIDTH, Range, RowIdx, SheetId};
+    use zenkai_types::{
+        CellPos, ColIdx, DEFAULT_COL_WIDTH, LineAxis, LineChange, Range, RowIdx, SheetId,
+    };
 
     #[test]
     fn save_as_target_follows_the_probe_in_the_order_excel_asks() {
@@ -5759,25 +5864,25 @@ mod tests {
         let row = Range::new(at(4, 0), at(5, max_col));
         let cells = Range::new(at(1, 1), at(2, 2));
         assert!(matches!(
-            selection_edit(false, column),
-            Some(StructureEdit::DeleteColumns)
+            selection_edit(LineChange::Delete, column),
+            Some(StructureEdit::Lines(LineAxis::Column, LineChange::Delete))
         ));
         assert!(matches!(
-            selection_edit(true, column),
-            Some(StructureEdit::InsertColumns)
+            selection_edit(LineChange::Insert, column),
+            Some(StructureEdit::Lines(LineAxis::Column, LineChange::Insert))
         ));
         assert!(matches!(
-            selection_edit(false, row),
-            Some(StructureEdit::DeleteRows)
+            selection_edit(LineChange::Delete, row),
+            Some(StructureEdit::Lines(LineAxis::Row, LineChange::Delete))
         ));
         assert!(matches!(
-            selection_edit(true, row),
-            Some(StructureEdit::InsertRows)
+            selection_edit(LineChange::Insert, row),
+            Some(StructureEdit::Lines(LineAxis::Row, LineChange::Insert))
         ));
         let sheet = Range::new(at(0, 0), at(max_row, max_col));
-        for insert in [true, false] {
-            assert!(selection_edit(insert, cells).is_none());
-            assert!(selection_edit(insert, sheet).is_none());
+        for change in [LineChange::Insert, LineChange::Delete] {
+            assert!(selection_edit(change, cells).is_none());
+            assert!(selection_edit(change, sheet).is_none());
         }
     }
 

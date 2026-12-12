@@ -649,6 +649,14 @@ impl Carried {
         self.taken.redo_emptied();
     }
 
+    pub(crate) fn moves_taken(&self) -> usize {
+        self.taken.count()
+    }
+
+    pub(crate) fn join_moves_since(&mut self, since: usize) {
+        self.taken.join_since(since);
+    }
+
     fn record(&mut self, lost: Vec<Unsupported>) {
         for kind in lost {
             self.losses += 1;

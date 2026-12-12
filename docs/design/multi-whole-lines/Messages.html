@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Messages for commands that cannot act on several areas (Zenkai)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px 24px 32px;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:24px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 14px;color:#a3a5ab;font-size:12px;max-width:1040px;line-height:1.5}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.t-dark{--bg:#0a0a0a;--text:#fafafa;--line:#262626;--muted:#a3a3a3;--warn:#facc15;--shadow:0 10px 15px -3px rgba(0,0,0,.5),0 4px 6px -4px rgba(0,0,0,.5)}
+.t-light{--bg:#ffffff;--text:#0a0a0a;--line:#e5e5e5;--muted:#6b6b6b;--warn:#854d0e;--shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1)}
+.t-hc{--bg:#000000;--text:#ffffff;--line:#ffffff;--muted:#ffffff;--warn:#ffff00;--shadow:none}
+.row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#b5b5b5;max-width:420px}
+figcaption b{font-weight:600;color:#e4e4e6}
+.notice{width:420px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:12px;display:flex;flex-direction:column;gap:8px}
+.notice .hd{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px}
+.notice .hd svg{color:var(--warn)}
+.notice .sp{flex:1}
+.notice .gh{font-weight:400;font-size:12px;padding:2px 8px;border-radius:4px;color:var(--muted)}
+.notice .tx{font-size:14px;line-height:20px}
+table.t{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:6px 0;max-width:1040px}
+table.t td,table.t th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.t th{color:#e4e4e6;font-weight:600}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="warn" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></g></symbol>
+<symbol id="x" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g></symbol>
+</defs></svg>
+<h1>Messages for commands that cannot act on several areas</h1>
+<p class="sub">Warning cards in the usual bottom-right place, with the existing layout: icon and title (the icon and the word carry the severity, not the colour), Copy, close. They announce themselves as alerts and never move focus. Nothing is changed when one shows. Every string already exists in the catalogues; no new warning card is added.</p>
+
+<h2>Dark</h2>
+<div class="row">
+<figure><div class="t-dark"><div class="notice" role="alert"><div class="hd"><svg width="14" height="14"><use href="#warn"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" aria-label="Close notification"><svg width="14" height="14"><use href="#x"/></svg></span></div><div class="tx">This action won't work on multiple selections.</div></div></div>
+<figcaption><b>Card A.</b> <code>notice.multiple_selections</code>. Multi-area Copy when the selection is not all whole columns or all whole rows (including aligned cell areas); Cut on any multi-area selection; Paste, Paste values and Paste special with several areas selected; Insert and Delete rows or columns on non-whole-line multi-area selections; Sort, Remove duplicates, Text to columns, AutoFilter, Fill down, Fill series and arming Format Painter over several areas.</figcaption></figure>
+<figure><div class="t-dark"><div class="notice" role="alert"><div class="hd"><svg width="14" height="14"><use href="#warn"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" aria-label="Close notification"><svg width="14" height="14"><use href="#x"/></svg></span></div><div class="tx">Select whole rows or columns to insert or delete.</div></div></div>
+<figcaption><b>Whole lines.</b> <code>notice.select_rows_or_columns</code>, unchanged. Insert rows with whole columns selected, Delete columns with whole rows selected, and Ctrl+- or Ctrl+Shift+= over a single range that is not whole lines.</figcaption></figure>
+<figure><div class="t-dark"><div class="notice" role="alert"><div class="hd"><svg width="14" height="14"><use href="#warn"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" aria-label="Close notification"><svg width="14" height="14"><use href="#x"/></svg></span></div><div class="tx">Hiding every row or column is not supported.</div></div></div>
+<figcaption><b>Hide all.</b> <code>notice.cannot_hide_everything</code>, unchanged. Hide over areas that together cover every row or every column of the sheet (including a whole column plus a whole row).</figcaption></figure>
+<figure><div class="t-dark"><div class="notice" role="alert"><div class="hd"><svg width="14" height="14"><use href="#warn"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" aria-label="Close notification"><svg width="14" height="14"><use href="#x"/></svg></span></div><div class="tx">This workbook is read-only. Use Save As to keep a copy you can edit.</div></div></div>
+<figcaption><b>Read-only.</b> <code>notice.read_only_refused</code>, unchanged. Every editing command, resize drag, AutoFit and size-dialog Apply in a read-only workbook; a refused resize drag restores the dragged line's layout.</figcaption></figure>
+</div>
+
+<h2>Light and High Contrast</h2>
+<div class="row">
+<figure><div class="t-light"><div class="notice" role="alert"><div class="hd"><svg width="14" height="14"><use href="#warn"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" aria-label="Close notification"><svg width="14" height="14"><use href="#x"/></svg></span></div><div class="tx">This action won't work on multiple selections.</div></div></div>
+<figcaption>Light. Icon <code>#854d0e</code> on white 6.85:1, text 19.80:1, ghost labels <code>#6b6b6b</code> 5.33:1.</figcaption></figure>
+<figure><div class="t-hc"><div class="notice" role="alert"><div class="hd"><svg width="14" height="14"><use href="#warn"/></svg><span>Warning</span><span class="sp"></span><span class="gh">Copy</span><span class="gh" aria-label="Close notification"><svg width="14" height="14"><use href="#x"/></svg></span></div><div class="tx">This action won't work on multiple selections.</div></div></div>
+<figcaption>High Contrast. White 1 px border, yellow icon, white text, no shadow.</figcaption></figure>
+</div>
+
+<h2>Which card, for which selection</h2>
+<table class="t"><tr><th>Selection</th><th>Copy</th><th>Cut</th><th>Paste</th><th>Insert or Delete</th><th>Sort and the other single-area commands</th></tr>
+<tr><td>One area, including several whole lines (B:E)</td><td>works</td><td>works</td><td>works</td><td>works; Whole-lines card if axis mismatches</td><td>works</td></tr>
+<tr><td>Several areas, all whole columns or all whole rows</td><td>works</td><td>Card A</td><td>Card A</td><td>works; Whole-lines card if axis mismatches</td><td>Card A</td></tr>
+<tr><td>Several areas of cells (aligned or not)</td><td>Card A</td><td>Card A</td><td>Card A</td><td>Card A</td><td>Card A</td></tr>
+<tr><td>A whole column and a whole row, or lines and cells</td><td>Card A</td><td>Card A</td><td>Card A</td><td>Card A</td><td>Card A</td></tr></table>
+<p class="sub" style="margin-top:8px">In a read-only workbook, selection, status bar totals and Copy work as above; every editing command (including Cut, Paste, Insert/Delete, Hide/Unhide, resize drag, AutoFit and size dialogs) refuses with the Read-only card (<code>notice.read_only_refused</code>).</p>
+</body></html>

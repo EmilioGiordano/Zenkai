@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Several whole columns and rows, keyboard and gestures (Zenkai Dark)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px 24px 32px;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:24px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 14px;color:#a3a5ab;font-size:12px;max-width:1040px;line-height:1.5}
+code,.k{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.k{display:inline-block;padding:1px 6px;border:1px solid #55585e;border-radius:4px;background:#1d1e21;color:#e4e4e6;white-space:nowrap}
+.t-dark{--bg:#0a0a0a;--bar:#171717;--on:#262626;--text:#fafafa;--muted:#a3a3a3;--hdrt:#a3a3a3;--line:#262626;--grid:#1b1b1b;--accent:#4caf7a;--fill:rgba(76,175,122,.14);--ring:#a3a3a3;--halo:rgba(163,163,163,.22);--ctl:#656565;--hair:#353535;--field:#141414;--prim:#f3f3f3;--onprim:#0a0a0a;--shadow:0 18px 40px -12px rgba(0,0,0,.72)}
+.win{box-sizing:content-box;display:flex;flex-direction:column;position:relative;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:12px;overflow:hidden}
+.fb{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line)}
+.nm{min-width:48px;height:20px;padding:0 8px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center}
+.g{position:relative;display:grid;grid-auto-rows:20px;flex:none;overflow:hidden}
+.g>b,.g>i{display:flex;align-items:center;font-style:normal;overflow:hidden;white-space:nowrap;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.g>b{justify-content:center;font-weight:400;background:var(--bar);color:var(--hdrt)}
+.g>b.on{background:var(--on);color:var(--accent)}
+.g>i{padding:0 6px}
+.g>i.r{justify-content:flex-end}
+.ov{position:absolute;pointer-events:none}
+.sel{background:var(--fill);border:2px solid var(--accent)}
+.act{border:2px solid var(--accent)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:6}
+.n{display:inline-flex;width:16px;height:16px;border-radius:8px;background:#e6b450;color:#111;font-size:10.5px;font-weight:600;align-items:center;justify-content:center;vertical-align:1px}
+.row{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#b5b5b5;max-width:360px}
+figcaption b{font-weight:600;color:#e4e4e6}
+table.t{border-collapse:collapse;font-size:12px;color:#d4d4d4;margin:6px 0;max-width:1040px}
+table.t td,table.t th{border:1px solid #333;padding:4px 10px;text-align:left;vertical-align:top}
+table.t th{color:#e4e4e6;font-weight:600}
+.dlg{position:relative;width:380px;padding:20px;border-radius:10px;border:1px solid var(--hair);background:var(--bg);color:var(--text);box-shadow:var(--shadow);display:flex;flex-direction:column;gap:16px;font-size:13px}
+.dlg h2{margin:0;font-size:16px;font-weight:600;line-height:22px;letter-spacing:-.01em;color:var(--text)}
+.dlg .sc{margin:6px 0 0;font-size:13px;line-height:19px;color:var(--muted)}
+.dlg .lb{font-size:13px;color:var(--muted);margin-bottom:6px}
+.dlg .fl{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--ring);border-radius:6px;background:var(--field);box-shadow:0 0 0 1px var(--ring),0 0 0 4px var(--halo)}
+.dlg .fl .v{flex:1;font-size:13px}
+.dlg .fl .v::after{content:"";display:inline-block;width:1px;height:15px;background:var(--text);vertical-align:-3px;margin-left:1px}
+.dlg .fl .u{font-size:12px;color:var(--muted)}
+.dlg .sl{height:36px;margin-top:6px;overflow:hidden;font-size:12px;line-height:17px;color:var(--muted)}
+.dlg .bt{display:flex;justify-content:flex-end;gap:8px;padding:4px 5px 0 0}
+.dlg .b{position:relative;height:30px;min-width:80px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--ctl);background:var(--bg);color:var(--text);font-weight:500}
+.dlg .b.p{background:var(--prim);border-color:var(--prim);color:var(--onprim);font-weight:600}
+.dlg .num{z-index:3}
+.dlg .fl{position:relative}
+</style></head><body>
+<h1>Several whole columns and rows, keyboard and gestures (Zenkai Dark)</h1>
+<p class="sub">Every gesture and key of the feature, and what it does. Keys are Excel's, with Ctrl read as Cmd on macOS wherever Excel for Mac does the same. The grid is one Tab stop; its focus is the 2 px selection border (1 px when the grid does not have focus), as today. Amber numbers are review annotations.</p>
+
+<h2>Select columns from the keyboard</h2>
+<div class="row">
+<figure><div class="win t-dark" style="width:354px;height:128px"><div class="fb"><div class="nm">B3</div></div>
+<div class="g" style="grid-template-columns:34px repeat(5,64px)"><b></b><b>A</b><b class=on>B</b><b>C</b><b>D</b><b>E</b><b>1</b><i></i><i></i><i></i><i></i><i></i><b>2</b><i></i><i></i><i></i><i></i><i></i><b class=on>3</b><i></i><i></i><i></i><i></i><i></i><b>4</b><i></i><i></i><i></i><i></i><i></i>
+<div class="ov act" style="left:98px;top:60px;width:64px;height:20px"></div><div class="num" style="left:2px;top:2px">1</div></div></div>
+<figcaption><span class="n">1</span> <b>Start.</b> B3 is the active cell; the grid has the keyboard.</figcaption></figure>
+
+<figure><div class="win t-dark" style="width:354px;height:128px"><div class="fb"><div class="nm">B1</div></div>
+<div class="g" style="grid-template-columns:34px repeat(5,64px)"><b></b><b>A</b><b class=on>B</b><b>C</b><b>D</b><b>E</b><b>1</b><i></i><i></i><i></i><i></i><i></i><b>2</b><i></i><i></i><i></i><i></i><i></i><b>3</b><i></i><i></i><i></i><i></i><i></i><b>4</b><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:64px;height:80px"></div><div class="ov act" style="left:98px;top:20px;width:64px;height:20px"></div><div class="num" style="left:2px;top:2px">2</div></div></div>
+<figcaption><span class="n">2</span> <b>Ctrl+Space.</b> Column B is selected. The active cell goes to its first cell, B1, as today (Excel keeps the active cell where it was; leaving this unchanged is out of scope for #272).</figcaption></figure>
+
+<figure><div class="win t-dark" style="width:354px;height:128px"><div class="fb"><div class="nm">B1</div></div>
+<div class="g" style="grid-template-columns:34px repeat(5,64px)"><b></b><b>A</b><b class=on>B</b><b class=on>C</b><b class=on>D</b><b>E</b><b>1</b><i></i><i></i><i></i><i></i><i></i><b>2</b><i></i><i></i><i></i><i></i><i></i><b>3</b><i></i><i></i><i></i><i></i><i></i><b>4</b><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:192px;height:80px"></div><div class="ov act" style="left:98px;top:20px;width:64px;height:20px"></div><div class="num" style="left:2px;top:2px">3</div></div></div>
+<figcaption><span class="n">3</span> <b>Shift+Right twice.</b> B:D. Shift+Left shrinks it, and past B grows it to the left with B as the anchor. The same on rows with Shift+Space then Shift+Down or Shift+Up.</figcaption></figure>
+</div>
+
+<h2>Column Width dialog, focus order</h2>
+<div class="row">
+<figure><div class="t-dark"><div class="dlg" role="dialog" aria-label="Column Width">
+<div><h2>Column Width</h2><p class="sc">Applies to columns B:C, F</p></div>
+<div><div class="lb">Column width</div><div class="fl"><span class="num" style="right:-8px;top:-9px;position:absolute">1</span><span class="v">13</span><span class="u">characters</span></div><div class="sl">0 to 255. Enter 0 to hide.</div></div>
+<div class="bt"><span class="b"><span class="num" style="right:-8px;top:-9px">2</span>Cancel</span><span class="b p"><span class="num" style="right:-8px;top:-9px">3</span>OK</span></div></div></div>
+<figcaption>Opens with focus on the field and its text selected. Tab: 1 field, 2 Cancel, 3 OK, then back to 1; Shift+Tab goes the other way. Enter in the field is OK. Esc closes without changes and returns focus to the grid with the selection untouched. The ring on a button shows for keyboard focus only. Unchanged from the single-area dialog except for the multi-run scope line and fixed multi-area zero note.</figcaption></figure>
+</div>
+
+<h2>Mouse gestures on headers</h2>
+<table class="t"><tr><th>Gesture (Cmd instead of Ctrl on macOS)</th><th>Result</th><th>Keyboard way to the same result</th></tr>
+<tr><td>Click a column or row header</td><td>Selects that whole line, replacing the selection. Active cell: first cell of the line.</td><td><span class="k">Ctrl+Space</span> or <span class="k">Shift+Space</span></td></tr>
+<tr><td>Drag across headers</td><td>Selects the whole lines from the one pressed to the one under the pointer, live. The pointer may move down or right into the grid; the column or row under it counts.</td><td><span class="k">Ctrl+Space</span> then <span class="k">Shift+Right</span> / <span class="k">Shift+Left</span> (columns); <span class="k">Shift+Space</span> then <span class="k">Shift+Down</span> / <span class="k">Shift+Up</span> (rows)</td></tr>
+<tr><td><span class="k">Shift</span>+click a header</td><td>Drops any other areas and extends the active area from its active cell to the clicked header, as Excel does.</td><td><span class="k">Shift+arrows</span></td></tr>
+<tr><td><span class="k">Ctrl</span>+click a header</td><td>Adds that line as a new separate area (even if already selected, matching Excel 2016; deselecting with Ctrl+click is out of scope). It becomes the active area.</td><td>None in #272 (Shift+F8 Add to Selection is out of scope)</td></tr>
+<tr><td><span class="k">Ctrl</span>+drag across headers</td><td>Adds the dragged range as a new separate area, as Excel does; it becomes the active area. Commands merge touching runs when they run.</td><td>None in #272 (Shift+F8 Add to Selection is out of scope)</td></tr>
+<tr><td>Drag the border of a selected header</td><td>Only the dragged line moves live with the size tip so its border stays under the pointer; on release, every selected whole line of that axis takes the new size as one undo step. (Read-only: refuses with <code>notice.read_only_refused</code> and restores the layout.)</td><td><span class="k">Ctrl+Shift+P</span>, <code>Column width…</code> or <code>Row height…</code>, type the size</td></tr>
+<tr><td>Drag the border of a header that is not selected</td><td>Resizes that one line only; the selection does not change.</td><td>Same dialog on that line</td></tr>
+<tr><td>Double-click the border of a selected header</td><td>AutoFit on every selected whole line (up to 100,000 cells scanned), one undo step.</td><td><span class="k">Ctrl+Shift+P</span>, <code>AutoFit column width</code> or <code>AutoFit row height</code></td></tr>
+<tr><td>Right-click a header inside a whole-line area of that axis</td><td>Keeps the whole selection and opens the header menu (Cut, Copy, Paste, Insert, Delete, Clear, size, Hide, Unhide, ...) acting on the whole selection. Outside every whole-line area of that axis, selects that line alone.</td><td>The shortcuts below</td></tr></table>
+
+<h2>Keys that act on several lines or areas</h2>
+<table class="t"><tr><th>Key</th><th>Result with several whole lines or several areas selected</th></tr>
+<tr><td><span class="k">Ctrl+C</span></td><td>Copies every area only when every area is whole columns, or every area is whole rows (sorted in sheet order, one clip, static dashed frame on each area, up to 2,000 blocks). Any other multi-area selection (including aligned cell areas): Card A (Messages.html).</td></tr>
+<tr><td><span class="k">Ctrl+X</span></td><td>One area, including B:E: cuts it. Several areas: Card A, nothing changes.</td></tr>
+<tr><td><span class="k">Ctrl+V</span>, <span class="k">Ctrl+Shift+V</span>, <span class="k">Ctrl+Alt+V</span></td><td>Pastes at the active cell, copied areas laid side by side (or stacked) without the gaps between them, selection ends on what was pasted. With several areas selected as the target: Card A.</td></tr>
+<tr><td><span class="k">Delete</span></td><td>Clears the contents of every selected area, one undo step. Formats stay. The menu has Clear formats and Clear all for the rest.</td></tr>
+<tr><td><span class="k">Ctrl+Shift+=</span> or <span class="k">Ctrl++</span></td><td>Inserts, before each merged run, as many lines as it holds (last run first, one undo step); later areas shift so the new blank lines stay selected (e.g. <code>B:C, F</code> -&gt; <code>B:C, H</code>). Axis mismatch on whole lines or single non-whole-line area: Whole-lines card; multi-area non-whole-line: Card A.</td></tr>
+<tr><td><span class="k">Ctrl+-</span></td><td>Deletes the selected whole columns or rows across merged runs (last run first, one undo step), keeping each area's address and width (clamped at sheet edge, e.g. <code>B:C, F</code> stays <code>B:C, F</code>). Same refusals as insert.</td></tr>
+<tr><td><span class="k">Ctrl+9</span> / <span class="k">Ctrl+0</span></td><td>Hides the rows / columns every area touches, one undo step. Hide-all card (<code>notice.cannot_hide_everything</code>) when every row or column would hide (including a column plus a row).</td></tr>
+<tr><td><span class="k">Ctrl+Shift+9</span> / <span class="k">Ctrl+Shift+0</span> (the existing <span class="k">Ctrl+(</span> / <span class="k">Ctrl+)</span>)</td><td>Unhides the hidden rows / columns inside the areas.</td></tr>
+<tr><td><span class="k">Ctrl+B</span>, number formats, borders, fills, Format Cells</td><td>Apply to every area, one undo step. Whole lines cost nothing against the 1,000,000-cell style limit (<code>Budget::Styled</code>).</td></tr>
+<tr><td><span class="k">Ctrl+Enter</span></td><td>Fills every cell of every selected area in one undo step, counting every cell against the 1,000,000-cell fill limit (<code>Budget::Filled</code>, <code>notice.fill_too_many_cells</code>); whole columns exceed the limit and are refused.</td></tr>
+<tr><td><span class="k">Ctrl+Space</span> / <span class="k">Shift+Space</span></td><td>Each area becomes the whole columns / rows it touches.</td></tr>
+<tr><td><span class="k">Esc</span></td><td>Cancels editing, Format Painter or fill drag, or removes the copy frames. It does not change the selection.</td></tr>
+<tr><td><span class="k">Ctrl+Shift+P</span></td><td>Palette: <code>Column width…</code>, <code>Row height…</code>, <code>AutoFit column width</code>, <code>AutoFit row height</code>, <code>Select the column</code>, <code>Select the row</code>, Hide and Unhide, Insert and Delete. Column width and Row height have no default shortcut, as in Excel (its Alt chain does not exist in Zenkai).</td></tr>
+<tr><td>Plain arrow keys</td><td>Collapse the selection to one cell next to the active cell, as today.</td></tr>
+<tr><td>Typing, <span class="k">Enter</span>, <span class="k">Tab</span></td><td>Typing starts editing the active cell without collapsing the selection, so <span class="k">Ctrl+Enter</span> can fill every area. <span class="k">Enter</span> and <span class="k">Tab</span> (and Shift variants) commit and cycle inside a multi-cell active area (<code>after_commit_move</code>, dropping extra areas as today); in a single-cell selection they move out as today.</td></tr></table>
+</body></html>

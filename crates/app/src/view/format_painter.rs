@@ -57,7 +57,7 @@ impl Workspace {
         self.grid.update(cx, |grid, cx| {
             grid.set_format_painter(mode, cx);
             if let Some(marquee) = marquee {
-                grid.set_marquee(marquee, cx);
+                grid.set_marquee(marquee.as_slice(), cx);
             }
         });
         cx.notify();

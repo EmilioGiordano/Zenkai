@@ -1,12 +1,13 @@
 use proptest::prelude::*;
 use zenkai_engine::{Blanks, Engine, EngineError, Operation, Orientation, Workbook};
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, ColIdx, NumberFormat, Range, Rgb, RowIdx, SheetId,
+    BorderPreset, CellPos, CellStyle, ColIdx, LineAxis, NumberFormat, Range, Rgb, RowIdx, SheetId,
     StyleChange,
 };
 
 use super::{Choice, Content, Merges, Paste, Refusal, Written};
 use crate::internal_clip::{CopyOutcome, InternalClip};
+use crate::line_size::Lines;
 use crate::visible_cells::{CopyScope, CopyShape, layout_hiding};
 
 const SHEET: SheetId = SheetId(0);
@@ -227,6 +228,28 @@ fn a_paste_past_the_last_row_or_column_is_refused_for_every_option() {
             "{at} {orientation:?}"
         );
     }
+}
+
+// Columns A and L copied together: their hull covers B:K, which the copy never read.
+#[test]
+fn a_transposed_paste_into_the_gap_between_copied_columns_is_allowed() {
+    let mut book = Workbook::new_empty().unwrap();
+    for at in ["A1", "A2", "A3", "L1", "L2", "L3"] {
+        book.set_input(SHEET, cell(at), at).unwrap();
+    }
+    let areas = [range("A1:A1048576"), range("L1:L1048576")];
+    let runs = Lines::union_of(LineAxis::Column, &areas);
+    let layout = layout_hiding(&[], &[]);
+    let shape = CopyShape::of_lines(LineAxis::Column, &runs, CopyScope::Plain, &layout);
+    let hull = range("A1:L1048576");
+    let clip = match InternalClip::copy(&mut book, SHEET, hull, shape, false).unwrap() {
+        CopyOutcome::Copied(clip) => clip,
+        _ => panic!("the copy was refused"),
+    };
+    let transposed =
+        |at: &str| refusal(&clip, SHEET, cell(at), Orientation::Transposed, no_merges());
+    assert_eq!(transposed("C20"), None);
+    assert_eq!(transposed("J20"), Some(Refusal::TransposeBlocked));
 }
 
 #[test]

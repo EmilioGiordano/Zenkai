@@ -90,7 +90,7 @@ impl Workspace {
         {
             return;
         }
-        if self.refuse_several_areas(cx) {
+        if self.refuse_read_only(cx) || self.refuse_several_areas(cx) {
             return;
         }
         let Some(clip) = self.current_clip(cx) else {
