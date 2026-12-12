@@ -38,31 +38,32 @@ pub fn held_text(held: &HeldChange, cx: &App) -> Div {
 
 pub fn held_buttons(
     keep_label: &'static str,
+    (apply_look, keep_look): (ButtonLook, ButtonLook),
     window: &mut Window,
     cx: &mut App,
 ) -> (Stateful<Div>, Stateful<Div>) {
     let apply = bar_button(
         "held-apply",
         t!("held.apply"),
-        ButtonLook::Standard,
+        apply_look,
         window,
         cx,
         || Box::new(ApplyHeldSettings),
     );
-    let keep = bar_button(
-        "held-keep",
-        keep_label,
-        ButtonLook::Primary,
-        window,
-        cx,
-        || Box::new(KeepCurrentSettings),
-    );
+    let keep = bar_button("held-keep", keep_label, keep_look, window, cx, || {
+        Box::new(KeepCurrentSettings)
+    });
     (apply, keep)
 }
 
 pub fn held_banner(held: &HeldChange, window: &mut Window, cx: &mut App) -> Div {
     let calm = Calm::of(cx);
-    let (apply, keep) = held_buttons(t!("settings.held_keep"), window, cx);
+    let (apply, keep) = held_buttons(
+        t!("settings.held_keep"),
+        (ButtonLook::Standard, ButtonLook::Primary),
+        window,
+        cx,
+    );
     h_flex()
         .rounded(rem_px(BANNER_RADIUS))
         .border_1()
