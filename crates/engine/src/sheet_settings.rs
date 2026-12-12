@@ -18,7 +18,7 @@ use crate::column_units;
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{Axis, ElementBudget, Elements, Place};
+use crate::sheet_elements::{ElementBudget, Elements, Place};
 use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
 const MAX_ROW: u32 = 1_048_576;
@@ -555,13 +555,12 @@ impl Carried {
         (!settings.is_empty()).then_some(settings)
     }
 
+    // The elements a move drops are reported by the save that writes the sheet without
+    // them, against what the file it copies from holds (`Held`).
     pub(crate) fn lines_moved(&mut self, sheet_id: u32, op: LineOp, book: &Workbook) {
         self.count_move(sheet_id);
         self.deleted_tables_undone.clear();
-        let axis = match op.axis {
-            LineAxis::Row => Axis::Rows,
-            LineAxis::Column => Axis::Columns,
-        };
+        // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
         let all_sheets: Vec<String> = book.worksheets.iter().map(|ws| ws.name.clone()).collect();
         let moved_name = book
@@ -635,9 +634,9 @@ impl Carried {
                     settings.elements.moved_elsewhere()
                 };
             } else {
-                let indexed = match axis {
-                    Axis::Rows => &mut settings.rows,
-                    Axis::Columns => &mut settings.columns,
+                let indexed = match op.axis {
+                    LineAxis::Row => &mut settings.rows,
+                    LineAxis::Column => &mut settings.columns,
                 };
                 if let Some((kinds, old)) = indexed.moved_from(from) {
                     for kind in kinds {
@@ -645,15 +644,15 @@ impl Carried {
                             lost.push(kind);
                         }
                     }
-                    match axis {
-                        Axis::Rows => gone.rows = Some(old),
-                        Axis::Columns => gone.columns = Some(old),
+                    match op.axis {
+                        LineAxis::Row => gone.rows = Some(old),
+                        LineAxis::Column => gone.columns = Some(old),
                     }
                 }
                 gone.elements = if managed {
-                    settings.elements.moved_keeping_tables(axis, from, rel_ids)
+                    settings.elements.moved_keeping_tables(op, rel_ids)
                 } else {
-                    settings.elements.moved(axis, from)
+                    settings.elements.moved(op)
                 };
             }
             if !gone.is_empty() {
@@ -1464,19 +1463,48 @@ mod tests {
         assert_eq!(columns, 16_384);
     }
 
+    // `from` is the 1-based first row or column that moves.
+    fn inserted(axis: LineAxis, from: u32) -> LineOp {
+        LineOp {
+            axis,
+            change: zenkai_types::LineChange::Insert,
+            at: from - 1,
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn moving_rows_before_the_outline_drops_it_and_reports_it() {
+        let mut settings = SheetSettings::default();
+        settings.rows.add_outline(
+            5,
+            Outline {
+                level: 1,
+                collapsed: false,
+            },
+        );
+        let model = ironcalc::base::Model::new_empty("outline", "en", "UTC", "en").unwrap();
+        let book = &model.workbook;
+        let mut carried = Carried::new(HashMap::from([(1, settings)]));
+        let dropped =
+            |carried: &Carried, through| carried.dropped_after(through).collect::<Vec<_>>();
+        carried.lines_moved(1, inserted(LineAxis::Row, 6), book);
+        assert!(dropped(&carried, 0).is_empty());
+        carried.lines_moved(1, inserted(LineAxis::Column, 1), book);
+        assert!(dropped(&carried, 0).is_empty());
+        carried.lines_moved(1, inserted(LineAxis::Row, 5), book);
+        assert_eq!(dropped(&carried, 0), [Unsupported::Outline]);
+        assert!(dropped(&carried, carried.losses()).is_empty());
+        assert!(carried.get(1).is_some_and(|s| s.rows.outline.is_empty()));
+    }
+
     #[test]
     fn moves_are_counted_per_sheet_and_for_the_sheets_of_a_replayed_step() {
         let model = ironcalc::base::Model::new_empty("moves", "en", "UTC", "en").unwrap();
         let book = &model.workbook;
-        let op = |axis| LineOp {
-            axis,
-            change: zenkai_types::LineChange::Insert,
-            at: 2,
-            count: 1,
-        };
         let mut carried = Carried::default();
-        carried.lines_moved(1, op(LineAxis::Row), book);
-        carried.lines_moved(1, op(LineAxis::Column), book);
+        carried.lines_moved(1, inserted(LineAxis::Row, 3), book);
+        carried.lines_moved(1, inserted(LineAxis::Column, 2), book);
         assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
         carried.history_replayed([1, 2]);
         assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));

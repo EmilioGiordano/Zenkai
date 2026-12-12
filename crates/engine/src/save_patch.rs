@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ironcalc::export::{get_filter_database_xml, get_shared_string_item_xml};
 use zenkai_xlsx_reader::{
     BasePackage, SHARED_STRINGS_PART, STYLES_PART, StyleAppendix, WORKBOOK_PART, Written,
-    is_cannot_splice, relationships_part,
+    is_cannot_splice, normalized_part_name, relationships_part,
 };
 
 use crate::error::EngineError;
@@ -21,6 +21,7 @@ use crate::save_parts::PartWriter;
 use crate::save_rows::{RowJob, dirty_blocks, row_job, write_rows};
 use crate::saved::{Contents, Metadata, Remains, SavedFile, Strings};
 use crate::sheet_elements::Relationships;
+use crate::sheet_notes::Notes;
 use crate::sheet_settings::Carried;
 use crate::table_headers::{headers_match, tables_on};
 use crate::table_range::tables_valid_on_sheet;
@@ -54,6 +55,9 @@ pub(crate) struct PatchPlan {
     tables: Vec<(String, Vec<u8>)>,
     // Worksheet `.rels` parts pruned to keep only the listed table relationship IDs.
     kept_rels: Vec<(String, Vec<String>)>,
+    // The notes of the rewritten sheets that moved since the file was written, whose parts
+    // are written again with them.
+    notes: Vec<Notes>,
 }
 
 // The `_xlnm._FilterDatabase` names of the workbook part, written again once a filter moved,
@@ -164,6 +168,7 @@ pub(crate) fn patch_plan(
         dropped.extend(carried.unwritable_restored(sheet, in_file));
     }
     let mut sheets = Vec::with_capacity(changed.len());
+    let mut notes = Vec::new();
     for index in changed {
         let (Some(part), Some(&in_file)) = (saved.worksheets.get(index), remains.get(index)) else {
             return Err(rejected("a changed sheet is not in the saved file"));
@@ -217,6 +222,12 @@ pub(crate) fn patch_plan(
             .map(|settings| settings.elements.kinds())
             .unwrap_or_default();
         let relationships = job.relationships();
+        let moved_notes = job
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.elements.notes())
+            .filter(|_| prints[index].notes_moved_since(&saved.sheets[index]));
+        notes.extend(moved_notes.cloned());
         dropped.extend(held.rewrite(index, written, relationships)?);
         if let Some(sheet) = data.book.worksheets.get(index) {
             dropped.extend(carried.unwritable_restored(sheet, in_file));
@@ -287,6 +298,7 @@ pub(crate) fn patch_plan(
             filter_names,
             tables,
             kept_rels,
+            notes,
         },
         contents,
         dropped,
@@ -434,6 +446,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         rewritten.insert(exact, bytes);
     }
     drop(checks);
+    let mut notes: HashMap<String, Vec<u8>> = HashMap::new();
+    for sheet_notes in &plan.notes {
+        notes.extend(sheet_notes.parts()?);
+    }
     let mut sheets: HashMap<String, SheetPatch> = plan
         .sheets
         .into_iter()
@@ -464,6 +480,12 @@ pub(crate) fn write_patch<W: Write + Seek>(
             }
         } else if rels.contains(&name) || dropped.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
             continue;
+        } else if !notes.is_empty()
+            && let Some(bytes) = notes.remove(&normalized_part_name(&name))
+        {
+            let _span = tracing::debug_span!("save_part", kind = "notes", part = %name).entered();
+            parts.start_generated(&name)?;
+            parts.write_all(&bytes).map_err(rejected)?;
         } else if let Some(bytes) = rewritten.remove(&name) {
             let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
             parts.start_generated(&name)?;
@@ -495,6 +517,7 @@ pub(crate) fn write_patch<W: Write + Seek>(
         || !strings_left.is_empty()
         || styles_left.is_some()
         || !rewritten.is_empty()
+        || !notes.is_empty()
     {
         return Err(base_unusable(saved)(&"a part is missing from it"));
     }

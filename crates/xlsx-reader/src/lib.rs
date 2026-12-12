@@ -9,6 +9,7 @@ mod layout;
 pub mod limits;
 mod links;
 mod nesting;
+mod notes;
 mod package;
 mod parallel;
 mod shapes;
@@ -38,7 +39,8 @@ pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, SheetTablePart, relationships_part};
+pub use links::{SheetLink, SheetLinks, SheetTablePart, normalized_part_name, relationships_part};
+pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
 pub use splice::{AnchorKind, ReachingAnchor, RowSpan, cannot_splice, is_cannot_splice};
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
@@ -73,6 +75,8 @@ pub struct OpenedBook {
     pub sheet_configs: Vec<String>,
     pub sheet_tables: Vec<Option<Vec<SheetTablePart>>>,
     pub layout: PackageLayout,
+    // By position, as the layout's worksheets.
+    pub notes: Vec<Option<NoteParts>>,
 }
 
 // Parts the model never uses and IronCalc's importer never parses are never
@@ -331,6 +335,15 @@ fn read_phases<R: Read + Seek>(
     } = tracing::info_span!("open_sheet_links").in_scope(|| {
         links::sheet_links_and_tables(&mut archive, meter, &budgets, &worksheet_paths)
     })?;
+    let notes = tracing::info_span!("open_sheet_notes").in_scope(|| {
+        notes::sheet_notes(
+            &mut archive,
+            meter,
+            &budgets,
+            &worksheet_paths,
+            &sheet_links,
+        )
+    })?;
     let shared_strings = tracing::info_span!("open_shared_strings_layout").in_scope(|| {
         layout::shared_strings_layout(
             &mut archive,
@@ -379,6 +392,7 @@ fn read_phases<R: Read + Seek>(
             sheet_configs: configs,
             sheet_tables,
             layout,
+            notes,
         })
 }
 

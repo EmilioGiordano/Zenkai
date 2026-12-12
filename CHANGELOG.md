@@ -227,6 +227,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
   working with no button pressed
   ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
+- Inserting or deleting rows or columns on a sheet whose relationships hold only notes keeps
+  them: each note, with its threaded comment and replies, moves with its cell as in Excel
+  instead of being dropped on the next save. A note whose cell is deleted goes with it, with
+  no warning, and Undo brings it back. A moved note shows at Excel's default size and
+  position. Notes beside pictures, charts, tables or links, or in parts Zenkai cannot read with
+  certainty, are still dropped and reported
+  ([#247](https://github.com/EmilioGiordano/Zenkai/issues/247)).
 
 ### Safety
 
