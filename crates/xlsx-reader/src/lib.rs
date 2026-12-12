@@ -1333,6 +1333,40 @@ mod tests {
         }
     }
 
+    // The importer follows each sheet's relationships from the target that sheet names, so
+    // two spellings of one entry read two relationships parts, and both are charged.
+    #[test]
+    fn comments_named_by_any_spelling_of_a_sheet_are_charged() {
+        let workbook = workbook_of(&[("A", "rId1"), ("B", "rId2"), ("C", "rId3"), ("D", "rId4")]);
+        let workbook_rels = rels_of(&[
+            ("rId1", "worksheets/sheet1.xml"),
+            ("rId2", "worksheets/Sheet1.xml"),
+            ("rId3", "worksheets/Sheet1.xml"),
+            ("rId4", "worksheets/Sheet1.xml"),
+        ]);
+        let plain_rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>";
+        let commented_rels = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/comments\" Target=\"../comments1.xml\"/></Relationships>"
+        );
+        let comments = format!(
+            "<comments xmlns=\"{MAIN_NS}\"><commentList/>{}</comments>",
+            " ".repeat(4_000)
+        );
+        let sheet = bare_cells(1);
+        let entries = [
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+            ("xl/worksheets/_rels/sheet1.xml.rels", plain_rels.as_bytes()),
+            (
+                "xl/worksheets/_rels/Sheet1.xml.rels",
+                commented_rels.as_bytes(),
+            ),
+            ("xl/comments1.xml", comments.as_bytes()),
+        ];
+        assert!(walk_refused(&entries, 1_000));
+    }
+
     #[test]
     fn the_last_of_a_repeated_relationship_id_decides_the_sheet() {
         let workbook = workbook_of(&[("A", "rId1")]);
