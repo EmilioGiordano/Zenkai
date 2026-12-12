@@ -179,6 +179,52 @@ fn a_drag_in_a_read_only_workbook_is_refused_and_the_line_goes_back(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_drag_while_editing_is_blocked_writes_nothing_and_the_column_goes_back(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.select_areas(&B_C_AND_F);
+    let depth = undo_depth(&mut app);
+    let prompt = app.update(|workspace, _| workspace.prompts.open());
+    let border = app.column_border("C");
+    drag(&mut app, border, moved(border, 30.0, 0.0));
+    drop(prompt);
+    assert_eq!(widths(&mut app, "BCF"), [64.0, 64.0, 64.0]);
+    assert_eq!(undo_depth(&mut app), depth);
+    assert_eq!(
+        shown_width(&mut app, "C"),
+        64.0,
+        "the dragged column goes back"
+    );
+}
+
+#[gpui_kit::test]
+fn a_double_click_in_a_read_only_workbook_fits_nothing(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, at("B2"), "a long piece of text")
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.read_only = true;
+        }
+    });
+    app.select_areas(&B_C_AND_F);
+    let depth = undo_depth(&mut app);
+    let border = app.column_border("C");
+    app.mouse_press_at(border, 1);
+    app.mouse_release_at(border, 1);
+    app.mouse_press_at(border, 2);
+    app.mouse_release_at(border, 2);
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.read_only_refused").to_string())
+    );
+    assert_eq!(widths(&mut app, "BCF"), [64.0, 64.0, 64.0]);
+    assert_eq!(undo_depth(&mut app), depth);
+}
+
+#[gpui_kit::test]
 fn a_double_click_on_a_selected_border_fits_every_selected_column_in_one_undo_step(
     cx: &mut TestAppContext,
 ) {
@@ -232,6 +278,7 @@ fn column_width_over_areas_of_different_widths_prefills_nothing(cx: &mut TestApp
     book.set_column_width(SHEET, column("C"), 96.0).unwrap();
     let mut app = Harness::open(cx, book);
     app.select_areas(&B_C_AND_F);
+    let depth = undo_depth(&mut app);
     app.dispatch(actions::ColumnWidth);
     let [scope, field, _] = dialog_texts(&mut app);
     assert_eq!(scope, "Applies to columns B:C, F. Widths differ.");
@@ -239,6 +286,7 @@ fn column_width_over_areas_of_different_widths_prefills_nothing(cx: &mut TestApp
     app.type_text("10");
     app.press("enter");
     assert_eq!(widths(&mut app, "BCF"), [75.0, 75.0, 75.0]);
+    assert_eq!(undo_depth(&mut app), depth + 1);
 }
 
 #[gpui_kit::test]
