@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
+use ironcalc::import::PartEntries;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -95,8 +96,10 @@ pub fn check_written(
         None => None,
     };
     // A save leaves out of its base only a calculation chain and the relationships of a
-    // sheet it wrote again; any other part the base holds and the file lacks is lost.
+    // sheet it wrote again, under whatever spelling the base keeps them; any other part the
+    // base holds and the file lacks is lost.
     if let Some((archive, indexes)) = base.as_mut() {
+        let mut entries = PartEntries::default();
         let rewritten_relationships: HashSet<String> = package
             .worksheets
             .iter()
@@ -105,7 +108,7 @@ pub fn check_written(
                     *name == sheet.path && matches!(kind, Written::Generated(_))
                 })
             })
-            .map(|sheet| relationships_part(&sheet.path))
+            .map(|sheet| entries.entry_name(archive, &relationships_part(&sheet.path)))
             .collect();
         let written: HashSet<&str> = names.iter().map(String::as_str).collect();
         let mut left_out: Vec<(&str, usize)> = indexes
