@@ -535,12 +535,14 @@ pub(crate) fn rejected(message: impl ToString) -> EngineError {
     EngineError::Rejected(message.to_string())
 }
 
-// IronCalc's own automatic rows are a pixel taller than the sheet's, so only a stored height
-// clearly above the sheet's rows is a fitted one that shows.
+// The heights IronCalc (16) and the reader (14.5, a row the file gives no height) store for
+// rows nobody sized say nothing about their content, so they never show.
+const UNSIZED_ROW_POINTS: [f64; 2] = [16.0, 14.5];
 const AUTOMATIC_SHOWN_ABOVE_PIXELS: f32 = 2.0;
 
 fn shows_automatic(points: f64, default_pixels: f32) -> bool {
-    row_pixels(points) >= default_pixels + AUTOMATIC_SHOWN_ABOVE_PIXELS
+    !UNSIZED_ROW_POINTS.contains(&points)
+        && row_pixels(points) >= default_pixels + AUTOMATIC_SHOWN_ABOVE_PIXELS
 }
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
