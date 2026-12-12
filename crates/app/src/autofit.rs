@@ -553,6 +553,56 @@ mod tests {
         assert!(heights(&book).is_empty());
     }
 
+    fn overlapping_merges() -> Workbook {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overlap.xlsx");
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let sheet = source.add_worksheet();
+        let plain = rust_xlsxwriter::Format::new();
+        sheet.merge_range(0, 0, 0, 25, "", &plain).unwrap();
+        source.save(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out);
+            for index in 0..archive.len() {
+                let mut file = archive.by_index(index).unwrap();
+                let name = file.name().unwrap().to_string();
+                let mut part = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut part).unwrap();
+                if name == "xl/worksheets/sheet1.xml" {
+                    let xml = String::from_utf8(part).unwrap();
+                    part = xml
+                        .replace(r#"<mergeCells count="1">"#, r#"<mergeCells count="2">"#)
+                        .replace(
+                            r#"<mergeCell ref="A1:Z1"/>"#,
+                            r#"<mergeCell ref="A1:Z1"/><mergeCell ref="B1:C1"/>"#,
+                        )
+                        .into_bytes();
+                }
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                std::io::Write::write_all(&mut writer, &part).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        std::fs::write(&path, out.into_inner()).unwrap();
+        zenkai_engine::open_xlsx(&path).unwrap().workbook
+    }
+
+    #[test]
+    fn a_cell_in_a_wide_merge_is_found_even_when_a_narrower_merge_sits_inside_it() {
+        let mut book = overlapping_merges();
+        assert_eq!(book.merged(SHEET).len(), 2);
+        book.set_input(SHEET, at("E1"), "abcdefghij").unwrap();
+        turned(&mut book, "E1", Rotation::Degrees(45));
+        grow_rows(&mut book, SHEET, &[Range::parse_a1("E1:E1").unwrap()]).unwrap();
+        assert!(heights(&book).is_empty());
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
+        assert!(heights(&book).is_empty());
+    }
+
     #[test]
     fn the_estimates_grow_with_the_text_and_shrink_with_the_column() {
         assert_eq!(wrapped_lines("short", DEFAULT_COL_WIDTH), 1.0);
