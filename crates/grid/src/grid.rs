@@ -765,16 +765,27 @@ impl Grid {
         let Some((first, rest)) = ranges.split_first() else {
             return;
         };
-        self.tab_start = None;
-        self.selection = Selection {
+        let selection = Selection {
             active: first.start,
             corner: first.end,
         };
+        self.select_ranges_from(selection, rest, cx);
+    }
+
+    // The area of `selection` first, with its active cell where it is, then `rest`.
+    pub fn select_ranges_from(
+        &mut self,
+        selection: Selection,
+        rest: &[Range],
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_start = None;
+        self.selection = selection;
         self.extra_ranges = Arc::from(rest);
-        let (row, col) = reveal_axes(first.start, first.end);
+        let (row, col) = reveal_axes(selection.active, selection.corner);
         self.reveal(
-            row.map(|_| first.start.row),
-            col.map(|_| first.start.col),
+            row.map(|_| selection.active.row),
+            col.map(|_| selection.active.col),
             cx,
         );
         cx.emit(GridEvent::SelectionChanged);

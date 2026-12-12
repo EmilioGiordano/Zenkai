@@ -225,6 +225,8 @@ mod theme_picker;
 #[cfg(test)]
 mod whole_line_edit_paths;
 #[cfg(test)]
+mod whole_line_insert_paths;
+#[cfg(test)]
 mod whole_line_paths;
 mod workbooks;
 use crate::job_pill::{JobPill, LongJob, SHOW_AFTER};
