@@ -7,10 +7,23 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use crate::ReadError;
+use crate::base::{CONTENT_TYPES_PART, WORKBOOK_PART, WORKBOOK_RELS_PART};
 use crate::layout::{PartNames, names_in_order, part_names_of};
 use crate::limits;
 use crate::package::read_package;
+use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
+use crate::styles_part::STYLES_PART;
+
+// The parts every workbook read relies on; a save that copies from a base file never
+// leaves out one the base holds, whatever its plan says.
+const KEPT_PARTS: [&str; 5] = [
+    CONTENT_TYPES_PART,
+    WORKBOOK_PART,
+    WORKBOOK_RELS_PART,
+    SHARED_STRINGS_PART,
+    STYLES_PART,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
@@ -76,7 +89,7 @@ pub fn check_written(
         return Err(unreadable(format!("{} is missing", missing.path)));
     }
     let mut base = match base {
-        Some(path) if parts.iter().any(|(_, kind)| *kind == Written::Copied) => {
+        Some(path) => {
             let mut archive = open(path, &CompressedMeter::new())?;
             let mut indexes = HashMap::new();
             for index in 0..archive.len() {
@@ -89,8 +102,15 @@ pub fn check_written(
             }
             Some((archive, indexes))
         }
-        _ => None,
+        None => None,
     };
+    if let Some(missing) = base.as_ref().and_then(|(_, indexes)| {
+        KEPT_PARTS
+            .into_iter()
+            .find(|part| indexes.contains_key(*part) && !names.iter().any(|name| name == part))
+    }) {
+        return Err(unreadable(format!("{missing} is missing")));
+    }
     for (index, (name, kind)) in parts.iter().enumerate() {
         match kind {
             Written::Copied => {
@@ -435,5 +455,29 @@ mod tests {
         write_zip(&other, &entries);
         assert!(check_written(&other, Some(&base), &parts).is_err());
         assert!(check_written(&same, None, &parts).is_err());
+    }
+
+    #[test]
+    fn a_part_every_read_needs_that_the_base_holds_must_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.xlsx");
+        let strings: &[u8] =
+            b"<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>";
+        let mut entries = SOUND.to_vec();
+        entries.push((SHARED_STRINGS_PART, strings));
+        write_zip(&base, &entries);
+        let kept = dir.path().join("kept.xlsx");
+        write_zip(&kept, &entries);
+        check_written(&kept, Some(&base), &recorded(&kept, &[])).unwrap();
+        let lost = dir.path().join("lost.xlsx");
+        write_zip(&lost, &SOUND);
+        let error = check_written(&lost, Some(&base), &recorded(&lost, &[])).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("xl/sharedStrings.xml is missing"),
+            "{error}"
+        );
+        check_written(&lost, None, &recorded(&lost, &[])).unwrap();
     }
 }
