@@ -3,7 +3,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::num::NonZeroU64;
 
 use ironcalc::base::expressions::parser::DefinedNameS;
-use ironcalc::import::relationship_part_name;
+use ironcalc::import::{PartEntries, relationship_part_name, relationships_part};
 
 use crate::ReadError;
 use crate::base::WORKBOOK_PART;
@@ -20,6 +20,15 @@ pub(crate) const PEEK_CAP_BYTES: u64 = 8 * 1024 * 1024;
 // Excel's limit, which it never writes past. Every error a formula caches holds its sheet's
 // name, so a longer one would multiply by the cells before the budget could charge them.
 const MAX_SHEET_NAME_CHARS: usize = 31;
+
+// The worksheets the importer loads, with how many sheets load each: by archive entry, which
+// the cells are charged by, and by the part each relationship resolves to, which the sheet's
+// own relationships follow from. Two spellings of one entry are one entry and two parts.
+#[derive(Default)]
+pub(crate) struct ImporterSheets {
+    pub(crate) by_entry: HashMap<String, NonZeroU64>,
+    pub(crate) by_part: HashMap<String, NonZeroU64>,
+}
 
 pub(crate) struct WorksheetPart {
     pub(crate) name: String,
@@ -165,8 +174,12 @@ pub(crate) fn read_package<R: Read + Seek>(
         );
         targets.insert(attribute("Id")?, (attribute("Type")?, part));
     }
-    let named_part = |part: &Option<String>| {
-        part.clone()
+    let mut entries = PartEntries::default();
+    // Named by the entry the archive holds, as written, so the parts read, replaced and
+    // saved are the package's own.
+    let mut entry_of = |part: &Option<String>| {
+        part.as_deref()
+            .map(|part| entries.entry_name(archive, part))
             .ok_or_else(|| unreadable("a relationship does not name a part of the package"))
     };
     let mut worksheets: Vec<WorksheetPart> = Vec::new();
@@ -178,7 +191,7 @@ pub(crate) fn read_package<R: Read + Seek>(
         if !kind.ends_with("worksheet") {
             continue;
         }
-        let path = named_part(part)?;
+        let path = entry_of(part)?;
         if !seen_paths.insert(path.clone()) {
             return Err(ReadError::Unsupported("two sheets share one part".into()));
         }
@@ -194,7 +207,7 @@ pub(crate) fn read_package<R: Read + Seek>(
     let shared_strings = targets
         .values()
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))
-        .map(|(_, part)| named_part(part))
+        .map(|(_, part)| entry_of(part))
         .transpose()?;
     Ok(Package {
         hidden: sheets.iter().map(|s| s.hidden).collect(),
@@ -215,9 +228,10 @@ pub(crate) fn read_package<R: Read + Seek>(
 // that is missing or does not parse gives None, as the importer fails on it too.
 pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    entries: &mut PartEntries,
     meter: &CompressedMeter,
     budgets: &Budgets,
-) -> Result<Option<HashMap<String, NonZeroU64>>, ReadError> {
+) -> Result<Option<ImporterSheets>, ReadError> {
     // The workbook's DOM is gone before the rels' is built, so the two never coexist.
     let sheet_ids: Vec<String> = {
         let Some(workbook) = peek_part(archive, WORKBOOK_PART, meter, budgets)? else {
@@ -262,18 +276,25 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
         }
     }
     // A target naming no part fails the importer, so it loads nothing to count.
-    let mut paths: HashMap<String, NonZeroU64> = HashMap::new();
+    let mut sheets = ImporterSheets::default();
+    let one_more = |loads: &mut NonZeroU64| *loads = loads.saturating_add(1);
     for id in &sheet_ids {
         if let Some((kind, Some(part))) = targets.get(id.as_str())
             && kind.ends_with("worksheet")
         {
-            paths
+            sheets
+                .by_entry
+                .entry(entries.entry_name(archive, part))
+                .and_modify(one_more)
+                .or_insert(NonZeroU64::MIN);
+            sheets
+                .by_part
                 .entry(part.clone())
-                .and_modify(|loads| *loads = loads.saturating_add(1))
+                .and_modify(one_more)
                 .or_insert(NonZeroU64::MIN);
         }
     }
-    Ok(Some(paths))
+    Ok(Some(sheets))
 }
 
 fn peek_part<R: Read + Seek>(
@@ -301,20 +322,18 @@ fn peek_part<R: Read + Seek>(
 
 // The comments parts the importer loads, with how many times: once for every comments
 // relationship of every load of a sheet, each load keeping its own copy. Targets are
-// resolved by the importer's own function. A relationships part that is missing or does
-// not parse, and a target naming no part, are skipped, as the importer fails on them too.
+// resolved and found as the importer finds them. A relationships part that is missing or
+// does not parse, and a target naming no part, are skipped, as the importer fails on them.
 pub(crate) fn importer_comment_loads<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    entries: &mut PartEntries,
     meter: &CompressedMeter,
     budgets: &Budgets,
-    sheets: &HashMap<String, NonZeroU64>,
+    sheets: &ImporterSheets,
 ) -> Result<HashMap<String, NonZeroU64>, ReadError> {
     let mut loads: HashMap<String, u64> = HashMap::new();
-    for (sheet, sheet_loads) in sheets {
-        let Some((base, file)) = sheet.split_once("/worksheets/") else {
-            continue;
-        };
-        let rels_name = format!("{base}/worksheets/_rels/{file}.rels");
+    for (sheet, sheet_loads) in &sheets.by_part {
+        let rels_name = entries.entry_name(archive, &relationships_part(sheet));
         let Some(rels) = peek_part(archive, &rels_name, meter, budgets)? else {
             continue;
         };
@@ -336,7 +355,7 @@ pub(crate) fn importer_comment_loads<R: Read + Seek>(
             else {
                 continue;
             };
-            let count = loads.entry(part).or_default();
+            let count = loads.entry(entries.entry_name(archive, &part)).or_default();
             *count = count.saturating_add(sheet_loads.get());
         }
     }

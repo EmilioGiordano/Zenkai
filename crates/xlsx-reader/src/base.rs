@@ -4,7 +4,7 @@ use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
 use std::path::Path;
 
-use ironcalc::import::relationship_part_name;
+use ironcalc::import::{PartEntries, relationship_part_name};
 
 use crate::ReadError;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
@@ -29,6 +29,7 @@ pub struct BasePackage {
     archive: zip::ZipArchive<Counted<BufReader<File>>>,
     meter: CompressedMeter,
     budgets: Budgets,
+    entries: PartEntries,
 }
 
 pub struct BaseFacts {
@@ -301,7 +302,13 @@ impl BasePackage {
             archive,
             meter,
             budgets: Budgets::production(),
+            entries: PartEntries::default(),
         })
+    }
+
+    // The entry holding `part`, under whatever spelling the package keeps it.
+    pub fn entry_name(&mut self, part: &str) -> String {
+        self.entries.entry_name(&mut self.archive, part)
     }
 
     // In archive order, which a save keeps.
@@ -737,6 +744,27 @@ mod tests {
         ));
         assert!(!starts_calc_chain(b"<sst/><calcChain/>"));
         assert!(!starts_calc_chain(b"<calcCh"));
+    }
+
+    // The chain leaves under the entry name the package keeps, and its content type under
+    // whatever spelling names the same part.
+    #[test]
+    fn a_calc_chain_spelled_another_way_is_cut_with_its_content_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = package(
+            dir.path(),
+            &[
+                (CONTENT_TYPES_PART, TYPES.as_bytes()),
+                (WORKBOOK_RELS_PART, RELS.as_bytes()),
+                ("xl//calcChain.xml", b"<calcChain/>"),
+            ],
+        );
+        let chain = base.calc_chain().unwrap().unwrap();
+        assert_eq!(chain.dropped, ["xl//calcChain.xml"]);
+        assert_eq!(
+            String::from_utf8(chain.rewritten[0].1.clone()).unwrap(),
+            r#"<Types xmlns="t"><Default Extension="xml" ContentType="a"/><Override PartName="/xl/workbook.xml" ContentType="w"/></Types>"#
+        );
     }
 
     #[test]

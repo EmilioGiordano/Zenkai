@@ -28,7 +28,7 @@ use crate::error::XlsxError;
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
-    part_names::relationship_part_name,
+    part_names::{relationship_part_name, relationships_part, PartEntries},
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
@@ -67,6 +67,15 @@ impl Relationship {
     pub(crate) fn required_part_name(&self) -> Result<String, XlsxError> {
         self.part_name()
             .ok_or_else(|| unresolved_target(&self.target))
+    }
+
+    /// The archive entry holding the part this relationship points at.
+    pub(crate) fn entry_name<R: Read + std::io::Seek>(
+        &self,
+        archive: &mut zip::read::ZipArchive<R>,
+        entries: &mut PartEntries,
+    ) -> Result<String, XlsxError> {
+        Ok(entries.entry_name(archive, &self.required_part_name()?))
     }
 }
 
@@ -602,23 +611,22 @@ fn get_cell_from_excel(
     }
 }
 
+// `sheet_part` is the resolved part name, not the entry spelling it: its relationships
+// part and their targets follow from it, then are found under the archive's spelling.
 fn load_sheet_rels<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
-    sheet_path: &str,
+    entries: &mut PartEntries,
+    sheet_part: &str,
     tables: &mut HashMap<String, Table>,
     sheet_name: &str,
 ) -> Result<Vec<Comment>, XlsxError> {
-    // ...xl/worksheets/sheet6.xml -> xl/worksheets/_rels/sheet6.xml.rels
     let mut comments = Vec::new();
-    let Some((base, file)) = sheet_path.split_once("/worksheets/") else {
+    if !sheet_part.contains("/worksheets/") {
         return Err(XlsxError::Workbook(format!(
-            "The worksheet {sheet_path} is not in a worksheets folder"
+            "The worksheet {sheet_part} is not in a worksheets folder"
         )));
-    };
-    let mut path = base.to_string();
-    path.push_str("/worksheets/_rels/");
-    path.push_str(file);
-    path.push_str(".rels");
+    }
+    let path = entries.entry_name(archive, &relationships_part(sheet_part));
     let file = archive.by_name(&path);
     if file.is_err() {
         return Ok(comments);
@@ -640,8 +648,9 @@ fn load_sheet_rels<R: Read + std::io::Seek>(
             continue;
         }
         let target = get_attribute(&rel, "Target")?;
-        let part = relationship_part_name(sheet_path, target, rel.attribute("TargetMode"))
+        let part = relationship_part_name(sheet_part, target, rel.attribute("TargetMode"))
             .ok_or_else(|| unresolved_target(target))?;
+        let part = entries.entry_name(archive, &part);
         if t.ends_with("comments") {
             comments = load_comments(archive, &part)?;
         } else {
@@ -1299,6 +1308,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
 
 pub(super) fn load_sheets<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    entries: &mut PartEntries,
     rels: &HashMap<String, Relationship>,
     workbook: &WorkbookXML,
     tables: &mut HashMap<String, Table>,
@@ -1312,10 +1322,10 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     for sheet in &workbook.worksheets {
         let rel = &rels[&sheet.id];
         if rel.rel_type.ends_with("worksheet") {
-            let path = rel.required_part_name()?;
+            let part = rel.required_part_name()?;
             comments.insert(
                 &sheet.id,
-                load_sheet_rels(archive, &path, tables, &sheet.name)?,
+                load_sheet_rels(archive, entries, &part, tables, &sheet.name)?,
             );
         }
     }
@@ -1334,7 +1344,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
         let state = &sheet.state;
         let rel = &rels[rel_id];
         if rel.rel_type.ends_with("worksheet") {
-            let path = rel.required_part_name()?;
+            let path = rel.entry_name(archive, entries)?;
             let settings = SheetSettings {
                 name: sheet_name.to_string(),
                 id: sheet.sheet_id,
@@ -1370,6 +1380,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
 mod tests {
     use std::{collections::HashMap, io::Cursor};
 
+    use crate::import::part_names::PartEntries;
     use crate::import::worksheets::{load_sheet_rels, parse_reference};
 
     fn archive_with(parts: &[(&str, &str)]) -> zip::ZipArchive<Cursor<Vec<u8>>> {
@@ -1389,7 +1400,13 @@ mod tests {
         let mut archive = archive_with(&[]);
         let mut tables = HashMap::new();
         for path in ["data/s1.xml", "s1.xml", "xl/sheets/s1.xml", ""] {
-            let result = load_sheet_rels(&mut archive, path, &mut tables, "Sheet1");
+            let result = load_sheet_rels(
+                &mut archive,
+                &mut PartEntries::default(),
+                path,
+                &mut tables,
+                "Sheet1",
+            );
             assert!(result.is_err(), "{path}");
         }
     }
@@ -1400,7 +1417,13 @@ mod tests {
             "<Relationships><Relationship Type=\"x/comments\" Target=\"a\"/></Relationships>";
         let mut archive = archive_with(&[("xl/worksheets/_rels/s1.xml.rels", rels)]);
         let mut tables = HashMap::new();
-        let result = load_sheet_rels(&mut archive, "xl/worksheets/s1.xml", &mut tables, "S");
+        let result = load_sheet_rels(
+            &mut archive,
+            &mut PartEntries::default(),
+            "xl/worksheets/s1.xml",
+            &mut tables,
+            "S",
+        );
         assert!(result.is_err());
     }
 
@@ -1423,10 +1446,64 @@ mod tests {
                 ("xl/comments/comment1.xml", COMMENTS),
             ]);
             let mut tables = HashMap::new();
-            let comments =
-                load_sheet_rels(&mut archive, "xl/worksheets/s1.xml", &mut tables, "S").unwrap();
+            let comments = load_sheet_rels(
+                &mut archive,
+                &mut PartEntries::default(),
+                "xl/worksheets/s1.xml",
+                &mut tables,
+                "S",
+            )
+            .unwrap();
             assert_eq!(comments.len(), 1, "{target}");
             assert_eq!(comments[0].text, "hi", "{target}");
+        }
+    }
+
+    // Before targets were resolved, `..//comments1.xml` named the entry spelled that way.
+    #[test]
+    fn comments_load_from_an_entry_spelled_another_way() {
+        for (target, entry) in [
+            ("..//comments1.xml", "xl//comments1.xml"),
+            ("../Comments1.xml", "xl/comments1.xml"),
+            ("../comments1.xml", "xl/./comments1.xml"),
+        ] {
+            let rels = comments_rels(target);
+            let mut archive = archive_with(&[
+                ("xl/worksheets/_rels/s1.xml.rels", &rels),
+                (entry, COMMENTS),
+            ]);
+            let mut tables = HashMap::new();
+            let comments = load_sheet_rels(
+                &mut archive,
+                &mut PartEntries::default(),
+                "xl/worksheets/s1.xml",
+                &mut tables,
+                "S",
+            )
+            .unwrap();
+            assert_eq!(comments.len(), 1, "{target}");
+            assert_eq!(comments[0].text, "hi", "{target}");
+        }
+    }
+
+    #[test]
+    fn relationships_spelled_another_way_than_their_sheet_still_load() {
+        let rels = comments_rels("../comments1.xml");
+        for rels_entry in [
+            "xl//worksheets/_rels/s1.xml.rels",
+            "XL/Worksheets/_rels/S1.xml.rels",
+        ] {
+            let mut archive = archive_with(&[(rels_entry, &rels), ("xl/comments1.xml", COMMENTS)]);
+            let mut tables = HashMap::new();
+            let comments = load_sheet_rels(
+                &mut archive,
+                &mut PartEntries::default(),
+                "xl/worksheets/s1.xml",
+                &mut tables,
+                "S",
+            )
+            .unwrap();
+            assert_eq!(comments.len(), 1, "{rels_entry}");
         }
     }
 
@@ -1444,7 +1521,13 @@ mod tests {
                 ("xl/x", COMMENTS),
             ]);
             let mut tables = HashMap::new();
-            let result = load_sheet_rels(&mut archive, "xl/worksheets/s1.xml", &mut tables, "S");
+            let result = load_sheet_rels(
+                &mut archive,
+                &mut PartEntries::default(),
+                "xl/worksheets/s1.xml",
+                &mut tables,
+                "S",
+            );
             assert!(result.is_err(), "{rels}");
         }
     }

@@ -1,5 +1,8 @@
 //! Resolves relationship targets to the ZIP entry names of package parts.
 
+use std::collections::HashMap;
+use std::io::{Read, Seek};
+
 /// Relationship targets longer than this are not followed. Part names in real
 /// packages are well under a hundred bytes, and Windows paths stop at 260; the
 /// cap bounds the work a hostile target can cause.
@@ -8,7 +11,7 @@ pub const MAX_TARGET_BYTES: usize = 2048;
 /// The ZIP entry name of the part that a relationship of the part `source`
 /// points at, resolved as Excel does: an absolute target (`/xl/comments1.xml`)
 /// from the package root, a relative one (`../comments1.xml`) from the folder
-/// of `source`, with `.` and `..` segments applied.
+/// of `source`, with empty, `.` and `..` segments applied to both.
 ///
 /// Returns `None` for an external target, an empty or overlong one, and one
 /// whose `..` segments climb above the package root, which is never clamped
@@ -24,17 +27,15 @@ pub fn relationship_part_name(
     {
         return None;
     }
-    let mut segments: Vec<&str> = Vec::new();
-    let path = match target.strip_prefix('/') {
-        Some(absolute) => absolute,
-        None => {
-            if let Some((folder, _)) = source.rsplit_once('/') {
-                segments.extend(folder.split('/'));
-            }
-            target
-        }
+    let (folder, path) = match target.strip_prefix('/') {
+        Some(absolute) => ("", absolute),
+        None => (
+            source.rsplit_once('/').map_or("", |(folder, _)| folder),
+            target,
+        ),
     };
-    for segment in path.split('/') {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in folder.split('/').chain(path.split('/')) {
         match segment {
             "" | "." => {}
             ".." => {
@@ -49,9 +50,71 @@ pub fn relationship_part_name(
     Some(segments.join("/"))
 }
 
+/// The relationships part of `part`, beside it in a `_rels` folder.
+pub fn relationships_part(part: &str) -> String {
+    match part.rsplit_once('/') {
+        Some((folder, file)) => format!("{folder}/_rels/{file}.rels"),
+        None => format!("_rels/{part}.rels"),
+    }
+}
+
+/// Finds the entry of one archive that holds a resolved part. Part names
+/// compare without ASCII case, and a writer may spell an entry with empty,
+/// `.` or `..` segments (`xl//comments1.xml`) that the resolved name drops.
+#[derive(Default)]
+pub struct PartEntries {
+    // Built on the first part the archive lacks by its exact name: one entry
+    // name per spelling, no larger than the names the archive already holds.
+    // A spelling two entries share names neither, as readers disagree on
+    // which one they take.
+    by_spelling: Option<HashMap<String, Option<String>>>,
+}
+
+impl PartEntries {
+    /// The name of the entry holding `part`: the entry of that exact name,
+    /// else the only entry spelling it another way, else `part` itself, so
+    /// that opening it reports the part missing.
+    pub fn entry_name<R: Read + Seek>(
+        &mut self,
+        archive: &mut zip::ZipArchive<R>,
+        part: &str,
+    ) -> String {
+        if archive.by_name(part).is_ok() {
+            return part.to_string();
+        }
+        let by_spelling = self
+            .by_spelling
+            .get_or_insert_with(|| spellings(archive.file_names()));
+        spelling(part)
+            .and_then(|key| by_spelling.get(&key).cloned().flatten())
+            .unwrap_or_else(|| part.to_string())
+    }
+}
+
+// Entry names that climb above the root or pass `MAX_TARGET_BYTES` have no
+// spelling, so no resolved part ever falls back to them.
+fn spelling(name: &str) -> Option<String> {
+    relationship_part_name("", name, None).map(|part| part.to_ascii_lowercase())
+}
+
+fn spellings<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<String, Option<String>> {
+    let mut by_spelling = HashMap::new();
+    for name in names {
+        if let Some(key) = spelling(name) {
+            by_spelling
+                .entry(key)
+                .and_modify(|entry| *entry = None)
+                .or_insert_with(|| Some(name.to_string()));
+        }
+    }
+    by_spelling
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{relationship_part_name, MAX_TARGET_BYTES};
+    use std::io::{Cursor, Write};
+
+    use super::{relationship_part_name, relationships_part, PartEntries, MAX_TARGET_BYTES};
 
     const SHEET: &str = "xl/worksheets/sheet1.xml";
 
@@ -119,5 +182,100 @@ mod tests {
             Some(MAX_TARGET_BYTES - 1)
         );
         assert_eq!(resolved(SHEET, &format!("{longest}a")), None);
+    }
+
+    #[test]
+    fn source_folders_are_read_like_targets() {
+        assert_eq!(
+            resolved("xl//worksheets/sheet1.xml", "../comments1.xml").as_deref(),
+            Some("xl/comments1.xml")
+        );
+        assert_eq!(
+            resolved("xl/./worksheets/sheet1.xml", "../../x.xml").as_deref(),
+            Some("x.xml")
+        );
+        assert_eq!(resolved("../worksheets/sheet1.xml", "x.xml"), None);
+    }
+
+    #[test]
+    fn relationships_parts_sit_in_a_rels_folder_beside_their_part() {
+        assert_eq!(
+            relationships_part("xl/worksheets/sheet1.xml"),
+            "xl/worksheets/_rels/sheet1.xml.rels"
+        );
+        assert_eq!(
+            relationships_part("workbook.xml"),
+            "_rels/workbook.xml.rels"
+        );
+    }
+
+    fn archive_of(names: &[&str]) -> zip::ZipArchive<Cursor<Vec<u8>>> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in names {
+            writer
+                .start_file(*name, zip::write::FileOptions::default())
+                .unwrap();
+            writer.write_all(b"part").unwrap();
+        }
+        zip::ZipArchive::new(writer.finish().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_part_is_found_by_its_exact_name_first() {
+        let mut archive = archive_of(&["xl//comments1.xml", "xl/comments1.xml"]);
+        let mut entries = PartEntries::default();
+        assert_eq!(
+            entries.entry_name(&mut archive, "xl/comments1.xml"),
+            "xl/comments1.xml"
+        );
+        assert_eq!(
+            entries.entry_name(&mut archive, "xl//comments1.xml"),
+            "xl//comments1.xml"
+        );
+    }
+
+    #[test]
+    fn a_part_is_found_under_another_spelling() {
+        let mut archive = archive_of(&[
+            "xl//comments1.xml",
+            "xl/./Tables/../tables/Table1.XML",
+            "xl/worksheets/sheet1.xml",
+        ]);
+        let mut entries = PartEntries::default();
+        for (part, entry) in [
+            ("xl/comments1.xml", "xl//comments1.xml"),
+            ("xl/tables/table1.xml", "xl/./Tables/../tables/Table1.XML"),
+            ("xl/Worksheets/Sheet1.xml", "xl/worksheets/sheet1.xml"),
+        ] {
+            assert_eq!(entries.entry_name(&mut archive, part), entry, "{part}");
+        }
+    }
+
+    #[test]
+    fn a_spelling_two_entries_share_or_one_above_the_root_names_no_entry() {
+        let mut archive = archive_of(&[
+            "xl//comments1.xml",
+            "XL/comments1.xml",
+            "../x.xml",
+            "xl/../../y.xml",
+        ]);
+        let mut entries = PartEntries::default();
+        for part in ["xl/comments1.xml", "x.xml", "y.xml"] {
+            assert_eq!(entries.entry_name(&mut archive, part), part);
+        }
+    }
+
+    #[test]
+    fn entry_names_past_the_target_cap_have_no_other_spelling() {
+        let at_cap = format!("x//{}", "a".repeat(MAX_TARGET_BYTES - 3));
+        let past_cap = format!("y//{}", "a".repeat(MAX_TARGET_BYTES - 2));
+        assert_eq!(at_cap.len(), MAX_TARGET_BYTES);
+        let mut archive = archive_of(&[&at_cap, &past_cap]);
+        let mut entries = PartEntries::default();
+        let part = format!("x/{}", "a".repeat(MAX_TARGET_BYTES - 3));
+        assert_eq!(entries.entry_name(&mut archive, &part), at_cap);
+        let part = format!("y/{}", "a".repeat(MAX_TARGET_BYTES - 2));
+        assert_eq!(entries.entry_name(&mut archive, &part), part);
+        assert_eq!(entries.entry_name(&mut archive, &past_cap), past_cap);
     }
 }

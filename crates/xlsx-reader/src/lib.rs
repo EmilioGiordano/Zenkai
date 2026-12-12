@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::types::Workbook;
+use ironcalc::import::PartEntries;
 
 pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
@@ -490,9 +491,10 @@ fn scan_archive<R: Read + Seek>(
     // guard. A comments part is counted for every relationship that names it, as the
     // importer keeps a copy per sheet. Every part still streams through the caps below,
     // and IronCalc still decides the file.
-    let package_sheets = importer_worksheet_paths(archive, meter, budgets)?;
+    let mut entries = PartEntries::default();
+    let package_sheets = importer_worksheet_paths(archive, &mut entries, meter, budgets)?;
     let comment_loads = match &package_sheets {
-        Some(sheets) => importer_comment_loads(archive, meter, budgets, sheets)?,
+        Some(sheets) => importer_comment_loads(archive, &mut entries, meter, budgets, sheets)?,
         None => std::collections::HashMap::new(),
     };
     for index in 0..archive.len() {
@@ -507,7 +509,7 @@ fn scan_archive<R: Read + Seek>(
         // with the streaming reader; anything over refuses the file. A sheet the
         // package names under a skipped prefix is still a sheet, never skipped.
         let loads = match &package_sheets {
-            Some(sheets) => sheets.get(&entry_name).copied(),
+            Some(sheets) => sheets.by_entry.get(&entry_name).copied(),
             None => Some(NonZeroU64::MIN),
         };
         let count_cells = loads.is_some();
@@ -1030,7 +1032,8 @@ mod tests {
     #[test]
     fn every_way_a_relationship_can_name_a_sheet_is_still_counted() {
         let sheet = bare_cells(200);
-        // Targets resolve as the importer resolves them; entry names match case as written.
+        // Targets resolve as the importer resolves them, and find the entry spelled another
+        // way when the package holds no entry by that exact name.
         for (target, entry) in [
             ("worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
             ("/xl/worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
@@ -1044,6 +1047,11 @@ mod tests {
             ("../data/s1.xml", "data/s1.xml"),
             ("sheets/s1.dat", "xl/sheets/s1.dat"),
             ("Worksheets/Sheet1.XML", "xl/Worksheets/Sheet1.XML"),
+            ("worksheets//sheet1.xml", "xl/worksheets//sheet1.xml"),
+            ("worksheets/sheet1.xml", "xl//worksheets/sheet1.xml"),
+            ("./worksheets/s1.xml", "xl/./worksheets/s1.xml"),
+            ("../data/s1.xml", "xl/../data/s1.xml"),
+            ("worksheets/sheet1.xml", "xl/Worksheets/Sheet1.XML"),
         ] {
             let (workbook, rels) = package_naming(target);
             let entries = [
@@ -1323,6 +1331,40 @@ mod tests {
                 "{folder}"
             );
         }
+    }
+
+    // The importer follows each sheet's relationships from the target that sheet names, so
+    // two spellings of one entry read two relationships parts, and both are charged.
+    #[test]
+    fn comments_named_by_any_spelling_of_a_sheet_are_charged() {
+        let workbook = workbook_of(&[("A", "rId1"), ("B", "rId2"), ("C", "rId3"), ("D", "rId4")]);
+        let workbook_rels = rels_of(&[
+            ("rId1", "worksheets/sheet1.xml"),
+            ("rId2", "worksheets/Sheet1.xml"),
+            ("rId3", "worksheets/Sheet1.xml"),
+            ("rId4", "worksheets/Sheet1.xml"),
+        ]);
+        let plain_rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>";
+        let commented_rels = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/comments\" Target=\"../comments1.xml\"/></Relationships>"
+        );
+        let comments = format!(
+            "<comments xmlns=\"{MAIN_NS}\"><commentList/>{}</comments>",
+            " ".repeat(4_000)
+        );
+        let sheet = bare_cells(1);
+        let entries = [
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+            ("xl/worksheets/_rels/sheet1.xml.rels", plain_rels.as_bytes()),
+            (
+                "xl/worksheets/_rels/Sheet1.xml.rels",
+                commented_rels.as_bytes(),
+            ),
+            ("xl/comments1.xml", comments.as_bytes()),
+        ];
+        assert!(walk_refused(&entries, 1_000));
     }
 
     #[test]
