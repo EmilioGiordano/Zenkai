@@ -17,7 +17,7 @@ use crate::text_convert::{ColumnFormat, NumberMarks};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled, within_budget};
 use crate::text_split::Split;
 use crate::text_write::BlockWrite;
-use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, MAX_STYLED_CELLS, Workbook, col_i32, row_i32};
 use crate::yearless_date::YearlessDates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -197,7 +197,7 @@ impl Workbook {
         rows_read: &AtomicU32,
     ) -> Result<SplitPlan, EngineError> {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
-        self.checked_plan(sheet, job, &rows, cancel)
+        self.checked_plan(sheet, job, &rows, cancel, MAX_STYLED_CELLS)
     }
 
     // Plans again on the sheet as it is now, then writes, as one undo step. A cancel is
@@ -211,7 +211,7 @@ impl Workbook {
         rows_read: &AtomicU32,
     ) -> Result<SplitDone, EngineError> {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
-        let plan = self.checked_plan(sheet, job, &rows, cancel)?;
+        let plan = self.checked_plan(sheet, job, &rows, cancel, MAX_STYLED_CELLS)?;
         let writes = self.block_writes(sheet, job, &rows, &plan, cancel)?;
         self.write_blocks(sheet, plan.block, &writes, || {
             cancel.load(Ordering::Relaxed)
@@ -228,6 +228,7 @@ impl Workbook {
         job: &TextToColumns,
         rows: &SourceRows,
         cancel: &AtomicBool,
+        styled_cells: u64,
     ) -> Result<SplitPlan, EngineError> {
         let source = rows.source;
         let destination = job.destination;
@@ -428,10 +429,12 @@ mod tests {
             .split_source(sheet, &job, &going, &AtomicU32::new(0))
             .unwrap();
         assert!(matches!(
-            book.checked_plan(sheet, &job, &rows, &stopped),
+            book.checked_plan(sheet, &job, &rows, &stopped, MAX_STYLED_CELLS),
             Err(EngineError::Cancelled)
         ));
-        let plan = book.checked_plan(sheet, &job, &rows, &going).unwrap();
+        let plan = book
+            .checked_plan(sheet, &job, &rows, &going, MAX_STYLED_CELLS)
+            .unwrap();
         assert!(matches!(
             book.block_writes(sheet, &job, &rows, &plan, &stopped),
             Err(EngineError::Cancelled)

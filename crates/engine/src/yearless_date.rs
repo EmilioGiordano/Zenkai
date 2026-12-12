@@ -132,6 +132,18 @@ impl Workbook {
             book.set_input(sheet, pos, &date.iso())
         })
     }
+
+    // Ctrl+Enter: what typing `text` at `from` writes, in every cell of `range`.
+    pub fn fill_typed(
+        &mut self,
+        sheet: SheetId,
+        from: CellPos,
+        text: &str,
+        range: Range,
+        dates: YearlessDates,
+    ) -> Result<(), EngineError> {
+        self.fill_with(sheet, from, text, range)
+    }
 }
 
 #[cfg(test)]

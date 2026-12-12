@@ -255,7 +255,15 @@ mod tests {
         let rows = book
             .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
             .unwrap();
-        let plan = book.checked_plan(SHEET, &job, &rows, &cancel).unwrap();
+        let plan = book
+            .checked_plan(
+                SHEET,
+                &job,
+                &rows,
+                &cancel,
+                crate::workbook::MAX_STYLED_CELLS,
+            )
+            .unwrap();
         let writes = book
             .block_writes(SHEET, &job, &rows, &plan, &cancel)
             .unwrap();

@@ -1568,9 +1568,10 @@ impl Workspace {
                         self.show_typed(*range, &text, cx);
                     }
                 }
+                let dates = yearless_dates();
                 self.edit(window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
-                        wb.fill_with(sheet, pos, &text, range)
+                        wb.fill_typed(sheet, pos, &text, range, dates)
                     })
                 });
             }
@@ -5532,7 +5533,6 @@ fn rgb_of(color: Hsla) -> Rgb {
     Rgb(channel(rgba.r) << 16 | channel(rgba.g) << 8 | channel(rgba.b))
 }
 
-// Typed text with the wrap and widening it brings, as one undo step like Excel.
 // The clock is read here, when text is entered, so the engine never reads it.
 fn yearless_dates() -> YearlessDates {
     YearlessDates {
@@ -5541,6 +5541,7 @@ fn yearless_dates() -> YearlessDates {
     }
 }
 
+// Typed text with the wrap and widening it brings, as one undo step like Excel.
 fn enter_text(
     wb: &mut Workbook,
     sheet: SheetId,
