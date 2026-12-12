@@ -1038,6 +1038,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
   `copy_within_stops_at_the_given_last_row_and_column` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::set_parser_tables` and `UserModel::set_parser_tables` replace the table map the
+  formula parser resolves structured references against without changing `workbook.tables`,
+  and `internal_formula_to_display` reads `self.parser.tables()` so localized display
+  formulas use the same table definitions (`Parser::tables` and `Parser::set_tables` in
+  `src/expressions/parser/mod.rs`, `src/model.rs`, `src/user_model/common.rs`). Stands on
+  its own. Test: `test_set_parser_tables_updates_structured_references_and_display` in
+  `src/model.rs`.
 
 Zenkai-only, not for upstream:
 

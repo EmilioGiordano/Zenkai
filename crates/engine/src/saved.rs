@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -78,6 +79,8 @@ impl Metadata {
 pub(crate) enum Remains {
     // Everything the sheet was read with, and its relationships part.
     All,
+    // Only its surviving table relationships remain in the file's relationships part.
+    TablesOnly,
     // Its elements, without the relationships part or anything pointing into it.
     Unlinked,
     // Nothing: a whole save wrote the sheet from the model alone.
@@ -87,7 +90,7 @@ pub(crate) enum Remains {
 impl Remains {
     pub(crate) fn unlinked(self) -> Remains {
         match self {
-            Remains::All | Remains::Unlinked => Remains::Unlinked,
+            Remains::All | Remains::TablesOnly | Remains::Unlinked => Remains::Unlinked,
             Remains::Nothing => Remains::Nothing,
         }
     }
@@ -97,6 +100,10 @@ impl Remains {
     pub(crate) fn rewritten(self, relationships: Relationships) -> Remains {
         match relationships {
             Relationships::Kept => self,
+            Relationships::TablesOnly => match self {
+                Remains::All | Remains::TablesOnly => Remains::TablesOnly,
+                Remains::Unlinked | Remains::Nothing => self,
+            },
             Relationships::Dropped => self.unlinked(),
         }
     }
@@ -118,6 +125,10 @@ pub(crate) struct Contents {
     pub(crate) held: Held,
     // By position, as `worksheets`.
     pub(crate) remains: Vec<Remains>,
+    // Table part digests currently on disk, keyed by exact archive part name.
+    pub(crate) table_digests: HashMap<String, u64>,
+    // For sheets pruned to TablesOnly, the table relationship IDs still present in `.rels`.
+    pub(crate) kept_table_rels: Vec<Option<BTreeSet<String>>>,
     // The losses `Carried` counted when the file was written: it lacks those, and only
     // later ones are still in it.
     pub(crate) losses_through: u64,
@@ -297,6 +308,8 @@ pub(crate) fn opened(
             stamp,
             contents: Contents {
                 remains: vec![Remains::All; layout.worksheets.len()],
+                kept_table_rels: vec![None; layout.worksheets.len()],
+                table_digests: carried.table_digests(),
                 worksheets: layout.worksheets,
                 strings,
                 styles,

@@ -9,16 +9,17 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write};
 
-use ironcalc::base::types::{Color, DefaultSizes};
+use ironcalc::base::types::{Color, DefaultSizes, Workbook};
 use roxmltree::Node;
 use zenkai_types::{LineAxis, LineOp};
 
-use crate::carried_moves::{LostKind, MoveTaken, Moves, Restored, Taken};
+use crate::carried_moves::{DeletedSheetTables, LostKind, MoveTaken, Moves, Restored, Taken};
 use crate::column_units;
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
 use crate::sheet_elements::{ElementBudget, Elements, Place};
+use crate::table_shift::{SheetTables, move_other_sheet, move_same_sheet};
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -448,7 +449,10 @@ fn properties_with_tab_color(properties: &str, color: &Color) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct Carried {
     sheets: HashMap<u32, SheetSettings>,
+    tables: HashMap<u32, SheetTables>,
     taken: Moves,
+    deleted_tables_done: Vec<DeletedSheetTables>,
+    deleted_tables_undone: Vec<DeletedSheetTables>,
     restored: Restored,
     // Each kind lost by an edit, with the count of losses when it last was. A sheet that
     // lost one is always written again, so a file written after the loss lacks it too.
@@ -458,15 +462,49 @@ pub struct Carried {
 }
 
 impl Carried {
+    #[cfg(test)]
     pub fn new(sheets: HashMap<u32, SheetSettings>) -> Carried {
+        Carried::with_tables(sheets, HashMap::new())
+    }
+
+    pub(crate) fn with_tables(
+        sheets: HashMap<u32, SheetSettings>,
+        tables: HashMap<u32, SheetTables>,
+    ) -> Carried {
         Carried {
             sheets,
+            tables,
             taken: Moves::default(),
+            deleted_tables_done: Vec::new(),
+            deleted_tables_undone: Vec::new(),
             restored: Restored::default(),
             dropped: BTreeMap::new(),
             losses: 0,
             moves: HashMap::new(),
         }
+    }
+
+    pub(crate) fn sheet_tables(&self, sheet_id: u32) -> Option<&SheetTables> {
+        self.tables.get(&sheet_id)
+    }
+
+    pub(crate) fn table_digests(&self) -> HashMap<String, u64> {
+        let mut digests = HashMap::new();
+        for tables in self.tables.values() {
+            if let SheetTables::Tracked(list) = tables {
+                for table in list {
+                    digests.insert(table.part.clone(), table.digest);
+                }
+            }
+        }
+        digests
+    }
+
+    fn has_surviving_tables(&self, sheet_id: u32) -> bool {
+        matches!(
+            self.tables.get(&sheet_id),
+            Some(SheetTables::Tracked(list)) if !list.is_empty()
+        )
     }
 
     // How many times the sheet's rows or columns may have moved; it only grows.
@@ -519,29 +557,103 @@ impl Carried {
 
     // The elements a move drops are reported by the save that writes the sheet without
     // them, against what the file it copies from holds (`Held`).
-    pub fn lines_moved(&mut self, sheet_id: u32, op: LineOp) {
+    pub(crate) fn lines_moved(&mut self, sheet_id: u32, op: LineOp, book: &Workbook) {
         self.count_move(sheet_id);
+        self.deleted_tables_undone.clear();
         // 1-based, the first row or column that moved.
         let from = op.at.saturating_add(1);
-        let mut lost = Vec::new();
+        let all_sheets: Vec<String> = book.worksheets.iter().map(|ws| ws.name.clone()).collect();
+        let moved_name = book
+            .worksheets
+            .iter()
+            .find(|ws| ws.sheet_id == sheet_id)
+            .map(|ws| ws.name.as_str())
+            .unwrap_or_default();
+        let mut lost: Vec<Unsupported> = Vec::new();
+        let mut taken_tables: Vec<(u32, Option<SheetTables>)> = Vec::new();
+        let mut table_outcomes: HashMap<u32, (bool, bool, Vec<String>)> = HashMap::new();
+        for ws in &book.worksheets {
+            let id = ws.sheet_id;
+            if id == sheet_id {
+                if let Some(entry) = self.tables.get_mut(&id) {
+                    let before = entry.clone();
+                    let outcome = move_same_sheet(entry, op, ws, book, &all_sheets);
+                    if outcome.changed {
+                        taken_tables.push((id, Some(before)));
+                    }
+                    if outcome.dropped_any && !lost.contains(&Unsupported::Tables) {
+                        lost.push(Unsupported::Tables);
+                    }
+                    let rel_ids = match entry {
+                        SheetTables::Tracked(list) => {
+                            list.iter().map(|table| table.rel_id.clone()).collect()
+                        }
+                        SheetTables::Unmanaged { .. } => Vec::new(),
+                    };
+                    table_outcomes.insert(id, (outcome.managed, outcome.dropped_any, rel_ids));
+                } else if !book.tables.is_empty() {
+                    self.tables.insert(
+                        id,
+                        SheetTables::Unmanaged {
+                            dropped_by_move: true,
+                        },
+                    );
+                    taken_tables.push((id, None));
+                }
+            } else if let Some(entry) = self.tables.get_mut(&id) {
+                let before = entry.clone();
+                let outcome = move_other_sheet(entry, op, &ws.name, moved_name, &all_sheets);
+                if outcome.changed {
+                    taken_tables.push((id, Some(before)));
+                }
+                if outcome.dropped_any && !lost.contains(&Unsupported::Tables) {
+                    lost.push(Unsupported::Tables);
+                }
+                let rel_ids = match entry {
+                    SheetTables::Tracked(list) => {
+                        list.iter().map(|table| table.rel_id.clone()).collect()
+                    }
+                    SheetTables::Unmanaged { .. } => Vec::new(),
+                };
+                table_outcomes.insert(id, (outcome.managed, outcome.dropped_any, rel_ids));
+            }
+        }
         let mut taken = Vec::new();
         for (id, settings) in &mut self.sheets {
             let mut gone = Taken::default();
+            let (managed, dropped_any, rel_ids) = table_outcomes
+                .get(id)
+                .map(|(m, d, r)| (*m, *d, r.as_slice()))
+                .unwrap_or((false, false, &[]));
             if *id != sheet_id {
-                gone.elements = settings.elements.moved_elsewhere();
+                gone.elements = if managed {
+                    settings
+                        .elements
+                        .moved_elsewhere_with_tables(!dropped_any, rel_ids)
+                } else {
+                    settings.elements.moved_elsewhere()
+                };
             } else {
                 let indexed = match op.axis {
                     LineAxis::Row => &mut settings.rows,
                     LineAxis::Column => &mut settings.columns,
                 };
                 if let Some((kinds, old)) = indexed.moved_from(from) {
-                    lost = kinds;
+                    for kind in kinds {
+                        if !lost.contains(&kind) {
+                            lost.push(kind);
+                        }
+                    }
                     match op.axis {
                         LineAxis::Row => gone.rows = Some(old),
                         LineAxis::Column => gone.columns = Some(old),
                     }
                 }
-                gone.elements = settings.elements.moved(op);
+                gone.elements = if managed {
+                    settings.elements.moved_keeping_tables(op, rel_ids)
+                } else {
+                    settings.elements.moved(op)
+                };
             }
             if !gone.is_empty() {
                 taken.push((*id, gone));
@@ -556,9 +668,56 @@ impl Carried {
             .collect();
         self.taken.push(MoveTaken {
             sheets: taken,
+            tables: taken_tables,
             kinds,
         });
         self.record(lost);
+    }
+
+    // Removes carried tables for a deleted sheet so a future sheet reusing its id or name
+    // does not inherit them, while keeping them for undo of the delete.
+    pub(crate) fn delete_sheet(&mut self, sheet_id: u32, model_depth: usize) {
+        self.deleted_tables_undone.clear();
+        let Some(tables) = self.tables.remove(&sheet_id) else {
+            return;
+        };
+        self.deleted_tables_done.push(DeletedSheetTables {
+            id: sheet_id,
+            from: model_depth,
+            tables: Some(tables),
+        });
+    }
+
+    fn pop_deleted_tables(
+        &mut self,
+        step: HistoryStep,
+        model_depth: usize,
+    ) -> Option<DeletedSheetTables> {
+        match step {
+            HistoryStep::Undo => self
+                .deleted_tables_done
+                .pop_if(|entry| entry.from >= model_depth),
+            HistoryStep::Redo => self
+                .deleted_tables_undone
+                .pop_if(|entry| entry.from < model_depth),
+        }
+    }
+
+    pub(crate) fn sheet_delete_replayed(&mut self, step: HistoryStep, model_depth: usize) {
+        while let Some(mut entry) = self.pop_deleted_tables(step, model_depth) {
+            entry.tables = match entry.tables {
+                Some(tables) => self.tables.insert(entry.id, tables),
+                None => self.tables.remove(&entry.id),
+            };
+            match step {
+                HistoryStep::Undo => self.deleted_tables_undone.push(entry),
+                HistoryStep::Redo => self.deleted_tables_done.push(entry),
+            }
+        }
+    }
+
+    pub(crate) fn sheet_delete_replay_failed(&mut self, step: HistoryStep, model_depth: usize) {
+        while self.pop_deleted_tables(step, model_depth).is_some() {}
     }
 
     // The model replayed a step that undid or redid a row or column move; gives back or
@@ -595,6 +754,27 @@ impl Carried {
                 }
             })
             .collect();
+        let tables = replayed
+            .tables
+            .into_iter()
+            .map(|(id, saved)| {
+                let previous = match saved {
+                    Some(restored_tables) => {
+                        let has_tracked = matches!(
+                            &restored_tables,
+                            SheetTables::Tracked(list) if !list.is_empty()
+                        );
+                        let old = self.tables.insert(id, restored_tables);
+                        if has_tracked {
+                            self.restored.add(id, BTreeSet::from([Unsupported::Tables]));
+                        }
+                        old
+                    }
+                    None => self.tables.remove(&id),
+                };
+                (id, previous)
+            })
+            .collect();
         match step {
             HistoryStep::Undo => {
                 for lost in &replayed.kinds {
@@ -606,8 +786,14 @@ impl Carried {
             }
             HistoryStep::Redo => self.record(replayed.kinds.iter().map(|lost| lost.kind).collect()),
         }
-        self.taken
-            .push_inverse(step, MoveTaken { sheets, kinds: now });
+        self.taken.push_inverse(
+            step,
+            MoveTaken {
+                sheets,
+                tables,
+                kinds: now,
+            },
+        );
     }
 
     // The model moved a move's history entry between its stacks and then failed to replay
@@ -628,19 +814,27 @@ impl Carried {
         remains: Remains,
     ) -> BTreeSet<Unsupported> {
         let pending = self.restored.of(sheet.sheet_id);
-        match self.written(sheet) {
+        let mut lost: BTreeSet<Unsupported> = match self.written(sheet) {
             Some(settings) => settings
                 .unwritable(remains)
                 .intersection(&pending)
                 .copied()
                 .collect(),
             None => BTreeSet::new(),
+        };
+        if pending.contains(&Unsupported::Tables)
+            && self.has_surviving_tables(sheet.sheet_id)
+            && matches!(remains, Remains::Unlinked | Remains::Nothing)
+        {
+            lost.insert(Unsupported::Tables);
         }
+        lost
     }
 
     // The model's history has nothing to redo, so the moves kept for redoing are stale.
     pub(crate) fn redo_emptied(&mut self) {
         self.taken.redo_emptied();
+        self.deleted_tables_undone.clear();
     }
 
     fn record(&mut self, lost: Vec<Unsupported>) {
@@ -1289,14 +1483,16 @@ mod tests {
                 collapsed: false,
             },
         );
+        let model = ironcalc::base::Model::new_empty("outline", "en", "UTC", "en").unwrap();
+        let book = &model.workbook;
         let mut carried = Carried::new(HashMap::from([(1, settings)]));
         let dropped =
             |carried: &Carried, through| carried.dropped_after(through).collect::<Vec<_>>();
-        carried.lines_moved(1, inserted(LineAxis::Row, 6));
+        carried.lines_moved(1, inserted(LineAxis::Row, 6), book);
         assert!(dropped(&carried, 0).is_empty());
-        carried.lines_moved(1, inserted(LineAxis::Column, 1));
+        carried.lines_moved(1, inserted(LineAxis::Column, 1), book);
         assert!(dropped(&carried, 0).is_empty());
-        carried.lines_moved(1, inserted(LineAxis::Row, 5));
+        carried.lines_moved(1, inserted(LineAxis::Row, 5), book);
         assert_eq!(dropped(&carried, 0), [Unsupported::Outline]);
         assert!(dropped(&carried, carried.losses()).is_empty());
         assert!(carried.get(1).is_some_and(|s| s.rows.outline.is_empty()));
@@ -1304,9 +1500,11 @@ mod tests {
 
     #[test]
     fn moves_are_counted_per_sheet_and_for_the_sheets_of_a_replayed_step() {
+        let model = ironcalc::base::Model::new_empty("moves", "en", "UTC", "en").unwrap();
+        let book = &model.workbook;
         let mut carried = Carried::default();
-        carried.lines_moved(1, inserted(LineAxis::Row, 3));
-        carried.lines_moved(1, inserted(LineAxis::Column, 2));
+        carried.lines_moved(1, inserted(LineAxis::Row, 3), book);
+        carried.lines_moved(1, inserted(LineAxis::Column, 2), book);
         assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
         carried.history_replayed([1, 2]);
         assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));

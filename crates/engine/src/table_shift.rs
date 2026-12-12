@@ -1,0 +1,268 @@
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
+use ironcalc::base::types::{Workbook, Worksheet};
+use zenkai_types::{LineOp, Range};
+use zenkai_xlsx_reader::SheetTablePart;
+
+use crate::table_headers::header_matches_at;
+use crate::table_range::{mark_range_conflicts, shift_table_range};
+use crate::table_xml::{
+    ParsedTable, parse_table, rewrite_table_other_sheet, rewrite_table_same_sheet,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CarriedTable {
+    pub(crate) rel_id: String,
+    pub(crate) part: String,
+    pub(crate) name: String,
+    pub(crate) range: Range,
+    pub(crate) header_rows: u32,
+    pub(crate) totals_rows: u32,
+    pub(crate) columns: Vec<String>,
+    pub(crate) xml: Arc<str>,
+    pub(crate) digest: u64,
+}
+
+impl CarriedTable {
+    fn parsed(&self) -> ParsedTable {
+        ParsedTable {
+            name: self.name.clone(),
+            range: self.range,
+            header_rows: self.header_rows,
+            totals_rows: self.totals_rows,
+            columns: self.columns.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SheetTables {
+    Tracked(Vec<CarriedTable>),
+    // Tables on this sheet could not be parsed or were not read from a patchable file.
+    // Once a row or column moves on the sheet, structured references to them are blocked.
+    Unmanaged { dropped_by_move: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MoveOutcome {
+    pub(crate) changed: bool,
+    pub(crate) dropped_any: bool,
+    pub(crate) managed: bool,
+}
+
+fn xml_digest(xml: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    xml.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(crate) fn build_sheet_tables(
+    parts: Option<&[SheetTablePart]>,
+    sheet_rel_ids: &[String],
+    relationships_kept: bool,
+) -> SheetTables {
+    let Some(parts) = parts else {
+        return SheetTables::Unmanaged {
+            dropped_by_move: false,
+        };
+    };
+    if parts.is_empty() {
+        return if sheet_rel_ids.is_empty() {
+            SheetTables::Tracked(Vec::new())
+        } else {
+            SheetTables::Unmanaged {
+                dropped_by_move: false,
+            }
+        };
+    }
+    if !relationships_kept || parts.len() != sheet_rel_ids.len() {
+        return SheetTables::Unmanaged {
+            dropped_by_move: false,
+        };
+    }
+    let mut by_rel: HashMap<&str, &SheetTablePart> = HashMap::with_capacity(parts.len());
+    for part in parts {
+        if by_rel.insert(part.rel_id.as_str(), part).is_some() {
+            return SheetTables::Unmanaged {
+                dropped_by_move: false,
+            };
+        }
+    }
+    let mut ordered = Vec::with_capacity(sheet_rel_ids.len());
+    for rel_id in sheet_rel_ids {
+        let Some(part) = by_rel.remove(rel_id.as_str()) else {
+            return SheetTables::Unmanaged {
+                dropped_by_move: false,
+            };
+        };
+        let Some(parsed) = parse_table(&part.xml) else {
+            return SheetTables::Unmanaged {
+                dropped_by_move: false,
+            };
+        };
+        ordered.push(CarriedTable {
+            rel_id: part.rel_id.clone(),
+            part: part.part.clone(),
+            name: parsed.name,
+            range: parsed.range,
+            header_rows: parsed.header_rows,
+            totals_rows: parsed.totals_rows,
+            columns: parsed.columns,
+            digest: xml_digest(&part.xml),
+            xml: Arc::from(part.xml.as_str()),
+        });
+    }
+    SheetTables::Tracked(ordered)
+}
+
+pub(crate) fn move_same_sheet(
+    state: &mut SheetTables,
+    op: LineOp,
+    sheet: &Worksheet,
+    book: &Workbook,
+    all_sheets: &[String],
+) -> MoveOutcome {
+    match state {
+        SheetTables::Unmanaged { dropped_by_move } => {
+            let changed = !*dropped_by_move;
+            *dropped_by_move = true;
+            MoveOutcome {
+                changed,
+                dropped_any: false,
+                managed: false,
+            }
+        }
+        SheetTables::Tracked(tables) if tables.is_empty() => MoveOutcome {
+            changed: false,
+            dropped_any: false,
+            managed: false,
+        },
+        SheetTables::Tracked(tables) => {
+            let mut candidates: Vec<Option<CarriedTable>> = Vec::with_capacity(tables.len());
+            let mut dropped_any = false;
+            let mut changed = false;
+            for table in tables.iter() {
+                let shifted =
+                    shift_table_range(table.range, table.header_rows, table.totals_rows, op)
+                        .and_then(|new_range| {
+                            let new_xml = rewrite_table_same_sheet(
+                                &table.xml,
+                                &table.parsed(),
+                                new_range,
+                                op,
+                                &sheet.name,
+                                all_sheets,
+                            )?;
+                            Some((new_range, new_xml))
+                        });
+                match shifted {
+                    Some((new_range, new_xml)) => {
+                        let new_digest = xml_digest(&new_xml);
+                        if new_range != table.range || new_digest != table.digest {
+                            changed = true;
+                        }
+                        candidates.push(Some(CarriedTable {
+                            range: new_range,
+                            digest: new_digest,
+                            xml: Arc::from(new_xml),
+                            ..table.clone()
+                        }));
+                    }
+                    None => {
+                        dropped_any = true;
+                        changed = true;
+                        candidates.push(None);
+                    }
+                }
+            }
+            let mut drop_flags = vec![false; candidates.len()];
+            mark_range_conflicts(&candidates, sheet, &mut drop_flags);
+            for (i, cand) in candidates.iter().enumerate() {
+                if let Some(table) = cand
+                    && !header_matches_at(
+                        book,
+                        sheet,
+                        table.range,
+                        table.header_rows,
+                        &table.columns,
+                    )
+                {
+                    drop_flags[i] = true;
+                }
+            }
+            let mut next = Vec::with_capacity(candidates.len());
+            for (cand, drop_it) in candidates.into_iter().zip(drop_flags) {
+                if let Some(table) = cand {
+                    if drop_it {
+                        dropped_any = true;
+                        changed = true;
+                    } else {
+                        next.push(table);
+                    }
+                }
+            }
+            if changed {
+                *tables = next;
+            }
+            MoveOutcome {
+                changed,
+                dropped_any,
+                managed: true,
+            }
+        }
+    }
+}
+
+pub(crate) fn move_other_sheet(
+    state: &mut SheetTables,
+    op: LineOp,
+    table_sheet: &str,
+    moved_sheet: &str,
+    all_sheets: &[String],
+) -> MoveOutcome {
+    let SheetTables::Tracked(tables) = state else {
+        return MoveOutcome {
+            changed: false,
+            dropped_any: false,
+            managed: false,
+        };
+    };
+    if tables.is_empty() {
+        return MoveOutcome {
+            changed: false,
+            dropped_any: false,
+            managed: false,
+        };
+    }
+    let mut next = Vec::with_capacity(tables.len());
+    let mut changed = false;
+    let mut dropped_any = false;
+    for table in tables.iter() {
+        match rewrite_table_other_sheet(&table.xml, op, table_sheet, moved_sheet, all_sheets) {
+            Some(Some(new_xml)) => {
+                changed = true;
+                let new_digest = xml_digest(&new_xml);
+                next.push(CarriedTable {
+                    digest: new_digest,
+                    xml: Arc::from(new_xml),
+                    ..table.clone()
+                });
+            }
+            Some(None) => next.push(table.clone()),
+            None => {
+                changed = true;
+                dropped_any = true;
+            }
+        }
+    }
+    if changed {
+        *tables = next;
+    }
+    MoveOutcome {
+        changed,
+        dropped_any,
+        managed: true,
+    }
+}

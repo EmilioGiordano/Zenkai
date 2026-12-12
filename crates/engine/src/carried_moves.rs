@@ -5,6 +5,7 @@ use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::sheet_elements::Elements;
 use crate::sheet_settings::{Indexed, SheetSettings};
+use crate::table_shift::SheetTables;
 
 // What a row or column move took from one sheet. Exchanged with the sheet's settings by
 // every undo and redo of the move, so the other side of the exchange is what it took next.
@@ -46,7 +47,17 @@ pub(crate) struct LostKind {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MoveTaken {
     pub(crate) sheets: Vec<(u32, Taken)>,
+    pub(crate) tables: Vec<(u32, Option<SheetTables>)>,
     pub(crate) kinds: Vec<LostKind>,
+}
+
+// Tables removed when a sheet is deleted, keyed by the model's undo depth before the delete
+// so undoing and redoing that step swaps them back.
+#[derive(Clone, Debug)]
+pub(crate) struct DeletedSheetTables {
+    pub(crate) id: u32,
+    pub(crate) from: usize,
+    pub(crate) tables: Option<SheetTables>,
 }
 
 // What each row or column move took, for the undo and redo of that move. The entries line

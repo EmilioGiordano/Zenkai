@@ -55,7 +55,17 @@ mod shown_cells;
 mod sort_header;
 mod streamed_write;
 mod style_growth;
+mod table_formula;
+mod table_formula_scan;
 mod table_headers;
+mod table_range;
+mod table_shift;
+#[cfg(test)]
+mod table_shift_property;
+#[cfg(test)]
+mod table_shift_tests;
+mod table_xml;
+mod table_xml_edit;
 mod text_convert;
 mod text_losses;
 mod text_numbers;

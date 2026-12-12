@@ -15,7 +15,7 @@ use rust_xlsxwriter::{
 use zenkai_engine::{
     Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx, scan_unsupported,
 };
-use zenkai_types::{CellPos, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
 #[path = "save_drops/kinds.rs"]
 mod kinds;
@@ -679,13 +679,82 @@ fn a_row_inserted_on_a_charted_sheet_drops_the_chart_and_says_so() {
     open_xlsx(&saved.path).unwrap();
 }
 
-// A table part names its range and the parts a drawing anchors name cells, so any row
-// inserted on the sheet drops its relationships and what they point at.
+// A row inserted above a table moves it, so the table part is rewritten with the shifted
+// range and nothing is dropped.
 #[test]
-fn inserting_a_row_on_a_table_sheet_drops_its_tables_and_says_so() {
+fn inserting_a_row_above_a_table_shifts_its_range_and_drops_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), with_table);
-    let saved = inserted_row(&path, 20, "inserted.xlsx");
+    let saved = inserted_row(&path, 0, "inserted.xlsx");
+    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+    assert_eq!(saved.kept, scan(&saved.bytes));
+    let table = String::from_utf8(part(&saved.bytes, "xl/tables/table1.xml").unwrap()).unwrap();
+    assert!(table.contains(r#"ref="A2:C4""#), "{table}");
+    assert!(part(&saved.bytes, HELD_RELS).is_some());
+    open_xlsx(&saved.path).unwrap();
+}
+
+// Notes move only on a sheet whose relationships hold nothing else (#247), so beside a table
+// they go and the save says so, while the table still shifts and keeps its relationship.
+#[test]
+fn a_row_inserted_above_a_table_and_a_note_shifts_the_table_and_reports_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), |held| {
+        with_table(held);
+        held.insert_note(0, 4, &Note::new("beside")).unwrap();
+    });
+    let original = std::fs::read(&path).unwrap();
+    assert!(children(&held_sheet(&original)).contains(&"legacyDrawing".to_string()));
+    assert!(children(&held_sheet(&original)).contains(&"tableParts".to_string()));
+
+    let saved = inserted_row(&path, 0, "inserted.xlsx");
+    assert!(
+        saved.dropped.contains(&Unsupported::Comments),
+        "{:?}",
+        saved.dropped
+    );
+    assert!(
+        !saved.dropped.contains(&Unsupported::Tables),
+        "{:?}",
+        saved.dropped
+    );
+    assert_eq!(saved.kept, scan(&saved.bytes));
+    let table = String::from_utf8(part(&saved.bytes, "xl/tables/table1.xml").unwrap()).unwrap();
+    assert!(table.contains(r#"ref="A2:C4""#), "{table}");
+    let sheet = held_sheet(&saved.bytes);
+    let elements = children(&sheet);
+    assert!(elements.contains(&"tableParts".to_string()), "{elements:?}");
+    assert!(
+        !elements.contains(&"legacyDrawing".to_string()),
+        "{elements:?}"
+    );
+    assert_eq!(referenced_ids(&sheet), declared_ids(&saved.bytes));
+    let rels = String::from_utf8(part(&saved.bytes, HELD_RELS).unwrap()).unwrap();
+    assert!(rels.contains("relationships/table\""), "{rels}");
+    assert!(!rels.contains("relationships/comments\""), "{rels}");
+    assert!(!rels.contains("relationships/vmlDrawing\""), "{rels}");
+
+    let mut reopened = open_xlsx(&saved.path).unwrap().workbook;
+    reopened
+        .insert_rows(SheetId(0), RowIdx::clamped(0), 1)
+        .unwrap();
+    let again = save(&reopened, &dir.path().join("again.xlsx"));
+    assert!(again.dropped.is_empty(), "{:?}", again.dropped);
+    let table = String::from_utf8(part(&again.bytes, "xl/tables/table1.xml").unwrap()).unwrap();
+    assert!(table.contains(r#"ref="A3:C5""#), "{table}");
+    open_xlsx(&again.path).unwrap();
+}
+
+// A column inserted inside a table changes its columns, which the table part does not
+// follow, so the table is dropped and the save says so.
+#[test]
+fn inserting_a_column_inside_a_table_drops_its_tables_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = source(dir.path(), with_table);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.insert_columns(SheetId(0), ColIdx::clamped(1), 1)
+        .unwrap();
+    let saved = save(&book, &dir.path().join("inserted-column.xlsx"));
     assert!(
         saved.dropped.contains(&Unsupported::Tables),
         "{:?}",

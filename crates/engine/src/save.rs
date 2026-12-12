@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -231,6 +231,8 @@ fn full_contents(
     Ok(Contents {
         worksheets: (0..sheets.len()).map(full_part).collect(),
         remains: vec![Remains::Nothing; sheets.len()],
+        table_digests: HashMap::new(),
+        kept_table_rels: vec![None; sheets.len()],
         held: Held::written_whole(sheets.len()),
         strings: Strings::Aligned(data.book.shared_strings.len()),
         styles: StylesBase::written(&data.book.styles)?,

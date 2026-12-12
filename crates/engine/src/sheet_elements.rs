@@ -74,6 +74,7 @@ enum Axis {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relationships {
     Kept,
+    TablesOnly,
     Dropped,
 }
 
@@ -166,9 +167,10 @@ fn digest(xml: &str) -> u64 {
 // What the parts the relationships point at may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Pointed {
-    // Cells on any sheet, as far as is known: chart series, table formulas, pivot sources,
-    // or parts never read.
+    // Cells on any sheet, as far as is known: chart series, pivot sources, or parts never read.
     AnySheet,
+    // Only cells of this sheet, plus tables whose formulas the carried layer can shift.
+    OwnSheetAndTables,
     // Only cells of this sheet, by anchor or position: drawings and pictures whose shapes
     // name no cell, notes and links out of the workbook.
     OwnSheet,
@@ -181,6 +183,10 @@ enum Linked {
     Kept {
         elements: Vec<Element>,
         pointed: Pointed,
+    },
+    // Only <tableParts> stays linked; the relationships part is rewritten to keep its tables.
+    TablesOnly {
+        table_parts: Element,
     },
     // The part and every element pointing into it are left out; the parts it pointed at
     // stay in the file, unreferenced.
@@ -197,9 +203,10 @@ impl Linked {
                 pointed: Pointed::OwnSheet,
             } => elements.iter().all(|e| e.reach != Reach::Workbook),
             Linked::Kept {
-                pointed: Pointed::AnySheet,
+                pointed: Pointed::OwnSheetAndTables | Pointed::AnySheet,
                 ..
-            } => false,
+            }
+            | Linked::TablesOnly { .. } => false,
             Linked::Dropped => true,
         }
     }
@@ -336,6 +343,7 @@ impl Elements {
     fn all(&self) -> impl Iterator<Item = &Element> {
         let linked = match &self.linked {
             Linked::Kept { elements, .. } => elements.as_slice(),
+            Linked::TablesOnly { table_parts } => std::slice::from_ref(table_parts),
             Linked::Dropped => &[],
         };
         linked.iter().chain(&self.standalone)
@@ -357,8 +365,30 @@ impl Elements {
     pub fn relationships(&self) -> Relationships {
         match self.linked {
             Linked::Kept { .. } => Relationships::Kept,
+            Linked::TablesOnly { .. } => Relationships::TablesOnly,
             Linked::Dropped => Relationships::Dropped,
         }
+    }
+
+    pub(crate) fn table_part_rel_ids(&self) -> Vec<String> {
+        let Some(element) = self.all().find(|element| element.name == "tableParts") else {
+            return Vec::new();
+        };
+        let declared = format!(
+            r#"<worksheet xmlns="{MAIN}" xmlns:r="{RELATIONSHIPS}">{}</worksheet>"#,
+            element.xml
+        );
+        let Ok(document) = roxmltree::Document::parse(&declared) else {
+            return Vec::new();
+        };
+        let Some(parts) = document.root_element().children().find(Node::is_element) else {
+            return Vec::new();
+        };
+        parts
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "tablePart")
+            .filter_map(|node| node.attribute((RELATIONSHIPS, "id")).map(str::to_string))
+            .collect()
     }
 
     // The sqref lists of the sheet's numberStoredAsText entries, and the kept text of
@@ -446,6 +476,23 @@ impl Elements {
     pub(crate) fn left_in(&self, remains: Remains) -> Elements {
         match remains {
             Remains::All => self.clone(),
+            Remains::TablesOnly => Elements {
+                linked: match &self.linked {
+                    Linked::TablesOnly { table_parts } => Linked::TablesOnly {
+                        table_parts: table_parts.clone(),
+                    },
+                    Linked::Kept { elements, .. } => elements
+                        .iter()
+                        .find(|element| element.name == "tableParts")
+                        .cloned()
+                        .map_or(Linked::Dropped, |table_parts| Linked::TablesOnly {
+                            table_parts,
+                        }),
+                    Linked::Dropped => Linked::Dropped,
+                },
+                standalone: self.standalone.clone(),
+                notes: None,
+            },
             Remains::Unlinked => Elements {
                 linked: Linked::Dropped,
                 standalone: self.standalone.clone(),
@@ -465,6 +512,33 @@ impl Elements {
         }
     }
 
+    // Restricts a TablesOnly <tableParts> element to relationship IDs still present on disk.
+    pub(crate) fn with_allowed_table_rels(&self, allowed: &BTreeSet<String>) -> (Elements, bool) {
+        if !matches!(self.linked, Linked::TablesOnly { .. }) {
+            return (self.clone(), false);
+        }
+        let existing = self.table_part_rel_ids();
+        let kept: Vec<String> = existing
+            .iter()
+            .filter(|id| allowed.contains(*id))
+            .cloned()
+            .collect();
+        if kept.len() == existing.len() {
+            return (self.clone(), false);
+        }
+        let linked = table_parts_element(&kept).map_or(Linked::Dropped, |table_parts| {
+            Linked::TablesOnly { table_parts }
+        });
+        (
+            Elements {
+                linked,
+                standalone: self.standalone.clone(),
+                notes: None,
+            },
+            true,
+        )
+    }
+
     // The file's relationships for this sheet point at `links`, as the package was read.
     pub fn links_read(&mut self, links: &SheetLinks) {
         let (Linked::Kept { elements, pointed }, SheetLinks::Known(links)) =
@@ -479,6 +553,11 @@ impl Elements {
         }
         if links.iter().all(|link| names_own_sheet_only(*link)) {
             *pointed = Pointed::OwnSheet;
+        } else if links
+            .iter()
+            .all(|link| names_own_sheet_only(*link) || *link == SheetLink::Table)
+        {
+            *pointed = Pointed::OwnSheetAndTables;
         }
     }
 
@@ -530,6 +609,39 @@ impl Elements {
         before
     }
 
+    // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
+    // linked while every other linked element on the sheet is dropped.
+    pub(crate) fn moved_keeping_tables(
+        &mut self,
+        op: LineOp,
+        rel_ids: &[String],
+    ) -> Option<Elements> {
+        if rel_ids.is_empty() || self.linked == Linked::Dropped {
+            return self.moved(op);
+        }
+        let Some(table_parts) = table_parts_element(rel_ids) else {
+            return self.moved(op);
+        };
+        let axis = match op.axis {
+            LineAxis::Row => Axis::Rows,
+            LineAxis::Column => Axis::Columns,
+        };
+        // 1-based, the first row or column that moved.
+        let from = op.at.saturating_add(1);
+        self.set_number_text_ignores(None);
+        let next_linked = Linked::TablesOnly { table_parts };
+        let changed = self.linked != next_linked
+            || self
+                .standalone
+                .iter()
+                .any(|e| !e.reach.survives(axis, from));
+        let before = changed.then(|| self.clone());
+        self.linked = next_linked;
+        self.notes = None;
+        self.standalone.retain(|e| e.reach.survives(axis, from));
+        before
+    }
+
     // Rows or columns were inserted or deleted on another sheet. Unless the parts the
     // relationships point at are known to name only this sheet's cells, they may name
     // cells there (chart series, table formulas, pivot tables), so they all go.
@@ -544,6 +656,68 @@ impl Elements {
         self.standalone.retain(|e| e.reach != Reach::Workbook);
         before
     }
+
+    // Same as `moved_elsewhere`, when this sheet's tables were updated by the carried layer.
+    pub(crate) fn moved_elsewhere_with_tables(
+        &mut self,
+        all_survived: bool,
+        rel_ids: &[String],
+    ) -> Option<Elements> {
+        if rel_ids.is_empty() || self.linked == Linked::Dropped {
+            return self.moved_elsewhere();
+        }
+        let next_linked = if all_survived {
+            match &self.linked {
+                Linked::Kept {
+                    elements,
+                    pointed: Pointed::OwnSheet | Pointed::OwnSheetAndTables,
+                } if elements.iter().all(|e| e.reach != Reach::Workbook) => None,
+                Linked::TablesOnly { .. } | Linked::Dropped => None,
+                Linked::Kept { .. } => Some(
+                    table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
+                        Linked::TablesOnly { table_parts }
+                    }),
+                ),
+            }
+        } else {
+            Some(
+                table_parts_element(rel_ids).map_or(Linked::Dropped, |table_parts| {
+                    Linked::TablesOnly { table_parts }
+                }),
+            )
+        };
+        let changed =
+            next_linked.is_some() || self.standalone.iter().any(|e| e.reach == Reach::Workbook);
+        let before = changed.then(|| self.clone());
+        if let Some(next_linked) = next_linked {
+            self.linked = next_linked;
+            self.notes = None;
+        }
+        self.standalone.retain(|e| e.reach != Reach::Workbook);
+        before
+    }
+}
+
+fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
+    if rel_ids.is_empty() {
+        return None;
+    }
+    let mut xml = format!("<tableParts count=\"{}\">", rel_ids.len());
+    for id in rel_ids {
+        xml.push_str("<tablePart r:id=\"");
+        push_escaped(&mut xml, id, attribute_entity, MAX_ELEMENT_BYTES).ok()?;
+        xml.push_str("\"/>");
+    }
+    xml.push_str("</tableParts>");
+    let order = CARRIED.iter().position(|(name, _)| *name == "tableParts")?;
+    Some(Element {
+        order,
+        name: "tableParts",
+        place: Place::AfterBreaks,
+        digest: digest(&xml),
+        reach: Reach::SHEET,
+        xml: xml.into(),
+    })
 }
 
 fn in_main(node: Node) -> bool {

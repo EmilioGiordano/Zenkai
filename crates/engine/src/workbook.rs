@@ -39,9 +39,12 @@ use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
+use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
+use crate::table_shift::{SheetTables, build_sheet_tables};
+use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
@@ -1671,7 +1674,8 @@ impl Workbook {
         book: ironcalc::base::types::Workbook,
     ) -> Result<Workbook, EngineError> {
         let model = engine_model(book, &AtomicBool::new(false))?;
-        evaluated(model, Carried::default(), SavedSlot::default(), Vec::new())
+        let carried = unmanaged_tables(&model);
+        evaluated(model, carried, SavedSlot::default(), Vec::new())
     }
 
     // `settings` are by position among the file's worksheets, the order IronCalc loads them
@@ -1680,6 +1684,7 @@ impl Workbook {
     pub(crate) fn from_file(
         book: ironcalc::base::types::Workbook,
         settings: Vec<SheetSettings>,
+        tables: Vec<Option<Vec<zenkai_xlsx_reader::SheetTablePart>>>,
         file: Option<FileOnDisk<'_>>,
         known: Option<KnownFile>,
         opened: &[Unsupported],
@@ -1687,7 +1692,7 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried = carried_by_position(&model, settings);
+        let carried = carried_by_position(&model, settings, tables);
         let saved = SavedSlot::default();
         saved.set_known(known);
         if let Some(file) = file {
@@ -1784,8 +1789,60 @@ impl Workbook {
 
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
-            self.carried.lines_moved(id, op);
+            self.carried
+                .lines_moved(id, op, &self.model.get_model().workbook);
+            self.sync_parser_tables();
         }
+    }
+
+    pub(crate) fn sync_parser_tables(&mut self) {
+        let book = &self.model.get_model().workbook;
+        if book.tables.is_empty() {
+            return;
+        }
+        let mut sheet_by_name = std::collections::HashMap::with_capacity(book.worksheets.len());
+        let mut name_by_id = std::collections::HashMap::with_capacity(book.worksheets.len());
+        for ws in &book.worksheets {
+            sheet_by_name.insert(ws.name.to_ascii_lowercase(), ws.sheet_id);
+            name_by_id.insert(ws.sheet_id, ws.name.clone());
+        }
+        let mut tracked_by_name = std::collections::HashMap::new();
+        for ws in &book.worksheets {
+            if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
+                for table in list {
+                    tracked_by_name.insert(
+                        table.name.to_ascii_lowercase(),
+                        (ws.sheet_id, format_table_range(table.range)),
+                    );
+                }
+            }
+        }
+        let mut parser_tables = std::collections::HashMap::new();
+        for (key, orig) in &book.tables {
+            if let Some((sheet_id, reference)) =
+                tracked_by_name.get(&orig.name.to_ascii_lowercase())
+            {
+                let mut updated = orig.clone();
+                updated.reference = reference.clone();
+                if let Some(current_name) = name_by_id.get(sheet_id) {
+                    updated.sheet_name = current_name.clone();
+                }
+                parser_tables.insert(key.clone(), updated);
+                continue;
+            }
+            let owner = sheet_by_name
+                .get(&orig.sheet_name.to_ascii_lowercase())
+                .copied();
+            let keep_unmodified = match owner.and_then(|id| self.carried.sheet_tables(id)) {
+                Some(SheetTables::Tracked(_)) | None => false,
+                Some(SheetTables::Unmanaged { dropped_by_move }) => !dropped_by_move,
+            };
+            if keep_unmodified {
+                parser_tables.insert(key.clone(), orig.clone());
+            }
+        }
+        self.model
+            .edit_keeping_cells(|model| model.set_parser_tables(parser_tables));
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
@@ -1818,10 +1875,12 @@ impl Workbook {
             }
         }
         if replayed {
+            self.carried.sheet_delete_replayed(step, depth);
             for id in Arc::make_mut(&mut self.ignored).replayed(step, depth) {
                 self.write_ignored_xml(id);
             }
         } else {
+            self.carried.sheet_delete_replay_failed(step, depth);
             Arc::make_mut(&mut self.ignored).replay_failed(step, depth);
         }
         let sheet_ids = match moved.filter(|_| replayed) {
@@ -1832,6 +1891,7 @@ impl Workbook {
             }
         };
         self.carried.history_replayed(sheet_ids);
+        self.sync_parser_tables();
     }
 
     // Called after `lines_moved`, which takes the sheet's elements as they were.
@@ -3693,6 +3753,7 @@ impl Engine for Workbook {
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
         self.model.new_sheet().map_err(rejected)?;
         self.last_sheet_change = SheetChangeCause::Command;
+        self.sync_parser_tables();
         let count = self.model.get_worksheets_properties().len();
         Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
     }
@@ -3703,6 +3764,7 @@ impl Engine for Workbook {
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
+        self.sync_parser_tables();
         Ok(())
     }
 
@@ -3715,6 +3777,7 @@ impl Engine for Workbook {
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
         if changed {
             self.last_sheet_change = SheetChangeCause::Command;
+            self.sync_parser_tables();
         }
         Ok(())
     }
@@ -3729,16 +3792,18 @@ impl Engine for Workbook {
         let id = self.sheet_key(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
-        if let Some(id) = id
-            && Arc::make_mut(&mut self.ignored).delete_sheet(id, depth)
-        {
-            self.write_ignored_xml(id);
+        if let Some(id) = id {
+            self.carried.delete_sheet(id, depth);
+            if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
+                self.write_ignored_xml(id);
+            }
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
+        self.sync_parser_tables();
         Ok(())
     }
 
@@ -4273,7 +4338,31 @@ fn ignored_from_carried(model: &UserModel<'static>, carried: &Carried) -> Ignore
     IgnoredNumbers::from_parts(parts)
 }
 
-fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carried {
+fn unmanaged_tables(model: &Model<'_>) -> Carried {
+    if model.workbook.tables.is_empty() {
+        return Carried::default();
+    }
+    let tables = model
+        .workbook
+        .worksheets
+        .iter()
+        .map(|sheet| {
+            (
+                sheet.sheet_id,
+                SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                },
+            )
+        })
+        .collect();
+    Carried::with_tables(std::collections::HashMap::new(), tables)
+}
+
+fn carried_by_position(
+    model: &Model<'_>,
+    settings: Vec<SheetSettings>,
+    sheet_tables: Vec<Option<Vec<zenkai_xlsx_reader::SheetTablePart>>>,
+) -> Carried {
     let ids: Vec<u32> = model
         .workbook
         .worksheets
@@ -4286,18 +4375,32 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
             read = settings.len(),
             "sheet settings do not match the loaded sheets; they are not kept"
         );
-        return Carried::default();
+        return unmanaged_tables(model);
     }
-    let read = model
-        .workbook
-        .worksheets
-        .iter()
-        .zip(settings)
-        .map(|(sheet, settings)| SheetSettings {
+    let aligned_tables = sheet_tables.len() == ids.len();
+    let mut carried_tables = std::collections::HashMap::new();
+    let mut carried_settings = std::collections::HashMap::with_capacity(ids.len());
+    for (index, (sheet, settings)) in model.workbook.worksheets.iter().zip(settings).enumerate() {
+        let settings = SheetSettings {
             tab_color_read: color_key(&sheet.color),
             ..settings
-        });
-    Carried::new(ids.into_iter().zip(read).collect())
+        };
+        if aligned_tables {
+            let rel_ids = settings.elements.table_part_rel_ids();
+            let kept = settings.elements.relationships() != Relationships::Dropped;
+            let parts = sheet_tables.get(index).and_then(Option::as_deref);
+            carried_tables.insert(sheet.sheet_id, build_sheet_tables(parts, &rel_ids, kept));
+        } else if !model.workbook.tables.is_empty() {
+            carried_tables.insert(
+                sheet.sheet_id,
+                SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                },
+            );
+        }
+        carried_settings.insert(sheet.sheet_id, settings);
+    }
+    Carried::with_tables(carried_settings, carried_tables)
 }
 
 #[cfg(test)]
