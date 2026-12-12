@@ -11,8 +11,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Ctrl+V of cells copied in Zenkai fills a selection as Excel does: one copied cell goes into
   every selected cell, a block repeats across a selection that holds it a whole number of times
-  in both directions, and any other selection takes the block once. A cut is pasted once. The
-  fill is one undo step and Esc cancels a large one
+  in both directions, and any other selection takes the block once. A cut and a whole row or
+  column are pasted once. The fill is one undo step
   ([#522](https://github.com/EmilioGiordano/Zenkai/issues/522)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
