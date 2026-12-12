@@ -3,6 +3,8 @@ mod kinds;
 mod rules;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;
 
 use ironcalc::base::types::{Dxf, Worksheet};
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
@@ -240,7 +242,12 @@ impl Workbook {
         self.as_one_undo_step(|book| {
             book.model
                 .edit_keeping_cells(|model| {
-                    plan.changes
+                    // Each change alone evaluates every rule of the workbook again; paused, the
+                    // step evaluates them once when it ends.
+                    let resumed = !model.is_evaluation_paused();
+                    model.pause_evaluation();
+                    let changed = plan
+                        .changes
                         .iter()
                         .rev()
                         .try_for_each(|change| match change {
@@ -250,7 +257,11 @@ impl Workbook {
                             RuleChange::Trim(index, range) => {
                                 model.set_conditional_formatting_range(sheet.0, *index, range)
                             }
-                        })
+                        });
+                    if resumed {
+                        model.resume_evaluation();
+                    }
+                    changed
                 })
                 .map_err(rejected)
         })?;
