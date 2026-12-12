@@ -182,58 +182,15 @@ fn the_review_popover_buttons_are_not_tab_stops_and_a_click_leaves_the_focus(
 }
 
 #[gpui_kit::test]
-fn the_find_close_is_the_last_tab_stop_of_the_bar_and_closes_it(cx: &mut TestAppContext) {
+fn a_click_on_the_find_close_closes_the_bar_and_the_grid_gets_the_focus_back(
+    cx: &mut TestAppContext,
+) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     app.dispatch(Replace);
-    let close = app.update(|workspace, _| {
-        let document = workspace.documents.active().expect("a workbook is open");
-        document
-            .find
-            .as_ref()
-            .expect("Find is open")
-            .close_focus
-            .clone()
-    });
-    let mut presses = 0;
-    while !app.is_focused(&close) && presses < 6 {
-        app.press("tab");
-        presses += 1;
-    }
-    assert_eq!(presses, 3, "Find, Replace, Replace all, then Close");
-    app.press("tab");
-    assert!(
-        !app.is_focused(&close),
-        "nothing in the bar comes after Close"
-    );
-    app.press("shift-tab");
-    assert!(app.is_focused(&close));
-    app.press("enter");
-    assert!(app.update(|workspace, _| {
-        workspace
-            .documents
-            .active()
-            .is_some_and(|document| document.find.is_none())
-    }));
+    app.click_center("find-close");
+    assert!(app.update(|workspace, _| workspace.find_bar().is_none()));
     let grid = grid_focus(&mut app);
     assert!(app.is_focused(&grid));
-}
-
-#[gpui_kit::test]
-fn a_press_on_replace_all_leaves_the_focus_in_the_find_field(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    app.dispatch(Replace);
-    let field = app.update(|workspace, cx| {
-        let document = workspace.documents.active().expect("a workbook is open");
-        document
-            .find
-            .as_ref()
-            .expect("Find is open")
-            .input
-            .focus_handle(cx)
-    });
-    assert!(app.is_focused(&field));
-    app.mouse_down_center("replace-all");
-    assert!(app.is_focused(&field));
 }
 
 #[gpui_kit::test]

@@ -60,7 +60,7 @@ use zenkai_i18n::t;
 const SCROLL_FOLLOW_SLACK: f32 = 48.0;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_PENDING_ASKS: usize = 8;
-const MONO: &str = "IBM Plex Mono";
+pub(crate) const MONO: &str = "IBM Plex Mono";
 
 pub enum ChatEvent {
     Leave,

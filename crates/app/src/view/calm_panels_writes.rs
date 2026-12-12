@@ -5,6 +5,7 @@ use zenkai_types::{CellPos, SheetId};
 use super::calm_panels_paths::{focus_grid, pending_review_over, with_a_pending_review};
 use super::harness::Harness;
 use crate::actions::Replace;
+use crate::find::Message;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -85,17 +86,11 @@ fn reject_on_the_popover_restores_only_its_cell_in_one_undo_step(cx: &mut TestAp
 
 fn find_and_replace(app: &mut Harness<'_>, query: &str, replacement: &str) {
     app.dispatch(Replace);
-    app.update_in(|workspace, window, cx| {
-        let bar = workspace
-            .documents
-            .active()
-            .and_then(|document| document.find.as_ref())
-            .expect("Find is open");
-        bar.input
-            .update(cx, |state, cx| state.set_value(query, window, cx));
-        if let Some(replace) = &bar.replace {
-            replace.update(cx, |state, cx| state.set_value(replacement, window, cx));
-        }
+    app.type_text(query);
+    let replacement = replacement.to_string();
+    app.update_in_window(|workspace, window, cx| {
+        let replace = workspace.find_bar().expect("Find is open").replace.clone();
+        replace.update(cx, |state, cx| state.set_value(replacement, window, cx));
     });
     app.settle();
 }
@@ -114,13 +109,11 @@ fn three_words() -> Workbook {
 fn replace_all_writes_every_match_and_undo_restores_them(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, three_words());
     find_and_replace(&mut app, "cat", "fox");
-    app.click_center("replace-all");
+    app.click_center("find-replace-all");
     assert_eq!(
         [app.input("A1"), app.input("A2"), app.input("B1")],
         strings(["fox", "fox", "dog"])
     );
-    // The engine has no batch write: each replaced cell is its own undo entry.
-    app.undo();
     app.undo();
     assert_eq!(
         [app.input("A1"), app.input("A2"), app.input("B1")],
@@ -132,15 +125,19 @@ fn replace_all_writes_every_match_and_undo_restores_them(cx: &mut TestAppContext
 fn replace_all_without_a_match_writes_nothing(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, three_words());
     find_and_replace(&mut app, "zzz", "fox");
-    app.click_center("replace-all");
+    let depth = app.with_workbook(|workbook, _| workbook.undo_depth());
+    app.click_center("find-replace-all");
     assert_eq!(
         [app.input("A1"), app.input("A2"), app.input("B1")],
         strings(["cat", "cat", "dog"])
     );
-    let notices = app.notice_texts();
-    assert!(
-        notices.iter().any(|text| text.contains("zzz")),
-        "the refusal names what was searched: {notices:?}"
+    assert_eq!(
+        app.update(|workspace, _| workspace.find_bar().expect("Find is open").message),
+        Message::NothingToReplace
+    );
+    assert_eq!(
+        app.with_workbook(|workbook, _| workbook.undo_depth()),
+        depth
     );
 }
 

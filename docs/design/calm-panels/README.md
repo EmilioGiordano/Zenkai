@@ -29,7 +29,7 @@ uses only calm tokens.
 | 5 | What's new | `view/whats_new.rs`; `whats_new/render.rs` `render_banner`, `render_line`, `render_message`, `render_section`, `render_links`, `render_older`, `Render for NotesView` | Pane stays on `theme.background`. Banner like a strip with Compact buttons: `Ver en GitHub` is a secondary button (it opens a page after the vetted-link prompt), `Actualizar ahora` primary. The 2 px `ring` border goes; keyboard focus is `Calm::inset_focus` on the scroll region. In-body links (`Versión x`, `Issue #n`, `Pull request #n`, `Todas las versiones en GitHub`): `ink`, underlined, fill and ring gap = pane background, keyboard ring `flush_focus`. `hairline` between versions. `⚠` line `muted_text`, `⚠` in `ink`. Up-to-date state: `Buscar actualizaciones` Standard secondary. Note body drawing (`whats_new/draw.rs`) untouched. |
 | 6 | Settings window, chosen option | `settings_window/controls.rs` `mode_cards`; call site `settings_window/page.rs` (~line 319) | Ghost `Button.selected` and the 2 px `primary` border go. Each card is a pressable `div` with `Role::Button`, name `mode.label()` and `aria_toggled(chosen)`. Cards sit on `title_bar` (the page card). Thumbnail border 1 px `control_border`; hover only steps the border to `border_hover` (`row_wash` is invisible on `title_bar`); chosen = wrapper fill `secondary_active`, thumbnail border `ink`, label `✓ name` semibold. HC: border 2 px always, chosen `#ffff00`. Keyboard: `gap_focus(title_bar)`; add `title_bar` to the surfaces `focus_color` checks. `mode_cards` needs `Window` for `keyboard_focus` and `stop_of`. The style cards under the mode cards go to a follow-up, not this PR. |
 | 7 | Sheet rename | `view.rs` `render_rename` | A bar above the sheet tabs, not a popover; place, height (36 px) and keys unchanged (`CloseRename`). Fill `row_wash`, top `hairline`, `text_field` 28 px (focus shown always), label `ink`, hint `muted_text` 12 px. |
-| 8 | Find/Replace | `view.rs` `render_find`; `find.rs` `FindBar` | Bar stays 36 px, bottom `hairline`. Both inputs through `text_field` (28 px, compact inline); `Reemplazar todo` Compact secondary; status `muted_text` 12 px. The close becomes a Square button with the `✕` glyph, name `find.close` (new string, `Close`/`Cerrar`), tooltip `keymap::labeled(find.close, CloseFind)` so it reads "Cerrar (Esc)", last in Tab order (Buscar, Reemplazar, Reemplazar todo, Cerrar). `FindBar` gains its focus handle. |
+| 8 | Find/Replace | `view/find_render.rs` | Not restyled here: the Find and Replace panel has its own approved design in `docs/design/find-replace/`, built from the same calm tokens, with its own Close button and Tab order. |
 | 9 | Error-convert popup | `view/error_convert_render.rs` `render_error_menu`, `error_menu_row` | Popup list frame: `dialog_bg`, `hairline_strong`, radius 8, padding 4, calm elevation, 236 px. Header `muted_text` 12 px, divider `hairline`. Rows 26 px through `list_option`: keyboard row `secondary_active` plus 2 px `ink` left bar (HC: `focus_border` ring), pointer row `row_wash` only. `theme.accent` and `inset_focus_ring` leave this file; the toolbar keeps `inset_focus_ring`. Row tooltips with the shortcut stay. Tag keeps its colours (exception B). |
 
 New helpers expected in `calm.rs`, from existing tokens only: `band` (strip fill and rule:
@@ -58,8 +58,8 @@ implementation must have.
    mouse input. Reason: the focus moved without the user and Enter and Esc now act on it. This is
    the one exception to the keyboard-only ring; buttons inside it keep the keyboard-only ring.
 5. Every shortcut tooltip stays: the card buttons, the What's new buttons, the error menu rows,
-   the status bar restart item, the new Find close.
-6. The Find close is the only new Tab stop, and it is last.
+   the status bar restart item.
+6. No new Tab stop is added.
 7. `severity_icon` change reaches the Messages list, Paste Special warning and status bar
    notice (row 4b).
 
@@ -97,13 +97,13 @@ focus line always; the one exception is rule 4.
 
 Names, order and shortcuts stay as Zenkai has them. Excel's Find and Replace is a dialog and
 its sheet rename is in place on the tab; Zenkai's bars already differ and #476 does not move
-them. The Find close gives the bar the Close button the Excel dialog has.
+them.
 
 ## Decisions for the PR
 
 - Cards and strips lose the green, amber and red icon colours; only the error icon is coloured.
 - `Antes:`/`Ahora:` lose red and green (strike and label stay).
-- The Find close is a real button: one new string, `find.close`; everything else reuses strings.
+- No new strings: everything reuses existing ones.
 - Style cards under the mode cards: follow-up.
 
 ## Not verified without compiling
