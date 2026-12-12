@@ -27,6 +27,7 @@ pub struct BasePackage {
     archive: zip::ZipArchive<Counted<BufReader<File>>>,
     meter: CompressedMeter,
     budgets: Budgets,
+    entries: PartEntries,
 }
 
 pub struct BaseFacts {
@@ -232,7 +233,13 @@ impl BasePackage {
             archive,
             meter,
             budgets: Budgets::production(),
+            entries: PartEntries::default(),
         })
+    }
+
+    // The entry holding `part`, under whatever spelling the package keeps it.
+    pub fn entry_name(&mut self, part: &str) -> String {
+        self.entries.entry_name(&mut self.archive, part)
     }
 
     // In archive order, which a save keeps.
@@ -270,7 +277,6 @@ impl BasePackage {
             return Ok(None);
         }
         // A chain whose target names no part leaves nothing to drop beyond its relationship.
-        let mut entries = PartEntries::default();
         let parts: Vec<String> = chains
             .iter()
             .filter_map(|node| {
@@ -280,8 +286,8 @@ impl BasePackage {
                     node.attribute("TargetMode"),
                 )
             })
-            .map(|part| entries.entry_name(&mut self.archive, &part))
             .collect();
+        let dropped: Vec<String> = parts.iter().map(|part| self.entry_name(part)).collect();
         let workbook_rels = without_ranges(&rels_text, chains.iter().map(|n| n.range()).collect());
         let types_text = self.read_text(CONTENT_TYPES_PART)?;
         let types = roxmltree::Document::parse(&types_text).map_err(unreadable)?;
@@ -289,10 +295,14 @@ impl BasePackage {
             .descendants()
             .filter(|node| {
                 node.has_tag_name("Override")
-                    && node.attribute("PartName").is_some_and(|name| {
-                        let name = name.trim_start_matches('/');
-                        parts.iter().any(|part| part.eq_ignore_ascii_case(name))
-                    })
+                    && node
+                        .attribute("PartName")
+                        .and_then(|name| {
+                            relationship_part_name("", name.trim_start_matches('/'), None)
+                        })
+                        .is_some_and(|name| {
+                            parts.iter().any(|part| part.eq_ignore_ascii_case(&name))
+                        })
             })
             .map(|node| node.range())
             .collect();
@@ -304,7 +314,7 @@ impl BasePackage {
                 ),
                 (WORKBOOK_RELS_PART.to_string(), workbook_rels),
             ],
-            dropped: parts,
+            dropped,
         }))
     }
 
