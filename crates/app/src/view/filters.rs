@@ -269,7 +269,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_filter(
+    pub(super) fn apply_filter(
         &mut self,
         sheet: SheetId,
         col: ColIdx,
