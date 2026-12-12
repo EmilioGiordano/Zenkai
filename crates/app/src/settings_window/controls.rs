@@ -356,6 +356,7 @@ pub fn mode_cards(
         };
         let card = v_flex()
             .id(id)
+            .debug_selector(|| format!("color-mode-{}", mode as usize))
             .group(group)
             .role(Role::Button)
             .aria_label(mode.label())

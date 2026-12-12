@@ -355,6 +355,7 @@ impl Workspace {
         );
         Some(
             calm.float(v_flex().id("review-popover"), POPOVER_RADIUS)
+                .occlude()
                 .role(Role::Dialog)
                 .aria_label(t!("review.popover", cell = cell.pos))
                 .absolute()

@@ -237,6 +237,7 @@ impl Workspace {
         Some(
             div()
                 .id("error-tag")
+                .debug_selector(|| "error-tag".to_string())
                 .role(Role::Button)
                 .aria_label(description)
                 .absolute()
@@ -285,6 +286,7 @@ impl Workspace {
         let calm = Calm::of(cx);
         Some(
             calm.float(v_flex().id("error-menu"), MENU_RADIUS)
+                .occlude()
                 .role(Role::Menu)
                 .aria_label(label)
                 .key_context("ErrorMenu")
@@ -322,6 +324,7 @@ impl Workspace {
         list_option(
             div()
                 .id(id)
+                .debug_selector(|| id.to_string())
                 .role(Role::MenuItem)
                 .aria_label(label)
                 .aria_selected(self.error_item == item)
