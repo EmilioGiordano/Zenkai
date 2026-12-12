@@ -107,12 +107,22 @@ pub fn apply_runs(
     lines: &LineRuns,
     size: Size,
 ) -> Result<(), EngineError> {
-    wb.as_one_undo_step(|wb| {
-        lines
-            .runs()
-            .iter()
-            .try_for_each(|run| apply(wb, sheet, *run, size))
-    })
+    each_run_or_none(wb, lines.runs(), |wb, run| apply(wb, sheet, run, size))
+}
+
+// A step that fails on a later run takes back what the earlier runs wrote, so a size never
+// lands on some runs and not others. No undo step may be open when this is called.
+fn each_run_or_none(
+    wb: &mut Workbook,
+    runs: &[Lines],
+    mut apply: impl FnMut(&mut Workbook, Lines) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let depth = wb.undo_depth();
+    let applied = wb.as_one_undo_step(|wb| runs.iter().try_for_each(|run| apply(wb, *run)));
+    if applied.is_err() {
+        wb.take_back_past(depth)?;
+    }
+    applied
 }
 
 #[cfg(test)]
@@ -120,7 +130,7 @@ mod tests {
     use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
     use zenkai_types::{ColIdx, LineAxis, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
-    use super::{apply, apply_runs};
+    use super::{apply, apply_runs, each_run_or_none};
     use crate::line_size::{
         Entry, LineRuns, Lines, Separator, Size, display_value, format_number, parse,
     };
@@ -235,6 +245,27 @@ mod tests {
         book.undo().unwrap();
         book.undo().unwrap();
         assert!(heights(&book).is_empty());
+    }
+
+    // The engine refuses no size this module writes, so the failing run is a stand-in.
+    #[test]
+    fn a_run_that_fails_takes_back_the_runs_before_it_and_leaves_no_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        let areas = [
+            Range::parse_a1("A2:XFD3").unwrap(),
+            Range::parse_a1("A6:XFD6").unwrap(),
+        ];
+        let runs = LineRuns::of(LineAxis::Row, &areas).unwrap();
+        let depth = book.undo_depth();
+        let failed = each_run_or_none(&mut book, runs.runs(), |wb, run| {
+            if run.first == 5 {
+                return Err(zenkai_engine::EngineError::FillTooManyCells);
+            }
+            apply(wb, SHEET, run, Size::Pixels(40.0))
+        });
+        assert!(failed.is_err());
+        assert!(heights(&book).is_empty(), "the first run is taken back");
+        assert_eq!(book.undo_depth(), depth);
     }
 
     #[test]
