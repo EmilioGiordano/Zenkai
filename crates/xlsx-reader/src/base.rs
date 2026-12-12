@@ -451,7 +451,9 @@ impl BasePackage {
     }
 
     fn is_calc_chain(&mut self, name: &str) -> Result<bool, ReadError> {
-        let entry = self.archive.by_name(name).map_err(unreadable)?;
+        let Ok(entry) = self.archive.by_name(name) else {
+            return Ok(false);
+        };
         Ok(peeks_calc_chain(entry, &self.meter, name, &self.budgets))
     }
 
