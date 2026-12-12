@@ -11,7 +11,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{Format, Formula, Image, Note, Workbook as Source};
-use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{
+    Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+};
 use zenkai_types::{CellPos, CellView, SheetId};
 
 mod support;
@@ -289,4 +291,97 @@ fn a_target_that_escapes_the_package_or_is_external_or_overlong_is_refused() {
         with_part_replaced(&path, rels, from, to);
         assert!(open_xlsx(&path).is_err(), "{rels}: {to}");
     }
+}
+
+fn renamed(path: &Path, from: &str, to: &str) {
+    let mut parts = entries(&std::fs::read(path).unwrap());
+    parts.iter_mut().find(|(entry, _)| entry == from).unwrap().0 = to.to_string();
+    write_entries(path, &parts);
+}
+
+fn opened_twins(relative: &Path, spelled: &Path) {
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let twin = open_xlsx_with(relative, reader).unwrap();
+        let opened = open_xlsx_with(spelled, reader).unwrap();
+        assert_eq!(opened.fallback, None, "{reader:?}");
+        assert_eq!(opened.unsupported, twin.unsupported, "{reader:?}");
+        assert_eq!(cells(&opened.workbook), cells(&twin.workbook), "{reader:?}");
+    }
+}
+
+// Before targets were resolved, `..//comments1.xml` opened the entry `xl//comments1.xml` as
+// written; the resolved `xl/comments1.xml` must still find it, and a save keep its name.
+#[test]
+fn a_part_spelled_with_an_empty_segment_opens_and_saves_where_the_package_keeps_it() {
+    let spelled_comments = "xl//comments1.xml";
+    let dir = tempfile::tempdir().unwrap();
+    let relative = relative_twin(dir.path());
+    let spelled = dir.path().join("spelled.xlsx");
+    std::fs::copy(&relative, &spelled).unwrap();
+    renamed(&spelled, COMMENTS, spelled_comments);
+    with_part_replaced(
+        &spelled,
+        DATA_RELS,
+        r#"Target="../comments1.xml""#,
+        r#"Target="..//comments1.xml""#,
+    );
+    let original = std::fs::read(&spelled).unwrap();
+    opened_twins(&relative, &spelled);
+
+    for (edit, name) in [(None, "unedited.xlsx"), (Some("5"), "edited.xlsx")] {
+        let mut book = opened_editable(&spelled);
+        if let Some(input) = edit {
+            book.set_input(SheetId(0), CellPos::parse_a1("D10").unwrap(), input)
+                .unwrap();
+        }
+        let expected = cells(&book);
+        let target = dir.path().join(name);
+        let saved = save(&book, &target);
+        assert_eq!(
+            part(&saved, spelled_comments),
+            part(&original, spelled_comments),
+            "{name}"
+        );
+        assert_eq!(part(&saved, COMMENTS), None, "{name}");
+        let rels = part(&saved, DATA_RELS).unwrap();
+        assert!(
+            rels.contains(r#"Target="..//comments1.xml""#),
+            "{name}: {rels}"
+        );
+        let reopened = open_xlsx(&target).unwrap();
+        assert_eq!(reopened.fallback, None, "{name}");
+        assert_eq!(cells(&reopened.workbook), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_sheet_spelled_with_an_empty_segment_opens_and_saves_where_the_package_keeps_it() {
+    let spelled_sheet = "xl//worksheets/sheet1.xml";
+    let dir = tempfile::tempdir().unwrap();
+    let relative = relative_twin(dir.path());
+    let spelled = dir.path().join("spelled.xlsx");
+    std::fs::copy(&relative, &spelled).unwrap();
+    renamed(&spelled, "xl/worksheets/sheet1.xml", spelled_sheet);
+    renamed(&spelled, DATA_RELS, "xl//worksheets/_rels/sheet1.xml.rels");
+    with_part_replaced(
+        &spelled,
+        "xl/_rels/workbook.xml.rels",
+        r#"Target="worksheets/sheet1.xml""#,
+        r#"Target="/xl//worksheets/sheet1.xml""#,
+    );
+    let original = std::fs::read(&spelled).unwrap();
+    opened_twins(&relative, &spelled);
+
+    let mut book = opened_editable(&spelled);
+    book.set_input(SheetId(0), CellPos::parse_a1("D10").unwrap(), "5")
+        .unwrap();
+    let expected = cells(&book);
+    let target = dir.path().join("edited.xlsx");
+    let saved = save(&book, &target);
+    assert!(part(&saved, spelled_sheet).unwrap().contains("D10"));
+    assert_eq!(part(&saved, "xl/worksheets/sheet1.xml"), None);
+    assert_eq!(part(&saved, COMMENTS), part(&original, COMMENTS));
+    let reopened = open_xlsx(&target).unwrap();
+    assert_eq!(reopened.fallback, None);
+    assert_eq!(cells(&reopened.workbook), expected);
 }

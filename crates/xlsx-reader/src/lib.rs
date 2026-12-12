@@ -1030,7 +1030,8 @@ mod tests {
     #[test]
     fn every_way_a_relationship_can_name_a_sheet_is_still_counted() {
         let sheet = bare_cells(200);
-        // Targets resolve as the importer resolves them; entry names match case as written.
+        // Targets resolve as the importer resolves them, and find the entry spelled another
+        // way when the package holds no entry by that exact name.
         for (target, entry) in [
             ("worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
             ("/xl/worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
@@ -1044,6 +1045,11 @@ mod tests {
             ("../data/s1.xml", "data/s1.xml"),
             ("sheets/s1.dat", "xl/sheets/s1.dat"),
             ("Worksheets/Sheet1.XML", "xl/Worksheets/Sheet1.XML"),
+            ("worksheets//sheet1.xml", "xl/worksheets//sheet1.xml"),
+            ("worksheets/sheet1.xml", "xl//worksheets/sheet1.xml"),
+            ("./worksheets/s1.xml", "xl/./worksheets/s1.xml"),
+            ("../data/s1.xml", "xl/../data/s1.xml"),
+            ("worksheets/sheet1.xml", "xl/Worksheets/Sheet1.XML"),
         ] {
             let (workbook, rels) = package_naming(target);
             let entries = [
