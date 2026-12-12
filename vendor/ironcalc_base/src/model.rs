@@ -252,6 +252,9 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many times every conditional formatting rule was evaluated, since the model was
+    /// created.
+    pub(crate) conditional_formatting_evaluations: u64,
     /// The clock NOW and TODAY read, taken once at the start of each evaluation as Excel does
     pub(crate) evaluation_milliseconds: i64,
     /// What the workbook was opened within, until its first evaluation.
@@ -1906,6 +1909,7 @@ impl<'a> Model<'a> {
             lookup_indexes: LookupIndexes::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,

@@ -46,6 +46,8 @@ mod condfmt_check;
 mod condfmt_clear;
 mod condfmt_combo;
 mod condfmt_job;
+#[cfg(test)]
+mod condfmt_paths;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;

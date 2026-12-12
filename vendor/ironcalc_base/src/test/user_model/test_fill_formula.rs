@@ -348,6 +348,28 @@ fn an_empty_group_leaves_no_undo_step() {
 }
 
 #[test]
+fn an_abandoned_group_takes_back_its_edits_and_keeps_both_lists() {
+    let mut model = model_with("=A5+B5");
+    model.set_user_input(0, 1, 9, "7").unwrap();
+    model.set_user_input(0, 1, 9, "8").unwrap();
+    model.undo().unwrap();
+    let before = snapshot(&model);
+    model.begin_edit_group().unwrap();
+    assert!(model.fill_formula((5, 6), &area(6, 6, 1, 4)).unwrap());
+    model.set_user_input(0, 1, 9, "13").unwrap();
+    model.abandon_edit_group().unwrap();
+    assert_eq!(snapshot(&model), before);
+    assert!(!model.is_evaluation_paused());
+    assert!(model.abandon_edit_group().is_err());
+
+    model.redo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 9).unwrap(), "8");
+    model.undo().unwrap();
+    model.undo().unwrap();
+    assert_eq!(model.get_formatted_cell_value(0, 1, 9).unwrap(), "");
+}
+
+#[test]
 fn structure_edits_inside_a_filled_run_match_the_text_path() {
     for formula in FORMULAS {
         let target = area(6, 6, 1, 7);

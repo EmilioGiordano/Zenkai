@@ -280,6 +280,10 @@ pub struct UserModel<'a> {
 struct EditGroup {
     diffs: DiffList,
     was_paused: bool,
+    // Set by [UserModel::evaluate] while the group is open.
+    evaluated: bool,
+    // What was left to evaluate when the group began; empty unless evaluation was paused.
+    pending_at_begin: PendingRecalculation,
 }
 
 /// Given the index of the currently selected sheet, returns the index that same
@@ -656,13 +660,16 @@ impl<'a> UserModel<'a> {
         self.edit_group = Some(EditGroup {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
+            evaluated: false,
+            pending_at_begin: self.pending_recalculation.clone(),
         });
         self.pause_evaluation = true;
         Ok(())
     }
 
     /// Ends the group started by [UserModel::begin_edit_group]. What was edited before an
-    /// error is kept, as one undo step.
+    /// error is kept, as one undo step. A group evaluated with [UserModel::evaluate] after
+    /// its last edit is not evaluated again.
     pub fn end_edit_group(&mut self) -> Result<(), String> {
         let Some(group) = self.edit_group.take() else {
             return Err("No edit group is open".to_string());
@@ -672,8 +679,31 @@ impl<'a> UserModel<'a> {
             self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
-        self.evaluate_if_not_paused();
+        if !(group.evaluated && self.pending_recalculation.is_nothing()) {
+            self.evaluate_if_not_paused();
+        }
         Ok(())
+    }
+
+    /// Ends the group started by [UserModel::begin_edit_group] by taking back what was edited
+    /// in it. Nothing is recorded, so the undo and redo lists are left as they were.
+    pub fn abandon_edit_group(&mut self) -> Result<(), String> {
+        let Some(group) = self.edit_group.take() else {
+            return Err("No edit group is open".to_string());
+        };
+        self.pause_evaluation = true;
+        let undone = self.apply_undo_diff_list(&group.diffs);
+        self.pause_evaluation = group.was_paused;
+        // Nothing was evaluated and no cell changed, so every result, those of the rules
+        // included, is still the one for the restored model.
+        if !group.evaluated && self.pending_recalculation.changes_no_cell() {
+            self.pending_recalculation = group.pending_at_begin;
+            if self.pending_recalculation.is_nothing() {
+                return undone;
+            }
+        }
+        self.evaluate_if_not_paused();
+        undone
     }
 
     /// Pauses automatic evaluation.
@@ -707,6 +737,9 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        if let Some(group) = &mut self.edit_group {
+            group.evaluated = true;
+        }
         match std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),

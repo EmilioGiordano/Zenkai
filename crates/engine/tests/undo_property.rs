@@ -44,6 +44,8 @@ enum Op {
     TextToColumns(i64, i64, i64, bool),
     AddHighlightRule(i64, i64, i64, i64, usize, usize),
     ClearRules(i64, i64, i64, i64),
+    // Range corners and how many cancel checks pass before Esc arrives.
+    ClearRulesCancelled(i64, i64, i64, i64, usize),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -180,6 +182,8 @@ fn op() -> impl Strategy<Value = Op> {
                 a, b, c, d, rule, preset
             )),
         (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE).prop_map(|(a, b, c, d)| Op::ClearRules(a, b, c, d)),
+        ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0usize..12)
+            .prop_map(|((a, b, c, d), stop_at)| Op::ClearRulesCancelled(a, b, c, d, stop_at)),
     ]
 }
 
@@ -320,13 +324,25 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
                     &[range(*a, *b, *c, *d)],
                     &highlight_rule(*rule),
                     Preset::ALL[*preset],
+                    || false,
                 )
                 .is_ok_and(|added| added == RuleAdded::Added);
         }
         // Clearing where no rule reaches records no undo step.
         Op::ClearRules(a, b, c, d) => {
             return book
-                .clear_rules(SHEET, &[range(*a, *b, *c, *d)])
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)], || false)
+                .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
+        }
+        // A cancelled clear takes back what it changed and records no undo step.
+        Op::ClearRulesCancelled(a, b, c, d, stop_at) => {
+            let checks = std::cell::Cell::new(0);
+            let cancelled = || {
+                checks.set(checks.get() + 1);
+                checks.get() > *stop_at
+            };
+            return book
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)], cancelled)
                 .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
         }
     };
