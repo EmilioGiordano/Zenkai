@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issue #144: keyboard (Dark, English)</title>
+<style>
+:root{--ui:system-ui,"Segoe UI",-apple-system,BlinkMacSystemFont,sans-serif;--mono:"Cascadia Mono","Consolas",ui-monospace,Menlo,monospace}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;padding:28px 32px 56px;font:13px/1.45 var(--ui);background:#050505;color:#a3a3a3;-webkit-font-smoothing:antialiased}
+h1{font-size:18px;font-weight:600;color:#f2f2f4;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:14px;font-weight:600;color:#f2f2f4;margin:32px 0 12px}
+p.lead{margin:0 0 20px;max-width:1120px;font-size:12.5px;line-height:1.6}
+code{font-family:var(--mono);font-size:11.5px;color:#d4d4d8}
+kbd{font-family:var(--mono);font-size:11px;padding:1px 5px;border:1px solid #26262a;border-radius:4px;color:#f2f2f4}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#a3a3a3;max-width:360px}
+figcaption.wide{max-width:520px}
+figcaption b{color:#f2f2f4;font-weight:600}
+.stage{background:#08080a;border:1px solid #26262a;border-radius:12px;padding:20px 20px 20px 58px;display:flex;flex-direction:column;align-items:flex-start;gap:14px}
+.stage.plain{padding:20px}
+table.t{border-collapse:collapse;font-size:12px;max-width:980px}
+table.t th,table.t td{border:1px solid #26262a;padding:6px 10px;text-align:left;vertical-align:top}
+table.t th{color:#f2f2f4;font-weight:600}
+/* Stock gpui-component 0.7.1 PopupMenu */
+.menu{display:inline-flex;flex-direction:column;gap:2px;padding:4px;min-width:128px;background:#0a0a0a;color:#fafafa;border-radius:6px;box-shadow:0 0 0 1px #262626,0 12px 28px -8px rgba(0,0,0,.78);position:relative}
+.mi{height:26px;padding:0 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:20px;white-space:nowrap;position:relative}
+.mi.sel{background:#262626;color:#fafafa}
+.mi.dis{color:#a3a3a3}
+.mi .hk{font-size:12px;line-height:1;color:#a3a3a3;flex:none}
+.sep{height:0;margin:2px -4px;border-bottom:2px solid #262626}
+.mi.new::before{content:"NEW";position:absolute;left:-50px;top:50%;transform:translateY(-50%);font:600 10px/1 var(--ui);letter-spacing:.04em;color:#f2f2f4;border:1px solid #f2f2f4;border-radius:3px;padding:2px 4px}
+/* Calm dialog */
+.dlg{width:400px;background:#0a0a0a;color:#fafafa;border:1px solid #353535;border-radius:10px;box-shadow:0 18px 40px -12px rgba(0,0,0,.72);padding:20px;display:flex;flex-direction:column;gap:16px}
+.dlg .ti{font-size:18px;font-weight:600;line-height:24px;color:#fafafa}
+.dlg .lbl{font-size:14px;line-height:20px;color:#a3a3a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list{position:relative;background:#141414;border:1px solid #656565;border-radius:6px;overflow:hidden}
+.list.kf{border-color:#a3a3a3;box-shadow:0 0 0 1px #a3a3a3,0 0 0 4px rgba(163,163,163,.22)}
+.lr{height:28px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:14px;color:#fafafa}
+.lr.sel{background:#222222}
+.lr.kr{box-shadow:inset 0 0 0 2px #a3a3a3}
+.lr .ck{width:16px;height:16px;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.lr .nm{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.thumb{position:absolute;right:2px;width:6px;border-radius:3px;background:#a3a3a3}
+.opt{display:flex;align-items:center;gap:10px;min-height:28px;padding:0 8px;margin:0 -8px;border-radius:6px;font-size:14px}
+.opt.kw{background:#181818}
+.cb{width:16px;height:16px;border-radius:4px;flex:none;border:1px solid #656565;background:#141414;display:inline-flex;align-items:center;justify-content:center}
+.cb.on{background:#f3f3f3;border-color:#f3f3f3;color:#0a0a0a}
+.cb.kf{box-shadow:0 0 0 1px #181818,0 0 0 3px #a3a3a3,0 0 0 5px rgba(163,163,163,.22)}
+.foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:14px;border-top:1px solid #222222}
+.btn{min-width:80px;height:30px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;white-space:nowrap;background:#0a0a0a;color:#fafafa;border:1px solid #656565}
+.btn.pri{background:#f3f3f3;border-color:#f3f3f3;color:#0a0a0a;font-weight:600}
+.btn.kf{border-color:#a3a3a3;box-shadow:0 0 0 1px #a3a3a3,0 0 0 4px rgba(163,163,163,.22)}
+.btn.pri.kf{box-shadow:0 0 0 1px #0a0a0a,0 0 0 3px #a3a3a3,0 0 0 5px rgba(163,163,163,.22)}
+.pin{position:absolute;left:-26px;top:50%;transform:translateY(-50%);width:20px;height:20px;border-radius:50%;background:#f2f2f4;color:#050505;font:600 11px/20px var(--ui);text-align:center}
+.sw{position:relative}
+/* Tab strip */
+.strip{width:420px;background:#0a0a0a;border:1px solid #353535;border-radius:8px;overflow:hidden}
+.mini{height:54px;display:grid;grid-template-columns:36px 1fr 1fr 1fr;font-size:12px;color:#fafafa}
+.mini div{border-right:1px solid #222222;border-bottom:1px solid #222222;padding:3px 6px;display:flex;align-items:center}
+.mini .gh{justify-content:center;color:#a3a3a3}
+.tabbar{height:32px;background:#141414;border-top:1px solid #222222;display:flex;align-items:stretch;padding:0 6px;gap:2px}
+.tab{position:relative;display:inline-flex;align-items:center;padding:0 12px;font-size:12.5px;color:#a3a3a3;white-space:nowrap}
+.tab.act{background:#0a0a0a;color:#fafafa;font-weight:500}
+.tab .cbar{position:absolute;left:0;right:0;bottom:0;height:5px;border-top:1px solid #a3a3a3}
+.tabplus{display:inline-flex;align-items:center;padding:0 10px;color:#a3a3a3;font-size:14px}
+.status{height:26px;display:flex;align-items:center;gap:12px;padding:0 12px;background:#141414;border-top:1px solid #222222;font-size:12px;color:#a3a3a3}
+.card{width:420px;background:#0a0a0a;color:#fafafa;border:1px solid #262626;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 12px 28px -8px rgba(0,0,0,.78)}
+.card .hd{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px}
+.card .hd .sp{flex:1}
+.card .gh{display:inline-flex;align-items:center;gap:4px;font-weight:500;font-size:12px;color:#fafafa;padding:2px 6px}
+.card .tx{font-size:14px;line-height:20px}
+.card .ic.w{color:#fbbf24}
+.card .ic.e{color:#f87171}
+.rule{max-width:520px;font-size:12px;line-height:1.55;color:#a3a3a3}
+.rule b{color:#f2f2f4}
+</style>
+</head>
+<body>
+<h1>Issue #144: keyboard (Dark, English)</h1>
+<p class="lead">Menus are stock; the new dialog follows <code>unhide.rs</code> and <code>goal_seek_dialog.rs</code>.</p>
+<h2>1. Open and traverse</h2><div class="row"><figure><div class="stage"><div class="menu" role="menu" aria-label="Sheet tab menu keyboard selection">
+<div class="mi" role="menuitem"><span>Insert sheet</span><span class="hk">Shift+F11</span></div>
+<div class="mi" role="menuitem"><span>Rename</span></div>
+<div class="mi sel new" role="menuitem"><span>Move or copy…</span></div>
+<div class="mi" role="menuitem"><span>Duplicate</span></div>
+<div class="mi" role="menuitem"><span>Delete</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Move left</span></div>
+<div class="mi" role="menuitem"><span>Move right</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Tab color…</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Hide</span></div>
+<div class="mi" role="menuitem"><span>Unhide…</span></div>
+</div></div><figcaption class="wide"><b>Menus open by mouse only</b> (right click). There is no Shift+F10 or menu key today, and this issue does not add one. Every command except <code>Clear contents</code> (the <kbd>Delete</kbd> key) is in the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>), including <code>Format cells (number format)…</code> and the new <code>Move or copy sheet…</code>.<br><br>Inside an open menu the stock keys apply: <kbd>↑</kbd>/<kbd>↓</kbd> move over enabled rows and skip separators and disabled rows (the first <kbd>↓</kbd> lands on the first row, and <kbd>↓</kbd> past the last wraps to it), <kbd>Enter</kbd> runs the selected row, <kbd>Esc</kbd> closes. The selected row is the <code>accent</code> fill.</figcaption></figure></div><h2>2. Move or Copy tab order</h2><div class="row"><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sales Q1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list kf" role="listbox" aria-label="Before sheet"><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Summary</span></div><div class="lr sel kr" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Sales Q1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Expenses</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Notes</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt" role="checkbox" aria-checked="false"><span class="cb"></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide">Stops: <b>1</b> list (initial focus, active sheet selected and scrolled into view), <b>2</b> <i>Create a copy</i>, <b>3</b> <i>Cancel</i>, <b>4</b> <i>OK</i>; <kbd>Tab</kbd> wraps 4 to 1, <kbd>Shift</kbd>+<kbd>Tab</kbd> reverses. Same ring geometry as the Unhide dialog. No Alt mnemonics, like Unhide and Goal Seek.</figcaption></figure><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sales Q1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list" role="listbox" aria-label="Before sheet"><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Summary</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Sales Q1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Expenses</span></div><div class="lr sel" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Notes</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt kw" role="checkbox" aria-checked="true"><span class="cb on kf"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 6.5l2.5 2.5 5.5-6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide"><b>Stop 2.</b> Checked checkbox: <code>row_wash</code> pill and the concentric ring (1 px gap, 2 px <code>focus_border</code>, 2 px halo). <kbd>Space</kbd> toggles it; it does nothing on the list.</figcaption></figure><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sales Q1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list" role="listbox" aria-label="Before sheet"><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Summary</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Sales Q1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Expenses</span></div><div class="lr sel" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Notes</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt" role="checkbox" aria-checked="true"><span class="cb on"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 6.5l2.5 2.5 5.5-6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri kf">OK</span></div>
+</div></div><figcaption class="wide"><b>Stop 4.</b> Primary button: gap-separated ring. <b>Stop 3</b> (<i>Cancel</i>) uses the flush ring. <kbd>Enter</kbd> or <kbd>Space</kbd> on a button activates it.</figcaption></figure></div><h2>3. Keys</h2><table class="t"><thead><tr><th>Where</th><th>Key</th><th>Does</th></tr></thead><tbody>
+<tr><td>Cell, row header, column header menu</td><td><kbd>Ctrl</kbd>+<kbd>1</kbd></td><td>Not menu-only: the same <code>FormatCells</code> action, already bound. The menu row prints the bound chord.</td></tr>
+<tr><td>Palette</td><td><code>Move or copy sheet…</code></td><td>The new <code>MoveOrCopySheet</code> action. It has no shortcut, as in Excel.</td></tr>
+<tr><td>List (<code>MoveOrCopyList</code>)</td><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd></td><td>Move the one selected row; the list scrolls to keep it visible. <kbd>Enter</kbd> confirms.</td></tr>
+<tr><td>Checkbox</td><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>Space toggles <i>Create a copy</i>; Enter confirms the dialog.</td></tr>
+<tr><td>Buttons</td><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td>Activate <i>Cancel</i> or <i>OK</i>.</td></tr>
+<tr><td>Anywhere in the dialog</td><td><kbd>Esc</kbd></td><td>Close with no change; focus returns to the grid.</td></tr>
+<tr><td>Anywhere in the dialog</td><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Cycle the four stops; focus never lands behind the dialog.</td></tr>
+</tbody></table>
+</body>
+</html>

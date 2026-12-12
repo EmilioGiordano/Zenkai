@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issue #144: context menus (Light, English)</title>
+<style>
+:root{--ui:system-ui,"Segoe UI",-apple-system,BlinkMacSystemFont,sans-serif;--mono:"Cascadia Mono","Consolas",ui-monospace,Menlo,monospace}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;padding:28px 32px 56px;font:13px/1.45 var(--ui);background:#f4f4f5;color:#52525b;-webkit-font-smoothing:antialiased}
+h1{font-size:18px;font-weight:600;color:#18181b;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:14px;font-weight:600;color:#18181b;margin:32px 0 12px}
+p.lead{margin:0 0 20px;max-width:1120px;font-size:12.5px;line-height:1.6}
+code{font-family:var(--mono);font-size:11.5px;color:#3f3f46}
+kbd{font-family:var(--mono);font-size:11px;padding:1px 5px;border:1px solid #d4d4d8;border-radius:4px;color:#18181b}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#52525b;max-width:360px}
+figcaption.wide{max-width:520px}
+figcaption b{color:#18181b;font-weight:600}
+.stage{background:#e9e9ec;border:1px solid #d4d4d8;border-radius:12px;padding:20px 20px 20px 58px;display:flex;flex-direction:column;align-items:flex-start;gap:14px}
+.stage.plain{padding:20px}
+table.t{border-collapse:collapse;font-size:12px;max-width:980px}
+table.t th,table.t td{border:1px solid #d4d4d8;padding:6px 10px;text-align:left;vertical-align:top}
+table.t th{color:#18181b;font-weight:600}
+/* Stock gpui-component 0.7.1 PopupMenu */
+.menu{display:inline-flex;flex-direction:column;gap:2px;padding:4px;min-width:128px;background:#ffffff;color:#0a0a0a;border-radius:6px;box-shadow:0 0 0 1px #e5e5e5,0 12px 28px -8px rgba(10,10,10,.28);position:relative}
+.mi{height:26px;padding:0 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:20px;white-space:nowrap;position:relative}
+.mi.sel{background:#f5f5f5;color:#171717}
+.mi.dis{color:#737373}
+.mi .hk{font-size:12px;line-height:1;color:#737373;flex:none}
+.sep{height:0;margin:2px -4px;border-bottom:2px solid #e5e5e5}
+.mi.new::before{content:"NEW";position:absolute;left:-50px;top:50%;transform:translateY(-50%);font:600 10px/1 var(--ui);letter-spacing:.04em;color:#18181b;border:1px solid #18181b;border-radius:3px;padding:2px 4px}
+/* Calm dialog */
+.dlg{width:400px;background:#ffffff;color:#0a0a0a;border:1px solid #c9c9c9;border-radius:10px;box-shadow:0 18px 40px -12px rgba(10,10,10,.14),0 2px 6px rgba(10,10,10,.06);padding:20px;display:flex;flex-direction:column;gap:16px}
+.dlg .ti{font-size:18px;font-weight:600;line-height:24px;color:#0a0a0a}
+.dlg .lbl{font-size:14px;line-height:20px;color:#6b6b6b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list{position:relative;background:#ffffff;border:1px solid #8c8c8c;border-radius:6px;overflow:hidden}
+.list.kf{border-color:#535353;box-shadow:0 0 0 1px #535353,0 0 0 4px rgba(83,83,83,.16)}
+.lr{height:28px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:14px;color:#0a0a0a}
+.lr.sel{background:#ebebeb}
+.lr.kr{box-shadow:inset 0 0 0 2px #535353}
+.lr .ck{width:16px;height:16px;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.lr .nm{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.thumb{position:absolute;right:2px;width:6px;border-radius:3px;background:#6b6b6b}
+.opt{display:flex;align-items:center;gap:10px;min-height:28px;padding:0 8px;margin:0 -8px;border-radius:6px;font-size:14px}
+.opt.kw{background:#f5f5f5}
+.cb{width:16px;height:16px;border-radius:4px;flex:none;border:1px solid #8c8c8c;background:#ffffff;display:inline-flex;align-items:center;justify-content:center}
+.cb.on{background:#191919;border-color:#191919;color:#ffffff}
+.cb.kf{box-shadow:0 0 0 1px #f5f5f5,0 0 0 3px #535353,0 0 0 5px rgba(83,83,83,.16)}
+.foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:14px;border-top:1px solid #e6e6e6}
+.btn{min-width:80px;height:30px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;white-space:nowrap;background:#ffffff;color:#0a0a0a;border:1px solid #8c8c8c}
+.btn.pri{background:#191919;border-color:#191919;color:#ffffff;font-weight:600}
+.btn.kf{border-color:#535353;box-shadow:0 0 0 1px #535353,0 0 0 4px rgba(83,83,83,.16)}
+.btn.pri.kf{box-shadow:0 0 0 1px #ffffff,0 0 0 3px #535353,0 0 0 5px rgba(83,83,83,.16)}
+.pin{position:absolute;left:-26px;top:50%;transform:translateY(-50%);width:20px;height:20px;border-radius:50%;background:#18181b;color:#f4f4f5;font:600 11px/20px var(--ui);text-align:center}
+.sw{position:relative}
+/* Tab strip */
+.strip{width:420px;background:#ffffff;border:1px solid #c9c9c9;border-radius:8px;overflow:hidden}
+.mini{height:54px;display:grid;grid-template-columns:36px 1fr 1fr 1fr;font-size:12px;color:#0a0a0a}
+.mini div{border-right:1px solid #e6e6e6;border-bottom:1px solid #e6e6e6;padding:3px 6px;display:flex;align-items:center}
+.mini .gh{justify-content:center;color:#6b6b6b}
+.tabbar{height:32px;background:#f4f4f5;border-top:1px solid #e6e6e6;display:flex;align-items:stretch;padding:0 6px;gap:2px}
+.tab{position:relative;display:inline-flex;align-items:center;padding:0 12px;font-size:12.5px;color:#6b6b6b;white-space:nowrap}
+.tab.act{background:#ffffff;color:#0a0a0a;font-weight:500}
+.tab .cbar{position:absolute;left:0;right:0;bottom:0;height:5px;border-top:1px solid #6b6b6b}
+.tabplus{display:inline-flex;align-items:center;padding:0 10px;color:#6b6b6b;font-size:14px}
+.status{height:26px;display:flex;align-items:center;gap:12px;padding:0 12px;background:#f4f4f5;border-top:1px solid #e6e6e6;font-size:12px;color:#6b6b6b}
+.card{width:420px;background:#ffffff;color:#0a0a0a;border:1px solid #e5e5e5;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 12px 28px -8px rgba(10,10,10,.28)}
+.card .hd{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px}
+.card .hd .sp{flex:1}
+.card .gh{display:inline-flex;align-items:center;gap:4px;font-weight:500;font-size:12px;color:#0a0a0a;padding:2px 6px}
+.card .tx{font-size:14px;line-height:20px}
+.card .ic.w{color:#b45309}
+.card .ic.e{color:#b91c1c}
+.rule{max-width:520px;font-size:12px;line-height:1.55;color:#52525b}
+.rule b{color:#18181b}
+</style>
+</head>
+<body>
+<h1>Issue #144: context menus (Light, English)</h1>
+<p class="lead">Issue #144, round 3. <code>Format cells…</code> is added to the cell, row header and column header menus and <code>Move or copy…</code> with its dialog to the sheet tab menu. Nothing else in the menus changes and no row is newly greyed.</p>
+<h2>1. Grid menus: Format cells… added</h2><div class="row"><figure><div class="stage"><div class="menu" role="menu" aria-label="Cell context menu">
+<div class="mi" role="menuitem"><span>Cut</span><span class="hk">Ctrl+X</span></div>
+<div class="mi" role="menuitem"><span>Copy</span><span class="hk">Ctrl+C</span></div>
+<div class="mi" role="menuitem"><span>Paste</span><span class="hk">Ctrl+V</span></div>
+<div class="mi" role="menuitem"><span>Paste values</span><span class="hk">Ctrl+Shift+V</span></div>
+<div class="mi" role="menuitem"><span>Paste special…</span><span class="hk">Ctrl+Alt+V</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Insert rows above</span></div>
+<div class="mi" role="menuitem"><span>Insert columns to the left</span></div>
+<div class="mi" role="menuitem"><span>Delete rows</span></div>
+<div class="mi" role="menuitem"><span>Delete columns</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Clear contents</span><span class="hk">Delete</span></div>
+<div class="mi" role="menuitem"><span>Clear formats</span></div>
+<div class="mi" role="menuitem"><span>Clear all</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Sort A to Z</span></div>
+<div class="mi" role="menuitem"><span>Sort Z to A</span></div>
+<div class="sep"></div>
+<div class="mi sel new" role="menuitem"><span>Format cells…</span><span class="hk">Ctrl+1</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Remove duplicates…</span></div>
+<div class="mi" role="menuitem"><span>Text to columns…</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Generate data…</span><span class="hk">Ctrl+Alt+G</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Insert chart</span><span class="hk">Alt+F1</span></div>
+</div></div><figcaption><b>Cell menu.</b> <code>Format cells…</code> (<code>Ctrl+1</code>) sits in its own group after Sort, where Excel puts it. Every other row is today's.</figcaption></figure><figure><div class="stage"><div class="menu" role="menu" aria-label="Row header context menu">
+<div class="mi" role="menuitem"><span>Cut</span><span class="hk">Ctrl+X</span></div>
+<div class="mi" role="menuitem"><span>Copy</span><span class="hk">Ctrl+C</span></div>
+<div class="mi" role="menuitem"><span>Paste</span><span class="hk">Ctrl+V</span></div>
+<div class="mi" role="menuitem"><span>Paste values</span><span class="hk">Ctrl+Shift+V</span></div>
+<div class="mi" role="menuitem"><span>Paste special…</span><span class="hk">Ctrl+Alt+V</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Insert rows above</span></div>
+<div class="mi" role="menuitem"><span>Delete rows</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Clear contents</span><span class="hk">Delete</span></div>
+<div class="mi" role="menuitem"><span>Clear formats</span></div>
+<div class="mi" role="menuitem"><span>Clear all</span></div>
+<div class="sep"></div>
+<div class="mi sel new" role="menuitem"><span>Format cells…</span><span class="hk">Ctrl+1</span></div>
+<div class="mi" role="menuitem"><span>Row height…</span></div>
+<div class="mi" role="menuitem"><span>AutoFit row height</span></div>
+<div class="mi" role="menuitem"><span>Hide rows</span><span class="hk">Ctrl+9</span></div>
+<div class="mi" role="menuitem"><span>Unhide rows</span><span class="hk">Ctrl+(</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Sort A to Z</span></div>
+<div class="mi" role="menuitem"><span>Sort Z to A</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Remove duplicates…</span></div>
+<div class="mi" role="menuitem"><span>Text to columns…</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Generate data…</span><span class="hk">Ctrl+Alt+G</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Insert chart</span><span class="hk">Alt+F1</span></div>
+</div></div><figcaption><b>Row header menu.</b> <code>Format cells…</code> heads the size and visibility group, above <code>Row height…</code>, as in Excel. The hints for Unhide are the bound chords <code>Ctrl+(</code>.</figcaption></figure><figure><div class="stage"><div class="menu" role="menu" aria-label="Column header context menu">
+<div class="mi" role="menuitem"><span>Cut</span><span class="hk">Ctrl+X</span></div>
+<div class="mi" role="menuitem"><span>Copy</span><span class="hk">Ctrl+C</span></div>
+<div class="mi" role="menuitem"><span>Paste</span><span class="hk">Ctrl+V</span></div>
+<div class="mi" role="menuitem"><span>Paste values</span><span class="hk">Ctrl+Shift+V</span></div>
+<div class="mi" role="menuitem"><span>Paste special…</span><span class="hk">Ctrl+Alt+V</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Insert columns to the left</span></div>
+<div class="mi" role="menuitem"><span>Delete columns</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Clear contents</span><span class="hk">Delete</span></div>
+<div class="mi" role="menuitem"><span>Clear formats</span></div>
+<div class="mi" role="menuitem"><span>Clear all</span></div>
+<div class="sep"></div>
+<div class="mi sel new" role="menuitem"><span>Format cells…</span><span class="hk">Ctrl+1</span></div>
+<div class="mi" role="menuitem"><span>Column width…</span></div>
+<div class="mi" role="menuitem"><span>AutoFit column width</span></div>
+<div class="mi" role="menuitem"><span>Hide columns</span><span class="hk">Ctrl+0</span></div>
+<div class="mi" role="menuitem"><span>Unhide columns</span><span class="hk">Ctrl+)</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Sort A to Z</span></div>
+<div class="mi" role="menuitem"><span>Sort Z to A</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Remove duplicates…</span></div>
+<div class="mi" role="menuitem"><span>Text to columns…</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Generate data…</span><span class="hk">Ctrl+Alt+G</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Insert chart</span><span class="hk">Alt+F1</span></div>
+</div></div><figcaption><b>Column header menu.</b> Same position above <code>Column width…</code>. Unhide shows <code>Ctrl+)</code>.</figcaption></figure></div><h2>2. Sheet tab menu and Move or Copy</h2><div class="row"><figure><div class="stage"><div class="menu" role="menu" aria-label="Sheet tab context menu">
+<div class="mi" role="menuitem"><span>Insert sheet</span><span class="hk">Shift+F11</span></div>
+<div class="mi" role="menuitem"><span>Rename</span></div>
+<div class="mi sel new" role="menuitem"><span>Move or copy…</span></div>
+<div class="mi" role="menuitem"><span>Duplicate</span></div>
+<div class="mi" role="menuitem"><span>Delete</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Move left</span></div>
+<div class="mi" role="menuitem"><span>Move right</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Tab color…</span></div>
+<div class="sep"></div>
+<div class="mi" role="menuitem"><span>Hide</span></div>
+<div class="mi" role="menuitem"><span>Unhide…</span></div>
+</div><div class="strip"><div class="mini"><div class="gh">1</div><div>Region</div><div>Revenue</div><div>Margin</div><div class="gh">2</div><div>North</div><div>42,800</div><div>28.4%</div></div><div class="tabbar" role="tablist"><div class="tab">Summary</div><div class="tab act">Sales Q1<span class="cbar" style="background:#4472C4"></span></div><div class="tab">Expenses</div><div class="tab">Notes</div><div class="tabplus">+</div></div></div></div><figcaption class="wide"><b>Sheet tab menu.</b> Today's order is kept and <code>Move or copy…</code> goes right after <code>Rename</code>, where Excel has it. Right-clicking a tab activates it first. <code>Hide</code> and <code>Unhide…</code> are enabled here because the workbook has a hidden sheet and more than one visible sheet.</figcaption></figure><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sales Q1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list kf" role="listbox" aria-label="Before sheet"><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Summary</span></div><div class="lr sel kr" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Sales Q1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Expenses</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Notes</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt" role="checkbox" aria-checked="false"><span class="cb"></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide"><b>Move or Copy dialog</b>, opened from the palette, so the keyboard ring is on the list. The active sheet is selected, <code>Create a copy</code> is unchecked, there is no hint line and no <code>To book:</code>. Resting list frame is <code>control_border</code>.</figcaption></figure></div><p class="rule">The NEW tags are design annotation, not part of the UI. Menus are the stock <code>PopupMenu</code>: 26 px rows, 14 px label, 12 px key hint, <code>accent</code> fill with <code>accent_foreground</code> text for the hovered or keyboard-selected row, 2 px <code>border</code> separators. Palette themes use their own <code>accent</code>.</p>
+</body>
+</html>

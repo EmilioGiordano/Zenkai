@@ -69,13 +69,19 @@ impl Workspace {
         let unhide_stale = self.unhide.as_ref().is_some_and(|dialog| {
             dialog.generation == generation && dialog.sheets_version != version
         });
+        let move_copy_stale = self.move_copy.as_ref().is_some_and(|dialog| {
+            dialog.generation == generation && dialog.sheets_version != version
+        });
         if stale {
             self.tab_color = None;
         }
         if unhide_stale {
             self.unhide = None;
         }
-        self.refocus_grid |= stale || unhide_stale;
+        if move_copy_stale {
+            self.move_copy = None;
+        }
+        self.refocus_grid |= stale || unhide_stale || move_copy_stale;
     }
 
     // A sheet that would be the last visible one is never deleted, as in Excel.
