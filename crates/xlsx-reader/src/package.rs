@@ -21,11 +21,13 @@ pub(crate) const PEEK_CAP_BYTES: u64 = 8 * 1024 * 1024;
 // name, so a longer one would multiply by the cells before the budget could charge them.
 const MAX_SHEET_NAME_CHARS: usize = 31;
 
-// A part the importer loads as a worksheet, by the name its relationship resolves to,
-// which its own relationships follow from, and how many sheets load it.
-pub(crate) struct ImporterSheet {
-    pub(crate) part: String,
-    pub(crate) loads: NonZeroU64,
+// The worksheets the importer loads, with how many sheets load each: by archive entry, which
+// the cells are charged by, and by the part each relationship resolves to, which the sheet's
+// own relationships follow from. Two spellings of one entry are one entry and two parts.
+#[derive(Default)]
+pub(crate) struct ImporterSheets {
+    pub(crate) by_entry: HashMap<String, NonZeroU64>,
+    pub(crate) by_part: HashMap<String, NonZeroU64>,
 }
 
 pub(crate) struct WorksheetPart {
@@ -229,7 +231,7 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
     entries: &mut PartEntries,
     meter: &CompressedMeter,
     budgets: &Budgets,
-) -> Result<Option<HashMap<String, ImporterSheet>>, ReadError> {
+) -> Result<Option<ImporterSheets>, ReadError> {
     // The workbook's DOM is gone before the rels' is built, so the two never coexist.
     let sheet_ids: Vec<String> = {
         let Some(workbook) = peek_part(archive, WORKBOOK_PART, meter, budgets)? else {
@@ -274,21 +276,25 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
         }
     }
     // A target naming no part fails the importer, so it loads nothing to count.
-    let mut paths: HashMap<String, ImporterSheet> = HashMap::new();
+    let mut sheets = ImporterSheets::default();
+    let one_more = |loads: &mut NonZeroU64| *loads = loads.saturating_add(1);
     for id in &sheet_ids {
         if let Some((kind, Some(part))) = targets.get(id.as_str())
             && kind.ends_with("worksheet")
         {
-            paths
+            sheets
+                .by_entry
                 .entry(entries.entry_name(archive, part))
-                .and_modify(|sheet| sheet.loads = sheet.loads.saturating_add(1))
-                .or_insert_with(|| ImporterSheet {
-                    part: part.clone(),
-                    loads: NonZeroU64::MIN,
-                });
+                .and_modify(one_more)
+                .or_insert(NonZeroU64::MIN);
+            sheets
+                .by_part
+                .entry(part.clone())
+                .and_modify(one_more)
+                .or_insert(NonZeroU64::MIN);
         }
     }
-    Ok(Some(paths))
+    Ok(Some(sheets))
 }
 
 fn peek_part<R: Read + Seek>(
@@ -323,11 +329,11 @@ pub(crate) fn importer_comment_loads<R: Read + Seek>(
     entries: &mut PartEntries,
     meter: &CompressedMeter,
     budgets: &Budgets,
-    sheets: &HashMap<String, ImporterSheet>,
+    sheets: &ImporterSheets,
 ) -> Result<HashMap<String, NonZeroU64>, ReadError> {
     let mut loads: HashMap<String, u64> = HashMap::new();
-    for sheet in sheets.values() {
-        let rels_name = entries.entry_name(archive, &relationships_part(&sheet.part));
+    for (sheet, sheet_loads) in &sheets.by_part {
+        let rels_name = entries.entry_name(archive, &relationships_part(sheet));
         let Some(rels) = peek_part(archive, &rels_name, meter, budgets)? else {
             continue;
         };
@@ -345,13 +351,12 @@ pub(crate) fn importer_comment_loads<R: Read + Seek>(
             if !kind.ends_with("comments") {
                 continue;
             }
-            let Some(part) =
-                relationship_part_name(&sheet.part, target, node.attribute("TargetMode"))
+            let Some(part) = relationship_part_name(sheet, target, node.attribute("TargetMode"))
             else {
                 continue;
             };
             let count = loads.entry(entries.entry_name(archive, &part)).or_default();
-            *count = count.saturating_add(sheet.loads.get());
+            *count = count.saturating_add(sheet_loads.get());
         }
     }
     Ok(loads
