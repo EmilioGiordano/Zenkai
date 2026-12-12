@@ -509,7 +509,7 @@ fn scan_archive<R: Read + Seek>(
         // with the streaming reader; anything over refuses the file. A sheet the
         // package names under a skipped prefix is still a sheet, never skipped.
         let loads = match &package_sheets {
-            Some(sheets) => sheets.get(&entry_name).copied(),
+            Some(sheets) => sheets.get(&entry_name).map(|sheet| sheet.loads),
             None => Some(NonZeroU64::MIN),
         };
         let count_cells = loads.is_some();

@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read, Seek};
 
 use ironcalc::import::relationship_part_name;
+pub use ironcalc::import::relationships_part;
 
 use crate::ReadError;
 use crate::drawing_cells;
@@ -44,14 +45,6 @@ pub enum SheetLinks {
     // The relationships could not be read or point at something not listed here, so the
     // sheet may point at anything.
     Unknown,
-}
-
-// The relationships part of `part`, beside it in a `_rels` folder.
-pub fn relationships_part(part: &str) -> String {
-    match part.rsplit_once('/') {
-        Some((folder, file)) => format!("{folder}/_rels/{file}.rels"),
-        None => format!("_rels/{part}.rels"),
-    }
 }
 
 // %XX escapes are decoded; a malformed one is kept as written.
