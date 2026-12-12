@@ -711,3 +711,78 @@ fn the_preview_marks_cells_that_are_left_as_they_are() {
         .unwrap();
     assert_eq!(capped.len(), 2);
 }
+
+fn serial(iso: &str) -> f64 {
+    let control = book_with(&[("A1", iso)]);
+    number(&control, "A1").unwrap()
+}
+
+fn assert_day_month(book: &Workbook, at: &str, iso: &str) {
+    let cell = book.cell(SHEET, pos(at));
+    assert_eq!(cell.number, Some(serial(iso)), "{at}");
+    assert_eq!(cell.style.num_fmt, "d-mmm", "{at}");
+}
+
+// Issue 441: Excel's General reads a day and month without a year as that day of the
+// current year, in the locale's order, and the Finish scan counts each one.
+#[test]
+fn general_reads_a_day_and_month_as_a_date_of_the_current_year() {
+    let mut book = book_with(&[("A1", "'1-2,MAR1,A1-2"), ("A2", "'2-Mar,13-13,1/2")]);
+    let job = job("A1:A2", comma_split());
+    assert_eq!(plan(&book, &job).unwrap().general_dates, 4);
+    run(&mut book, &job).unwrap();
+    for (at, iso) in [
+        ("A1", "2026-01-02"),
+        ("B1", "2026-03-01"),
+        ("A2", "2026-03-02"),
+        ("C2", "2026-01-02"),
+    ] {
+        assert_day_month(&book, at, iso);
+    }
+    assert_eq!(text(&book, "A1"), "2-Jan");
+    for (at, kept) in [("C1", "A1-2"), ("B2", "13-13")] {
+        assert_eq!(book.cell(SHEET, pos(at)).kind, ValueKind::Text, "{at}");
+        assert_eq!(text(&book, at), kept);
+    }
+}
+
+#[test]
+fn spanish_general_reads_the_day_first() {
+    let mut book = book_with(&[("A1", "'1-2,ENE5,1.2")]);
+    let mut job = job("A1", comma_split());
+    job.dates = YearlessDates {
+        language: Language::Spanish,
+        this_year: 2026,
+    };
+    assert_eq!(plan(&book, &job).unwrap().general_dates, 2);
+    run(&mut book, &job).unwrap();
+    assert_day_month(&book, "A1", "2026-02-01");
+    assert_day_month(&book, "B1", "2026-01-05");
+    assert_eq!(number(&book, "C1"), Some(1.2));
+}
+
+#[test]
+fn a_day_and_month_keeps_a_text_or_date_format_of_its_target() {
+    let mut book = book_with(&[("A1", "'x,1-2,1-2")]);
+    book.set_number_format(SHEET, range("B1"), "@").unwrap();
+    book.set_number_format(SHEET, range("C1"), "dd/mm/yyyy")
+        .unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    assert_eq!(book.cell(SHEET, pos("B1")).kind, ValueKind::Text);
+    assert_eq!(text(&book, "B1"), "1-2");
+    assert_eq!(number(&book, "C1"), Some(serial("2026-01-02")));
+    assert_eq!(text(&book, "C1"), "02/01/2026");
+}
+
+#[test]
+fn one_undo_takes_back_the_dates_and_their_format() {
+    let mut book = book_with(&[("A1", "'1-2,MAR1"), ("A2", "'3/4,x"), ("B2", "old")]);
+    let before = every_cell(&book);
+    run(&mut book, &job("A1:A2", comma_split())).unwrap();
+    let after = every_cell(&book);
+    assert_day_month(&book, "A2", "2026-03-04");
+    book.undo().unwrap();
+    assert_eq!(every_cell(&book), before);
+    book.redo().unwrap();
+    assert_eq!(every_cell(&book), after);
+}

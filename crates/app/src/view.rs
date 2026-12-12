@@ -5876,6 +5876,19 @@ mod tests {
         }
     }
 
+    // Issue 441: Excel reads a day and month without a year as that day of this year.
+    #[test]
+    fn a_typed_day_and_month_becomes_a_date_of_the_current_year() {
+        let mut wb = Workbook::new_empty().unwrap();
+        enter_text(&mut wb, SHEET, a1(), "1-2", IN_2026).unwrap();
+        let cell = wb.cell(SHEET, a1());
+        assert_eq!(cell.text, "2-Jan");
+        assert_eq!(cell.style.num_fmt, "d-mmm");
+        wb.undo().unwrap();
+        assert_eq!(wb.input(SHEET, a1()), "");
+        assert_eq!(wb.cell(SHEET, a1()).style.num_fmt, "general");
+    }
+
     #[test]
     fn a_typed_formula_is_computed_before_its_column_is_widened() {
         let mut wb = Workbook::new_empty().unwrap();
