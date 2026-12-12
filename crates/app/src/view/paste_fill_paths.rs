@@ -1,6 +1,7 @@
 use gpui_kit::TestAppContext;
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Range, SheetId};
+use zenkai_i18n::t;
+use zenkai_types::{CellPos, ColIdx, Range, SheetId, ShownValues};
 
 use super::harness::Harness;
 use crate::actions;
@@ -121,5 +122,54 @@ fn the_copy_stays_ready_after_a_fill(cx: &mut TestAppContext) {
     assert_eq!(
         inputs(&mut app, &["C3", "C4", "E1", "E2"]),
         ["7", "7", "7", "7"]
+    );
+}
+
+fn filtered_book_with_block() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    let mut cells = vec![vec!["Id".to_string(), "City".to_string()]];
+    for row in 1..=40u32 {
+        cells.push(vec![row.to_string(), format!("City{:02}", row % 20)]);
+    }
+    book.set_inputs(SHEET, CellPos::default(), &cells).unwrap();
+    book.toggle_auto_filter(SHEET, range("A1:B41")).unwrap();
+    let shown = ShownValues {
+        values: vec!["City00".to_string()],
+        blanks: false,
+    };
+    book.set_column_filter(SHEET, ColIdx::clamped(1), Some(shown))
+        .unwrap();
+    book.set_input(SHEET, at("D1"), "a").unwrap();
+    book.set_input(SHEET, at("E1"), "b").unwrap();
+    book
+}
+
+#[gpui_kit::test]
+fn a_tiled_paste_over_rows_a_filter_hides_is_refused(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_book_with_block());
+    app.select("D1:E1");
+    app.dispatch(actions::Copy);
+    app.select("A2:D3");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["A2", "B2", "C2", "D2"]),
+        ["1", "City01", "", ""]
+    );
+    assert!(
+        app.notice_texts()
+            .contains(&t!("filter.paste_refused").to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn a_tiled_paste_over_visible_rows_of_a_filtered_sheet_fills_them(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_book_with_block());
+    app.select("D1:E1");
+    app.dispatch(actions::Copy);
+    app.select("A21:D21");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["A21", "B21", "C21", "D21"]),
+        ["a", "b", "a", "b"]
     );
 }
