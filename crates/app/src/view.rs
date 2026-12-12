@@ -303,7 +303,7 @@ const SAVE_AGAIN_LIMIT: Duration = Duration::from_secs(300);
 const CHANGED_FILE_REPLACE: usize = 1;
 const CHANGED_FILE_SAVE_AS: usize = 2;
 const MAX_AUTOSUM_SCAN: usize = 10_000;
-const FIND_FIELD_HEIGHT: f32 = 28.0;
+const BAR_FIELD_HEIGHT: f32 = 28.0;
 
 const MAX_REPLACE_CELLS: usize = 100_000;
 // A single copied cell pasted over this many visible cells or fewer keeps its formats.
@@ -1251,7 +1251,7 @@ impl Workspace {
             "find-input",
             t!("find.placeholder"),
             &bar.input,
-            (FIND_FIELD_HEIGHT, FieldState::Editable),
+            (BAR_FIELD_HEIGHT, FieldState::Editable),
             window,
             cx,
         );
@@ -1260,7 +1260,7 @@ impl Workspace {
                 "find-replace-input",
                 t!("find.replace_placeholder"),
                 replace,
-                (FIND_FIELD_HEIGHT, FieldState::Editable),
+                (BAR_FIELD_HEIGHT, FieldState::Editable),
                 window,
                 cx,
             );
@@ -4092,7 +4092,7 @@ impl Workspace {
             "rename-input",
             t!("rename.label"),
             input,
-            (FIND_FIELD_HEIGHT, FieldState::Editable),
+            (BAR_FIELD_HEIGHT, FieldState::Editable),
             window,
             cx,
         );
