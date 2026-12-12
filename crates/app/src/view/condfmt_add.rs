@@ -146,3 +146,86 @@ mod tests {
         assert_eq!(book.undo_depth(), depth);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use zenkai_engine::{Engine, HighlightRule, Preset, RuleAdded, Workbook};
+    use zenkai_types::{CellPos, CellStyle, Range, SheetId};
+
+    use super::add_rule_write;
+    use crate::view::condfmt_job::{Outcome, Written, apply};
+
+    const SHEET: SheetId = SheetId(0);
+
+    fn pos(a1: &str) -> CellPos {
+        CellPos::parse_a1(a1).unwrap()
+    }
+
+    fn column() -> [Range; 1] {
+        [Range::parse_a1("A1:A3").unwrap()]
+    }
+
+    fn shown(book: &Workbook) -> Vec<CellStyle> {
+        column()[0]
+            .positions()
+            .map(|at| book.shown_style(SHEET, at).unwrap())
+            .collect()
+    }
+
+    // Two rules already on the sheet and a redo waiting.
+    fn ruled_column() -> Workbook {
+        let mut book = Workbook::new_empty().unwrap();
+        let rows: Vec<Vec<String>> = ["1", "20", "3"].map(|v| vec![v.to_string()]).to_vec();
+        book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        for value in ["2", "4"] {
+            let rule = HighlightRule::LessThan(value.to_string());
+            book.add_highlight_rule(SHEET, &column(), &rule, Preset::RedText, || false)
+                .unwrap();
+        }
+        book.set_input(SHEET, pos("C1"), "5").unwrap();
+        book.undo().unwrap();
+        book
+    }
+
+    fn redo_waits(book: &mut Workbook) -> bool {
+        book.redo().unwrap();
+        let waited = book.input(SHEET, pos("C1")) == "5";
+        book.undo().unwrap();
+        waited
+    }
+
+    // The checks: one before the write, one per rule compared, one once the rules are
+    // evaluated, and the last after the write returns. A cancel the engine sees keeps the
+    // redo list.
+    #[test]
+    fn a_cancel_inside_the_real_add_keeps_the_rules_and_the_redo_waiting() {
+        let mut book = ruled_column();
+        let (before, depth) = (shown(&book), book.undo_depth());
+        let rule = HighlightRule::GreaterThan("10".to_string());
+        for stop_at in 0..4 {
+            let calls = Cell::new(0);
+            let (outcome, result) = apply(
+                &mut book,
+                || {
+                    calls.set(calls.get() + 1);
+                    calls.get() > stop_at
+                },
+                add_rule_write(SHEET, column(), rule.clone(), Preset::LightRedFill),
+            );
+            assert_eq!(outcome, Outcome::Cancelled, "cancel after {stop_at} checks");
+            assert!(result.is_ok());
+            assert_eq!(shown(&book), before, "cancel after {stop_at} checks");
+            assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
+            assert!(redo_waits(&mut book), "cancel after {stop_at} checks");
+        }
+        let (outcome, _) = apply(
+            &mut book,
+            || false,
+            add_rule_write(SHEET, column(), rule, Preset::LightRedFill),
+        );
+        assert_eq!(outcome, Outcome::Written(Written::Rule(RuleAdded::Added)));
+        assert_ne!(shown(&book), before);
+    }
+}

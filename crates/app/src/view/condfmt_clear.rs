@@ -368,10 +368,24 @@ mod tests {
             .collect()
     }
 
-    // One rule A1:A2 removes and one A1:A3 trims: a cancel can arrive before the write, at
-    // each rule the plan reads, at each change the write makes, or after it.
+    // An edit taken back, so a redo waits when the command starts.
+    fn leave_a_redo(book: &mut Workbook) {
+        book.set_input(SHEET, pos("C1"), "5").unwrap();
+        book.undo().unwrap();
+    }
+
+    fn redo_waits(book: &mut Workbook) -> bool {
+        book.redo().unwrap();
+        let waited = book.input(SHEET, pos("C1")) == "5";
+        book.undo().unwrap();
+        waited
+    }
+
+    // One rule A1:A2 removes and one A1:A3 trims. The checks: one before the write, one per
+    // rule the plan reads, one per change, one once the rules are evaluated, and the last
+    // after the write returns. A cancel the engine sees keeps the redo list.
     #[test]
-    fn a_cancel_at_any_point_of_the_real_clear_keeps_every_rule_and_adds_no_step() {
+    fn a_cancel_inside_the_real_clear_keeps_every_rule_and_the_redo_waiting() {
         let mut book = highlighted_column();
         book.add_highlight_rule(
             SHEET,
@@ -381,6 +395,7 @@ mod tests {
             || false,
         )
         .unwrap();
+        leave_a_redo(&mut book);
         let (before, depth) = (shown(&book), book.undo_depth());
         for stop_at in 0..6 {
             let calls = Cell::new(0);
@@ -396,6 +411,7 @@ mod tests {
             assert!(result.is_ok());
             assert_eq!(shown(&book), before, "cancel after {stop_at} checks");
             assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
+            assert!(redo_waits(&mut book), "cancel after {stop_at} checks");
         }
         let (outcome, _) = apply(
             &mut book,
