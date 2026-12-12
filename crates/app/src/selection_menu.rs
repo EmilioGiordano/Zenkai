@@ -78,8 +78,14 @@ pub fn entries(target: MenuTarget, show_errors: bool) -> Vec<Entry> {
         item(t!("menu.sort_ascending"), actions::SortAscending),
         item(t!("menu.sort_descending"), actions::SortDescending),
         Entry::Separator,
-        item(t!("menu.format_cells"), actions::FormatCells),
-        Entry::Separator,
+    ]);
+    if target == MenuTarget::Cells {
+        entries.extend([
+            item(t!("menu.format_cells"), actions::FormatCells),
+            Entry::Separator,
+        ]);
+    }
+    entries.extend([
         item(t!("menu.remove_duplicates"), actions::RemoveDuplicates),
         item(t!("menu.text_to_columns"), actions::TextToColumns),
         Entry::Separator,
@@ -242,11 +248,8 @@ mod tests {
                 .position(|label| *label == "Remove duplicates…")
                 .unwrap();
             assert_eq!(
-                labels[at - 4..at + 6],
+                labels[at - 1..at + 6],
                 [
-                    "Sort Z to A",
-                    "-",
-                    "Format cells…",
                     "-",
                     "Remove duplicates…",
                     "Text to columns…",
@@ -321,6 +324,24 @@ mod tests {
             action_of(MenuTarget::Cells, "Format cells…"),
             "zenkai::FormatCells"
         );
+    }
+
+    #[test]
+    fn every_menu_lists_format_cells_once() {
+        for target in [
+            MenuTarget::Cells,
+            MenuTarget::RowHeader,
+            MenuTarget::ColumnHeader,
+        ] {
+            for error_items in [false, true] {
+                let labels = labels_with(target, error_items);
+                let count = labels
+                    .iter()
+                    .filter(|label| **label == "Format cells…")
+                    .count();
+                assert_eq!(count, 1, "{target:?}");
+            }
+        }
     }
 
     #[test]
