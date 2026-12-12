@@ -314,6 +314,13 @@ pub trait Engine: Send {
         sheet: SheetId,
         heights: &[(RowIdx, f32)],
     ) -> Result<(), EngineError>;
+    // The heights the content needs, stored without the set-by-hand mark so a later fit can
+    // change them. A row set by hand or hidden keeps its height; a taller row shows it.
+    fn fit_row_heights(
+        &mut self,
+        sheet: SheetId,
+        heights: &[(RowIdx, f32)],
+    ) -> Result<(), EngineError>;
     fn set_column_widths(
         &mut self,
         sheet: SheetId,
@@ -526,6 +533,14 @@ fn profiled(
 
 pub(crate) fn rejected(message: impl ToString) -> EngineError {
     EngineError::Rejected(message.to_string())
+}
+
+// IronCalc's own automatic rows are a pixel taller than the sheet's, so only a stored height
+// clearly above the sheet's rows is a fitted one that shows.
+const AUTOMATIC_SHOWN_ABOVE_PIXELS: f32 = 2.0;
+
+fn shows_automatic(points: f64, default_pixels: f32) -> bool {
+    row_pixels(points) >= default_pixels + AUTOMATIC_SHOWN_ABOVE_PIXELS
 }
 
 // A file can say anything: what is not a height is hidden, and what is too tall is the
@@ -3069,16 +3084,17 @@ impl Engine for Workbook {
             })
             .collect();
         columns.sort_by_key(|span| span.first);
+        let (default_column_width, default_row_height) = self.default_sizes_of(ws);
+        let default_pixels = default_row_height.unwrap_or(zenkai_types::DEFAULT_ROW_HEIGHT);
         let rows = ws
             .rows
             .iter()
-            .filter(|r| r.custom_height || r.hidden)
+            .filter(|r| r.custom_height || r.hidden || shows_automatic(r.height, default_pixels))
             .map(|r| {
                 let height = if r.hidden { 0.0 } else { row_pixels(r.height) };
                 (RowIdx::clamped(i64::from(r.r) - 1), height)
             })
             .collect();
-        let (default_column_width, default_row_height) = self.default_sizes_of(ws);
         SheetSizes {
             columns,
             rows,
@@ -3211,6 +3227,24 @@ impl Engine for Workbook {
             .inspect(|()| self.model.count_style_edit())
     }
 
+    fn fit_row_heights(
+        &mut self,
+        sheet: SheetId,
+        heights: &[(RowIdx, f32)],
+    ) -> Result<(), EngineError> {
+        if heights.is_empty() {
+            return Ok(());
+        }
+        let heights: Vec<(i32, f64)> = heights
+            .iter()
+            .map(|(row, pixels)| (row_i32(*row), height_of(*pixels)))
+            .collect();
+        self.model
+            .edit_keeping_cells(|model| model.fit_row_heights(sheet.0, &heights))
+            .map_err(rejected)
+            .inspect(|()| self.model.count_style_edit())
+    }
+
     fn set_column_widths(
         &mut self,
         sheet: SheetId,
@@ -3293,6 +3327,10 @@ impl Engine for Workbook {
                 Some(entry) if entry.custom_height => LineSize {
                     pixels: row_pixels(entry.height),
                     own: true,
+                },
+                Some(entry) if shows_automatic(entry.height, by_default.pixels) => LineSize {
+                    pixels: row_pixels(entry.height),
+                    own: false,
                 },
                 _ => by_default,
             })
