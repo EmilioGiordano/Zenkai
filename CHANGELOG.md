@@ -116,8 +116,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
   changing cell, then a status with the target and the current value. It tries up to 100
   values with Excel's 0.001 tolerance on a copy, then the sheet shows the solution behind
-  the status: Cancel puts the old values back and leaves nothing in the undo history, and OK
-  keeps them as one undo step
+  the status, which is modal: edits, undo, redo, Save and Save As wait until OK keeps the
+  values as one undo step or Cancel puts the old ones back and leaves nothing in the history
   ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381),
   [#491](https://github.com/EmilioGiordano/Zenkai/issues/491)).
 - Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells

@@ -1725,6 +1725,9 @@ impl Workspace {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
     ) -> bool {
+        if self.goal_seek_previews(id) {
+            return false;
+        }
         let shown = self.documents.active_id() == Some(id);
         let Some(document) = self.documents.get_mut(id) else {
             return false;
@@ -2188,6 +2191,9 @@ impl Workspace {
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_during_goal_seek_preview(cx) {
+            return;
+        }
         // Text typed in the formula bar is entered before saving, as in Excel.
         self.close_formula_bar(true, window, cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
@@ -2337,6 +2343,9 @@ impl Workspace {
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_during_goal_seek_preview(cx) {
+            return;
+        }
         self.close_formula_bar(true, window, cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.save_text_as(id, window, cx);

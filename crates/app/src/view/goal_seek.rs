@@ -5,6 +5,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, GoalSeekEnd};
 use zenkai_i18n::t;
+use zenkai_types::WorkbookId;
 
 use super::remove_duplicates::{Duplicates, Origin};
 use super::{Severity, Workspace};
@@ -397,7 +398,7 @@ impl Workspace {
             workbook.set_input(request.sheet, request.change, &text)
         });
         if !written {
-            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            self.notify(Severity::Warning, t!("goal.not_shown"), cx);
             return None;
         }
         Some(Preview { depth, mark })
@@ -435,6 +436,27 @@ impl Workspace {
         self.goal_seek = Session::Idle;
         self.focus_grid(window, cx);
         cx.notify();
+    }
+
+    // The solution is in the workbook until OK or Cancel, so nothing may stack on it, be
+    // saved with it, or undo it: Cancel must take back exactly that edit.
+    pub(super) fn goal_seek_previews(&self, document: WorkbookId) -> bool {
+        matches!(&self.goal_seek, Session::Status(status) if status.origin.document == document)
+    }
+
+    pub(super) fn goal_seek_previews_active(&self) -> bool {
+        self.documents
+            .active_id()
+            .is_some_and(|id| self.goal_seek_previews(id))
+    }
+
+    // For Save and Save As: false, with the user told what to do, while the preview is there.
+    pub(super) fn refuse_during_goal_seek_preview(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.goal_seek_previews_active() {
+            return false;
+        }
+        self.notify(Severity::Warning, t!("goal.finish_first"), cx);
+        true
     }
 
     pub(super) fn goal_seek_is_solving(&self) -> bool {
