@@ -34,7 +34,7 @@ env:
 
 jobs:
   check:
-    # Manual run: macOS, everything. Draft PR: fmt and clippy on Linux. Ready PR and push to next:
+    # Manual run: macOS, everything. Draft PR: everything on Linux and Windows. Ready PR and push to next:
     # everything on Linux, Windows and macOS. Push to main: clippy and the test artifacts on all
     # three, to warm the cache.
     name: Check (${{ matrix.os }})
