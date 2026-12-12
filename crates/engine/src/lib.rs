@@ -106,8 +106,8 @@ pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use trace::DirectDependents;
 pub use workbook::{
-    Copied, Engine, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook, format_preview,
-    is_date_format, tiled_extent, tiled_range,
+    Copied, Engine, MAX_FILL_CELLS, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook,
+    format_preview, is_date_format, tiled_extent, tiled_range,
 };
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
