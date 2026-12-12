@@ -149,11 +149,11 @@ fn a_tiled_paste_over_rows_a_filter_hides_is_refused(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, filtered_book_with_block());
     app.select("D1:E1");
     app.dispatch(actions::Copy);
-    app.select("A2:D3");
+    app.select("A21:D22");
     app.dispatch(actions::Paste);
     assert_eq!(
-        inputs(&mut app, &["A2", "B2", "C2", "D2"]),
-        ["1", "City01", "", ""]
+        inputs(&mut app, &["A21", "B21", "C21", "D21"]),
+        ["20", "City00", "", ""]
     );
     assert!(
         app.notice_texts()
@@ -171,5 +171,116 @@ fn a_tiled_paste_over_visible_rows_of_a_filtered_sheet_fills_them(cx: &mut TestA
     assert_eq!(
         inputs(&mut app, &["A21", "B21", "C21", "D21"]),
         ["a", "b", "a", "b"]
+    );
+}
+
+fn rows_one_to_three_of_three_columns() -> Workbook {
+    book_with(&[
+        ("A1", "1"),
+        ("B1", "2"),
+        ("C1", "3"),
+        ("A2", "4"),
+        ("B2", "5"),
+        ("C2", "6"),
+    ])
+}
+
+#[gpui_kit::test]
+fn a_whole_row_pasted_below_the_data_still_lands(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, rows_one_to_three_of_three_columns());
+    app.select("A1:XFD1");
+    app.dispatch(actions::Copy);
+    app.select("A5:XFD5");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["A5", "B5", "C5", "D5"]),
+        ["1", "2", "3", ""]
+    );
+}
+
+#[gpui_kit::test]
+fn a_whole_row_pasted_over_another_whole_row_lands_once(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, rows_one_to_three_of_three_columns());
+    app.select("A1:XFD1");
+    app.dispatch(actions::Copy);
+    app.select("A2:XFD2");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["A2", "B2", "C2", "D2"]),
+        ["1", "2", "3", ""]
+    );
+    app.undo();
+    assert_eq!(inputs(&mut app, &["A2", "B2", "C2"]), ["4", "5", "6"]);
+}
+
+#[gpui_kit::test]
+fn a_whole_column_pasted_over_another_whole_column_lands_once(cx: &mut TestAppContext) {
+    let mut app = Harness::open(
+        cx,
+        book_with(&[
+            ("A1", "1"),
+            ("A2", "2"),
+            ("A3", "3"),
+            ("C1", "7"),
+            ("C2", "8"),
+            ("C3", "9"),
+        ]),
+    );
+    app.select("A1:A1048576");
+    app.dispatch(actions::Copy);
+    app.select("C1:C1048576");
+    app.dispatch(actions::Paste);
+    assert_eq!(
+        inputs(&mut app, &["C1", "C2", "C3", "C4"]),
+        ["1", "2", "3", ""]
+    );
+}
+
+#[gpui_kit::test]
+fn one_cell_over_a_whole_column_still_lands_in_its_first_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "7")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("C1:C1048576");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("C1"), "7");
+}
+
+fn merged_d3_to_e3() -> Workbook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("merged.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 7.0).unwrap();
+    sheet
+        .merge_range(2, 3, 2, 4, "merged", &rust_xlsxwriter::Format::new())
+        .unwrap();
+    source.save(&path).unwrap();
+    zenkai_engine::open_xlsx(&path).unwrap().workbook
+}
+
+#[gpui_kit::test]
+fn a_selection_that_reaches_a_merged_cell_takes_the_paste_as_it_always_did(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, merged_d3_to_e3());
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("C3:F3");
+    app.dispatch(actions::Paste);
+    assert_eq!(app.input("C3"), "7");
+}
+
+#[gpui_kit::test]
+fn a_copy_that_left_out_hidden_rows_tiles_as_one_block(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, filtered_book_with_block());
+    app.select("A1:B41");
+    app.dispatch(actions::Copy);
+    app.select("A50:B55");
+    app.dispatch(actions::Paste);
+    let cells = ["A50", "A51", "A52", "A53", "A54", "A55"];
+    assert_eq!(
+        inputs(&mut app, &cells),
+        ["Id", "20", "40", "Id", "20", "40"]
     );
 }
