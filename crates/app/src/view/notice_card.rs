@@ -1,24 +1,25 @@
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, bar_button, shortcut_button, with_shortcut_tip};
 use super::notices::{Expiry, Notice, Severity, WARNING_LIFETIME};
 use crate::actions::{CopyNotice, DismissNotice, ShowMessages, ShowWhatsNew, UpdateNow};
-use crate::contrast::readable;
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
-use crate::keymap;
 
 const CARD_WIDTH: f32 = 420.0;
 pub(super) const STATUS_BAR_HEIGHT: f32 = 26.0;
 pub(super) const EDGE_GAP: f32 = 12.0;
 const LONG_TEXT_CHARS: usize = 200;
 const LONG_TEXT_LINES: usize = 4;
-// WCAG AA for a graphic: the warning icon must read on a light popover too.
-const WARNING_ICON_CONTRAST: f32 = 3.0;
+const CARD_PADDING: f32 = 16.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_RADIUS: f32 = 10.0;
 
 struct CardText {
     shown: String,
@@ -79,19 +80,13 @@ pub(super) fn severity_title(severity: Severity) -> SharedString {
     }
 }
 
-pub(super) fn severity_icon(severity: Severity, theme: &Theme) -> (IconName, Hsla) {
+// The triangle, the circle and the info mark tell the severities apart; only the error is
+// coloured.
+pub(super) fn severity_icon(severity: Severity, calm: &Calm) -> (IconName, Hsla) {
     match severity {
-        Severity::Info => (IconName::Info, theme.muted_foreground),
-        Severity::Warning => (
-            IconName::TriangleAlert,
-            readable(
-                theme.warning,
-                theme.popover,
-                theme.foreground,
-                WARNING_ICON_CONTRAST,
-            ),
-        ),
-        Severity::Error => (IconName::CircleX, theme.danger),
+        Severity::Info => (IconName::Info, calm.muted_text),
+        Severity::Warning => (IconName::TriangleAlert, calm.ink),
+        Severity::Error => (IconName::CircleX, calm.danger_text),
     }
 }
 
@@ -162,8 +157,8 @@ impl Workspace {
 
     pub(super) fn render_notice_card(
         &self,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let notice = self.notices.card()?;
         if self.messages.is_some() {
@@ -171,8 +166,8 @@ impl Workspace {
         }
         self.notice_focused
             .set(self.notice_focus.contains_focused(window, cx));
-        let theme = cx.theme();
-        let (icon, color) = severity_icon(notice.severity, theme);
+        let calm = Calm::of(cx);
+        let (icon, color) = severity_icon(notice.severity, &calm);
         let icon = Icon::new(icon).text_color(color);
         let update_available = notice.is_update_available();
         let title = if update_available {
@@ -182,11 +177,84 @@ impl Workspace {
         };
         #[cfg(windows)]
         let (title, icon) =
-            super::update_cards::download_heading(notice.kind, theme, cx).unwrap_or((title, icon));
+            super::update_cards::download_heading(notice.kind, &calm, cx).unwrap_or((title, icon));
         #[cfg(windows)]
-        let download_parts = super::update_cards::download_parts(notice.kind, cx);
+        let download_parts = super::update_cards::download_parts(notice.kind, window, cx);
         #[cfg(not(windows))]
         let download_parts: Vec<AnyElement> = Vec::new();
+        let ring = keyboard_focus(&self.notice_focus, window, cx);
+        let copy = shortcut_button(
+            "notice-copy",
+            t!("notice.copy"),
+            ButtonLook::Compact,
+            window,
+            cx,
+            || Box::new(CopyNotice),
+        );
+        let close = with_shortcut_tip(
+            bar_button(
+                "notice-close",
+                "✕",
+                ButtonLook::Square,
+                window,
+                cx,
+                || Box::new(DismissNotice),
+            )
+            .aria_label(t!("notice.close")),
+            t!("notice.close"),
+            &DismissNotice,
+            cx,
+        );
+        let show_all = needs_show_all(notice).then(|| {
+            shortcut_button(
+                "notice-show-all",
+                t!("notice.show_all"),
+                ButtonLook::Compact,
+                window,
+                cx,
+                || Box::new(ShowMessages),
+            )
+        });
+        let update_buttons = update_available.then(|| {
+            let whats_new = shortcut_button(
+                "update-whats-new",
+                t!("whats_new.name"),
+                ButtonLook::Compact,
+                window,
+                cx,
+                || Box::new(ShowWhatsNew),
+            );
+            let later = shortcut_button(
+                "update-later",
+                t!("update.later"),
+                ButtonLook::Compact,
+                window,
+                cx,
+                || Box::new(DismissNotice),
+            );
+            let now = shortcut_button(
+                "update-now",
+                t!("update.now"),
+                ButtonLook::CompactPrimary,
+                window,
+                cx,
+                || Box::new(UpdateNow),
+            );
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .child(whats_new)
+                .child(later)
+                .child(now)
+        });
+        let card = calm
+            .float(v_flex().id("notice-card"), CARD_RADIUS)
+            .p(rem_px(CARD_PADDING))
+            .gap(rem_px(CARD_GAP))
+            .when(ring, |card| {
+                card.border_color(calm.keyboard_border())
+                    .shadow([calm.lift(), calm.flush_focus()].concat())
+            });
         Some(
             div()
                 .absolute()
@@ -197,9 +265,7 @@ impl Workspace {
                 .flex()
                 .justify_end()
                 .child(
-                    v_flex()
-                        .id("notice-card")
-                        .key_context("NoticeCard")
+                    card.key_context("NoticeCard")
                         .track_focus(&self.notice_focus)
                         .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                             this.notice_hovered = *hovered;
@@ -208,15 +274,6 @@ impl Workspace {
                         .aria_label(format!("{title}: {}", notice.text))
                         .w_full()
                         .max_w(rem_px(CARD_WIDTH))
-                        .gap_2()
-                        .p_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .shadow_lg()
-                        .focus_visible(|card| card.border_color(theme.ring))
                         .child(
                             h_flex()
                                 .gap_2()
@@ -228,36 +285,8 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(title),
                                 )
-                                .child(
-                                    Button::new("notice-copy")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Copy)
-                                        .label(t!("notice.copy"))
-                                        .tooltip(keymap::labeled(
-                                            cx,
-                                            t!("notice.copy"),
-                                            &CopyNotice,
-                                        ))
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(CopyNotice), cx)
-                                        }),
-                                )
-                                .child(
-                                    Button::new("notice-close")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Close)
-                                        .accessibility_label(t!("notice.close"))
-                                        .tooltip(keymap::labeled(
-                                            cx,
-                                            t!("notice.close"),
-                                            &DismissNotice,
-                                        ))
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(DismissNotice), cx)
-                                        }),
-                                ),
+                                .child(copy)
+                                .child(close),
                         )
                         .child(
                             div()
@@ -265,73 +294,8 @@ impl Workspace {
                                 .text_sm()
                                 .child(clamp_text(&notice.text).shown),
                         )
-                        .when(needs_show_all(notice), |card| {
-                            card.child(
-                                h_flex().justify_end().child(
-                                    Button::new("notice-show-all")
-                                        .ghost()
-                                        .small()
-                                        .label(t!("notice.show_all"))
-                                        .tooltip(keymap::labeled(
-                                            cx,
-                                            t!("notice.show_all"),
-                                            &ShowMessages,
-                                        ))
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(ShowMessages), cx)
-                                        }),
-                                ),
-                            )
-                        })
-                        .when(update_available, |card| {
-                            card.child(
-                                h_flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("update-whats-new")
-                                            .ghost()
-                                            .small()
-                                            .label(t!("whats_new.name"))
-                                            .tooltip(keymap::labeled(
-                                                cx,
-                                                t!("whats_new.name"),
-                                                &ShowWhatsNew,
-                                            ))
-                                            .on_click(|_, window, cx| {
-                                                window.dispatch_action(Box::new(ShowWhatsNew), cx)
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("update-later")
-                                            .ghost()
-                                            .small()
-                                            .label(t!("update.later"))
-                                            .tooltip(keymap::labeled(
-                                                cx,
-                                                t!("update.later"),
-                                                &DismissNotice,
-                                            ))
-                                            .on_click(|_, window, cx| {
-                                                window.dispatch_action(Box::new(DismissNotice), cx)
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("update-now")
-                                            .primary()
-                                            .small()
-                                            .label(t!("update.now"))
-                                            .tooltip(keymap::labeled(
-                                                cx,
-                                                t!("update.now"),
-                                                &UpdateNow,
-                                            ))
-                                            .on_click(|_, window, cx| {
-                                                window.dispatch_action(Box::new(UpdateNow), cx)
-                                            }),
-                                    ),
-                            )
-                        })
+                        .children(show_all.map(|button| h_flex().justify_end().child(button)))
+                        .children(update_buttons)
                         .children(download_parts),
                 ),
         )
@@ -340,8 +304,12 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::assets::IconNamed;
+    use gpui_kit::component::Theme;
+
     use super::super::notices::{Lifetime, Notices, Severity};
-    use super::{clamp_text, needs_show_all};
+    use super::{clamp_text, needs_show_all, severity_icon};
+    use crate::calm::Calm;
 
     fn needs(text: &str, detail: Option<&str>) -> bool {
         let mut notices = Notices::default();
@@ -406,5 +374,18 @@ e",
     fn a_text_of_exactly_the_limits_is_not_clamped() {
         assert!(!clamp_text(&"x".repeat(200)).clamped);
         assert!(!clamp_text("a\nb\nc\nd").clamped);
+    }
+
+    #[test]
+    fn only_the_error_icon_is_coloured_and_the_severities_keep_their_own_shape() {
+        for high_contrast in [false, true] {
+            let calm = Calm::new(&Theme::default(), high_contrast);
+            let shown = [Severity::Info, Severity::Warning, Severity::Error]
+                .map(|severity| severity_icon(severity, &calm));
+            let colours = shown.clone().map(|(_, colour)| colour);
+            assert_eq!(colours, [calm.muted_text, calm.ink, calm.danger_text]);
+            let shapes: Vec<_> = shown.into_iter().map(|(icon, _)| icon.path()).collect();
+            assert!(shapes[0] != shapes[1] && shapes[1] != shapes[2] && shapes[0] != shapes[2]);
+        }
     }
 }

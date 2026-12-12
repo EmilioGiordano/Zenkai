@@ -1,6 +1,6 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
@@ -103,14 +103,13 @@ impl Workspace {
             || Box::new(CloseMessages),
         )
         .aria_label(t!("gen.close"));
-        let theme = cx.theme();
         let chosen = self.notices.index_of(panel.selected);
         let rows: Vec<_> = self
             .notices
             .newest_first()
             .enumerate()
             .map(|(index, notice)| {
-                let (icon, color) = severity_icon(notice.severity, theme);
+                let (icon, color) = severity_icon(notice.severity, &calm);
                 let selected = index == chosen;
                 let id = notice.id();
                 list_option(

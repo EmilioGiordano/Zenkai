@@ -1,17 +1,18 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
+use super::dialog_button::{ButtonLook, shortcut_button};
 use super::notices::NoticeKind;
 use crate::actions::{
     CancelUpdate, DismissNotice, OpenInstallPage, OpenReleases, RestartToUpdate, ShowWhatsNew,
     UpdateNow,
 };
+use crate::calm::Calm;
 use crate::keymap;
 use crate::updates::{self, DownloadPhase};
 
@@ -29,7 +30,7 @@ fn megabytes(bytes: u64) -> String {
 
 pub(super) fn download_heading(
     kind: NoticeKind,
-    theme: &Theme,
+    calm: &Calm,
     cx: &App,
 ) -> Option<(SharedString, Icon)> {
     match kind {
@@ -44,39 +45,51 @@ pub(super) fn download_heading(
             };
             Some((
                 t!("update.downloading_title", version = version).into(),
-                Icon::new(IconName::Download).text_color(theme.muted_foreground),
+                Icon::new(IconName::Download).text_color(calm.muted_text),
             ))
         }
         NoticeKind::UpdateReady(_) => Some((
             t!("update.ready_title").into(),
-            Icon::new(IconName::CircleCheck).text_color(theme.success),
+            Icon::new(IconName::CircleCheck).text_color(calm.ink),
         )),
         NoticeKind::UpdateNotVerified(_) => Some((
             t!("update.not_verified_title").into(),
-            Icon::new(IconName::TriangleAlert).text_color(theme.warning),
+            Icon::new(IconName::TriangleAlert).text_color(calm.ink),
         )),
         NoticeKind::UpdateBlocked(_) | NoticeKind::UpdateNotInstalled => Some((
             t!("update.blocked_title").into(),
-            Icon::new(IconName::TriangleAlert).text_color(theme.warning),
+            Icon::new(IconName::TriangleAlert).text_color(calm.ink),
         )),
         NoticeKind::Updated(version) => Some((
             t!("update.updated_title", version = version).into(),
-            Icon::new(IconName::CircleCheck).text_color(theme.success),
+            Icon::new(IconName::CircleCheck).text_color(calm.ink),
         )),
         NoticeKind::Plain | NoticeKind::UpdateAvailable(_) => None,
     }
 }
 
-fn later_button(cx: &App) -> Button {
-    Button::new("update-later")
-        .ghost()
-        .small()
-        .label(t!("update.later"))
-        .tooltip(keymap::labeled(cx, t!("update.later"), &DismissNotice))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(DismissNotice), cx))
+fn later_button(window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    shortcut_button(
+        "update-later",
+        t!("update.later"),
+        ButtonLook::Compact,
+        window,
+        cx,
+        || Box::new(DismissNotice),
+    )
 }
 
-fn button_row(buttons: Vec<Button>) -> AnyElement {
+fn primary_button(
+    id: &'static str,
+    label: &str,
+    action: fn() -> Box<dyn Action>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    shortcut_button(id, label, ButtonLook::CompactPrimary, window, cx, action)
+}
+
+fn button_row(buttons: Vec<Stateful<Div>>) -> AnyElement {
     h_flex()
         .justify_end()
         .gap_2()
@@ -84,14 +97,21 @@ fn button_row(buttons: Vec<Button>) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn download_parts(kind: NoticeKind, cx: &App) -> Vec<AnyElement> {
+pub(super) fn download_parts(
+    kind: NoticeKind,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
     match kind {
         NoticeKind::UpdateDownloading(_) => {
-            let cancel = Button::new("update-cancel")
-                .small()
-                .label(t!("update.cancel"))
-                .tooltip(keymap::labeled(cx, t!("update.cancel"), &CancelUpdate))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(CancelUpdate), cx));
+            let cancel = shortcut_button(
+                "update-cancel",
+                t!("update.cancel"),
+                ButtonLook::Compact,
+                window,
+                cx,
+                || Box::new(CancelUpdate),
+            );
             let mut parts: Vec<AnyElement> = render_progress(updates::download_phase(cx), cx)
                 .into_iter()
                 .collect();
@@ -99,61 +119,55 @@ pub(super) fn download_parts(kind: NoticeKind, cx: &App) -> Vec<AnyElement> {
             parts
         }
         NoticeKind::UpdateReady(_) => {
-            let restart = Button::new("update-restart-now")
-                .primary()
-                .small()
-                .label(t!("update.restart_now"))
-                .tooltip(keymap::labeled(
-                    cx,
-                    t!("update.restart_now"),
-                    &RestartToUpdate,
-                ))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(RestartToUpdate), cx));
-            vec![button_row(vec![later_button(cx), restart])]
+            let restart = primary_button(
+                "update-restart-now",
+                t!("update.restart_now"),
+                || Box::new(RestartToUpdate),
+                window,
+                cx,
+            );
+            vec![button_row(vec![later_button(window, cx), restart])]
         }
         NoticeKind::UpdateBlocked(_) => {
-            let releases = Button::new("update-open-releases")
-                .primary()
-                .small()
-                .label(t!("update.open_releases"))
-                .tooltip(keymap::labeled(
-                    cx,
-                    t!("update.open_releases"),
-                    &OpenReleases,
-                ))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReleases), cx));
-            vec![button_row(vec![later_button(cx), releases])]
+            let releases = primary_button(
+                "update-open-releases",
+                t!("update.open_releases"),
+                || Box::new(OpenReleases),
+                window,
+                cx,
+            );
+            vec![button_row(vec![later_button(window, cx), releases])]
         }
         NoticeKind::UpdateNotInstalled => {
-            let install = Button::new("update-open-install-page")
-                .primary()
-                .small()
-                .label(t!("update.open_install_page"))
-                .tooltip(keymap::labeled(
-                    cx,
-                    t!("update.open_install_page"),
-                    &OpenInstallPage,
-                ))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInstallPage), cx));
-            vec![button_row(vec![later_button(cx), install])]
+            let install = primary_button(
+                "update-open-install-page",
+                t!("update.open_install_page"),
+                || Box::new(OpenInstallPage),
+                window,
+                cx,
+            );
+            vec![button_row(vec![later_button(window, cx), install])]
         }
         NoticeKind::Updated(_) => {
-            let notes = Button::new("update-whats-new")
-                .ghost()
-                .small()
-                .label(t!("whats_new.name"))
-                .tooltip(keymap::labeled(cx, t!("whats_new.name"), &ShowWhatsNew))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowWhatsNew), cx));
+            let notes = shortcut_button(
+                "update-whats-new",
+                t!("whats_new.name"),
+                ButtonLook::Compact,
+                window,
+                cx,
+                || Box::new(ShowWhatsNew),
+            );
             vec![button_row(vec![notes])]
         }
         NoticeKind::UpdateNotVerified(_) => {
-            let again = Button::new("update-try-again")
-                .primary()
-                .small()
-                .label(t!("update.try_again"))
-                .tooltip(keymap::labeled(cx, t!("update.try_again"), &UpdateNow))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(UpdateNow), cx));
-            vec![button_row(vec![later_button(cx), again])]
+            let again = primary_button(
+                "update-try-again",
+                t!("update.try_again"),
+                || Box::new(UpdateNow),
+                window,
+                cx,
+            );
+            vec![button_row(vec![later_button(window, cx), again])]
         }
         NoticeKind::Plain | NoticeKind::UpdateAvailable(_) => Vec::new(),
     }
@@ -191,7 +205,8 @@ fn restart_status(cx: &App) -> AnyElement {
         .gap_1()
         .items_center()
         .cursor_pointer()
-        .text_color(cx.theme().primary)
+        .text_color(Calm::of(cx).ink)
+        .underline()
         .tooltip(|window, cx| {
             Tooltip::new(keymap::labeled(
                 cx,
@@ -239,7 +254,7 @@ fn render_progress(phase: DownloadPhase, cx: &App) -> Option<AnyElement> {
                 h_flex()
                     .justify_between()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(Calm::of(cx).muted_text)
                     .child(size)
                     .children(shown_percent),
             )

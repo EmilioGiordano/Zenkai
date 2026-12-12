@@ -1,6 +1,5 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 use zenkai_agent::tools::{shown_entry, shown_text};
 use zenkai_grid::PENDING_COLOR;
@@ -8,12 +7,18 @@ use zenkai_i18n::t;
 use zenkai_types::{CellRef, Range, SheetId, WorkbookId};
 
 use super::Workspace;
+use super::dialog_button::{ButtonLook, bar_button, click_button, in_place};
 use crate::actions::*;
 use crate::agent_review::{CellChange, reject_unchanged};
+use crate::calm::Calm;
 use crate::interface_scale::rem_px;
 use crate::keymap;
 
 const POPOVER_WIDTH: f32 = 300.0;
+const POPOVER_PADDING: f32 = 12.0;
+const POPOVER_RADIUS: f32 = 8.0;
+const BAR_RADIUS: f32 = 8.0;
+const AMBER_BAR: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resolution {
@@ -186,6 +191,18 @@ impl Workspace {
             });
         }
         self.sync_review_marks(cx);
+        self.release_review_focus(window, cx);
+    }
+
+    // A button of the bar that held the focus goes away with the bar; the grid takes it.
+    pub(super) fn release_review_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .documents
+            .active()
+            .is_some_and(|document| document.review.current().is_some());
+        if !shown && self.review_focus.contains_focused(window, cx) {
+            window.focus(&self.grid.focus_handle(cx), cx);
+        }
     }
 
     pub(super) fn keep_review_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,7 +221,11 @@ impl Workspace {
         self.resolve_all_review(Resolution::Reject, window, cx)
     }
 
-    pub(super) fn render_agent_review(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_agent_review(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let document = self.documents.active()?;
         let batch = document.review.current()?;
         let position = document.review.position()?;
@@ -220,87 +241,85 @@ impl Workspace {
         } else {
             t!("review.progress", position = position, total = total)
         };
-        let theme = cx.theme();
+        let headline = t!(
+            "review.headline",
+            count = total,
+            agent = batch.agent,
+            sheet = shown_text(&batch.sheet_name)
+        );
+        let undo_hint = t!("review.undo_hint", description = batch.description);
+        let calm = Calm::of(cx);
         let amber: Hsla = rgb(PENDING_COLOR).into();
+        let previous = bar_button(
+            "review-previous",
+            keymap::labeled(cx, t!("review.previous"), &PreviousAgentChange),
+            ButtonLook::Compact,
+            window,
+            cx,
+            || Box::new(PreviousAgentChange),
+        );
+        let next = bar_button(
+            "review-next",
+            keymap::labeled(cx, t!("review.next"), &NextAgentChange),
+            ButtonLook::Compact,
+            window,
+            cx,
+            || Box::new(NextAgentChange),
+        );
+        let reject_all = bar_button(
+            "review-reject-all",
+            keymap::labeled(cx, t!("review.reject_all"), &RejectAllAgentChanges),
+            ButtonLook::Compact,
+            window,
+            cx,
+            || Box::new(RejectAllAgentChanges),
+        );
+        let keep_all = bar_button(
+            "review-keep-all",
+            keymap::labeled(cx, t!("review.keep_all"), &KeepAllAgentChanges),
+            ButtonLook::CompactPrimary,
+            window,
+            cx,
+            || Box::new(KeepAllAgentChanges),
+        );
+        let bar = h_flex().id("agent-review");
         Some(
-            h_flex()
-                .id("agent-review")
+            in_place(bar)
                 .role(Role::Region)
                 .aria_label(t!("review.region"))
-                .flex_wrap()
-                .items_center()
-                .gap_3()
+                .track_focus(&self.review_focus)
                 .mx_3()
                 .mt_2()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .border_l_4()
-                .border_color(amber)
-                .bg(theme.secondary)
+                .rounded(rem_px(BAR_RADIUS))
+                .overflow_hidden()
+                .border_1()
+                .border_color(calm.hairline)
+                .bg(calm.row_wash)
+                .text_color(calm.ink)
+                .child(div().w(px(AMBER_BAR)).flex_none().bg(amber))
                 .child(
-                    v_flex()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(t!(
-                            "review.headline",
-                            count = total,
-                            agent = batch.agent,
-                            sheet = shown_text(&batch.sheet_name)
-                        )))
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(t!("review.undo_hint", description = batch.description)),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(progress),
-                )
-                .child(
-                    Button::new("review-previous")
-                        .label(keymap::labeled(
-                            cx,
-                            t!("review.previous"),
-                            &PreviousAgentChange,
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(PreviousAgentChange), cx)
-                        }),
-                )
-                .child(
-                    Button::new("review-next")
-                        .label(keymap::labeled(cx, t!("review.next"), &NextAgentChange))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(NextAgentChange), cx)
-                        }),
-                )
-                .child(
-                    Button::new("review-reject-all")
-                        .label(keymap::labeled(
-                            cx,
-                            t!("review.reject_all"),
-                            &RejectAllAgentChanges,
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(RejectAllAgentChanges), cx)
-                        }),
-                )
-                .child(
-                    Button::new("review-keep-all")
-                        .primary()
-                        .label(keymap::labeled(
-                            cx,
-                            t!("review.keep_all"),
-                            &KeepAllAgentChanges,
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(KeepAllAgentChanges), cx)
-                        }),
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(headline))
+                                .child(
+                                    div().text_sm().text_color(calm.muted_text).child(undo_hint),
+                                ),
+                        )
+                        .child(div().text_sm().text_color(calm.muted_text).child(progress))
+                        .child(previous)
+                        .child(next)
+                        .child(reject_all)
+                        .child(keep_all),
                 ),
         )
     }
@@ -318,24 +337,33 @@ impl Workspace {
         let (batch, change) = document.review.find(cell)?;
         let corner = grid.active_cell_corner()?;
         let agent = batch.agent.clone();
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let reject = click_button(
+            "review-reject",
+            keymap::labeled(cx, t!("review.reject"), &RejectAgentChange),
+            ButtonLook::Compact,
+            &calm,
+            || Box::new(RejectAgentChange),
+        );
+        let keep = click_button(
+            "review-keep",
+            keymap::labeled(cx, t!("review.keep"), &KeepAgentChange),
+            ButtonLook::CompactPrimary,
+            &calm,
+            || Box::new(KeepAgentChange),
+        );
         Some(
-            v_flex()
-                .id("review-popover")
+            calm.float(v_flex().id("review-popover"), POPOVER_RADIUS)
                 .role(Role::Dialog)
                 .aria_label(t!("review.popover", cell = cell.pos))
                 .absolute()
                 .left(corner.x)
                 .top(corner.y + px(2.0))
                 .w(rem_px(POPOVER_WIDTH))
-                .p_3()
+                .p(rem_px(POPOVER_PADDING))
                 .gap_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(t!(
+                .child(div().text_xs().text_color(calm.muted_text).child(t!(
                     "review.changed_by",
                     cell = cell.pos,
                     agent = agent
@@ -343,40 +371,21 @@ impl Workspace {
                 .child(
                     v_flex()
                         .gap_1()
-                        .font_family(theme.mono_font_family.clone())
+                        .font_family(mono)
                         .text_sm()
                         .child(
                             div()
-                                .text_color(theme.danger)
+                                .text_color(calm.muted_text)
                                 .line_through()
                                 .child(t!("review.was", value = shown_input(&change.old))),
                         )
                         .child(
                             div()
-                                .text_color(theme.success)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(t!("review.now", value = shown_input(&change.new))),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("review-reject")
-                                .label(keymap::labeled(cx, t!("review.reject"), &RejectAgentChange))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(RejectAgentChange), cx)
-                                }),
-                        )
-                        .child(
-                            Button::new("review-keep")
-                                .primary()
-                                .label(keymap::labeled(cx, t!("review.keep"), &KeepAgentChange))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(KeepAgentChange), cx)
-                                }),
-                        ),
-                ),
+                .child(h_flex().justify_end().gap_2().child(reject).child(keep)),
         )
     }
 }
