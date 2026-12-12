@@ -96,6 +96,7 @@ mod paste_special_render;
 mod paste_special_run;
 mod paste_special_warning;
 mod paste_special_write;
+mod paste_tiled;
 mod pdfs;
 #[cfg(test)]
 mod region_paths;
@@ -239,6 +240,7 @@ use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
 use paste_special_dialog::PasteSpecialDialog;
+use paste_tiled::Tiling;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
@@ -3008,9 +3010,22 @@ impl Workspace {
         };
         let origin = self.grid.read(cx).selection().active;
         let internal = self.clipboard_source.take_if(|clip| clip.text == text);
-        if internal
-            .as_ref()
-            .is_some_and(|clip| clip.runs_past_the_edge_at(origin))
+        let tiling = match &internal {
+            Some(clip) => self.tiling_of(clip, selection, cx),
+            None => Tiling::Once,
+        };
+        if matches!(tiling, Tiling::Stop) {
+            self.clipboard_source = internal;
+            return;
+        }
+        let tiled = match tiling {
+            Tiling::Over(target) => Some(target),
+            Tiling::Once | Tiling::Stop => None,
+        };
+        if tiled.is_none()
+            && internal
+                .as_ref()
+                .is_some_and(|clip| clip.runs_past_the_edge_at(origin))
         {
             self.clipboard_source = internal;
             self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
@@ -3042,7 +3057,7 @@ impl Workspace {
             self.grid.read(cx).layout(),
             selection,
             (height, width),
-            Range::new(origin, end),
+            tiled.unwrap_or_else(|| Range::new(origin, end)),
             action,
         );
         match route {
@@ -3056,6 +3071,10 @@ impl Workspace {
                 return;
             }
             PasteRoute::Plain => {}
+        }
+        if let (Some(clip), Some(target)) = (internal.clone(), tiled) {
+            self.paste_tiled(clip, target, window, cx);
+            return;
         }
         if let Some(rows) = external {
             self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));

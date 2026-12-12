@@ -337,7 +337,7 @@ impl Workspace {
     }
 }
 
-fn refusal_text(refusal: Refusal) -> SharedString {
+pub(super) fn refusal_text(refusal: Refusal) -> SharedString {
     match refusal {
         Refusal::PastSheetEdge => t!("notice.paste_past_sheet_edge").into(),
         Refusal::TransposeBlocked => t!("notice.paste_special_transpose_overlap").into(),
