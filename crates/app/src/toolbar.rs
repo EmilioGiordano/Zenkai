@@ -39,6 +39,94 @@ fn tool(
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
+// gpui-component's Button takes a role and a toggled state but not a position in the set (#529).
+fn exclusive_choice(button: Button, checked: bool) -> Button {
+    button
+        .role(Role::RadioButton)
+        .toggled(checked)
+        .selected(checked)
+}
+
+fn horizontal_alignment(cx: &App, align: HAlign) -> [Button; 4] {
+    [
+        exclusive_choice(
+            tool(
+                cx,
+                "align-left",
+                IconName::TextAlignStart,
+                t!("toolbar.align_left"),
+                AlignLeft,
+            ),
+            align == HAlign::Left,
+        ),
+        exclusive_choice(
+            tool(
+                cx,
+                "align-center",
+                IconName::TextAlignCenter,
+                t!("toolbar.align_center"),
+                AlignCenter,
+            ),
+            align == HAlign::Center,
+        ),
+        exclusive_choice(
+            tool(
+                cx,
+                "align-right",
+                IconName::TextAlignEnd,
+                t!("toolbar.align_right"),
+                AlignRight,
+            ),
+            align == HAlign::Right,
+        ),
+        exclusive_choice(
+            tool(
+                cx,
+                "align-center-across-selection",
+                IconName::UnfoldHorizontal,
+                t!("toolbar.align_center_across_selection"),
+                AlignCenterAcrossSelection,
+            ),
+            align == HAlign::CenterContinuous,
+        ),
+    ]
+}
+
+fn vertical_alignment(cx: &App, valign: VAlign) -> [Button; 3] {
+    [
+        exclusive_choice(
+            tool(
+                cx,
+                "align-top",
+                IconName::AlignVerticalJustifyStart,
+                t!("toolbar.align_top"),
+                AlignTop,
+            ),
+            valign == VAlign::Top,
+        ),
+        exclusive_choice(
+            tool(
+                cx,
+                "align-middle",
+                IconName::AlignVerticalJustifyCenter,
+                t!("toolbar.align_middle"),
+                AlignMiddle,
+            ),
+            valign == VAlign::Center,
+        ),
+        exclusive_choice(
+            tool(
+                cx,
+                "align-bottom",
+                IconName::AlignVerticalJustifyEnd,
+                t!("toolbar.align_bottom"),
+                AlignBottom,
+            ),
+            valign == VAlign::Bottom,
+        ),
+    ]
+}
+
 fn separator(cx: &App) -> Div {
     div()
         .w(px(1.0))
@@ -375,6 +463,8 @@ pub fn render(
         scale != InterfaceScale::default(),
     );
     let show = |id: &str| !moved.contains(&id);
+    let [left, center, right, center_across_selection] = horizontal_alignment(cx, style.align);
+    let [top, middle, bottom] = vertical_alignment(cx, style.valign);
     // In toolbar order; a separator shows only with a shown control on both sides.
     let items: Vec<Control> = vec![
         Control::button(
@@ -467,91 +557,17 @@ pub fn render(
                 .into_any_element(),
         ),
         Control::gap("sep4", separator(cx).into_any_element()),
-        Control::button(
-            "align-left",
-            tool(
-                cx,
-                "align-left",
-                IconName::TextAlignStart,
-                t!("toolbar.align_left"),
-                AlignLeft,
-            )
-            .selected(style.align == HAlign::Left)
-            .into_any_element(),
-        ),
-        Control::button(
-            "align-center",
-            tool(
-                cx,
-                "align-center",
-                IconName::TextAlignCenter,
-                t!("toolbar.align_center"),
-                AlignCenter,
-            )
-            .selected(style.align == HAlign::Center)
-            .into_any_element(),
-        ),
-        Control::button(
-            "align-right",
-            tool(
-                cx,
-                "align-right",
-                IconName::TextAlignEnd,
-                t!("toolbar.align_right"),
-                AlignRight,
-            )
-            .selected(style.align == HAlign::Right)
-            .into_any_element(),
-        ),
+        Control::button("align-left", left.into_any_element()),
+        Control::button("align-center", center.into_any_element()),
+        Control::button("align-right", right.into_any_element()),
         Control::button(
             "align-center-across-selection",
-            tool(
-                cx,
-                "align-center-across-selection",
-                IconName::UnfoldHorizontal,
-                t!("toolbar.align_center_across_selection"),
-                AlignCenterAcrossSelection,
-            )
-            .selected(style.align == HAlign::CenterContinuous)
-            .into_any_element(),
+            center_across_selection.into_any_element(),
         ),
         Control::gap("sep5", separator(cx).into_any_element()),
-        Control::button(
-            "align-top",
-            tool(
-                cx,
-                "align-top",
-                IconName::AlignVerticalJustifyStart,
-                t!("toolbar.align_top"),
-                AlignTop,
-            )
-            .selected(style.valign == VAlign::Top)
-            .into_any_element(),
-        ),
-        Control::button(
-            "align-middle",
-            tool(
-                cx,
-                "align-middle",
-                IconName::AlignVerticalJustifyCenter,
-                t!("toolbar.align_middle"),
-                AlignMiddle,
-            )
-            .selected(style.valign == VAlign::Center)
-            .into_any_element(),
-        ),
-        Control::button(
-            "align-bottom",
-            tool(
-                cx,
-                "align-bottom",
-                IconName::AlignVerticalJustifyEnd,
-                t!("toolbar.align_bottom"),
-                AlignBottom,
-            )
-            .selected(style.valign == VAlign::Bottom)
-            .into_any_element(),
-        ),
+        Control::button("align-top", top.into_any_element()),
+        Control::button("align-middle", middle.into_any_element()),
+        Control::button("align-bottom", bottom.into_any_element()),
         Control::button(
             "wrap",
             tool(
@@ -786,12 +802,46 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::base::Selectable;
     use gpui_kit::component::Theme;
+    use gpui_kit::component::button::Button;
     use gpui_kit::component::menu::PopupMenuItem;
-    use gpui_kit::{Action, px};
+    use gpui_kit::{Action, TestAppContext, px};
+    use zenkai_types::{HAlign, VAlign};
 
-    use super::{aggregate_rows, menu_items, overflow, ring_layers};
+    use super::{
+        aggregate_rows, horizontal_alignment, menu_items, overflow, ring_layers, vertical_alignment,
+    };
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
+
+    fn pressed_flags(buttons: &[Button]) -> Vec<bool> {
+        buttons.iter().map(Selectable::is_selected).collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_horizontal_group_presses_only_the_button_of_the_cells_alignment(
+        cx: &mut TestAppContext,
+    ) {
+        let pressed = |align| cx.update(|cx| pressed_flags(&horizontal_alignment(cx, align)));
+        assert_eq!(pressed(HAlign::Left), [true, false, false, false]);
+        assert_eq!(pressed(HAlign::Center), [false, true, false, false]);
+        assert_eq!(pressed(HAlign::Right), [false, false, true, false]);
+        assert_eq!(
+            pressed(HAlign::CenterContinuous),
+            [false, false, false, true]
+        );
+        assert_eq!(pressed(HAlign::General), [false; 4]);
+    }
+
+    #[gpui_kit::test]
+    fn the_vertical_group_presses_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
+        let pressed = |valign| cx.update(|cx| pressed_flags(&vertical_alignment(cx, valign)));
+        assert_eq!(pressed(VAlign::Top), [true, false, false]);
+        assert_eq!(pressed(VAlign::Center), [false, true, false]);
+        assert_eq!(pressed(VAlign::Bottom), [false, false, true]);
+        assert_eq!(pressed(VAlign::Justify), [false; 3]);
+        assert_eq!(pressed(VAlign::Distributed), [false; 3]);
+    }
 
     #[test]
     fn the_menu_rows_run_the_five_functions_in_excels_order() {
