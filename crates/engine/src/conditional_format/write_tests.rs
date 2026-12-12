@@ -75,7 +75,7 @@ fn cancel_after(stop_at: usize) -> impl Fn() -> bool {
 }
 
 #[test]
-fn a_cancel_anywhere_in_a_clear_leaves_the_rules_and_the_history_as_they_were() {
+fn a_cancel_anywhere_in_a_clear_leaves_the_rules_undo_and_redo_as_they_were() {
     let mut book = many_rules();
     let (before, depth) = (sheet_state(&book), book.undo_depth());
     let checks = Cell::new(0);
@@ -87,25 +87,30 @@ fn a_cancel_anywhere_in_a_clear_leaves_the_rules_and_the_history_as_they_were() 
         .unwrap();
     // One check per rule the plan reads and one per change the write makes.
     assert_eq!(checks.get(), 30 + 30);
+    let cleared = sheet_state(&book);
     book.undo().unwrap();
     assert_eq!(sheet_state(&book), before);
 
     for stop_at in 0..checks.get() {
-        let cleared = book.clear_rules(SHEET, &areas("A1:A3"), cancel_after(stop_at));
+        let stopped = book.clear_rules(SHEET, &areas("A1:A3"), cancel_after(stop_at));
         assert!(
-            matches!(cleared, Err(EngineError::Cancelled)),
+            matches!(stopped, Err(EngineError::Cancelled)),
             "cancel after {stop_at} checks"
         );
         assert_eq!(sheet_state(&book), before, "cancel after {stop_at} checks");
         assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
+        assert!(book.model.can_redo(), "cancel after {stop_at} checks");
     }
+    book.redo().unwrap();
+    assert_eq!(
+        sheet_state(&book),
+        cleared,
+        "the undone clear is still there to redo"
+    );
+    book.undo().unwrap();
     book.undo().unwrap();
     let rules = &book.model.get_model().workbook.worksheets[0].conditional_formatting;
-    assert_eq!(
-        rules.len(),
-        29,
-        "the step undo takes back is still the last add"
-    );
+    assert_eq!(rules.len(), 29, "the step before is still the last add");
 }
 
 #[test]

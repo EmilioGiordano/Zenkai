@@ -231,7 +231,8 @@ impl Workbook {
         Ok(self.clear_plan(sheet, selection, &cancelled)?.outlook)
     }
 
-    // A cancel takes back what was already changed, so it leaves no undo step.
+    // One undo step evaluated once at its end. A cancel takes back what was already changed
+    // and records nothing, so the redo list is kept.
     pub fn clear_rules(
         &mut self,
         sheet: SheetId,
@@ -242,38 +243,29 @@ impl Workbook {
         if plan.changes.is_empty() {
             return Ok(plan.outlook);
         }
-        let depth = self.undo_depth();
-        // From the last rule back, so a removal never moves a rule still to change.
-        let written = self.as_one_undo_step(|book| {
-            book.model.edit_keeping_cells(|model| {
-                // Each change alone evaluates every rule of the workbook again; paused, the
-                // step evaluates them once when it ends.
-                let resumed = !model.is_evaluation_paused();
-                model.pause_evaluation();
-                let changed = plan.changes.iter().rev().try_for_each(|change| {
-                    if cancelled() {
-                        return Err(EngineError::Cancelled);
-                    }
-                    match change {
-                        RuleChange::Remove(index) => {
-                            model.delete_conditional_formatting(sheet.0, *index)
-                        }
-                        RuleChange::Trim(index, range) => {
-                            model.set_conditional_formatting_range(sheet.0, *index, range)
-                        }
-                    }
-                    .map_err(rejected)
-                });
-                if resumed {
-                    model.resume_evaluation();
+        self.model.edit_keeping_cells(|model| {
+            model.begin_edit_group().map_err(rejected)?;
+            // From the last rule back, so a removal never moves a rule still to change.
+            let changed = plan.changes.iter().rev().try_for_each(|change| {
+                if cancelled() {
+                    return Err(EngineError::Cancelled);
                 }
-                changed
-            })
-        });
-        if matches!(written, Err(EngineError::Cancelled)) {
-            self.take_back_past(depth)?;
-        }
-        written?;
+                match change {
+                    RuleChange::Remove(index) => {
+                        model.delete_conditional_formatting(sheet.0, *index)
+                    }
+                    RuleChange::Trim(index, range) => {
+                        model.set_conditional_formatting_range(sheet.0, *index, range)
+                    }
+                }
+                .map_err(rejected)
+            });
+            let ended = match changed {
+                Err(EngineError::Cancelled) => model.abandon_edit_group(),
+                _ => model.end_edit_group(),
+            };
+            ended.map_err(rejected).and(changed)
+        })?;
         self.model.count_style_edit();
         Ok(plan.outlook)
     }
