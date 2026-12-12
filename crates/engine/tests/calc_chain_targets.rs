@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
 
-use rust_xlsxwriter::{Format, Image, Note, Workbook as Source};
+use rust_xlsxwriter::{Format, Image, Note, Table, Workbook as Source};
 use zenkai_engine::{
     Engine, SaveTarget, Workbook, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
@@ -26,7 +26,8 @@ const CHAIN_CONTENT_TYPE: &str =
 
 type Entries = Vec<(String, Vec<u8>)>;
 
-// Data holds shared strings, one of them bold; Notes, never edited, a note and a picture.
+// Data holds shared strings, one of them bold; Notes, never edited, a note, a picture and a
+// table.
 fn base_file(path: &Path) {
     let mut book = Source::new();
     let bold = Format::new().set_bold();
@@ -42,6 +43,9 @@ fn base_file(path: &Path) {
     notes
         .insert_image(2, 2, &Image::new_from_buffer(&PIXEL_PNG).unwrap())
         .unwrap();
+    notes.write_string(0, 3, "Name").unwrap();
+    notes.write_string(0, 4, "Size").unwrap();
+    notes.add_table(0, 3, 2, 4, &Table::new()).unwrap();
     book.save(path).unwrap();
 }
 
@@ -152,6 +156,37 @@ fn chain_relationships(entries: &Entries) -> usize {
     text_of(entries, RELS_PART).matches(CHAIN_TYPE).count()
 }
 
+// Every part and content type of the crafted file is still there, and no calcChain
+// relationship is.
+fn only_the_relationship_lost(crafted: &Entries, saved: &Entries, case: &str) {
+    let missing: Vec<_> = names(crafted).difference(&names(saved)).cloned().collect();
+    assert!(missing.is_empty(), "{case}: lost {missing:?}");
+    let types = |entries: &Entries| overrides(&text_of(entries, CONTENT_TYPES_PART));
+    let lost: Vec<_> = types(crafted).difference(&types(saved)).cloned().collect();
+    assert!(lost.is_empty(), "{case}: lost the types of {lost:?}");
+    assert_eq!(chain_relationships(saved), 0, "{case}");
+}
+
+fn renamed(entries: Entries, from: &str, to: &str) -> Entries {
+    assert!(entries.iter().any(|(name, _)| name == from), "{from}");
+    entries
+        .into_iter()
+        .map(|(name, bytes)| match name == from {
+            true => (to.to_string(), bytes),
+            false => (name, bytes),
+        })
+        .collect()
+}
+
+fn with_override(entries: Entries, part: &str, content_type: &str) -> Entries {
+    replaced(entries, CONTENT_TYPES_PART, |text| {
+        text.replace(
+            "</Types>",
+            &format!(r#"<Override PartName="/{part}" ContentType="{content_type}"/></Types>"#),
+        )
+    })
+}
+
 #[test]
 fn a_chain_naming_another_part_loses_only_its_relationship() {
     let dir = tempfile::tempdir().unwrap();
@@ -190,21 +225,7 @@ fn a_chain_naming_another_part_loses_only_its_relationship() {
             let crafted = with_chain_relationship(parts.clone(), target);
             write_entries(&document, &crafted);
             let saved = saved_after_edit(&document, edit, target);
-            let missing: Vec<_> = names(&crafted)
-                .difference(&names(&saved))
-                .cloned()
-                .collect();
-            assert!(missing.is_empty(), "{target}, {edit}: lost {missing:?}");
-            let types = |entries: &Entries| overrides(&text_of(entries, CONTENT_TYPES_PART));
-            let lost: Vec<_> = types(&crafted)
-                .difference(&types(&saved))
-                .cloned()
-                .collect();
-            assert!(
-                lost.is_empty(),
-                "{target}, {edit}: lost the types of {lost:?}"
-            );
-            assert_eq!(chain_relationships(&saved), 0, "{target}, {edit}");
+            only_the_relationship_lost(&crafted, &saved, &format!("{target}, {edit}"));
         }
     }
 }
@@ -215,14 +236,7 @@ fn a_real_chain_is_left_out_with_its_content_type() {
     let plain = dir.path().join("plain.xlsx");
     base_file(&plain);
     let mut crafted = with_chain_relationship(entries(&plain), "calcChain.xml");
-    crafted = replaced(crafted, CONTENT_TYPES_PART, |text| {
-        text.replace(
-            "</Types>",
-            &format!(
-                r#"<Override PartName="/{CHAIN_PART}" ContentType="{CHAIN_CONTENT_TYPE}"/></Types>"#
-            ),
-        )
-    });
+    crafted = with_override(crafted, CHAIN_PART, CHAIN_CONTENT_TYPE);
     crafted.push((
         CHAIN_PART.to_string(),
         br#"<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="B1" i="1"/></calcChain>"#.to_vec(),
@@ -239,5 +253,86 @@ fn a_real_chain_is_left_out_with_its_content_type() {
         kept_types.remove(&format!("/{CHAIN_PART}"));
         assert_eq!(types, kept_types, "{edit}");
         assert_eq!(chain_relationships(&saved), 0, "{edit}");
+    }
+}
+
+// A hostile file can spell an entry name so it differs from the target that names it. A file
+// no reader opens has nothing a save could lose; one that opens must keep every part.
+#[test]
+fn a_chain_naming_a_part_through_an_unusual_entry_name_loses_only_its_relationship() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain.xlsx");
+    base_file(&plain);
+    let parts = entries(&plain);
+    let cases = [
+        (
+            "xl/comments1.xml",
+            "xl/a/../comments1.xml",
+            "a/../comments1.xml",
+        ),
+        (
+            "xl/theme/theme1.xml",
+            "xl/./theme/theme1.xml",
+            "./theme/theme1.xml",
+        ),
+        (
+            "xl/tables/table1.xml",
+            "xl//tables/table1.xml",
+            "/xl//tables/table1.xml",
+        ),
+    ];
+    let mut saved_cases = Vec::new();
+    for (from, to, target) in cases {
+        for edit in ["99", "kiwi"] {
+            let document = dir.path().join("book.xlsx");
+            let crafted = with_chain_relationship(renamed(parts.clone(), from, to), target);
+            write_entries(&document, &crafted);
+            if open_xlsx(&document).is_err() {
+                continue;
+            }
+            let saved = saved_after_edit(&document, edit, to);
+            only_the_relationship_lost(&crafted, &saved, &format!("{to}, {edit}"));
+            saved_cases.push(to);
+        }
+    }
+    assert!(
+        saved_cases.contains(&"xl/./theme/theme1.xml"),
+        "{saved_cases:?}"
+    );
+}
+
+// Only a part that is a calculation chain is ever left out, even when nothing names it.
+#[test]
+fn a_part_that_is_not_a_calc_chain_is_never_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain.xlsx");
+    base_file(&plain);
+    let mut extra = with_override(entries(&plain), "xl/extra.xml", "application/xml");
+    extra.push((
+        "xl/extra.xml".to_string(),
+        br#"<extra xmlns="urn:x"/>"#.to_vec(),
+    ));
+    let unnamed_core = replaced(entries(&plain), "_rels/.rels", |text| {
+        let document = roxmltree::Document::parse(&text).unwrap();
+        let core = document
+            .descendants()
+            .find(|node| node.attribute("Target") == Some("docProps/core.xml"))
+            .unwrap()
+            .range();
+        format!("{}{}", &text[..core.start], &text[core.end..])
+    });
+    let cases = [
+        (extra, "extra.xml"),
+        (unnamed_core.clone(), "/docProps/core.xml"),
+        (unnamed_core, "../docProps/app.xml"),
+    ];
+    for (parts, target) in cases {
+        for edit in ["99", "kiwi"] {
+            let document = dir.path().join("book.xlsx");
+            let crafted = with_chain_relationship(parts.clone(), target);
+            write_entries(&document, &crafted);
+            let saved = saved_after_edit(&document, edit, target);
+            only_the_relationship_lost(&crafted, &saved, &format!("{target}, {edit}"));
+        }
     }
 }
