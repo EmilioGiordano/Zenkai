@@ -50,6 +50,14 @@ pub fn relationship_part_name(
     Some(segments.join("/"))
 }
 
+/// The relationships part of `part`, beside it in a `_rels` folder.
+pub fn relationships_part(part: &str) -> String {
+    match part.rsplit_once('/') {
+        Some((folder, file)) => format!("{folder}/_rels/{file}.rels"),
+        None => format!("_rels/{part}.rels"),
+    }
+}
+
 /// Finds the entry of one archive that holds a resolved part. Part names
 /// compare without ASCII case, and a writer may spell an entry with empty,
 /// `.` or `..` segments (`xl//comments1.xml`) that the resolved name drops.
@@ -106,7 +114,7 @@ fn spellings<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<String, Option
 mod tests {
     use std::io::{Cursor, Write};
 
-    use super::{relationship_part_name, PartEntries, MAX_TARGET_BYTES};
+    use super::{relationship_part_name, relationships_part, PartEntries, MAX_TARGET_BYTES};
 
     const SHEET: &str = "xl/worksheets/sheet1.xml";
 
@@ -187,6 +195,18 @@ mod tests {
             Some("x.xml")
         );
         assert_eq!(resolved("../worksheets/sheet1.xml", "x.xml"), None);
+    }
+
+    #[test]
+    fn relationships_parts_sit_in_a_rels_folder_beside_their_part() {
+        assert_eq!(
+            relationships_part("xl/worksheets/sheet1.xml"),
+            "xl/worksheets/_rels/sheet1.xml.rels"
+        );
+        assert_eq!(
+            relationships_part("workbook.xml"),
+            "_rels/workbook.xml.rels"
+        );
     }
 
     fn archive_of(names: &[&str]) -> zip::ZipArchive<Cursor<Vec<u8>>> {

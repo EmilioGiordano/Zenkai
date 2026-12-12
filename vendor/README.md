@@ -239,9 +239,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the importer opened as written before targets were resolved. The spellings are indexed
   once per archive, on the first miss; an entry name above the root or past
   `MAX_TARGET_BYTES`, or a spelling two entries share, is never a fallback. The source
-  part's folder is normalised like the target (`src/import/part_names.rs`,
+  part's folder is normalised like the target. A sheet's relationships part, from the
+  public `relationships_part`, and its targets follow from the resolved sheet name, not
+  from the entry spelling it, and are then found the same way (`src/import/part_names.rs`,
   `src/import/mod.rs`, `src/import/worksheets.rs`). Depends on the patch above. Tests: in
-  `src/import/part_names.rs`, and `comments_load_from_an_entry_spelled_another_way` in
+  `src/import/part_names.rs`, and `comments_load_from_an_entry_spelled_another_way` and
+  `relationships_spelled_another_way_than_their_sheet_still_load` in
   `src/import/worksheets.rs`.
 
 Zenkai-only, not for upstream:

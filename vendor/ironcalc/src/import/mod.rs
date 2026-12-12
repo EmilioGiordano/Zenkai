@@ -32,7 +32,7 @@ use crate::error::XlsxError;
 use shared_strings::read_shared_strings;
 
 pub use auto_filter::is_auto_filter_damaged;
-pub use part_names::{relationship_part_name, PartEntries, MAX_TARGET_BYTES};
+pub use part_names::{relationship_part_name, relationships_part, PartEntries, MAX_TARGET_BYTES};
 
 use metadata::load_metadata;
 use styles::load_styles;
