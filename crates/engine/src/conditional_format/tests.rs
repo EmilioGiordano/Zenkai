@@ -230,6 +230,31 @@ fn a_cell_no_rule_formats_shows_its_own_style() {
 }
 
 #[test]
+fn a_rules_border_is_not_replaced_by_a_darker_neighbour_side() {
+    let mut book = column_a(&["1"]);
+    let black: ironcalc::base::BorderArea = serde_json::from_value(serde_json::json!({
+        "item": { "style": "thin", "color": "#000000" },
+        "type": "All",
+    }))
+    .unwrap();
+    book.model
+        .set_area_with_border(
+            &crate::workbook::area(SHEET, Range::single(pos("B1"))),
+            &black,
+        )
+        .unwrap();
+    book.add_highlight_rule(
+        SHEET,
+        &areas("A1"),
+        &HighlightRule::GreaterThan(text("0")),
+        Preset::RedBorder,
+    )
+    .unwrap();
+    let shown = book.shown_style(SHEET, pos("A1")).unwrap();
+    assert_eq!(shown.border_colors.right, Some(Rgb(0x9C_00_06)));
+}
+
+#[test]
 fn a_cell_a_rule_formats_has_the_style_it_shows() {
     let mut book = column_a(&["1", "20"]);
     add(&mut book, "A1:A2", HighlightRule::GreaterThan(text("10")));
