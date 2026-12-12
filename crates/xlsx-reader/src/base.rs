@@ -3,7 +3,7 @@ use std::io::{self, BufReader, Seek, Write};
 use std::ops::Range;
 use std::path::Path;
 
-use ironcalc::import::relationship_part_name;
+use ironcalc::import::{PartEntries, relationship_part_name};
 
 use crate::ReadError;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
@@ -270,6 +270,7 @@ impl BasePackage {
             return Ok(None);
         }
         // A chain whose target names no part leaves nothing to drop beyond its relationship.
+        let mut entries = PartEntries::default();
         let parts: Vec<String> = chains
             .iter()
             .filter_map(|node| {
@@ -279,6 +280,7 @@ impl BasePackage {
                     node.attribute("TargetMode"),
                 )
             })
+            .map(|part| entries.entry_name(&mut self.archive, &part))
             .collect();
         let workbook_rels = without_ranges(&rels_text, chains.iter().map(|n| n.range()).collect());
         let types_text = self.read_text(CONTENT_TYPES_PART)?;

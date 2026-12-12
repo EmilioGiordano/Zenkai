@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::types::Workbook;
+use ironcalc::import::PartEntries;
 
 pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
@@ -490,9 +491,10 @@ fn scan_archive<R: Read + Seek>(
     // guard. A comments part is counted for every relationship that names it, as the
     // importer keeps a copy per sheet. Every part still streams through the caps below,
     // and IronCalc still decides the file.
-    let package_sheets = importer_worksheet_paths(archive, meter, budgets)?;
+    let mut entries = PartEntries::default();
+    let package_sheets = importer_worksheet_paths(archive, &mut entries, meter, budgets)?;
     let comment_loads = match &package_sheets {
-        Some(sheets) => importer_comment_loads(archive, meter, budgets, sheets)?,
+        Some(sheets) => importer_comment_loads(archive, &mut entries, meter, budgets, sheets)?,
         None => std::collections::HashMap::new(),
     };
     for index in 0..archive.len() {
