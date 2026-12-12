@@ -1,4 +1,4 @@
-use gpui_kit::{Action, BorrowAppContext, FocusHandle, Focusable, TestAppContext};
+use gpui_kit::{Action, BorrowAppContext, FocusHandle, Focusable, TestAppContext, px};
 use zenkai_agent::settings::{HeldChange, Settings};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, CellRef, SheetId};
@@ -234,4 +234,16 @@ fn a_press_on_replace_all_leaves_the_focus_in_the_find_field(cx: &mut TestAppCon
     assert!(app.is_focused(&field));
     app.mouse_down_center("replace-all");
     assert!(app.is_focused(&field));
+}
+
+#[gpui_kit::test]
+fn the_amber_bar_of_the_review_bar_has_the_height_of_the_bar(cx: &mut TestAppContext) {
+    let mut app = with_a_pending_review(cx);
+    let amber = app
+        .drawn_bounds("review-amber")
+        .expect("the amber bar is drawn");
+    let buttons = app
+        .drawn_bounds("review-keep-all")
+        .expect("the bar is drawn");
+    assert!(amber.size.height > buttons.size.height + px(8.0));
 }

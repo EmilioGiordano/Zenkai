@@ -119,6 +119,28 @@ fn enter_on_the_focused_strip_denies_the_agent_change(cx: &mut TestAppContext) {
     denied_and_untouched(&mut app, &answer);
 }
 
+fn press_tab(app: &mut Harness<'_>, times: usize) {
+    for _ in 0..times {
+        app.press("tab");
+    }
+}
+
+#[gpui_kit::test]
+fn enter_on_the_focused_allow_button_allows_instead_of_denying(cx: &mut TestAppContext) {
+    let (mut app, answer) = asking_to_write(cx, "5");
+    press_tab(&mut app, 2);
+    app.press("enter");
+    allowed_and_written(&mut app, &answer);
+}
+
+#[gpui_kit::test]
+fn enter_on_the_focused_deny_button_denies(cx: &mut TestAppContext) {
+    let (mut app, answer) = asking_to_write(cx, "5");
+    press_tab(&mut app, 1);
+    app.press("enter");
+    denied_and_untouched(&mut app, &answer);
+}
+
 fn automatic_request() -> HeldChange {
     let mut settings = Settings::default();
     settings.agents.permission = PermissionMode::Automatic;
@@ -177,6 +199,35 @@ fn dont_allow_on_the_held_strip_keeps_the_safe_value_and_rewrites_the_file(
 }
 
 #[gpui_kit::test]
+fn enter_on_the_focused_held_allow_button_applies_instead_of_keeping(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    hold_settings(&mut app, Some(automatic_request()));
+    press_tab(&mut app, 1);
+    app.press("enter");
+    assert_eq!(permission_in_force(&mut app), PermissionMode::Automatic);
+    assert!(!held_is_pending(&mut app));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_held_strip_itself_keeps_the_current_settings(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = SettingsPaths {
+        folder: folder.path().to_path_buf(),
+    };
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.update(|_, cx| {
+        cx.update_global::<AgentConfig, _>(|config, _| config.paths = Some(paths.clone()))
+    });
+    hold_settings(&mut app, Some(automatic_request()));
+    app.press("enter");
+    assert_eq!(
+        permission_in_force(&mut app),
+        PermissionMode::AskBeforeWrite
+    );
+    assert!(!held_is_pending(&mut app));
+}
+
+#[gpui_kit::test]
 fn dont_allow_without_a_settings_folder_changes_nothing_and_keeps_asking(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     hold_settings(&mut app, Some(automatic_request()));
@@ -221,4 +272,16 @@ fn later_on_the_card_dismisses_it(cx: &mut TestAppContext) {
     app.click_center("update-later");
     assert!(app.drawn_bounds("update-later").is_none());
     assert!(app.update(|workspace, _| workspace.notices.card().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_card_button_does_not_select_the_cell_under_the_card(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.update(|workspace, cx| workspace.notify(super::Severity::Error, "Could not save.", cx));
+    app.settle();
+    app.select("A1");
+    let before = app.update(|workspace, cx| workspace.grid.read(cx).selection());
+    app.mouse_down_center("notice-copy");
+    let after = app.update(|workspace, cx| workspace.grid.read(cx).selection());
+    assert_eq!(before, after);
 }
