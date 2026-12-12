@@ -402,6 +402,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UserModel::begin_edit_group` and `end_edit_group` join the edits between them into one
   undo step, evaluating once (`src/user_model/fill_formula.rs`, `common.rs`). Tests:
   `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::abandon_edit_group` ends an edit group by taking back what was edited in it,
+  recording nothing, so a cancelled command leaves the undo and redo lists as they were
+  (`src/user_model/common.rs`). Needs the edit group patch above. Test:
+  `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
+  `src/test/user_model/test_fill_formula.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.

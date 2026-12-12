@@ -676,6 +676,19 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    /// Ends the group started by [UserModel::begin_edit_group] by taking back what was edited
+    /// in it. Nothing is recorded, so the undo and redo lists are left as they were.
+    pub fn abandon_edit_group(&mut self) -> Result<(), String> {
+        let Some(group) = self.edit_group.take() else {
+            return Err("No edit group is open".to_string());
+        };
+        self.pause_evaluation = true;
+        let undone = self.apply_undo_diff_list(&group.diffs);
+        self.pause_evaluation = group.was_paused;
+        self.evaluate_if_not_paused();
+        undone
+    }
+
     /// Pauses automatic evaluation.
     ///
     /// See also:
