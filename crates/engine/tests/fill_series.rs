@@ -546,3 +546,28 @@ fn part_of_an_array_formula_ahead_of_the_series_is_refused() {
     );
     assert_eq!(inputs(&book, "B2"), [""]);
 }
+
+// 4000 cells walk without a look at the flag, so only the check of the runs can see it.
+fn merge_at_the_end_of_a_4000_cell_series() -> Workbook {
+    opened(|sheet| {
+        sheet.write_number(0, 0, 1.0).unwrap();
+        sheet
+            .merge_range(4000, 0, 4001, 1, "merged", &rust_xlsxwriter::Format::new())
+            .unwrap();
+    })
+}
+
+#[test]
+fn a_cancel_during_the_check_of_the_runs_writes_nothing() {
+    let mut book = merge_at_the_end_of_a_4000_cell_series();
+    let request = down("A1", SeriesType::Linear, 1.0, Some(4001.0));
+    assert_eq!(
+        refusal(&mut book, request),
+        SeriesRefusal::Merged(range("A4001:B4002"))
+    );
+    let depth = book.undo_depth();
+    let cancelled = book.fill_series(SHEET, request, &AtomicBool::new(true), &AtomicU64::new(0));
+    assert!(matches!(cancelled, Err(EngineError::Cancelled)));
+    assert_eq!(inputs(&book, "A2:A3"), ["", ""]);
+    assert_eq!(book.undo_depth(), depth);
+}

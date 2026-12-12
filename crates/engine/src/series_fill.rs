@@ -1,5 +1,6 @@
 mod auto_fill;
 mod blocks;
+mod merge_index;
 mod plan;
 
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -10,10 +11,12 @@ use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ValueKind};
 use crate::error::EngineError;
 use crate::fill::FillMode;
 use crate::inputs_plan::array_split_by;
+use crate::model::content_cells_within;
 use crate::range_set::RangeSet;
 use crate::series::{SeriesIn, SeriesRefusal, SeriesRequest, SeriesType};
 use crate::watch::Watch;
 use crate::workbook::{Engine, Workbook};
+use merge_index::MergeIndex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeriesReach {
@@ -92,11 +95,31 @@ fn refused(refusal: SeriesRefusal) -> EngineError {
     EngineError::Series(refusal)
 }
 
-fn blocker(merges: &[Range], sheet_data: &CellStore, run: Range) -> Option<SeriesRefusal> {
-    if let Some(merge) = merges.iter().find(|merge| merge.intersects(&run)) {
-        return Some(SeriesRefusal::Merged(*merge));
+fn blocker(merge: Option<Range>, sheet_data: &CellStore, run: Range) -> Option<SeriesRefusal> {
+    if let Some(merge) = merge {
+        return Some(SeriesRefusal::Merged(merge));
     }
     array_split_by(sheet_data, run).map(SeriesRefusal::Array)
+}
+
+// Returns the filled cells the runs would replace. A run weighs its cells on the watch:
+// checking one reads them all.
+fn occupied_by<'a>(
+    merges: Vec<Range>,
+    sheet_data: &CellStore,
+    runs: impl Iterator<Item = &'a Range>,
+    watch: &mut Watch,
+) -> Result<u64, EngineError> {
+    let merges = MergeIndex::new(merges);
+    let mut occupied = 0;
+    for run in runs {
+        watch.tick(run.cell_count())?;
+        if let Some(refusal) = blocker(merges.first_intersecting(*run), sheet_data, *run) {
+            return Err(refused(refusal));
+        }
+        occupied += content_cells_within(sheet_data, *run).len() as u64;
+    }
+    Ok(occupied)
 }
 
 fn bounding(runs: impl Iterator<Item = Range>) -> Option<Range> {
@@ -118,7 +141,11 @@ impl Workbook {
         range: Range,
     ) -> Result<Option<SeriesRefusal>, EngineError> {
         let merges = self.merged(sheet);
-        Ok(blocker(&merges, self.sheet_data(sheet)?, range))
+        let first = merges
+            .iter()
+            .find(|merge| merge.intersects(&range))
+            .copied();
+        Ok(blocker(first, self.sheet_data(sheet)?, range))
     }
 
     pub fn plan_series(
