@@ -323,6 +323,7 @@ impl SettingsWindow {
                                 settings.appearance.mode = mode
                             })
                         },
+                        window,
                         cx,
                     )
                     .into_any_element(),

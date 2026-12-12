@@ -10,7 +10,11 @@ use zenkai_grid::HighContrast;
 use zenkai_i18n::t;
 
 use super::rows::RowInfo;
+use crate::calm::Calm;
+use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
+use crate::view::dialog_button::{pressable, stop_of};
+use crate::view::dialog_controls::toggled;
 
 const NARROW_CONTROL: f32 = 170.0;
 
@@ -307,45 +311,80 @@ fn half(shade: &Half) -> Div {
 pub fn mode_cards(
     selected: ColorMode,
     on_pick: impl Fn(ColorMode, &mut Window, &mut App) + Clone + 'static,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
-    let theme = cx.theme();
+    let calm = Calm::of(cx);
+    let page = cx.theme().title_bar;
     h_flex().gap_3p5().children(ColorMode::ALL.map(|mode| {
         let on_pick = on_pick.clone();
         let chosen = selected == mode;
+        let id = ("color-mode", mode as usize);
+        let focus = stop_of(id, window, cx);
+        let ring = keyboard_focus(&focus, window, cx);
+        let (outline, hover) = if chosen {
+            (
+                if calm.high_contrast {
+                    calm.focus_border
+                } else {
+                    calm.ink
+                },
+                None,
+            )
+        } else {
+            (calm.control_border, Some(calm.border_hover))
+        };
+        let group = format!("color-mode-{}", mode as usize);
         let thumbnail = h_flex()
             .w(rem_px(124.0))
             .h(rem_px(78.0))
             .rounded_lg()
             .overflow_hidden()
-            .border_2()
-            .border_color(if chosen { theme.primary } else { theme.border })
+            .border_color(outline)
+            .when_some(hover, |this, hover| {
+                this.group_hover(group.clone(), move |style| style.border_color(hover))
+            })
             .map(|this| match mode {
                 ColorMode::Light => this.child(half(&LIGHT_HALF)),
                 ColorMode::Dark => this.child(half(&DARK_HALF)),
                 ColorMode::System => this.child(half(&LIGHT_HALF)).child(half(&DARK_HALF)),
             });
-        Button::new(("color-mode", mode as usize))
-            .ghost()
-            .selected(chosen)
-            .h_auto()
+        let thumbnail = if calm.high_contrast {
+            thumbnail.border_2()
+        } else {
+            thumbnail.border_1()
+        };
+        let card = v_flex()
+            .id(id)
+            .group(group)
+            .role(Role::Button)
+            .aria_label(mode.label())
+            .aria_toggled(toggled(chosen))
+            .items_center()
+            .gap_2()
             .p_1()
-            .accessibility_label(mode.label())
-            .on_click(move |_, window, cx| on_pick(mode, window, cx))
+            .rounded_lg()
+            .bg(if chosen { calm.secondary_active } else { page })
+            .cursor_pointer()
+            .child(thumbnail)
             .child(
-                v_flex().items_center().gap_2().child(thumbnail).child(
-                    div()
-                        .font_weight(if chosen {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .child(if chosen {
-                            format!("✓ {}", mode.label())
-                        } else {
-                            mode.label().to_string()
-                        }),
-                ),
-            )
+                div()
+                    .font_weight(if chosen {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .child(if chosen {
+                        format!("✓ {}", mode.label())
+                    } else {
+                        mode.label().to_string()
+                    }),
+            );
+        let card = if ring {
+            card.shadow(calm.gap_focus(page))
+        } else {
+            card
+        };
+        pressable(card, &focus, move |window, cx| on_pick(mode, window, cx))
     }))
 }
