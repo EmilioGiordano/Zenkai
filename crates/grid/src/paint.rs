@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_types::{
-    CellPos, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, Underline, VAlign, ValueKind,
+    CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, Underline, VAlign, ValueKind,
 };
 
 use crate::center_runs::{LaidRun, RunRows};
@@ -51,6 +51,130 @@ const EXCEL_DARK_RED: Rgb = Rgb(0x9C_00_06);
 
 fn lifted_red_text(lift: Option<Hsla>, font: Option<Rgb>, fill: Option<Rgb>) -> Option<Hsla> {
     lift.filter(|_| font == Some(EXCEL_DARK_RED) && fill.is_none())
+}
+
+// Files store automatic text and borders as black; on a dark sheet they follow the theme,
+// unless the cell has its own fill, which was designed for the file's colours.
+fn is_automatic(color: Option<Rgb>, fill: Option<Rgb>) -> bool {
+    fill.is_none() && matches!(color, None | Some(Rgb(0)))
+}
+
+fn own_colour(lift: Option<Hsla>, color: Rgb, fill: Option<Rgb>) -> Hsla {
+    lifted_red_text(lift, Some(color), fill).unwrap_or_else(|| rgb_to_hsla(color))
+}
+
+#[derive(Clone, Copy)]
+struct PixelRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+#[derive(Clone, Copy)]
+struct BorderedCell<'a> {
+    style: &'a CellStyle,
+    area: PixelRect,
+}
+
+struct Side {
+    drawn: bool,
+    color: Option<Rgb>,
+    line: PixelRect,
+}
+
+struct Stroke {
+    line: PixelRect,
+    color: Hsla,
+}
+
+impl Stroke {
+    fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
+        let PixelRect { x, y, w, h } = self.line;
+        rect(origin, x, y, w, h)
+    }
+}
+
+// The first row and column have no neighbour pixel to share: that one is the header's.
+#[derive(Clone, Copy)]
+struct HeaderSize {
+    height: f32,
+    width: f32,
+}
+
+#[derive(Clone, Copy)]
+struct BorderPalette {
+    foreground: Hsla,
+    lift: Option<Hsla>,
+}
+
+// Top and left lines sit on the neighbour's bottom and right pixel, so a border two adjacent
+// cells share stays one pixel thin.
+fn cell_sides(cell: &BorderedCell, header: HeaderSize) -> [Side; 4] {
+    let BorderedCell {
+        style,
+        area: PixelRect { x, y, w, h },
+    } = *cell;
+    let top = if y > header.height { y - 1.0 } else { y };
+    let left = if x > header.width { x - 1.0 } else { x };
+    let colors = style.border_colors;
+    let side = |drawn, color, (x, y, w, h)| Side {
+        drawn,
+        color,
+        line: PixelRect { x, y, w, h },
+    };
+    [
+        side(style.border_top, colors.top, (left, top, w + x - left, 1.0)),
+        side(
+            style.border_left,
+            colors.left,
+            (left, top, 1.0, h + y - top),
+        ),
+        side(style.border_bottom, colors.bottom, (x, y + h - 1.0, w, 1.0)),
+        side(style.border_right, colors.right, (x + w - 1.0, y, 1.0, h)),
+    ]
+}
+
+// Sides in the automatic colour come first and the coloured ones after every cell, so a
+// neighbour's automatic side never covers a coloured one on the pixel they share.
+fn for_each_border_stroke<'a>(
+    cells: impl Iterator<Item = BorderedCell<'a>> + Clone,
+    header: HeaderSize,
+    palette: BorderPalette,
+    mut paint: impl FnMut(Stroke),
+) {
+    let mut any_coloured = false;
+    for cell in cells.clone() {
+        for side in cell_sides(&cell, header) {
+            if !side.drawn {
+                continue;
+            }
+            if is_automatic(side.color, None) {
+                paint(Stroke {
+                    line: side.line,
+                    color: palette.foreground,
+                });
+            } else {
+                any_coloured = true;
+            }
+        }
+    }
+    if !any_coloured {
+        return;
+    }
+    for cell in cells {
+        for side in cell_sides(&cell, header) {
+            if let Some(color) = side.color
+                && side.drawn
+                && !is_automatic(Some(color), None)
+            {
+                paint(Stroke {
+                    line: side.line,
+                    color: own_colour(palette.lift, color, None),
+                });
+            }
+        }
+    }
 }
 
 fn red_text_lift(is_dark: bool, high_contrast: bool) -> Option<Hsla> {
@@ -184,15 +308,11 @@ impl Colors {
         }
     }
 
-    // Files store automatic text as black; on a dark sheet it follows the theme, unless the cell
-    // has its own fill, which was designed for the file's colours.
     pub fn cell_text(&self, kind: ValueKind, font_color: Option<Rgb>, fill: Option<Rgb>) -> Hsla {
-        let automatic_black = matches!(font_color, None | Some(Rgb(0)));
-        let lifted = lifted_red_text(self.red_text, font_color, fill);
         match (kind, font_color) {
             (ValueKind::Error, _) => self.error,
-            _ if automatic_black && fill.is_none() => self.foreground,
-            (_, Some(rgb_color)) => lifted.unwrap_or_else(|| rgb_to_hsla(rgb_color)),
+            _ if is_automatic(font_color, fill) => self.foreground,
+            (_, Some(rgb_color)) => own_colour(self.red_text, rgb_color, fill),
             (_, None) => rgb(0x000000).into(),
         }
     }
@@ -458,6 +578,37 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             }
         }
 
+        let bordered = rows.ys.iter().flat_map(|(row, y, h)| {
+            columns.xs.iter().filter_map(|(col, x, w)| {
+                let pos = CellPos::new(*row, *col);
+                if Some(pos) == editing || merged(pos) {
+                    return None;
+                }
+                let cell = frame.cells.get(&pos)?;
+                Some(BorderedCell {
+                    style: &cell.style,
+                    area: PixelRect {
+                        x: *x,
+                        y: *y,
+                        w: *w,
+                        h: *h,
+                    },
+                })
+            })
+        });
+        for_each_border_stroke(
+            bordered,
+            HeaderSize {
+                height: frame.header_height,
+                width: frame.row_header,
+            },
+            BorderPalette {
+                foreground: c.foreground,
+                lift: c.red_text,
+            },
+            |stroke| window.paint_quad(fill(stroke.bounds(origin), stroke.color)),
+        );
+
         for (row, y, h) in &rows.ys {
             for (col_index, (col, x, w)) in columns.xs.iter().enumerate() {
                 let pos = CellPos::new(*row, *col);
@@ -467,33 +618,6 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 let Some(cell) = frame.cells.get(&pos) else {
                     continue;
                 };
-                // Top and left lines sit on the neighbour's bottom and right pixel, so a
-                // border two adjacent cells share stays one pixel thin.
-                // The first row and column have no neighbour pixel: that one is the header's.
-                let top = if *y > frame.header_height {
-                    y - 1.0
-                } else {
-                    *y
-                };
-                let left = if *x > frame.row_header { x - 1.0 } else { *x };
-                if cell.style.border_top {
-                    window.paint_quad(fill(
-                        rect(origin, left, top, w + x - left, 1.0),
-                        c.foreground,
-                    ));
-                }
-                if cell.style.border_left {
-                    window.paint_quad(fill(
-                        rect(origin, left, top, 1.0, h + y - top),
-                        c.foreground,
-                    ));
-                }
-                if cell.style.border_bottom {
-                    window.paint_quad(fill(rect(origin, *x, y + h - 1.0, *w, 1.0), c.foreground));
-                }
-                if cell.style.border_right {
-                    window.paint_quad(fill(rect(origin, x + w - 1.0, *y, 1.0, *h), c.foreground));
-                }
                 // A rotated cell never joins a centre run: it paints its own cell,
                 // clipped, instead of spilling over the run.
                 if cell.text.is_empty() || (!is_rotated(cell) && frame.center_runs.covers(pos)) {
@@ -1708,15 +1832,16 @@ fn paint_editor(
 #[cfg(test)]
 mod tests {
     use super::{
-        Columns, Rows, angled_degrees, first_visible_line, is_rotated, is_stacked, lifted_red_text,
+        BorderPalette, BorderedCell, Columns, HeaderSize, PixelRect, Rows, angled_degrees,
+        first_visible_line, for_each_border_stroke, is_rotated, is_stacked, lifted_red_text,
         overflows_right, range_rect, red_text_lift, run_span, shrink_scale,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
-    use gpui_kit::{point, px, rgb};
+    use gpui_kit::{Hsla, point, px, rgb};
     use zenkai_types::{
-        CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, ValueKind,
+        BorderColors, CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, ValueKind,
     };
 
     #[test]
@@ -1745,6 +1870,108 @@ mod tests {
         let dark = red_text_lift(true, false).unwrap();
         let contrast = red_text_lift(true, true).unwrap();
         assert_ne!(dark, contrast);
+    }
+
+    const HEADER: HeaderSize = HeaderSize {
+        height: 20.0,
+        width: 44.0,
+    };
+
+    fn cell_area(x: f32) -> PixelRect {
+        PixelRect {
+            x,
+            y: 20.0,
+            w: 100.0,
+            h: 20.0,
+        }
+    }
+
+    fn right_side_color(color: Option<Rgb>, lift: Option<Hsla>) -> Hsla {
+        let style = CellStyle {
+            border_right: true,
+            border_colors: BorderColors {
+                right: color,
+                ..BorderColors::default()
+            },
+            ..CellStyle::default()
+        };
+        let cell = BorderedCell {
+            style: &style,
+            area: cell_area(44.0),
+        };
+        let mut painted = Vec::new();
+        for_each_border_stroke(
+            [cell].into_iter(),
+            HEADER,
+            BorderPalette {
+                foreground: rgb(0xEE_EE_EE).into(),
+                lift,
+            },
+            |stroke| painted.push(stroke.color),
+        );
+        painted[0]
+    }
+
+    #[test]
+    fn a_border_with_a_colour_is_drawn_in_it_and_one_without_follows_the_theme() {
+        assert_eq!(
+            right_side_color(Some(Rgb(0xFF_00_00)), None),
+            rgb(0xFF_00_00).into()
+        );
+        assert_eq!(right_side_color(None, None), rgb(0xEE_EE_EE).into());
+    }
+
+    #[test]
+    fn a_border_saved_as_black_stays_automatic_like_text() {
+        assert_eq!(right_side_color(Some(Rgb(0)), None), rgb(0xEE_EE_EE).into());
+    }
+
+    #[test]
+    fn excels_red_border_takes_the_dark_sheet_lift_only_when_there_is_one() {
+        let dark_red = Some(Rgb(0x9C_00_06));
+        let lift = red_text_lift(true, false);
+        assert_eq!(right_side_color(dark_red, lift), lift.unwrap());
+        assert_eq!(right_side_color(dark_red, None), rgb(0x9C_00_06).into());
+    }
+
+    // A1 draws a red right side on the pixel B1's automatic left side also covers.
+    #[test]
+    fn a_coloured_side_is_not_covered_by_the_neighbours_automatic_side() {
+        let red = Rgb(0xFF_00_00);
+        let a1 = CellStyle {
+            border_right: true,
+            border_colors: BorderColors {
+                right: Some(red),
+                ..BorderColors::default()
+            },
+            ..CellStyle::default()
+        };
+        let b1 = CellStyle {
+            border_left: true,
+            ..CellStyle::default()
+        };
+        let cells = [(&a1, 44.0), (&b1, 144.0)].map(|(style, x)| BorderedCell {
+            style,
+            area: cell_area(x),
+        });
+        let foreground = rgb(0xEE_EE_EE).into();
+        let mut painted = Vec::new();
+        for_each_border_stroke(
+            cells.into_iter(),
+            HEADER,
+            BorderPalette {
+                foreground,
+                lift: None,
+            },
+            |stroke| painted.push((stroke.line.x, stroke.color)),
+        );
+        let shared_pixel = 143.0;
+        let on_pixel: Vec<_> = painted.iter().filter(|(x, _)| *x == shared_pixel).collect();
+        assert_eq!(on_pixel.len(), 2, "both cells draw the shared pixel");
+        assert_eq!(
+            on_pixel.last().map(|(_, color)| *color),
+            Some(rgb(0xFF_00_00).into())
+        );
     }
 
     fn row(index: u32) -> RowIdx {

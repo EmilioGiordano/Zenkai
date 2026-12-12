@@ -4,7 +4,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
-use ironcalc::base::types::{Dxf, Worksheet};
+use ironcalc::base::types::{Dxf, Style, Worksheet};
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
 use crate::error::EngineError;
@@ -212,11 +212,48 @@ impl Workbook {
         {
             return Ok(None);
         }
-        let extended = self
+        let mut extended = self
             .model
             .get_extended_cell_style(sheet.0, row, col)
             .map_err(|reason| EngineError::UnreadableStyle { pos, reason })?;
+        self.restore_rule_borders(sheet, pos, &mut extended.style)?;
         Ok(Some(self.style_view(&extended.style)))
+    }
+
+    // IronCalc lets a darker neighbour side replace a side on the shared edge, which would turn
+    // a rule's Red Border into the neighbour's black: the sides the rule sets stay the rule's.
+    fn restore_rule_borders(
+        &self,
+        sheet: SheetId,
+        pos: CellPos,
+        merged: &mut Style,
+    ) -> Result<(), EngineError> {
+        let (row, col) = (row_i32(pos.row), col_i32(pos.col));
+        let model = self.model.get_model();
+        let unreadable = |reason| EngineError::UnreadableStyle { pos, reason };
+        let own = model
+            .get_style_for_cell(sheet.0, row, col)
+            .map_err(unreadable)?;
+        let ruled = model
+            .get_extended_style_for_cell(sheet.0, row, col)
+            .map_err(unreadable)?
+            .style
+            .border;
+        if ruled == own.border {
+            return Ok(());
+        }
+        let shown = &mut merged.border;
+        for (shown, ruled) in [
+            (&mut shown.top, ruled.top),
+            (&mut shown.left, ruled.left),
+            (&mut shown.bottom, ruled.bottom),
+            (&mut shown.right, ruled.right),
+        ] {
+            if ruled.is_some() {
+                *shown = ruled;
+            }
+        }
+        Ok(())
     }
 
     pub fn clear_rules_outlook(

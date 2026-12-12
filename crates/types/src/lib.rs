@@ -315,6 +315,14 @@ pub struct AlignmentSummary {
     pub rotation: Uniform<Rotation>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct BorderColors {
+    pub top: Option<Rgb>,
+    pub left: Option<Rgb>,
+    pub bottom: Option<Rgb>,
+    pub right: Option<Rgb>,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CellStyle {
     pub bold: bool,
@@ -334,6 +342,7 @@ pub struct CellStyle {
     pub border_left: bool,
     pub border_bottom: bool,
     pub border_right: bool,
+    pub border_colors: BorderColors,
     pub num_fmt: String,
 }
 
