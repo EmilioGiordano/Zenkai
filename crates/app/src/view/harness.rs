@@ -267,6 +267,36 @@ impl<'a> Harness<'a> {
             .expect("the test window is open")
     }
 
+    // How many controls Tab visits before it comes back round, from wherever the focus is.
+    pub(super) fn tab_stops(&mut self) -> usize {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                let mut seen = Vec::new();
+                for _ in 0..200 {
+                    window.focus_next(cx);
+                    let Some(handle) = window.focused(cx) else {
+                        break;
+                    };
+                    if seen.contains(&handle) {
+                        break;
+                    }
+                    seen.push(handle);
+                }
+                seen.len()
+            })
+            .expect("the test window is open")
+    }
+
+    pub(super) fn contains_focus(&mut self, handle: &FocusHandle) -> bool {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                handle.contains_focused(window, cx)
+            })
+            .expect("the test window is open")
+    }
+
     pub(super) fn undo(&mut self) {
         self.dispatch(Undo);
     }

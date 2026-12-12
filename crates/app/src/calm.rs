@@ -134,7 +134,7 @@ impl Calm {
         let focus_border = if high_contrast {
             theme.ring
         } else {
-            let with_sheet = [field_bg, popover, theme.background, wash];
+            let with_sheet = [field_bg, popover, theme.background, wash, theme.title_bar];
             focus_color(theme, &with_sheet, dark)
         };
         let control_border = if high_contrast {
@@ -149,7 +149,13 @@ impl Calm {
                 LINE_CONTRAST.max(ratio(control_border, surface) + HOVER_BORDER_STEP)
             })
         };
-        let danger_text = readable_on_all(theme.danger, &surfaces, ink, |_| TEXT_CONTRAST);
+        let secondary_active = if high_contrast {
+            wash
+        } else {
+            from_popover(0.10, 0.08)
+        };
+        let error_surfaces = [field_bg, popover, wash, theme.status_bar, secondary_active];
+        let danger_text = readable_on_all(theme.danger, &error_surfaces, ink, |_| TEXT_CONTRAST);
         let muted_text = if high_contrast {
             ink
         } else {
@@ -194,11 +200,7 @@ impl Calm {
             row_wash: wash,
             focus_border,
             focus_halo: focus_border.opacity(halo_alpha(dark)),
-            secondary_active: if high_contrast {
-                wash
-            } else {
-                from_popover(0.10, 0.08)
-            },
+            secondary_active,
             primary_bg,
             primary_hover,
             primary_active,
@@ -273,30 +275,60 @@ impl Calm {
     // The panel of a dialog: opaque, lined with a hairline and lifted by a long soft shadow
     // (none in high contrast, where the white line does the work).
     pub(crate) fn shell<E: Styled>(&self, panel: E) -> E {
-        let panel = panel
+        self.float(panel, SHELL_RADIUS)
             .px(rem_px(SHELL_PADDING))
             .py(rem_px(SHELL_PADDING))
+    }
+
+    // The same panel for a card or a popover: the padding is the caller's.
+    pub(crate) fn float<E: Styled>(&self, panel: E, radius: f32) -> E {
+        let panel = panel
             .bg(self.dialog_bg)
             .text_color(self.ink)
             .border_1()
             .border_color(self.hairline_strong)
-            .rounded(rem_px(SHELL_RADIUS));
+            .rounded(rem_px(radius));
         if self.high_contrast {
             return panel;
+        }
+        panel.shadow(self.lift())
+    }
+
+    // The long soft shadow under a panel; a card that draws a focus ring keeps it and paints
+    // the ring over it.
+    pub(crate) fn lift(&self) -> Vec<BoxShadow> {
+        if self.high_contrast {
+            return Vec::new();
         }
         let lift = |color: Hsla, offset: f32, blur: f32, spread: f32| {
             BoxShadow::new(px(0.0), px(offset), color)
                 .blur_radius(px(blur))
                 .spread_radius(px(spread))
         };
-        panel.shadow(if self.dark {
+        if self.dark {
             vec![lift(shade(0.0, 0.72), 18.0, 40.0, -12.0)]
         } else {
             vec![
                 lift(shade(NEAR_BLACK, 0.14), 18.0, 40.0, -12.0),
                 lift(shade(NEAR_BLACK, 0.06), 2.0, 6.0, 0.0),
             ]
-        })
+        }
+    }
+
+    // A strip across the width of a view: a washed fill and one hairline on the edge that
+    // faces the content. High contrast has the black of the dialog and a white line.
+    pub(crate) fn band<E: Styled>(&self, strip: E, rule: Rule) -> E {
+        let strip = strip.text_color(self.ink);
+        let strip = if self.high_contrast {
+            strip.bg(self.dialog_bg)
+        } else {
+            strip.bg(self.row_wash)
+        };
+        let ruled = match rule {
+            Rule::Top => strip.border_t_1(),
+            Rule::Bottom => strip.border_b_1(),
+        };
+        ruled.border_color(self.hairline)
     }
 
     // A lift under a light field in place of the darker fill a dark theme gives it.
@@ -377,6 +409,12 @@ fn counted(rings: Vec<BoxShadow>) -> Vec<BoxShadow> {
     #[cfg(test)]
     crate::focus_ring::note_ring_drawn();
     rings
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Rule {
+    Top,
+    Bottom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,11 +499,11 @@ fn layer(color: Hsla, reach: f32) -> BoxShadow {
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
+    use gpui_kit::component::{ActiveTheme, Theme, ThemeColor, ThemeMode};
     use gpui_kit::{Hsla, InteractiveElement, Styled, TestAppContext, div, px, rgb};
     use zenkai_agent::preferences::ThemeChoice;
 
-    use super::{Calm, FieldMode, field_surface};
+    use super::{Calm, FieldMode, Rule, field_surface};
     use crate::contrast::{composite, quantised, ratio};
 
     const EPSILON: f32 = 0.05;
@@ -856,5 +894,96 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn error_text_reads_on_the_status_bar_and_on_the_selected_fill_in_every_theme(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for choice in ThemeChoice::ALL {
+                crate::theme::show(choice, cx);
+                let calm = Calm::of(cx);
+                for (surface, name) in [
+                    (cx.theme().status_bar, "status bar"),
+                    (calm.secondary_active, "selected fill"),
+                ] {
+                    let error = ratio(quantised(calm.danger_text), surface);
+                    assert!(
+                        error >= 4.5 - EPSILON,
+                        "{choice:?} error on the {name} {error:.2}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_focus_line_reads_on_the_settings_page_card_and_on_its_halo_in_every_theme(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for choice in ThemeChoice::ALL {
+                crate::theme::show(choice, cx);
+                let calm = Calm::of(cx);
+                let page = cx.theme().title_bar;
+                let ring = ratio(quantised(calm.focus_border), page);
+                let floor = if calm.high_contrast {
+                    3.0
+                } else {
+                    7.0_f32.min(ratio(quantised(calm.ink), page))
+                };
+                assert!(
+                    ring >= floor - EPSILON,
+                    "{choice:?} focus on the card {ring:.2}"
+                );
+                let edge = ratio(
+                    quantised(calm.focus_border),
+                    composite(calm.focus_halo, page),
+                );
+                assert!(
+                    edge >= 3.0 - EPSILON,
+                    "{choice:?} focus on its halo {edge:.2}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_band_is_a_washed_strip_with_one_hairline_on_the_edge_it_is_given() {
+        let calm = Calm::new(&zenkai(ThemeMode::Dark), false);
+        let mut below = calm.band(div(), Rule::Bottom);
+        assert_eq!(below.style().background, Some(calm.row_wash.into()));
+        assert_eq!(below.style().border_widths.bottom, Some(px(1.0).into()));
+        assert_eq!(below.style().border_widths.top, None);
+        assert_eq!(below.style().border_color, Some(calm.hairline));
+        let mut above = calm.band(div(), Rule::Top);
+        assert_eq!(above.style().border_widths.top, Some(px(1.0).into()));
+        assert_eq!(above.style().border_widths.bottom, None);
+    }
+
+    #[test]
+    fn in_high_contrast_a_band_is_the_black_of_the_dialog_with_a_white_line() {
+        let calm = Calm::new(&high_contrast(), true);
+        let mut strip = calm.band(div(), Rule::Bottom);
+        assert_eq!(strip.style().background, Some(calm.dialog_bg.into()));
+        assert_eq!(strip.style().border_color.map(hex_of), Some(0xFFFFFF));
+    }
+
+    #[test]
+    fn a_float_is_the_dialog_panel_without_padding_and_with_the_radius_it_is_given() {
+        let calm = Calm::new(&zenkai(ThemeMode::Light), false);
+        let mut card = calm.float(div(), 8.0);
+        assert_eq!(card.style().background, Some(calm.dialog_bg.into()));
+        assert_eq!(card.style().border_color, Some(calm.hairline_strong));
+        assert_eq!(card.style().padding.left, None);
+        assert_eq!(card.style().box_shadow.as_ref().map(Vec::len), Some(2));
+        let calm = Calm::new(&high_contrast(), true);
+        let mut card = calm.float(div(), 8.0);
+        assert!(card.style().box_shadow.is_none());
     }
 }

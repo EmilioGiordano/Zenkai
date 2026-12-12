@@ -180,13 +180,14 @@ impl Workspace {
         &self,
         pane: Entity<MarkdownPane>,
         busy: Option<SharedString>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .children(self.render_held_settings(cx))
+            .children(self.render_held_settings(window, cx))
             .child(pane)
             .child(self.render_status(busy, cx))
     }

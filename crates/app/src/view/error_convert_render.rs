@@ -1,25 +1,28 @@
 use std::sync::atomic::Ordering;
 
 use gpui_kit::base::v_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
 use zenkai_grid::{Grid, HighContrast};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range, SheetId, WorkbookId};
 
+use super::dialog_controls::list_option;
 use super::error_convert::{ActiveError, ErrorMenuItem, ErrorState};
 use super::{Severity, Workspace};
 use crate::actions::{
     ActivateErrorItem, CancelConvert, CloseErrorOptions, ConvertToNumber, ErrorMenuDown,
     ErrorMenuEnd, ErrorMenuHome, ErrorMenuUp, IgnoreError, OpenErrorOptions,
 };
-use crate::focus_ring::{inset_focus_ring, keyboard_in_use};
+use crate::calm::Calm;
+use crate::interface_scale::rem_px;
 use crate::keymap;
 
 const TAG_SIZE: f32 = 14.0;
+const MENU_RADIUS: f32 = 8.0;
+const MENU_PADDING: f32 = 4.0;
+const ROW_HEIGHT: f32 = 26.0;
 
 // The cell the error tag sits on: the flagged active cell, else the first flagged
 // cell of the selection that is on screen, so a whole column still converts.
@@ -234,6 +237,7 @@ impl Workspace {
         Some(
             div()
                 .id("error-tag")
+                .debug_selector(|| "error-tag".to_string())
                 .role(Role::Button)
                 .aria_label(description)
                 .absolute()
@@ -279,10 +283,10 @@ impl Workspace {
             cell = selection,
             flag = t!("error_checking.number_as_text")
         );
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
         Some(
-            v_flex()
-                .id("error-menu")
+            calm.float(v_flex().id("error-menu"), MENU_RADIUS)
+                .occlude()
                 .role(Role::Menu)
                 .aria_label(label)
                 .key_context("ErrorMenu")
@@ -296,55 +300,48 @@ impl Workspace {
                 .left(left)
                 .top(top)
                 .w(px(236.0))
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
+                .p(rem_px(MENU_PADDING))
                 .child(
                     div()
                         .px_3()
                         .py_1()
-                        .text_color(theme.muted_foreground)
+                        .text_xs()
+                        .text_color(calm.muted_text)
                         .child(t!("error_checking.number_as_text")),
                 )
-                .child(div().h(px(1.0)).mx_2().bg(theme.border))
-                .child(self.error_menu_row(ErrorMenuItem::Convert, cx))
-                .child(self.error_menu_row(ErrorMenuItem::Ignore, cx)),
+                .child(div().h(px(1.0)).mx_2().bg(calm.hairline))
+                .child(self.error_menu_row(ErrorMenuItem::Convert, &calm, cx))
+                .child(self.error_menu_row(ErrorMenuItem::Ignore, &calm, cx)),
         )
     }
 
-    fn error_menu_row(&self, item: ErrorMenuItem, cx: &App) -> Stateful<Div> {
+    fn error_menu_row(&self, item: ErrorMenuItem, calm: &Calm, cx: &App) -> Stateful<Div> {
         let (id, label, position) = match item {
             ErrorMenuItem::Convert => ("error-convert", t!("menu.convert_to_number"), 1),
             ErrorMenuItem::Ignore => ("error-ignore", t!("menu.ignore_error"), 2),
         };
-        let focused = self.error_item == item;
-        let theme = cx.theme();
         let tip = keymap::labeled(cx, label, &*item.command());
-        div()
-            .id(id)
-            .role(Role::MenuItem)
-            .aria_label(label)
-            .aria_selected(focused)
-            .aria_position_in_set(position)
-            .aria_size_of_set(ErrorMenuItem::COUNT)
-            .mx_1()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|row| row.bg(theme.accent))
-            .when(focused, |row| {
-                row.bg(theme.accent).text_color(theme.accent_foreground)
-            })
-            .when(focused && keyboard_in_use(cx), |row| {
-                row.shadow(inset_focus_ring(theme))
-            })
-            .child(label)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(move |_, window, cx| window.dispatch_action(item.command(), cx))
+        list_option(
+            div()
+                .id(id)
+                .debug_selector(|| id.to_string())
+                .role(Role::MenuItem)
+                .aria_label(label)
+                .aria_selected(self.error_item == item)
+                .aria_position_in_set(position)
+                .aria_size_of_set(ErrorMenuItem::COUNT)
+                .h(rem_px(ROW_HEIGHT))
+                .mx_1()
+                .px_2()
+                .flex()
+                .items_center()
+                .cursor_pointer(),
+            self.error_item == item,
+            calm,
+        )
+        .child(label)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(move |_, window, cx| window.dispatch_action(item.command(), cx))
     }
 
     pub(super) fn with_error_actions<E: InteractiveElement>(root: E, cx: &mut Context<Self>) -> E {

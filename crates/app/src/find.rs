@@ -9,6 +9,7 @@ pub const MAX_MATCHES: usize = 100_000;
 pub struct FindBar {
     pub input: Entity<InputState>,
     pub replace: Option<Entity<InputState>>,
+    pub close_focus: FocusHandle,
     pub results: FindResults,
 }
 

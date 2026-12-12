@@ -1,12 +1,12 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_i18n::t;
 
+use super::dialog_button::ButtonLook;
 use super::{Severity, Workspace};
-use crate::actions::{ApplyHeldSettings, KeepCurrentSettings};
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
+use crate::calm::{Calm, Rule};
 use crate::settings_window::info;
 
 impl Workspace {
@@ -43,33 +43,33 @@ impl Workspace {
         agent_settings::decide_held(cx, self.shown_held.clone(), decision);
     }
 
-    pub(super) fn render_held_settings(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_held_settings(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let held = self.shown_held.as_ref()?;
-        let theme = cx.theme();
+        let calm = Calm::of(cx);
+        let (apply, keep) = info::held_buttons(
+            t!("held.keep"),
+            (ButtonLook::Compact, ButtonLook::CompactPrimary),
+            window,
+            cx,
+        );
+        let ring = self.held_focus.is_focused(window);
         Some(
-            h_flex()
+            calm.band(h_flex(), Rule::Bottom)
                 .key_context("HeldSettings")
                 .track_focus(&self.held_focus)
                 .px_2()
                 .py_1()
                 .gap_3()
                 .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.secondary)
-                .child(div().text_color(theme.warning).child("⚠"))
+                .when(ring, |strip| strip.shadow(calm.inset_focus()))
+                .child(div().text_color(calm.ink).child("⚠"))
                 .child(info::held_text(held, cx))
-                .child(Button::new("held-apply").label(t!("held.apply")).on_click(
-                    |_, window, cx| window.dispatch_action(Box::new(ApplyHeldSettings), cx),
-                ))
-                .child(
-                    Button::new("held-keep")
-                        .primary()
-                        .label(t!("held.keep"))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(KeepCurrentSettings), cx)
-                        }),
-                ),
+                .child(apply)
+                .child(keep),
         )
     }
 }

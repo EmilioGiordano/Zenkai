@@ -46,6 +46,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keyboard-highlighted row of a list has a bar at its left edge. High Contrast keeps white lines,
   yellow focus and boxed sections
   ([#473](https://github.com/EmilioGiordano/Zenkai/issues/473)).
+- The same calm look reaches the agent review bar and its popover, the approval and held-settings
+  strips, the notification and update cards, What's new, the Find and Replace and sheet rename
+  bars, the error-convert menu and the chosen color mode card: hairlines in place of filled
+  boxes, one primary button, and only the error icon in color. A click on a button of a strip,
+  card or bar no longer takes the focus from the grid or the cell being edited, the review
+  popover buttons are not Tab stops (Alt+J and Alt+K still act), the focus goes back to the grid
+  when a strip or the review bar closes while holding it, and Find and Replace has a Close
+  button (Esc) as the last Tab stop
+  ([#476](https://github.com/EmilioGiordano/Zenkai/issues/476)).
 - Choosing the checked Orientation option again (Angle Counterclockwise, Angle Clockwise,
   Vertical Text, Rotate Text Up, Rotate Text Down), from the More menu or the command palette,
   turns the text back to 0 degrees in one undo step, as Excel does

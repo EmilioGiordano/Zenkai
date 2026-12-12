@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -8,6 +9,7 @@ use super::dialog_controls::{announce_disabled, toggled};
 use crate::calm::Calm;
 use crate::focus_ring::keyboard_focus;
 use crate::interface_scale::rem_px;
+use crate::keymap;
 
 const HEIGHT: f32 = 30.0;
 const COMPACT_HEIGHT: f32 = 26.0;
@@ -21,6 +23,8 @@ pub(crate) enum ButtonLook {
     Standard,
     Primary,
     Compact,
+    // The one action of a strip, a card or a bar, at the compact height.
+    CompactPrimary,
     // A compact button that holds a single glyph, such as a close mark.
     Square,
 }
@@ -70,6 +74,73 @@ pub(crate) fn pressable(
             }
         })
         .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+// A button a click does not move the focus to, as the stock button does: the grid, or the
+// field being edited, keeps it. It stays a Tab stop, and Enter and Space still press it.
+pub(crate) fn in_place(button: Stateful<Div>) -> Stateful<Div> {
+    button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+// A button of a strip, a card or a bar: a Tab stop of its own, so a click never moves the
+// focus and Enter and Space press it once the keyboard is on it.
+pub(crate) fn bar_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    look: ButtonLook,
+    window: &mut Window,
+    cx: &mut App,
+    action: fn() -> Box<dyn Action>,
+) -> Stateful<Div> {
+    let focus = stop_of(id, window, cx);
+    in_place(dialog_button(
+        id,
+        label,
+        &focus,
+        look,
+        (&*window, &*cx),
+        action,
+    ))
+    .key_context("BarButton")
+    .debug_selector(|| id.to_string())
+}
+
+// A bar button whose tooltip is its own label with the shortcut the command has right now.
+pub(crate) fn shortcut_button(
+    id: &'static str,
+    label: &str,
+    look: ButtonLook,
+    window: &mut Window,
+    cx: &mut App,
+    action: fn() -> Box<dyn Action>,
+) -> Stateful<Div> {
+    let button = bar_button(id, label.to_owned(), look, window, cx, action);
+    with_shortcut_tip(button, label, &*action(), cx)
+}
+
+// The tooltip that names a command with the shortcut it has right now.
+pub(crate) fn with_shortcut_tip(
+    button: Stateful<Div>,
+    name: &str,
+    action: &dyn Action,
+    cx: &App,
+) -> Stateful<Div> {
+    let tip = keymap::labeled(cx, name, action);
+    button.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
+// A button that is only a click target: no Tab stop, no key and no focus, so the keyboard
+// stays where it was and the command has its own shortcut.
+pub(crate) fn click_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    look: ButtonLook,
+    calm: &Calm,
+    action: fn() -> Box<dyn Action>,
+) -> Stateful<Div> {
+    in_place(button_face(id, label, look, false, calm))
+        .debug_selector(|| id.to_string())
+        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
 }
 
 // What a press does when it changes the view that drew the button.
@@ -194,7 +265,7 @@ fn button_shape(
             .h(rem_px(HEIGHT))
             .min_w(rem_px(MIN_WIDTH))
             .px(rem_px(PADDING)),
-        ButtonLook::Compact => shape
+        ButtonLook::Compact | ButtonLook::CompactPrimary => shape
             .h(rem_px(COMPACT_HEIGHT))
             .min_w(rem_px(MIN_WIDTH))
             .px(rem_px(PADDING)),
@@ -216,7 +287,7 @@ pub(crate) fn button_face(
     calm: &Calm,
 ) -> Stateful<Div> {
     let face = button_shape(id, label, look).cursor_pointer();
-    if look == ButtonLook::Primary {
+    if matches!(look, ButtonLook::Primary | ButtonLook::CompactPrimary) {
         primary(face, ring, calm)
     } else {
         secondary(face, ring, calm)
@@ -295,6 +366,7 @@ mod tests {
         assert_eq!(rings(ButtonLook::Primary, true, &calm), Some(3));
         assert_eq!(rings(ButtonLook::Standard, true, &calm), Some(2));
         assert_eq!(rings(ButtonLook::Compact, true, &calm), Some(2));
+        assert_eq!(rings(ButtonLook::CompactPrimary, true, &calm), Some(3));
     }
 
     #[test]
