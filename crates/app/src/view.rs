@@ -3163,9 +3163,8 @@ impl Workspace {
                     .flat_map(|row| cols.iter().map(move |col| CellPos::new(row, *col)))
                     .collect()
             });
-        self.forget_review_range(sheet, selection, cx);
         let keep = internal.clone();
-        self.edit(window, cx, move |wb| match (internal, external) {
+        let queued = self.edit(window, cx, move |wb| match (internal, external) {
             (Some(clip), _) => match targets {
                 Some(targets) => wb.as_one_undo_step(|wb| {
                     targets.iter().try_for_each(|at| clip.paste(wb, sheet, *at))
@@ -3187,6 +3186,10 @@ impl Workspace {
             (None, None) => Ok(()),
         });
         self.clipboard_source = keep;
+        if !queued {
+            return;
+        }
+        self.forget_review_range(sheet, selection, cx);
         self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
     }
 
