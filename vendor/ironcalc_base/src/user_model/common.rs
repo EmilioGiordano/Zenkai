@@ -25,8 +25,8 @@ use crate::{
 };
 
 use crate::user_model::history::{
-    ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowChange, RowData, StepCells,
-    sheets_moved, step_cells,
+    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowChange,
+    RowData, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -219,11 +219,9 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let rotation = if value.is_empty() {
                 None
             } else {
-                Some(
-                    value
-                        .parse::<u16>()
-                        .map_err(|_| format!("Invalid value for text rotation: '{value}'."))?,
-                )
+                Some(value.parse::<u16>().map_err(|_| {
+                    format!("Invalid value for text rotation: '{value}'.")
+                })?)
             };
             match style.alignment {
                 Some(ref mut s) => s.text_rotation = rotation,
