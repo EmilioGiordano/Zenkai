@@ -32,7 +32,7 @@ use crate::error::XlsxError;
 use shared_strings::read_shared_strings;
 
 pub use auto_filter::is_auto_filter_damaged;
-pub use part_names::{relationship_part_name, MAX_TARGET_BYTES};
+pub use part_names::{relationship_part_name, PartEntries, MAX_TARGET_BYTES};
 
 use metadata::load_metadata;
 use styles::load_styles;
@@ -121,6 +121,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
     let mut archive = zip::ZipArchive::new(reader)?;
+    let mut entries = PartEntries::default();
 
     let budget = ironcalc_base::open_budget::production_budget_bytes();
     oversized_part(
@@ -132,7 +133,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     let mut shared_strings = read_shared_strings(&mut archive)?;
     let mut workbook = load_workbook(&mut archive)?;
     let rels = load_relationships(&mut archive)?;
-    let theme_path = resolve_theme_path(&rels);
+    let theme_path = resolve_theme_path(&rels).map(|part| entries.entry_name(&mut archive, &part));
     let theme = theme::load(&mut archive, theme_path.as_deref());
     let mut tables = HashMap::new();
     // Styles must be loaded before the worksheets: conditional-formatting rules
@@ -147,7 +148,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             continue;
         }
         // Same resolution as load_sheets below.
-        let path = rel.required_part_name()?;
+        let path = rel.entry_name(&mut archive, &mut entries)?;
         oversized_part(
             &mut archive,
             &path,
@@ -157,6 +158,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     }
     let (worksheets, selected_sheet) = load_sheets(
         &mut archive,
+        &mut entries,
         &rels,
         &workbook,
         &mut tables,
