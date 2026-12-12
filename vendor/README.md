@@ -403,10 +403,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   undo step, evaluating once (`src/user_model/fill_formula.rs`, `common.rs`). Tests:
   `src/test/user_model/test_fill_formula.rs`.
 - `UserModel::abandon_edit_group` ends an edit group by taking back what was edited in it,
-  recording nothing, so a cancelled command leaves the undo and redo lists as they were
-  (`src/user_model/common.rs`). Needs the edit group patch above. Test:
-  `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
-  `src/test/user_model/test_fill_formula.rs`.
+  recording nothing, so a cancelled command leaves the undo and redo lists as they were.
+  A group that evaluated nothing and changed no cell leaves the results as they stand
+  instead of evaluating again: the group keeps a copy of what was pending when it began
+  (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs the edit group
+  patch above. Tests: `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
+  `src/test/user_model/test_fill_formula.rs`,
+  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` in
+  `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::end_edit_group` does not evaluate again a group that `evaluate` already
   evaluated after its last edit, so a caller can evaluate before choosing to end or
   abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs

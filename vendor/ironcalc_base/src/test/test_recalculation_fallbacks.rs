@@ -239,6 +239,43 @@ fn rule_changes_in_an_edit_group_evaluate_the_rules_once() {
 }
 
 #[test]
+fn abandoning_rule_changes_evaluates_only_what_the_group_evaluated() {
+    let mut model = evaluated_model();
+    model.resume_evaluation();
+    let passes = |model: &UserModel| model.get_model().conditional_formatting_evaluations();
+    let styles = |model: &UserModel| {
+        format!(
+            "{:?} {:?}",
+            model.get_extended_cell_style(0, 1, 1).unwrap(),
+            model.get_extended_cell_style(0, 1, 3).unwrap()
+        )
+    };
+    let (before, shown) = (passes(&model), styles(&model));
+
+    model.begin_edit_group().unwrap();
+    model.delete_conditional_formatting(0, 0).unwrap();
+    model
+        .add_conditional_formatting(0, "C1:C5", color_scale())
+        .unwrap();
+    model.abandon_edit_group().unwrap();
+    assert_eq!(
+        passes(&model),
+        before,
+        "nothing evaluated, nothing to evaluate back"
+    );
+    assert!(model.pending_recalculation.is_nothing());
+    assert_eq!(styles(&model), shown);
+
+    model.begin_edit_group().unwrap();
+    model.delete_conditional_formatting(0, 0).unwrap();
+    model.evaluate();
+    assert_ne!(styles(&model), shown);
+    model.abandon_edit_group().unwrap();
+    assert_eq!(passes(&model), before + 2);
+    assert_eq!(styles(&model), shown);
+}
+
+#[test]
 fn undoing_a_structural_change() {
     let mut model = evaluated_model();
     model.resume_evaluation();

@@ -282,6 +282,8 @@ struct EditGroup {
     was_paused: bool,
     // Set by [UserModel::evaluate] while the group is open.
     evaluated: bool,
+    // What was left to evaluate when the group began; empty unless evaluation was paused.
+    pending_at_begin: PendingRecalculation,
 }
 
 /// Given the index of the currently selected sheet, returns the index that same
@@ -659,6 +661,7 @@ impl<'a> UserModel<'a> {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
             evaluated: false,
+            pending_at_begin: self.pending_recalculation.clone(),
         });
         self.pause_evaluation = true;
         Ok(())
@@ -691,6 +694,14 @@ impl<'a> UserModel<'a> {
         self.pause_evaluation = true;
         let undone = self.apply_undo_diff_list(&group.diffs);
         self.pause_evaluation = group.was_paused;
+        // Nothing was evaluated and no cell changed, so every result, those of the rules
+        // included, is still the one for the restored model.
+        if !group.evaluated && self.pending_recalculation.changes_no_cell() {
+            self.pending_recalculation = group.pending_at_begin;
+            if self.pending_recalculation.is_nothing() {
+                return undone;
+            }
+        }
         self.evaluate_if_not_paused();
         undone
     }
