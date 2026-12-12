@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
-    CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, RowIdx, SheetId, SheetSizes,
-    ValueKind,
+    CellPos, CellView, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, LineSize, Range,
+    Rotation, RowIdx, SheetId, SheetSizes, ValueKind,
 };
 
 use crate::line_size::Lines;
@@ -32,6 +32,43 @@ pub fn wrapped_lines(text: &str, column_width: f32) -> f32 {
 
 pub fn height_of_lines(lines: f32) -> f32 {
     lines.min(MAX_FITTED_LINES) * LINE_HEIGHT + ROW_PADDING
+}
+
+// Turned text needs its width times the sine of the angle plus its height times the cosine;
+// stacked text takes one line per character. Rows are bounded to Excel's tallest by the
+// engine when the height is written.
+pub fn rotated_height(rotation: Rotation, text: &str) -> Option<f32> {
+    match rotation {
+        Rotation::Degrees(degrees) => {
+            let angle = f32::from(degrees.unsigned_abs()).to_radians();
+            let widest = text
+                .split('\n')
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0);
+            let width = widest as f32 * AUTOFIT_CHAR_WIDTH;
+            let height = text.split('\n').count() as f32 * LINE_HEIGHT;
+            Some(width * angle.sin() + height * angle.cos() + ROW_PADDING)
+        }
+        Rotation::Stacked => {
+            let characters = text.chars().filter(|character| *character != '\n').count();
+            Some(characters as f32 * LINE_HEIGHT + ROW_PADDING)
+        }
+        Rotation::Off | Rotation::Kept(_) => None,
+    }
+}
+
+fn cell_height(view: &CellView, width: f32, default_height: f32) -> f32 {
+    if let Some(rotated) = rotated_height(view.style.rotation, &view.text) {
+        return rotated;
+    }
+    if view.style.wrap && view.kind == ValueKind::Text {
+        let lines = wrapped_lines(&view.text, width);
+        if lines > 1.0 {
+            return height_of_lines(lines);
+        }
+    }
+    default_height
 }
 
 pub fn column_width_of(characters: usize) -> f32 {
@@ -124,8 +161,8 @@ pub fn fit_columns(
     wb.set_column_widths(sheet, &runs)
 }
 
-// Each row of the runs gets the height of its tallest wrapped cell, or the sheet's own
-// row height when nothing wraps. A row with no cells or hidden stays as it is, and a cell
+// Each row of the runs gets the height of its tallest wrapped or turned cell, or the sheet's
+// own row height when nothing needs more. A row with no cells or hidden stays as it is, and a cell
 // in a hidden column does not count.
 pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
@@ -135,26 +172,13 @@ pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(),
         if width <= 0.0 {
             continue;
         }
-        let view = wb.cell(sheet, pos);
-        let lines = if view.style.wrap && view.kind == ValueKind::Text {
-            wrapped_lines(&view.text, width)
-        } else {
-            1.0
-        };
-        let entry = tallest.entry(pos.row).or_insert(1.0);
-        *entry = entry.max(lines);
+        let height = cell_height(&wb.cell(sheet, pos), width, measures.default_height);
+        let entry = tallest.entry(pos.row).or_insert(measures.default_height);
+        *entry = entry.max(height);
     }
     let heights: Vec<(RowIdx, f32)> = tallest
         .into_iter()
         .filter(|(row, _)| !measures.hidden_rows.contains(row))
-        .map(|(row, lines)| {
-            let height = if lines > 1.0 {
-                height_of_lines(lines)
-            } else {
-                measures.default_height
-            };
-            (row, height)
-        })
         .filter(|(row, height)| {
             measures.row_entries.contains(row) || *height != measures.default_height
         })
@@ -162,16 +186,77 @@ pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(),
     wb.set_row_heights(sheet, &heights)
 }
 
+// Excel grows a row without a custom height to show turned text when the turn is applied.
+// A row with a size of its own, a hidden row and a cell in a hidden column stay as they are,
+// and a selection holding more than MAX_AUTOFIT_CELLS cells leaves every row alone.
+pub fn grow_rotated_rows(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    areas: &[Range],
+) -> Result<(), EngineError> {
+    let mut cells: Vec<CellPos> = Vec::new();
+    for range in areas {
+        let room = MAX_AUTOFIT_CELLS + 1 - cells.len();
+        cells.extend(wb.filled_cells_within(sheet, *range, room));
+        if cells.len() > MAX_AUTOFIT_CELLS {
+            return Ok(());
+        }
+    }
+    let rows: Vec<RowIdx> = cells
+        .iter()
+        .map(|pos| pos.row)
+        .collect::<BTreeSet<RowIdx>>()
+        .into_iter()
+        .collect();
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let rows: HashMap<RowIdx, LineSize> = rows
+        .iter()
+        .copied()
+        .zip(wb.row_sizes(sheet, &rows))
+        .collect();
+    let widths: HashMap<ColIdx, f32> = cols
+        .iter()
+        .copied()
+        .zip(
+            wb.column_sizes(sheet, &cols)
+                .into_iter()
+                .map(|size| size.pixels),
+        )
+        .collect();
+    let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
+    for pos in cells {
+        if rows[&pos.row].own || widths[&pos.col] <= 0.0 {
+            continue;
+        }
+        let view = wb.cell(sheet, pos);
+        if let Some(height) = rotated_height(view.style.rotation, &view.text) {
+            let entry = tallest.entry(pos.row).or_insert(height);
+            *entry = entry.max(height);
+        }
+    }
+    let grown: Vec<(RowIdx, f32)> = tallest
+        .into_iter()
+        .filter(|(row, height)| *height > rows[row].pixels)
+        .collect();
+    wb.set_row_heights(sheet, &grown)
+}
+
 #[cfg(test)]
 mod tests {
     use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{
-        CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, Range, RowIdx, SheetId,
-        StyleChange,
+        CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, Range, Rotation, RowIdx,
+        SheetId, StyleChange,
     };
 
     use super::{
-        AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, height_of_lines, wrapped_lines,
+        AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, grow_rotated_rows,
+        height_of_lines, rotated_height, wrapped_lines,
     };
     use crate::line_size::Lines;
 
@@ -367,6 +452,77 @@ mod tests {
         let all = lines(LineAxis::Row, 0, zenkai_types::MAX_ROWS - 1);
         fit_rows(&mut book, SHEET, &[all]).unwrap();
         assert_eq!(heights(&book).len(), 1);
+    }
+
+    fn turned(book: &mut Workbook, cell: &str, rotation: Rotation) {
+        book.apply_style(
+            SHEET,
+            Range::single(at(cell)),
+            StyleChange::Rotation(rotation),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn turned_text_is_as_tall_as_its_width_times_the_sine_plus_its_height_times_the_cosine() {
+        let width = 10.0 * AUTOFIT_CHAR_WIDTH;
+        let at_45 = rotated_height(Rotation::Degrees(45), "abcdefghij").unwrap();
+        let expected = (width + 19.0) * std::f32::consts::FRAC_1_SQRT_2 + 4.0;
+        assert!((at_45 - expected).abs() < 0.01, "{at_45} {expected}");
+        assert_eq!(
+            at_45,
+            rotated_height(Rotation::Degrees(-45), "abcdefghij").unwrap()
+        );
+        let upright = rotated_height(Rotation::Degrees(90), "abcdefghij").unwrap();
+        assert!((upright - (width + 4.0)).abs() < 0.01, "{upright}");
+        assert_eq!(
+            rotated_height(Rotation::Stacked, "ab\ncd"),
+            Some(4.0 * 19.0 + 4.0)
+        );
+        assert_eq!(rotated_height(Rotation::Off, "abc"), None);
+        assert_eq!(rotated_height(Rotation::Kept(200), "abc"), None);
+    }
+
+    #[test]
+    fn a_row_fits_the_tallest_of_its_turned_and_wrapped_cells() {
+        let mut book = book_with(&[("A1", "abcdefghij"), ("B1", "one\ntwo\nthree")]);
+        turned(&mut book, "A1", Rotation::Degrees(90));
+        wrapped(&mut book, "B1");
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
+        let turned_height = rotated_height(Rotation::Degrees(90), "abcdefghij").unwrap();
+        assert!(turned_height > height_of_lines(3.0));
+        assert_eq!(heights(&book), [(0, turned_height.round())]);
+    }
+
+    #[test]
+    fn turning_grows_default_rows_only_and_undo_takes_it_back() {
+        let mut book = book_with(&[("A1", "abcdefghij"), ("A2", "abcdefghij"), ("A3", "x")]);
+        book.set_row_height(SHEET, RowIdx::clamped(1), 22.0)
+            .unwrap();
+        for cell in ["A1", "A2"] {
+            turned(&mut book, cell, Rotation::Degrees(45));
+        }
+        let before = book.sizes(SHEET);
+        let areas = [Range::parse_a1("A1:A3").unwrap()];
+        book.as_one_undo_step(|book| grow_rotated_rows(book, SHEET, &areas))
+            .unwrap();
+        let grown = heights(&book);
+        assert_eq!(grown.len(), 2, "{grown:?}");
+        assert_eq!(grown[0].0, 0);
+        assert!(grown[0].1 > DEFAULT_ROW_HEIGHT);
+        assert_eq!(grown[1], (1, 22.0));
+        book.undo().unwrap();
+        assert_eq!(book.sizes(SHEET), before);
+    }
+
+    #[test]
+    fn a_turned_cell_in_a_hidden_column_does_not_grow_its_row() {
+        let mut book = book_with(&[("A1", "abcdefghij")]);
+        turned(&mut book, "A1", Rotation::Degrees(45));
+        let column = Range::parse_a1("A1:A1048576").unwrap();
+        book.set_columns_hidden(SHEET, column, true).unwrap();
+        grow_rotated_rows(&mut book, SHEET, &[Range::parse_a1("A1:A1").unwrap()]).unwrap();
+        assert!(heights(&book).is_empty());
     }
 
     #[test]

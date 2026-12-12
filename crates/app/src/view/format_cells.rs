@@ -13,6 +13,7 @@ use zenkai_types::{
 use super::areas::{Budget, in_areas_step};
 use super::format_summary::{alignment_across_areas, font_across_areas};
 use super::{Severity, Workspace, grow_wrapped_rows, widen_for_numbers};
+use crate::autofit::grow_rotated_rows;
 use crate::dialog_focus;
 use crate::font_draft::{self, FontDraft, FontStyle, InvalidFont, size_text};
 use crate::font_names::{self, SystemFonts};
@@ -72,6 +73,12 @@ pub(super) fn apply_format(
         }
         if alignment.contains(&StyleChange::Wrap(true)) {
             grow_wrapped_rows(wb, sheet, areas)?;
+        }
+        if alignment
+            .iter()
+            .any(|change| matches!(change, StyleChange::Rotation(_)))
+        {
+            grow_rotated_rows(wb, sheet, areas)?;
         }
         Ok(())
     })

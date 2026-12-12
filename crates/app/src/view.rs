@@ -157,7 +157,9 @@ use zenkai_agent::settings::{HeldChange, PermissionMode};
 use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
-use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, height_of_lines, wrapped_lines};
+use crate::autofit::{
+    AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, grow_rotated_rows, height_of_lines, wrapped_lines,
+};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -2810,6 +2812,7 @@ impl Workspace {
         let areas = self.selected_areas(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
         let wraps = matches!(change, StyleChange::Wrap(true));
+        let turns = matches!(change, StyleChange::Rotation(_));
         self.edit(window, cx, move |wb| {
             in_areas_step(wb, &areas, Budget::Styled, |wb| {
                 for range in &areas {
@@ -2820,6 +2823,9 @@ impl Workspace {
                 }
                 if wraps {
                     grow_wrapped_rows(wb, sheet, &areas)?;
+                }
+                if turns {
+                    grow_rotated_rows(wb, sheet, &areas)?;
                 }
                 Ok(())
             })
