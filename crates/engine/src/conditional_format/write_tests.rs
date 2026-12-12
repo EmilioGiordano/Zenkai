@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::cell::Cell;
 
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
