@@ -1,10 +1,13 @@
-use gpui_kit::TestAppContext;
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{ClipboardItem, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, SheetId};
 
 use super::goal_seek::Session;
 use super::harness::Harness;
 use crate::actions;
+use zenkai_i18n::t;
 
 const SHEET: SheetId = SheetId(0);
 
@@ -105,4 +108,143 @@ fn ok_keeps_the_solution_as_one_undo_step(cx: &mut TestAppContext) {
     app.undo();
     assert_eq!(app.input("A1"), "2");
     assert_eq!(shown(&mut app, "B1"), "6");
+}
+
+fn paste(app: &mut Harness<'_>, text: &str) {
+    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
+    app.dispatch(actions::Paste);
+}
+
+fn back_as_it_was(app: &mut Harness<'_>, depth: usize) {
+    assert!(is_idle(app));
+    assert_eq!(app.input("A1"), "2");
+    assert_eq!(app.input("B1"), "=A1*3");
+    assert_eq!(undo_depth(app), depth, "the history is as it was");
+}
+
+#[gpui_kit::test]
+fn a_paste_while_the_status_is_open_is_refused_and_cancel_undoes_only_the_preview(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, tripled());
+    let depth = undo_depth(&mut app);
+    solve_b1_to_twelve(&mut app);
+    paste(&mut app, "9");
+    assert!(in_status(&mut app));
+    assert_eq!(app.input("B1"), "=A1*3");
+    assert_eq!(
+        undo_depth(&mut app),
+        depth + 1,
+        "only the preview is in the history"
+    );
+    app.dispatch(actions::CloseGoalSeek);
+    back_as_it_was(&mut app, depth);
+}
+
+#[gpui_kit::test]
+fn bold_while_the_status_is_open_is_refused(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tripled());
+    let depth = undo_depth(&mut app);
+    solve_b1_to_twelve(&mut app);
+    app.dispatch(actions::ToggleBold);
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.dispatch(actions::CloseGoalSeek);
+    back_as_it_was(&mut app, depth);
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_while_the_status_is_open_do_nothing(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, tripled());
+    let depth = undo_depth(&mut app);
+    solve_b1_to_twelve(&mut app);
+    app.undo();
+    assert!(solved(&mut app), "undo left the preview in place");
+    app.dispatch(actions::Redo);
+    assert!(solved(&mut app));
+    assert_eq!(undo_depth(&mut app), depth + 1);
+    app.dispatch(actions::CloseGoalSeek);
+    back_as_it_was(&mut app, depth);
+}
+
+fn two_sheets() -> Workbook {
+    let mut book = tripled();
+    book.add_sheet().unwrap();
+    book
+}
+
+#[gpui_kit::test]
+fn switching_sheet_while_the_status_is_open_takes_the_preview_back(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, two_sheets());
+    let depth = undo_depth(&mut app);
+    solve_b1_to_twelve(&mut app);
+    app.dispatch(actions::NextSheet);
+    assert!(is_idle(&mut app));
+    assert_eq!(
+        app.with_workbook(|workbook, _| workbook.input(SHEET, at("A1"))),
+        "2"
+    );
+    assert_eq!(undo_depth(&mut app), depth, "the history is as it was");
+}
+
+fn book_on_disk(directory: &Path) -> (Workbook, PathBuf) {
+    let path = directory.join("book.xlsx");
+    let mut source = rust_xlsxwriter::Workbook::new();
+    let sheet = source.add_worksheet();
+    sheet.write_number(0, 0, 2.0).unwrap();
+    sheet.write_formula(0, 1, "=A1*3").unwrap();
+    source.save(&path).unwrap();
+    (zenkai_engine::open_xlsx(&path).unwrap().workbook, path)
+}
+
+fn open_saved_book<'a>(cx: &'a mut TestAppContext, directory: &Path) -> (Harness<'a>, PathBuf) {
+    let (book, path) = book_on_disk(directory);
+    let mut app = Harness::open(cx, book);
+    let file = path.clone();
+    app.update(|workspace, _| {
+        let id = workspace.documents.active_id().unwrap();
+        workspace.documents.get_mut(id).unwrap().path = Some(file);
+    });
+    (app, path)
+}
+
+fn stored_a1(path: &Path) -> String {
+    zenkai_engine::open_xlsx(path)
+        .unwrap()
+        .workbook
+        .input(SHEET, at("A1"))
+}
+
+#[gpui_kit::test]
+fn save_while_the_status_is_open_is_refused_and_the_file_keeps_the_old_value(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, path) = open_saved_book(cx, directory.path());
+    solve_b1_to_twelve(&mut app);
+    app.dispatch(actions::Save);
+    assert!(in_status(&mut app));
+    assert_eq!(
+        stored_a1(&path),
+        "2",
+        "the preview was not written to the file"
+    );
+    assert!(
+        app.notice_texts()
+            .contains(&t!("goal.finish_first").to_string())
+    );
+    app.dispatch(actions::CloseGoalSeek);
+    assert_eq!(app.input("A1"), "2");
+}
+
+#[gpui_kit::test]
+fn save_as_while_the_status_is_open_is_refused(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, _) = open_saved_book(cx, directory.path());
+    solve_b1_to_twelve(&mut app);
+    app.dispatch(actions::SaveAs);
+    assert!(in_status(&mut app));
+    assert!(
+        app.notice_texts()
+            .contains(&t!("goal.finish_first").to_string())
+    );
 }

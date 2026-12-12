@@ -1382,6 +1382,19 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_taken_back_is_kept_while_a_file_job_runs() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        let _batch = document.take_batch();
+        document.finish_batch(document.generation());
+        assert!(document.begin_file_job(FileJob::Saving).is_some());
+        assert!(!document.forget_edit_taken_back(mark));
+        assert!(document.dirty);
+    }
+
+    #[test]
     fn an_editable_document_queues_user_edits_and_turns_dirty() {
         let mut document = document();
         assert_eq!(document.queue_user_edit(noop()), Ok(()));
