@@ -8,7 +8,7 @@ use zenkai_types::{MAX_COLS, MAX_ROWS, Range, Rotation, SheetId, StyleChange, Wo
 
 use super::areas::{Budget, in_areas_step};
 use super::{Severity, Workspace};
-use crate::autofit::grow_rotated_rows;
+use crate::autofit::grow_rows;
 use crate::document::EditMark;
 use crate::filter::apply::{Ended, JobOutcome};
 use crate::job_pill::LongJob;
@@ -86,7 +86,7 @@ fn apply_rotation(
         for range in areas {
             wb.apply_style(sheet, *range, change.clone())?;
         }
-        grow_rotated_rows(wb, sheet, areas)
+        grow_rows(wb, sheet, areas)
     })?;
     if !cancelled() {
         return Ok(Ended::Applied);

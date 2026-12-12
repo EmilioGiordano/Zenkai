@@ -22,7 +22,7 @@ use zenkai_grid::{
 use zenkai_i18n::t;
 use zenkai_types::{
     BorderPreset, CellPos, CellStyle, ColIdx, Contents, FilterView, FontSize, HAlign, LineAxis,
-    LineSize, NumberFormat, Range, Rgb, Rotation, RowIdx, SheetId, StyleChange, Underline, VAlign,
+    LineSize, NumberFormat, Range, Rgb, Rotation, SheetId, StyleChange, Underline, VAlign,
     WorkbookId,
 };
 
@@ -157,9 +157,7 @@ use zenkai_agent::settings::{HeldChange, PermissionMode};
 use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
-use crate::autofit::{
-    AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, grow_rotated_rows, height_of_lines, wrapped_lines,
-};
+use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, grow_rows};
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -2811,8 +2809,7 @@ impl Workspace {
         };
         let areas = self.selected_areas(cx);
         let widens = matches!(change, StyleChange::NumberFormat(_));
-        let wraps = matches!(change, StyleChange::Wrap(true));
-        let turns = matches!(change, StyleChange::Rotation(_));
+        let grows = matches!(change, StyleChange::Wrap(true) | StyleChange::Rotation(_));
         self.edit(window, cx, move |wb| {
             in_areas_step(wb, &areas, Budget::Styled, |wb| {
                 for range in &areas {
@@ -2821,11 +2818,8 @@ impl Workspace {
                 if widens {
                     widen_for_numbers(wb, sheet, &areas)?;
                 }
-                if wraps {
-                    grow_wrapped_rows(wb, sheet, &areas)?;
-                }
-                if turns {
-                    grow_rotated_rows(wb, sheet, &areas)?;
+                if grows {
+                    grow_rows(wb, sheet, &areas)?;
                 }
                 Ok(())
             })
@@ -5546,7 +5540,7 @@ fn enter_text(
             wb.set_input(sheet, pos, text)?;
             if wraps {
                 wb.apply_style(sheet, Range::single(pos), StyleChange::Wrap(true))?;
-                grow_wrapped_rows(wb, sheet, &[Range::single(pos)])?;
+                grow_rows(wb, sheet, &[Range::single(pos)])?;
             }
             widen_for_numbers(wb, sheet, &[Range::single(pos)])
         })
@@ -5618,83 +5612,17 @@ fn cells_to_widen(wb: &Workbook, sheet: SheetId, range: Range, room: usize) -> V
     }
 }
 
-// Excel grows default-height rows to show every wrapped line; the line count is
-// estimated from the text length and column width, like the column autofit.
-// Areas that together pass MAX_AUTOFIT_CELLS keep their row heights, as every cell of
-// them would be read. A row two areas share grows once, to the tallest cell of either.
-fn grow_wrapped_rows(
-    wb: &mut Workbook,
-    sheet: SheetId,
-    areas: &[Range],
-) -> Result<(), EngineError> {
-    if areas.iter().map(|range| range.cell_count()).sum::<u64>() > MAX_AUTOFIT_CELLS as u64 {
-        return Ok(());
-    }
-    // Only the rows and columns the cells are in are measured, once each.
-    let cells: Vec<CellPos> = areas
-        .iter()
-        .flat_map(Range::positions)
-        .filter(|pos| !wb.input(sheet, *pos).is_empty())
-        .collect();
-    let rows: Vec<RowIdx> = cells
-        .iter()
-        .map(|pos| pos.row)
-        .collect::<std::collections::BTreeSet<RowIdx>>()
-        .into_iter()
-        .collect();
-    let cols: Vec<ColIdx> = cells
-        .iter()
-        .map(|pos| pos.col)
-        .collect::<std::collections::BTreeSet<ColIdx>>()
-        .into_iter()
-        .collect();
-    let own_rows: std::collections::HashMap<RowIdx, bool> = rows
-        .iter()
-        .copied()
-        .zip(wb.row_sizes(sheet, &rows).into_iter().map(|size| size.own))
-        .collect();
-    let widths: std::collections::HashMap<ColIdx, f32> = cols
-        .iter()
-        .copied()
-        .zip(
-            wb.column_sizes(sheet, &cols)
-                .into_iter()
-                .map(|size| size.pixels),
-        )
-        .collect();
-    // The tallest wrapped cell sets each row, once.
-    let mut lines_per_row: std::collections::BTreeMap<RowIdx, f32> = Default::default();
-    for pos in cells {
-        if own_rows[&pos.row] {
-            continue;
-        }
-        let view = wb.cell(sheet, pos);
-        if view.kind != zenkai_types::ValueKind::Text {
-            continue;
-        }
-        let lines = wrapped_lines(&view.text, widths[&pos.col]);
-        let entry = lines_per_row.entry(pos.row).or_insert(1.0);
-        *entry = entry.max(lines);
-    }
-    let grown: Vec<(RowIdx, f32)> = lines_per_row
-        .into_iter()
-        .filter(|(_, lines)| *lines > 1.0)
-        .map(|(row, lines)| (row, height_of_lines(lines)))
-        .collect();
-    wb.set_row_heights(sheet, &grown)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         AUTOFIT_CHAR_WIDTH, CHANGED_FILE_REPLACE, CHANGED_FILE_SAVE_AS, DelimitedAction,
-        StructureEdit, TargetAction, changed_file_answers, delimited_action, enter_text,
-        grow_wrapped_rows, selection_edit, target_action, widen_for_numbers,
+        MAX_AUTOFIT_CELLS, StructureEdit, TargetAction, changed_file_answers, delimited_action,
+        enter_text, grow_rows, selection_edit, target_action, widen_for_numbers,
     };
     use crate::files::TargetProbe;
     use zenkai_engine::{Engine, Workbook};
     use zenkai_i18n::t;
-    use zenkai_types::{CellPos, ColIdx, DEFAULT_COL_WIDTH, Range, RowIdx, SheetId};
+    use zenkai_types::{CellPos, ColIdx, DEFAULT_COL_WIDTH, Range, RowIdx, SheetId, StyleChange};
 
     #[test]
     fn save_as_target_follows_the_probe_in_the_order_excel_asks() {
@@ -5809,6 +5737,14 @@ mod tests {
 
     fn a1() -> CellPos {
         CellPos::default()
+    }
+
+    fn wrapped_grow(wb: &mut Workbook, areas: &[Range]) {
+        for area in areas {
+            wb.apply_style(SHEET, *area, StyleChange::Wrap(true))
+                .unwrap();
+        }
+        grow_rows(wb, SHEET, areas).unwrap();
     }
 
     fn row_height(wb: &Workbook, row: RowIdx) -> Option<f32> {
@@ -5934,7 +5870,7 @@ mod tests {
     fn long_wrapped_text_grows_a_default_height_row() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        wrapped_grow(&mut wb, &[Range::single(a1())]);
         let height = row_height(&wb, a1().row).unwrap();
         assert!(height > 2.0 * 19.0, "{height}");
     }
@@ -5948,7 +5884,7 @@ mod tests {
         wb.set_row_heights(SHEET, &own).unwrap();
         let rows: Vec<Vec<String>> = (0..90_000).map(|n| vec![format!("text {n}")]).collect();
         wb.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("A1:A90000").unwrap()]).unwrap();
+        wrapped_grow(&mut wb, &[Range::parse_a1("A1:A90000").unwrap()]);
         assert!(row_height(&wb, RowIdx::clamped(1)).is_some_and(|height| height > 20.0));
         assert_eq!(row_height(&wb, RowIdx::clamped(0)), Some(30.0));
     }
@@ -5957,7 +5893,7 @@ mod tests {
     fn text_wrapping_to_two_lines_sets_a_two_line_row_height() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"x".repeat(10)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        wrapped_grow(&mut wb, &[Range::single(a1())]);
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (2.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }
@@ -5966,7 +5902,7 @@ mod tests {
     fn text_that_fits_on_one_line_leaves_the_row_alone() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "short").unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        wrapped_grow(&mut wb, &[Range::single(a1())]);
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
@@ -5974,7 +5910,7 @@ mod tests {
     fn numbers_never_grow_a_row() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), "123456789012345678").unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        wrapped_grow(&mut wb, &[Range::single(a1())]);
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
@@ -5984,7 +5920,7 @@ mod tests {
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
         wb.set_row_height(SHEET, a1().row, 30.0).unwrap();
         let before = row_height(&wb, a1().row);
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        wrapped_grow(&mut wb, &[Range::single(a1())]);
         assert_eq!(row_height(&wb, a1().row), before);
     }
 
@@ -5992,17 +5928,31 @@ mod tests {
     fn wrapped_text_outside_the_range_does_not_grow_its_row() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("C3:D4").unwrap()]).unwrap();
+        wrapped_grow(&mut wb, &[Range::parse_a1("C3:D4").unwrap()]);
         assert_eq!(row_height(&wb, a1().row), None);
     }
 
     #[test]
-    fn a_range_past_the_autofit_cap_keeps_its_row_heights() {
+    fn a_range_holding_more_cells_than_the_autofit_cap_keeps_its_row_heights() {
+        let mut wb = Workbook::new_empty().unwrap();
+        let rows: Vec<Vec<String>> = (0..MAX_AUTOFIT_CELLS + 1)
+            .map(|_| vec!["word ".repeat(40)])
+            .collect();
+        wb.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
+        let whole_sheet = Range::parse_a1("A1:XFD1048576").unwrap();
+        grow_rows(&mut wb, SHEET, &[whole_sheet]).unwrap();
+        assert_eq!(row_height(&wb, a1().row), None);
+    }
+
+    #[test]
+    fn a_whole_sheet_with_few_cells_grows_their_rows() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
+        wb.apply_style(SHEET, Range::single(a1()), StyleChange::Wrap(true))
+            .unwrap();
         let whole_sheet = Range::parse_a1("A1:XFD1048576").unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[whole_sheet]).unwrap();
-        assert_eq!(row_height(&wb, a1().row), None);
+        grow_rows(&mut wb, SHEET, &[whole_sheet]).unwrap();
+        assert!(row_height(&wb, a1().row).is_some());
     }
 
     #[test]
@@ -6011,7 +5961,7 @@ mod tests {
         let a3 = CellPos::parse_a1("A3").unwrap();
         wb.set_input(SHEET, a1(), &"word ".repeat(40)).unwrap();
         wb.set_input(SHEET, a3, &"word ".repeat(40)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("A1:XFD1").unwrap()]).unwrap();
+        wrapped_grow(&mut wb, &[Range::parse_a1("A1:XFD1").unwrap()]);
         assert!(row_height(&wb, a1().row).is_some());
         assert_eq!(row_height(&wb, a3.row), None);
     }
@@ -6022,7 +5972,7 @@ mod tests {
         wb.set_input(SHEET, a1(), &"word ".repeat(10)).unwrap();
         let b1 = CellPos::parse_a1("B1").unwrap();
         wb.set_input(SHEET, b1, &"word ".repeat(20)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::parse_a1("A1:B1").unwrap()]).unwrap();
+        wrapped_grow(&mut wb, &[Range::parse_a1("A1:B1").unwrap()]);
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (19.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }
@@ -6034,7 +5984,7 @@ mod tests {
         let b1 = CellPos::parse_a1("B1").unwrap();
         wb.set_input(SHEET, b1, &"word ".repeat(20)).unwrap();
         let areas = [Range::single(a1()), Range::single(b1)];
-        grow_wrapped_rows(&mut wb, SHEET, &areas).unwrap();
+        wrapped_grow(&mut wb, &areas);
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (19.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }
@@ -6065,7 +6015,7 @@ mod tests {
     fn a_very_long_text_stops_growing_at_twenty_lines() {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_input(SHEET, a1(), &"x".repeat(20_000)).unwrap();
-        grow_wrapped_rows(&mut wb, SHEET, &[Range::single(a1())]).unwrap();
+        wrapped_grow(&mut wb, &[Range::single(a1())]);
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (20.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }
