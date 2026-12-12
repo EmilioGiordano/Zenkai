@@ -3975,7 +3975,8 @@ impl Workspace {
             return;
         };
         let (current, sheets) = (document.sheet, document.sheets.clone());
-        let names = if go_to::needs_names(target) {
+        let separator = go_to::list_separator(zenkai_i18n::active().language());
+        let names = if go_to::needs_names(target, separator) {
             let read = document.workbook().map(|workbook| workbook.defined_names());
             let Some(names) = read else {
                 self.notify(Severity::Warning, t!("notice.go_to_busy"), cx);
@@ -3985,10 +3986,11 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        match go_to::resolve(target, current, &sheets, &names) {
-            Ok((sheet, range)) => {
+        match go_to::resolve_areas(target, separator, current, &sheets, &names) {
+            Ok((sheet, ranges)) => {
                 self.switch_sheet(sheet, window, cx);
-                self.grid.update(cx, |grid, cx| grid.show_range(range, cx));
+                self.grid
+                    .update(cx, |grid, cx| grid.select_ranges(&ranges, cx));
             }
             Err(error) => {
                 let message = match error {
