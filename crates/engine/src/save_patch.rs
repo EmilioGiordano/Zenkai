@@ -315,17 +315,16 @@ pub(crate) fn write_patch<W: Write + Seek>(
     }
     // A rewritten sheet written without the elements that point into its relationships
     // part leaves the part out; the parts it pointed at stay, unreferenced. A sheet written
-    // row by row keeps the part around its rows, and with it its relationships.
-    let rels: HashSet<String> = plan
-        .sheets
-        .iter()
-        .filter_map(|job| match job {
-            SheetPatch::Whole(job) if job.relationships() == Relationships::Dropped => {
-                Some(relationships_part(&job.part))
-            }
-            _ => None,
-        })
-        .collect();
+    // row by row keeps the part around its rows, and with it its relationships. The part is
+    // left out under the spelling the package keeps it, which may differ from the sheet's.
+    let mut rels: HashSet<String> = HashSet::new();
+    for job in &plan.sheets {
+        if let SheetPatch::Whole(job) = job
+            && job.relationships() == Relationships::Dropped
+        {
+            rels.insert(base.entry_name(&relationships_part(&job.part)));
+        }
+    }
     let chain = if plan.sheets.is_empty() {
         None
     } else {
