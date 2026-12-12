@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
@@ -7,23 +7,12 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use crate::ReadError;
-use crate::base::{CONTENT_TYPES_PART, WORKBOOK_PART, WORKBOOK_RELS_PART};
+use crate::base::peeks_calc_chain;
 use crate::layout::{PartNames, names_in_order, part_names_of};
 use crate::limits;
+use crate::links::relationships_part;
 use crate::package::read_package;
-use crate::shared_strings::SHARED_STRINGS_PART;
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
-use crate::styles_part::STYLES_PART;
-
-// The parts every workbook read relies on; a save that copies from a base file never
-// leaves out one the base holds, whatever its plan says.
-const KEPT_PARTS: [&str; 5] = [
-    CONTENT_TYPES_PART,
-    WORKBOOK_PART,
-    WORKBOOK_RELS_PART,
-    SHARED_STRINGS_PART,
-    STYLES_PART,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
@@ -88,9 +77,10 @@ pub fn check_written(
     {
         return Err(unreadable(format!("{} is missing", missing.path)));
     }
+    let base_meter = CompressedMeter::new();
     let mut base = match base {
         Some(path) => {
-            let mut archive = open(path, &CompressedMeter::new())?;
+            let mut archive = open(path, &base_meter)?;
             let mut indexes = HashMap::new();
             for index in 0..archive.len() {
                 let name = archive
@@ -104,12 +94,34 @@ pub fn check_written(
         }
         None => None,
     };
-    if let Some(missing) = base.as_ref().and_then(|(_, indexes)| {
-        KEPT_PARTS
-            .into_iter()
-            .find(|part| indexes.contains_key(*part) && !names.iter().any(|name| name == part))
-    }) {
-        return Err(unreadable(format!("{missing} is missing")));
+    // A save leaves out of its base only a calculation chain and the relationships of a
+    // sheet it wrote again; any other part the base holds and the file lacks is lost.
+    if let Some((archive, indexes)) = base.as_mut() {
+        let rewritten_relationships: HashSet<String> = package
+            .worksheets
+            .iter()
+            .filter(|sheet| {
+                parts.iter().any(|(name, kind)| {
+                    *name == sheet.path && matches!(kind, Written::Generated(_))
+                })
+            })
+            .map(|sheet| relationships_part(&sheet.path))
+            .collect();
+        let written: HashSet<&str> = names.iter().map(String::as_str).collect();
+        let mut left_out: Vec<(&str, usize)> = indexes
+            .iter()
+            .filter(|(name, _)| {
+                !written.contains(name.as_str()) && !rewritten_relationships.contains(*name)
+            })
+            .map(|(name, &index)| (name.as_str(), index))
+            .collect();
+        left_out.sort_unstable();
+        for (name, index) in left_out {
+            let entry = archive.by_index(index).map_err(unreadable)?;
+            if !peeks_calc_chain(entry, &base_meter, name, &budgets) {
+                return Err(unreadable(format!("{name} is missing")));
+            }
+        }
     }
     for (index, (name, kind)) in parts.iter().enumerate() {
         match kind {
@@ -464,7 +476,7 @@ mod tests {
         let strings: &[u8] =
             b"<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>";
         let mut entries = SOUND.to_vec();
-        entries.push((SHARED_STRINGS_PART, strings));
+        entries.push(("xl/sharedStrings.xml", strings));
         write_zip(&base, &entries);
         let kept = dir.path().join("kept.xlsx");
         write_zip(&kept, &entries);
@@ -479,5 +491,34 @@ mod tests {
             "{error}"
         );
         check_written(&lost, None, &recorded(&lost, &[])).unwrap();
+    }
+
+    #[test]
+    fn only_a_calc_chain_or_a_rewritten_sheets_relationships_may_be_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.xlsx");
+        let chain: &[u8] =
+            b"<?xml version=\"1.0\"?><calcChain xmlns=\"m\"><c r=\"A1\"/></calcChain>";
+        let sheet_rels: &[u8] = b"<Relationships xmlns=\"r\"/>";
+        let mut entries = SOUND.to_vec();
+        entries.push(("xl/calcChain.xml", chain));
+        entries.push(("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels));
+        entries.push(("xl/media/a.bin", b"kept"));
+        write_zip(&base, &entries);
+        let rewritten = dir.path().join("rewritten.xlsx");
+        let mut kept = SOUND.to_vec();
+        kept.push(("xl/media/a.bin", b"kept"));
+        write_zip(&rewritten, &kept);
+        check_written(&rewritten, Some(&base), &recorded(&rewritten, &[])).unwrap();
+        let copied = recorded(&rewritten, &["xl/worksheets/sheet1.xml"]);
+        let error = check_written(&rewritten, Some(&base), &copied).unwrap_err();
+        assert!(
+            error.to_string().contains("sheet1.xml.rels is missing"),
+            "{error}"
+        );
+        let lost = dir.path().join("lost.xlsx");
+        write_zip(&lost, &SOUND);
+        let error = check_written(&lost, Some(&base), &recorded(&lost, &[])).unwrap_err();
+        assert!(error.to_string().contains("a.bin is missing"), "{error}");
     }
 }
