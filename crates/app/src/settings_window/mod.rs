@@ -4,6 +4,8 @@ mod choices;
 mod controls;
 pub(crate) mod info;
 mod keyboard;
+#[cfg(test)]
+mod mode_paths;
 mod nav;
 mod page;
 mod rows;

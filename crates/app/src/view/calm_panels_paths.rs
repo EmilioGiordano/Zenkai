@@ -13,9 +13,15 @@ use crate::focus_ring::InputMode;
 
 const SHEET: SheetId = SheetId(0);
 
-fn with_a_pending_review(cx: &mut TestAppContext) -> Harness<'_> {
+pub(super) fn with_a_pending_review(cx: &mut TestAppContext) -> Harness<'_> {
+    pending_review_over(cx, "9")
+}
+
+// A1 and B1 were `1` and `2` before an agent wrote `9` and `8`; `a1_now` is what A1 holds
+// when the user resolves the review.
+pub(super) fn pending_review_over<'a>(cx: &'a mut TestAppContext, a1_now: &str) -> Harness<'a> {
     let mut book = Workbook::new_empty().unwrap();
-    let rows = vec![vec!["1".to_string(), "2".to_string()]];
+    let rows = vec![vec![a1_now.to_string(), "8".to_string()]];
     book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
     let mut app = Harness::open(cx, book);
     app.update_in(|workspace, _, cx| {
@@ -24,17 +30,18 @@ fn with_a_pending_review(cx: &mut TestAppContext) -> Harness<'_> {
             id: document.id,
             generation: document.generation(),
             agent: "Claude".to_string(),
-            description: "Set A1".to_string(),
+            description: "Set A1 and B1".to_string(),
             sheet_name: "Sheet1".to_string(),
         };
-        let changes = vec![CellChange {
+        let change = |a1: &str, old: &str, new: &str| CellChange {
             cell: CellRef {
                 sheet: SHEET,
-                pos: CellPos::default(),
+                pos: CellPos::parse_a1(a1).unwrap(),
             },
-            old: "1".to_string(),
-            new: "9".to_string(),
-        }];
+            old: old.to_string(),
+            new: new.to_string(),
+        };
+        let changes = vec![change("A1", "1", "9"), change("B1", "2", "8")];
         workspace.record_agent_review(write, changes, cx);
     });
     app.settle();
@@ -42,17 +49,17 @@ fn with_a_pending_review(cx: &mut TestAppContext) -> Harness<'_> {
     app
 }
 
-fn grid_focus(app: &mut Harness<'_>) -> FocusHandle {
+pub(super) fn grid_focus(app: &mut Harness<'_>) -> FocusHandle {
     app.update(|workspace, cx| workspace.grid.focus_handle(cx))
 }
 
-fn focus_grid(app: &mut Harness<'_>) {
+pub(super) fn focus_grid(app: &mut Harness<'_>) {
     let grid = grid_focus(app);
     app.update_in(|_, window, cx| window.focus(&grid, cx));
     app.settle();
 }
 
-fn hold_settings(app: &mut Harness<'_>, held: Option<HeldChange>) {
+pub(super) fn hold_settings(app: &mut Harness<'_>, held: Option<HeldChange>) {
     app.update_in(|workspace, window, cx| {
         cx.update_global::<AgentConfig, _>(|config, _| config.state.held = held);
         workspace.on_settings_changed(window, cx);
@@ -60,7 +67,7 @@ fn hold_settings(app: &mut Harness<'_>, held: Option<HeldChange>) {
     app.settle();
 }
 
-fn dangerous_change() -> HeldChange {
+pub(super) fn dangerous_change() -> HeldChange {
     HeldChange {
         settings: Settings::default(),
         escalations: Vec::new(),
