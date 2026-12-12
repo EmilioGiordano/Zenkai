@@ -5,7 +5,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use zenkai_engine::{
     ColumnFormat, ImportDateOrder, NumberMarks, Qualifier, Split, SplitDone, SplitPlan,
-    TextToColumns,
+    TextToColumns, YearlessDates,
 };
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range, WorkbookId};
@@ -57,6 +57,8 @@ pub(super) struct Wizard {
     pub(super) destination_error: Option<String>,
     pub(super) destination_valid: Option<String>,
     pub(super) marks: NumberMarks,
+    // Read when the wizard opens, so the preview, the scan and Finish agree.
+    pub(super) dates: YearlessDates,
     pub(super) decimal_text: Entity<InputState>,
     pub(super) thousands_text: Entity<InputState>,
     pub(super) trailing_minus: bool,
@@ -247,7 +249,7 @@ impl Wizard {
     }
 
     pub(super) fn job(&self) -> TextToColumns {
-        let mut job = TextToColumns::new(self.source);
+        let mut job = TextToColumns::new(self.source, self.dates);
         job.destination = self.destination;
         job.split = self.split();
         job.formats = self.formats.clone();
@@ -301,7 +303,7 @@ impl Wizard {
                 if text.is_empty() || self.format(piece) != ColumnFormat::General {
                     continue;
                 }
-                if zenkai_engine::general_changes(text, self.marks)
+                if zenkai_engine::general_changes(text, self.marks, self.dates)
                     && !examples.iter().any(|shown| shown == text)
                 {
                     examples.push(text.clone());

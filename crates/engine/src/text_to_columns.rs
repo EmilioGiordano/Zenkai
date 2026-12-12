@@ -17,7 +17,8 @@ use crate::text_convert::{ColumnFormat, NumberMarks};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled, within_budget};
 use crate::text_split::Split;
 use crate::text_write::BlockWrite;
-use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::workbook::{Engine, MAX_STYLED_CELLS, Workbook, col_i32, row_i32};
+use crate::yearless_date::YearlessDates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SplitRefusal {
@@ -57,17 +58,19 @@ pub struct TextToColumns {
     // By piece, from the first; pieces past the list are General.
     pub formats: Vec<ColumnFormat>,
     pub marks: NumberMarks,
+    pub dates: YearlessDates,
 }
 
 impl TextToColumns {
     // Excel's Finish on step 1: Delimited on Tab, every column General, into the first cell.
-    pub fn new(source: Range) -> TextToColumns {
+    pub fn new(source: Range, dates: YearlessDates) -> TextToColumns {
         TextToColumns {
             source,
             destination: source.start,
             split: Split::default(),
             formats: Vec::new(),
             marks: NumberMarks::default(),
+            dates,
         }
     }
 
@@ -194,7 +197,7 @@ impl Workbook {
         rows_read: &AtomicU32,
     ) -> Result<SplitPlan, EngineError> {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
-        self.checked_plan(sheet, job, &rows, cancel)
+        self.checked_plan(sheet, job, &rows, cancel, MAX_STYLED_CELLS)
     }
 
     // Plans again on the sheet as it is now, then writes, as one undo step. A cancel is
@@ -208,7 +211,7 @@ impl Workbook {
         rows_read: &AtomicU32,
     ) -> Result<SplitDone, EngineError> {
         let rows = self.split_source(sheet, job, cancel, rows_read)?;
-        let plan = self.checked_plan(sheet, job, &rows, cancel)?;
+        let plan = self.checked_plan(sheet, job, &rows, cancel, MAX_STYLED_CELLS)?;
         let writes = self.block_writes(sheet, job, &rows, &plan, cancel)?;
         self.write_blocks(sheet, plan.block, &writes, || {
             cancel.load(Ordering::Relaxed)
@@ -225,6 +228,7 @@ impl Workbook {
         job: &TextToColumns,
         rows: &SourceRows,
         cancel: &AtomicBool,
+        styled_cells: u64,
     ) -> Result<SplitPlan, EngineError> {
         let source = rows.source;
         let destination = job.destination;
@@ -290,6 +294,10 @@ impl Workbook {
         let overwrite_first = areas.first().copied();
         let overwrite_bound = bounding_of(&areas);
         let losses = self.losses(job, rows, &kept, cancel)?;
+        // Each day and month may take d-mmm, a style change undo keeps for every cell.
+        if losses.day_months > styled_cells {
+            return Err(SplitRefusal::TooLarge.into());
+        }
         let wide_rows = source.rows() > 100 && rows.widest > rows.preview_widest;
         Ok(SplitPlan {
             source,
@@ -392,6 +400,7 @@ impl Workbook {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::yearless_date::ENGLISH_2026;
 
     #[test]
     fn a_merge_is_found_among_separate_written_rows() {
@@ -418,25 +427,70 @@ mod tests {
         let sheet = SheetId(0);
         let source = Range::single(CellPos::default());
         book.set_input(sheet, source.start, "a\tb").unwrap();
-        let job = TextToColumns::new(source);
+        let job = TextToColumns::new(source, ENGLISH_2026);
         let (going, stopped) = (AtomicBool::new(false), AtomicBool::new(true));
         let rows = book
             .split_source(sheet, &job, &going, &AtomicU32::new(0))
             .unwrap();
         assert!(matches!(
-            book.checked_plan(sheet, &job, &rows, &stopped),
+            book.checked_plan(sheet, &job, &rows, &stopped, MAX_STYLED_CELLS),
             Err(EngineError::Cancelled)
         ));
-        let plan = book.checked_plan(sheet, &job, &rows, &going).unwrap();
+        let plan = book
+            .checked_plan(sheet, &job, &rows, &going, MAX_STYLED_CELLS)
+            .unwrap();
         assert!(matches!(
             book.block_writes(sheet, &job, &rows, &plan, &stopped),
             Err(EngineError::Cancelled)
         ));
     }
 
+    // Each day and month may take d-mmm, and undo keeps every styled cell.
+    #[test]
+    fn days_and_months_past_the_style_budget_are_refused() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let source = Range::parse_a1("A1:A2").unwrap();
+        book.set_input(sheet, source.start, "'1-2\tMAR1").unwrap();
+        book.set_input(sheet, source.end, "'x\t3/4").unwrap();
+        let job = TextToColumns::new(source, ENGLISH_2026);
+        let going = AtomicBool::new(false);
+        let rows = book
+            .split_source(sheet, &job, &going, &AtomicU32::new(0))
+            .unwrap();
+        let plan = book.checked_plan(sheet, &job, &rows, &going, 3).unwrap();
+        assert_eq!(plan.general_dates, 3);
+        assert!(matches!(
+            book.checked_plan(sheet, &job, &rows, &going, 2),
+            Err(EngineError::TextToColumns(SplitRefusal::TooLarge))
+        ));
+    }
+
+    // Full dates are pasted as typed and never styled, so only days and months count.
+    #[test]
+    fn only_days_and_months_count_against_the_style_budget() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let source = Range::parse_a1("A1:A2").unwrap();
+        book.set_input(sheet, source.start, "'1/2/2026\t2026-01-02")
+            .unwrap();
+        book.set_input(sheet, source.end, "'1-2\t3/4/2026").unwrap();
+        let job = TextToColumns::new(source, ENGLISH_2026);
+        let going = AtomicBool::new(false);
+        let rows = book
+            .split_source(sheet, &job, &going, &AtomicU32::new(0))
+            .unwrap();
+        let plan = book.checked_plan(sheet, &job, &rows, &going, 1).unwrap();
+        assert_eq!(plan.general_dates, 4);
+        assert!(matches!(
+            book.checked_plan(sheet, &job, &rows, &going, 0),
+            Err(EngineError::TextToColumns(SplitRefusal::TooLarge))
+        ));
+    }
+
     #[test]
     fn skipped_columns_pack_from_the_destination() {
-        let mut job = TextToColumns::new(Range::single(CellPos::default()));
+        let mut job = TextToColumns::new(Range::single(CellPos::default()), ENGLISH_2026);
         job.formats = vec![
             ColumnFormat::Skip,
             ColumnFormat::General,

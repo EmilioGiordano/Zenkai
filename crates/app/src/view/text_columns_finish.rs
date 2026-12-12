@@ -393,12 +393,17 @@ mod tests {
 
     use zenkai_engine::{
         Consecutive, Delimiter, Engine, EngineError, Qualifier, Split, SplitRefusal, TextToColumns,
-        Workbook,
+        Workbook, YearlessDates,
     };
-    use zenkai_types::{CellPos, Range};
+    use zenkai_types::{CellPos, Language, Range};
 
     use super::{refused_width, scan_is_current};
     use crate::view::text_columns::Phase;
+
+    const IN_2026: YearlessDates = YearlessDates {
+        language: Language::English,
+        this_year: 2026,
+    };
 
     #[test]
     fn a_scan_result_lands_only_on_the_wizard_still_waiting_for_it() {
@@ -416,7 +421,7 @@ mod tests {
             let at = CellPos::parse_a1(&format!("A{}", row + 1)).unwrap();
             workbook.set_input(sheet, at, text).unwrap();
         }
-        let mut job = TextToColumns::new(Range::parse_a1("A1:A2").unwrap());
+        let mut job = TextToColumns::new(Range::parse_a1("A1:A2").unwrap(), IN_2026);
         job.destination = CellPos::parse_a1("A2").unwrap();
         job.split = Split::Delimited {
             delimiters: vec![Delimiter::Semicolon],
