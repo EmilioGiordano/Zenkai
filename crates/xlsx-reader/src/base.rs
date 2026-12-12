@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{self, BufReader, Seek, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
 use std::path::Path;
 
@@ -9,14 +9,15 @@ use ironcalc::import::relationship_part_name;
 use crate::ReadError;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
+use crate::links::MAX_RELATIONSHIPS_BYTES;
 use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
 use crate::splice::{ReachingAnchor, RowSpan, splice_rows};
-use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
+use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part, read_part_to_peek};
 use crate::styles_part::{STYLES_PART, StyleAppendix, StyleCounts, appended, style_counts};
 
-pub(crate) const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
-pub(crate) const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
+const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
+const WORKBOOK_RELS_PART: &str = "xl/_rels/workbook.xml.rels";
 pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 // The hidden, sheet-scoped name in which Excel keeps the range of a sheet's AutoFilter.
 const FILTER_DATABASE: &str = "_xlnm._FilterDatabase";
@@ -61,28 +62,71 @@ fn spliced(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Vec<u8> {
     kept
 }
 
-// The archive name, in lowercase, of the part a relationship in `rels_part` names: a
-// relative target starts from the folder of the part those relationships belong to.
-fn related_part(rels_part: &str, target: &str) -> String {
-    let mut segments: Vec<&str> = match target.starts_with('/') {
-        true => Vec::new(),
-        false => rels_part
-            .rsplit_once("_rels/")
-            .map_or("", |(folder, _)| folder)
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .collect(),
-    };
-    for segment in target.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            name => segments.push(name),
+// Excel writes a calculation chain's root element within its first hundred bytes; a part
+// whose root is not found this far in is not one.
+const ROOT_PEEK_BYTES: u64 = 4096;
+// The importer reads these by name, whatever relationship names them.
+const DOCUMENT_PROPERTIES_PARTS: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
+
+// The part, in lowercase, a relationship of `source` names; None when it names none.
+fn named_part(source: &str, relationship: &roxmltree::Node) -> Option<String> {
+    relationship_part_name(
+        source,
+        relationship.attribute("Target")?,
+        relationship.attribute("TargetMode"),
+    )
+    .map(|part| part.to_ascii_lowercase())
+}
+
+// The part, in lowercase, an entry name stands for once empty, `.` and `..` segments are
+// applied, as a reader that resolves it would; None for one that climbs above the root.
+fn entry_part(name: &str) -> Option<String> {
+    relationship_part_name("", &format!("/{}", name.replace('\\', "/")), None)
+        .map(|part| part.to_ascii_lowercase())
+}
+
+// The part, in lowercase, whose relationships `rels_part` holds: `xl/_rels/workbook.xml.rels`
+// belongs to `xl/workbook.xml`, `_rels/.rels` to the package root.
+fn relationships_source(rels_part: &str) -> String {
+    let rels_part = rels_part.to_ascii_lowercase();
+    match rels_part.rsplit_once("_rels/") {
+        Some((folder, file)) => format!("{folder}{}", file.strip_suffix(".rels").unwrap_or(file)),
+        None => rels_part,
+    }
+}
+
+// A part that cannot be read is not known to be a calculation chain.
+pub(crate) fn peeks_calc_chain<R: Read>(
+    entry: R,
+    meter: &CompressedMeter,
+    part: &str,
+    budgets: &Budgets,
+) -> bool {
+    match read_part_to_peek(entry.take(ROOT_PEEK_BYTES), meter, part, budgets) {
+        Ok(bytes) => starts_calc_chain(&bytes),
+        Err(error) => {
+            tracing::warn!(part, %error, "a part cannot be read to tell whether it is a calculation chain");
+            false
         }
     }
-    segments.join("/").to_ascii_lowercase()
+}
+
+// Whether the bytes start, after the declaration and any comments, with a calcChain element.
+fn starts_calc_chain(bytes: &[u8]) -> bool {
+    let mut reader =
+        quick_xml::Reader::from_reader(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes));
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(
+                quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element),
+            ) => {
+                return element.local_name().as_ref() == b"calcChain";
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => return false,
+            Ok(_) => buf.clear(),
+        }
+    }
 }
 
 fn without_ranges(text: &str, ranges: Vec<Range<usize>>) -> Vec<u8> {
@@ -279,8 +323,8 @@ impl BasePackage {
         String::from_utf8(read_entry(entry, &self.meter, &self.budgets)?).map_err(unreadable)
     }
 
-    // A part a calcChain relationship names is left out only when nothing else needs it: a
-    // hostile file can point that relationship at its shared strings or a worksheet.
+    // A part a calcChain relationship names is left out only when it is a calculation chain
+    // and nothing else needs it: a hostile file can point that relationship at any part.
     pub fn calc_chain(&mut self) -> Result<Option<CalcChain>, ReadError> {
         let rels_text = self.read_text(WORKBOOK_RELS_PART)?;
         let rels = roxmltree::Document::parse(&rels_text).map_err(unreadable)?;
@@ -294,40 +338,48 @@ impl BasePackage {
         if chains.is_empty() {
             return Ok(None);
         }
+        let targets: HashSet<String> = chains
+            .iter()
+            .filter_map(|node| named_part(WORKBOOK_PART, node))
+            .collect();
         let mut needed: HashSet<String> = [
             CONTENT_TYPES_PART,
             WORKBOOK_PART,
             SHARED_STRINGS_PART,
             STYLES_PART,
         ]
-        .iter()
-        .map(|name| name.to_ascii_lowercase())
+        .into_iter()
+        .chain(DOCUMENT_PROPERTIES_PARTS)
+        .map(str::to_ascii_lowercase)
         .collect();
         needed.extend(
             others
                 .iter()
-                .filter_map(|node| node.attribute("Target"))
-                .map(|target| related_part(WORKBOOK_RELS_PART, target)),
+                .filter_map(|node| named_part(WORKBOOK_PART, node)),
         );
-        // A chain whose target names no part leaves nothing to drop beyond its relationship.
-        let mut parts: Vec<String> = chains
-            .iter()
-            .filter_map(|node| {
-                relationship_part_name(
-                    WORKBOOK_PART,
-                    node.attribute("Target")?,
-                    node.attribute("TargetMode"),
-                )
-            })
-            .filter(|part| {
-                let part = part.to_ascii_lowercase();
-                !part.ends_with(".rels") && !needed.contains(&part)
+        let candidates: Vec<(String, String)> = self
+            .part_names()?
+            .into_iter()
+            .filter_map(|name| Some((entry_part(&name)?, name)))
+            .filter(|(part, _)| {
+                targets.contains(part) && !needed.contains(part) && !part.ends_with(".rels")
             })
             .collect();
-        if !parts.is_empty() {
-            match self.named_by_other_relationships()? {
-                Some(named) => parts.retain(|part| !named.contains(&part.to_ascii_lowercase())),
-                None => parts.clear(),
+        let mut dropped = Vec::new();
+        let mut dropped_parts = HashSet::new();
+        let named = match candidates.is_empty() {
+            true => None,
+            false => self.named_by_other_relationships()?,
+        };
+        for (part, name) in named.map_or(Vec::new(), |named| {
+            candidates
+                .into_iter()
+                .filter(|(part, _)| !named.contains(part))
+                .collect()
+        }) {
+            if self.is_calc_chain(&name)? {
+                dropped.push(name);
+                dropped_parts.insert(part);
             }
         }
         let workbook_rels = without_ranges(&rels_text, chains.iter().map(|n| n.range()).collect());
@@ -337,10 +389,10 @@ impl BasePackage {
             .descendants()
             .filter(|node| {
                 node.has_tag_name("Override")
-                    && node.attribute("PartName").is_some_and(|name| {
-                        let name = name.trim_start_matches('/');
-                        parts.iter().any(|part| part.eq_ignore_ascii_case(name))
-                    })
+                    && node
+                        .attribute("PartName")
+                        .and_then(entry_part)
+                        .is_some_and(|part| dropped_parts.contains(&part))
             })
             .map(|node| node.range())
             .collect();
@@ -352,37 +404,55 @@ impl BasePackage {
                 ),
                 (WORKBOOK_RELS_PART.to_string(), workbook_rels),
             ],
-            dropped: parts,
+            dropped,
         }))
     }
 
-    // The parts, in lowercase, that the relationships of every part but the workbook name;
-    // None when one of them is not UTF-8 XML, so what it names cannot be known.
+    // The parts, in lowercase, the relationships of every part but the workbook name. None
+    // when one of them is past the cap or cannot be read, so what it names is not known;
+    // every chain part is then kept.
     fn named_by_other_relationships(&mut self) -> Result<Option<HashSet<String>>, ReadError> {
         let mut named = HashSet::new();
         for name in self.part_names()? {
-            let lowercase = name.to_ascii_lowercase();
-            if !lowercase.ends_with(".rels") || lowercase == WORKBOOK_RELS_PART {
+            if !name.to_ascii_lowercase().ends_with(".rels") || name == WORKBOOK_RELS_PART {
                 continue;
             }
             let entry = self.archive.by_name(&name).map_err(unreadable)?;
-            let bytes = read_entry(entry, &self.meter, &self.budgets)?;
+            if entry.size() > MAX_RELATIONSHIPS_BYTES as u64 {
+                return Ok(None);
+            }
+            // The declared size may lie; one byte past the cap is enough to refuse the part.
+            let capped = entry.take(MAX_RELATIONSHIPS_BYTES as u64 + 1);
+            let bytes = match read_part(capped, &self.meter, &name, &self.budgets) {
+                Ok(bytes) if bytes.len() <= MAX_RELATIONSHIPS_BYTES => bytes,
+                Ok(_) => return Ok(None),
+                Err(error) => {
+                    tracing::warn!(part = %name, %error, "a relationships part cannot be read; the calculation chain is kept");
+                    return Ok(None);
+                }
+            };
             let Some(document) = std::str::from_utf8(&bytes)
                 .ok()
+                .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text))
                 .and_then(|text| roxmltree::Document::parse(text).ok())
             else {
                 tracing::warn!(part = %name, "a relationships part does not parse; the calculation chain is kept");
                 return Ok(None);
             };
+            let source = relationships_source(&name);
             named.extend(
                 document
                     .descendants()
                     .filter(|node| node.has_tag_name("Relationship"))
-                    .filter_map(|node| node.attribute("Target"))
-                    .map(|target| related_part(&lowercase, target)),
+                    .filter_map(|node| named_part(&source, &node)),
             );
         }
         Ok(Some(named))
+    }
+
+    fn is_calc_chain(&mut self, name: &str) -> Result<bool, ReadError> {
+        let entry = self.archive.by_name(name).map_err(unreadable)?;
+        Ok(peeks_calc_chain(entry, &self.meter, name, &self.budgets))
     }
 
     // The workbook part with the filter names of the sheets at the positions `replaced`
@@ -496,6 +566,10 @@ mod tests {
         BasePackage::open(&path).unwrap()
     }
 
+    const CHAIN: &[u8] =
+        br#"<?xml version="1.0"?><!-- c --><calcChain xmlns="m"><c r="A1" i="1"/></calcChain>"#;
+    const CHAIN_PART: &str = "xl/calcChain.xml";
+
     #[test]
     fn the_calc_chain_is_cut_out_of_the_package_parts() {
         let dir = tempfile::tempdir().unwrap();
@@ -504,10 +578,11 @@ mod tests {
             &[
                 (CONTENT_TYPES_PART, TYPES.as_bytes()),
                 (WORKBOOK_RELS_PART, RELS.as_bytes()),
+                (CHAIN_PART, CHAIN),
             ],
         );
         let chain = base.calc_chain().unwrap().unwrap();
-        assert_eq!(chain.dropped, ["xl/calcChain.xml"]);
+        assert_eq!(chain.dropped, [CHAIN_PART]);
         assert_eq!(
             String::from_utf8(chain.rewritten[1].1.clone()).unwrap(),
             r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
@@ -518,82 +593,148 @@ mod tests {
         );
         assert_eq!(
             base.part_names().unwrap(),
-            [CONTENT_TYPES_PART, WORKBOOK_RELS_PART]
+            [CONTENT_TYPES_PART, WORKBOOK_RELS_PART, CHAIN_PART]
         );
     }
 
-    // A hostile file can point its calcChain relationship at any part.
+    // What the chain relationship names, and the entry that holds it, with a calculation
+    // chain's bytes unless the package already holds the part.
+    fn chain_package(
+        dir: &Path,
+        target: &str,
+        entry: &str,
+        extra: &[(&str, &[u8])],
+    ) -> BasePackage {
+        let rels = RELS.replace("calcChain.xml", target);
+        let types = TYPES.replace("/xl/calcChain.xml", &format!("/{entry}"));
+        let mut entries: Vec<(&str, &[u8])> = vec![
+            (CONTENT_TYPES_PART, types.as_bytes()),
+            (WORKBOOK_RELS_PART, rels.as_bytes()),
+        ];
+        if !entries
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(entry))
+        {
+            entries.push((entry, CHAIN));
+        }
+        entries.extend_from_slice(extra);
+        package(dir, &entries)
+    }
+
+    fn only_the_relationship_goes(base: &mut BasePackage, entry: &str, case: &str) {
+        let chain = base.calc_chain().unwrap().unwrap();
+        assert!(chain.dropped.is_empty(), "{case}: {:?}", chain.dropped);
+        assert!(
+            String::from_utf8(chain.rewritten[0].1.clone())
+                .unwrap()
+                .contains(&format!(r#"<Override PartName="/{entry}""#)),
+            "{case}"
+        );
+        assert!(
+            !String::from_utf8(chain.rewritten[1].1.clone())
+                .unwrap()
+                .contains("calcChain"),
+            "{case}"
+        );
+    }
+
+    // A hostile file can point its calcChain relationship at any part, even one holding a
+    // calculation chain's bytes.
     #[test]
     fn a_chain_naming_a_part_something_else_needs_loses_only_its_relationship() {
-        let sheet_rels = r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="x/comments" Target="../comments1.xml"/></Relationships>"#;
-        for target in [
-            "sharedStrings.xml",
-            "/XL/Styles.xml",
-            "worksheets/sheet1.xml",
-            "comments1.xml",
-            "/[Content_Types].xml",
-            "_rels/workbook.xml.rels",
+        let sheet_rels: &[u8] = br#"<Relationships xmlns="r"><Relationship Id="rId1" Type="x/comments" Target="../comments1.xml"/><Relationship Id="rId2" Type="x/table" Target="/xl/tables/table1.xml"/></Relationships>"#;
+        for (target, entry) in [
+            ("sharedStrings.xml", "xl/sharedStrings.xml"),
+            ("/XL/Styles.xml", "xl/styles.xml"),
+            ("worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+            ("comments1.xml", "xl/comments1.xml"),
+            ("a/../comments1.xml", "xl/a/../comments1.xml"),
+            ("/xl//tables/table1.xml", "xl//tables/table1.xml"),
+            ("../docProps/core.xml", "docProps/core.xml"),
+            ("/docProps/app.xml", "docProps/./app.xml"),
+            ("/[Content_Types].xml", "[Content_Types].xml"),
+            ("_rels/workbook.xml.rels", "xl/_rels/workbook.xml.rels"),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let rels = RELS.replace("calcChain.xml", target);
-            let types = TYPES.replace(
-                "/xl/calcChain.xml",
-                &format!(
-                    "/{}",
-                    relationship_part_name(WORKBOOK_PART, target, None).unwrap()
-                ),
-            );
-            let mut base = package(
+            let mut base = chain_package(
                 dir.path(),
-                &[
-                    (CONTENT_TYPES_PART, types.as_bytes()),
-                    (WORKBOOK_RELS_PART, rels.as_bytes()),
-                    ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
-                ],
+                target,
+                entry,
+                &[("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels)],
             );
-            let chain = base.calc_chain().unwrap().unwrap();
-            assert!(chain.dropped.is_empty(), "{target}: {:?}", chain.dropped);
-            assert_eq!(chain.rewritten[0].1, types.as_bytes(), "{target}");
-            assert!(
-                !String::from_utf8(chain.rewritten[1].1.clone())
-                    .unwrap()
-                    .contains("calcChain"),
-                "{target}"
-            );
+            only_the_relationship_goes(&mut base, entry, target);
         }
     }
 
     #[test]
-    fn a_relationships_part_that_does_not_parse_keeps_the_chain() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut base = package(
-            dir.path(),
-            &[
-                (CONTENT_TYPES_PART, TYPES.as_bytes()),
-                (WORKBOOK_RELS_PART, RELS.as_bytes()),
-                ("xl/worksheets/_rels/sheet1.xml.rels", b"<Relationships"),
-            ],
-        );
-        let chain = base.calc_chain().unwrap().unwrap();
-        assert!(chain.dropped.is_empty());
-        assert_eq!(chain.rewritten[0].1, TYPES.as_bytes());
+    fn a_part_that_is_not_a_calc_chain_is_kept() {
+        for body in [
+            &br#"<extra xmlns="m"/>"#[..],
+            br#"<calcChainX/>"#,
+            b"",
+            b"\xff\xfe<",
+            &[b' '; ROOT_PEEK_BYTES as usize + 16],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut base = package(
+                dir.path(),
+                &[
+                    (
+                        CONTENT_TYPES_PART,
+                        TYPES.replace("calcChain", "extra").as_bytes(),
+                    ),
+                    (
+                        WORKBOOK_RELS_PART,
+                        RELS.replace("calcChain.xml", "extra.xml").as_bytes(),
+                    ),
+                    ("xl/extra.xml", body),
+                ],
+            );
+            only_the_relationship_goes(&mut base, "xl/extra.xml", &String::from_utf8_lossy(body));
+        }
     }
 
     #[test]
-    fn a_relationship_target_resolves_from_the_folder_of_its_part() {
-        let sheet = "xl/worksheets/_rels/sheet1.xml.rels";
-        assert_eq!(related_part(sheet, "../comments1.xml"), "xl/comments1.xml");
-        assert_eq!(related_part(sheet, "./a/../B.xml"), "xl/worksheets/b.xml");
-        assert_eq!(related_part(sheet, "/xl/calcChain.xml"), "xl/calcchain.xml");
-        assert_eq!(related_part(sheet, "../../../../x.xml"), "x.xml");
+    fn a_relationships_part_past_the_cap_or_unreadable_keeps_the_chain() {
+        let oversized = vec![b' '; MAX_RELATIONSHIPS_BYTES + 1];
+        for rels in [&b"<Relationships"[..], b"\xff\xfe", &oversized] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut base = chain_package(
+                dir.path(),
+                "calcChain.xml",
+                CHAIN_PART,
+                &[("xl/worksheets/_rels/sheet1.xml.rels", rels)],
+            );
+            only_the_relationship_goes(&mut base, CHAIN_PART, &rels.len().to_string());
+        }
+    }
+
+    #[test]
+    fn entry_names_and_relationships_resolve_as_a_reader_resolves_them() {
         assert_eq!(
-            related_part("_rels/.rels", "xl/workbook.xml"),
+            entry_part("xl/a/../Comments1.xml").unwrap(),
+            "xl/comments1.xml"
+        );
+        assert_eq!(
+            entry_part("xl//./tables\\table1.xml").unwrap(),
+            "xl/tables/table1.xml"
+        );
+        assert_eq!(entry_part("../x.xml"), None);
+        assert_eq!(
+            relationships_source("xl/worksheets/_rels/sheet1.xml.rels"),
+            "xl/worksheets/sheet1.xml"
+        );
+        assert_eq!(relationships_source("_rels/.rels"), "");
+        assert_eq!(
+            relationships_source("XL/_RELS/Workbook.xml.rels"),
             "xl/workbook.xml"
         );
-        assert_eq!(
-            related_part(WORKBOOK_RELS_PART, "sharedStrings.xml"),
-            "xl/sharedstrings.xml"
-        );
+        assert!(starts_calc_chain(CHAIN));
+        assert!(starts_calc_chain(
+            b"\xEF\xBB\xBF<x:calcChain xmlns:x=\"m\"/>"
+        ));
+        assert!(!starts_calc_chain(b"<sst/><calcChain/>"));
+        assert!(!starts_calc_chain(b"<calcCh"));
     }
 
     #[test]
