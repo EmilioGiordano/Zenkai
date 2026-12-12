@@ -85,8 +85,9 @@ fn a_cancel_anywhere_in_a_clear_leaves_the_rules_undo_and_redo_as_they_were() {
     };
     book.clear_rules(SHEET, &areas("A1:A3"), count_checks)
         .unwrap();
-    // One check per rule the plan reads and one per change the write makes.
-    assert_eq!(checks.get(), 30 + 30);
+    // One check per rule the plan reads, one per change the write makes and one once the
+    // rules are evaluated, the last before the step is recorded.
+    assert_eq!(checks.get(), 30 + 30 + 1);
     let cleared = sheet_state(&book);
     book.undo().unwrap();
     assert_eq!(sheet_state(&book), before);
@@ -135,4 +136,51 @@ fn a_cancel_while_the_rules_are_compared_adds_nothing() {
     assert!(matches!(added, Err(EngineError::Cancelled)));
     assert_eq!(sheet_state(&book), before);
     assert_eq!(book.undo_depth(), depth);
+}
+
+#[test]
+fn a_cancel_after_the_new_rule_is_evaluated_keeps_the_redo_list() {
+    let mut book = many_rules();
+    book.undo().unwrap();
+    let (before, depth) = (sheet_state(&book), book.undo_depth());
+    let passes = rule_passes(&book);
+    let rule = HighlightRule::LessThan("9".to_string());
+    // One check per rule compared, then the one after the evaluation.
+    let added = book.add_highlight_rule(
+        SHEET,
+        &areas("A1:A4"),
+        &rule,
+        Preset::RedText,
+        cancel_after(29),
+    );
+    assert!(matches!(added, Err(EngineError::Cancelled)));
+    assert_eq!(
+        rule_passes(&book),
+        passes + 2,
+        "evaluated, then evaluated back"
+    );
+    assert_eq!(sheet_state(&book), before);
+    assert_eq!(book.undo_depth(), depth);
+    assert!(book.model.can_redo());
+    book.redo().unwrap();
+    let rules = &book.model.get_model().workbook.worksheets[0].conditional_formatting;
+    assert_eq!(rules.len(), 30);
+}
+
+#[test]
+fn a_clear_inside_an_open_edit_group_is_refused_and_records_nothing() {
+    let mut book = many_rules();
+    book.undo().unwrap();
+    let (before, depth) = (sheet_state(&book), book.undo_depth());
+    book.model
+        .edit_keeping_cells(|model| model.begin_edit_group())
+        .unwrap();
+    let cleared = book.clear_rules(SHEET, &areas("A1:A3"), || false);
+    book.model
+        .edit_keeping_cells(|model| model.end_edit_group())
+        .unwrap();
+    assert!(cleared.is_err(), "a rule command never joins an open group");
+    assert_eq!(sheet_state(&book), before);
+    assert_eq!(book.undo_depth(), depth);
+    assert!(book.model.can_redo());
 }

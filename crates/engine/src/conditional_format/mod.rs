@@ -6,6 +6,7 @@ mod tests;
 #[cfg(test)]
 mod write_tests;
 
+use ironcalc::base::UserModel;
 use ironcalc::base::types::{Dxf, Worksheet};
 use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
@@ -116,12 +117,11 @@ impl Workbook {
         if self.holds_rule(sheet, &range, &shape, &format, &cancelled)? {
             return Ok(RuleAdded::AlreadyThere);
         }
-        self.model
-            .edit_keeping_cells(|model| {
-                model.add_conditional_formatting(sheet.0, &range, shape.input(format))
-            })
-            .map_err(rejected)?;
-        self.model.count_style_edit();
+        self.write_rules(&cancelled, |model| {
+            model
+                .add_conditional_formatting(sheet.0, &range, shape.input(format))
+                .map_err(rejected)
+        })?;
         Ok(RuleAdded::Added)
     }
 
@@ -231,8 +231,6 @@ impl Workbook {
         Ok(self.clear_plan(sheet, selection, &cancelled)?.outlook)
     }
 
-    // One undo step evaluated once at its end. A cancel takes back what was already changed
-    // and records nothing, so the redo list is kept.
     pub fn clear_rules(
         &mut self,
         sheet: SheetId,
@@ -243,10 +241,9 @@ impl Workbook {
         if plan.changes.is_empty() {
             return Ok(plan.outlook);
         }
-        self.model.edit_keeping_cells(|model| {
-            model.begin_edit_group().map_err(rejected)?;
+        self.write_rules(&cancelled, |model| {
             // From the last rule back, so a removal never moves a rule still to change.
-            let changed = plan.changes.iter().rev().try_for_each(|change| {
+            plan.changes.iter().rev().try_for_each(|change| {
                 if cancelled() {
                     return Err(EngineError::Cancelled);
                 }
@@ -259,15 +256,37 @@ impl Workbook {
                     }
                 }
                 .map_err(rejected)
+            })
+        })?;
+        Ok(plan.outlook)
+    }
+
+    // One undo step, recorded only once the rules are evaluated and no cancel came: a write
+    // that fails or is cancelled, even during that evaluation, is taken back without
+    // recording anything, so the redo list is kept. Rule commands run alone, never inside
+    // another edit group, and forget no ignored error, so nothing needs settling after.
+    fn write_rules(
+        &mut self,
+        cancelled: &impl Fn() -> bool,
+        write: impl FnOnce(&mut UserModel<'static>) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        self.model.edit_keeping_cells(|model| {
+            model.begin_edit_group().map_err(rejected)?;
+            let written = write(model).and_then(|()| {
+                model.evaluate();
+                if cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
+                Ok(())
             });
-            let ended = match changed {
-                Err(EngineError::Cancelled) => model.abandon_edit_group(),
-                _ => model.end_edit_group(),
+            let ended = match written {
+                Ok(()) => model.end_edit_group(),
+                Err(_) => model.abandon_edit_group(),
             };
-            ended.map_err(rejected).and(changed)
+            ended.map_err(rejected).and(written)
         })?;
         self.model.count_style_edit();
-        Ok(plan.outlook)
+        Ok(())
     }
 
     fn rules_sheet(&self, sheet: SheetId) -> Result<&Worksheet, EngineError> {
