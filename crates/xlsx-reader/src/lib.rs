@@ -1030,14 +1030,18 @@ mod tests {
     #[test]
     fn every_way_a_relationship_can_name_a_sheet_is_still_counted() {
         let sheet = bare_cells(200);
-        // Entry names are matched as written, the way the importer opens them.
+        // Targets resolve as the importer resolves them; entry names match case as written.
         for (target, entry) in [
             ("worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
             ("/xl/worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+            (
+                "/xl/./worksheets/../worksheets/sheet1.xml",
+                "xl/worksheets/sheet1.xml",
+            ),
             ("/data/s1.xml", "data/s1.xml"),
-            ("./worksheets/s1.xml", "xl/./worksheets/s1.xml"),
-            ("worksheets/./s1.xml", "xl/worksheets/./s1.xml"),
-            ("../data/s1.xml", "xl/../data/s1.xml"),
+            ("./worksheets/s1.xml", "xl/worksheets/s1.xml"),
+            ("worksheets/./s1.xml", "xl/worksheets/s1.xml"),
+            ("../data/s1.xml", "data/s1.xml"),
             ("sheets/s1.dat", "xl/sheets/s1.dat"),
             ("Worksheets/Sheet1.XML", "xl/Worksheets/Sheet1.XML"),
         ] {
@@ -1227,7 +1231,12 @@ mod tests {
     }
 
     // One 4,000 byte comments part costs 64,000 bytes of DOM; the budget holds 70,000.
-    fn commented_sheets_refused(sheets: usize, shared: bool, max_cells: u64) -> bool {
+    fn commented_sheets_refused(
+        sheets: usize,
+        shared: bool,
+        comments_folder: &str,
+        max_cells: u64,
+    ) -> bool {
         let names: Vec<(String, String)> = (1..=sheets)
             .map(|n| (format!("S{n}"), format!("rId{n}")))
             .collect();
@@ -1256,7 +1265,7 @@ mod tests {
                 (
                     format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
                     format!(
-                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/comments\" Target=\"../comments{target}.xml\"/></Relationships>"
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/comments\" Target=\"{comments_folder}comments{target}.xml\"/></Relationships>"
                     ),
                 )
             })
@@ -1285,16 +1294,35 @@ mod tests {
 
     #[test]
     fn many_sheets_naming_one_comments_part_are_charged_for_each_load() {
-        assert!(!commented_sheets_refused(1, true, 1_000));
-        assert!(commented_sheets_refused(3, true, 1_000));
-        assert!(commented_sheets_refused(40, true, 1_000));
+        for folder in ["../", "/xl/", "./.././"] {
+            assert!(
+                !commented_sheets_refused(1, true, folder, 1_000),
+                "{folder}"
+            );
+            assert!(commented_sheets_refused(3, true, folder, 1_000), "{folder}");
+            assert!(
+                commented_sheets_refused(40, true, folder, 1_000),
+                "{folder}"
+            );
+        }
     }
 
     #[test]
     fn a_comments_part_per_sheet_is_charged_once() {
-        assert!(!commented_sheets_refused(1, false, 1_000));
-        assert!(!commented_sheets_refused(3, false, 1_000));
-        assert!(!commented_sheets_refused(40, false, 10_000));
+        for folder in ["../", "/xl/"] {
+            assert!(
+                !commented_sheets_refused(1, false, folder, 1_000),
+                "{folder}"
+            );
+            assert!(
+                !commented_sheets_refused(3, false, folder, 1_000),
+                "{folder}"
+            );
+            assert!(
+                !commented_sheets_refused(40, false, folder, 10_000),
+                "{folder}"
+            );
+        }
     }
 
     #[test]

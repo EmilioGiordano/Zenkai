@@ -6,6 +6,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read, Seek};
 
+use ironcalc::import::relationship_part_name;
+
 use crate::ReadError;
 use crate::drawing_cells;
 use crate::layout::names_in_order;
@@ -82,21 +84,7 @@ fn percent_decoded(text: &str) -> Option<String> {
 fn resolve(source: &str, target: &str) -> Option<String> {
     let without_fragment = target.split('#').next().unwrap_or_default();
     let target = percent_decoded(&without_fragment.replace('\\', "/"))?;
-    if let Some(absolute) = target.strip_prefix('/') {
-        return Some(absolute.to_ascii_lowercase());
-    }
-    let mut segments: Vec<&str> = source.split('/').collect();
-    segments.pop();
-    for segment in target.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop()?;
-            }
-            name => segments.push(name),
-        }
-    }
-    Some(segments.join("/").to_ascii_lowercase())
+    relationship_part_name(source, &target, None).map(|part| part.to_ascii_lowercase())
 }
 
 // An entry name spelled as `resolve` spells targets, so two spellings of one part collide
