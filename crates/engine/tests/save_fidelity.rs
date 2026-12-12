@@ -293,6 +293,91 @@ fn settings_follow_a_sheet_that_moves_or_comes_back() {
     assert!(!plain.contains_key("tabColor@rgb"), "{plain:?}");
 }
 
+fn assert_none_of_the_report_settings(xml: &str) {
+    let found = settings(xml);
+    for key in [
+        "tabColor@rgb",
+        "sheetView@zoomScale",
+        "sheetView@view",
+        "pageSetup@orientation",
+        "pageSetup@paperSize",
+        "headerFooter/oddHeader",
+        "headerFooter/oddFooter",
+        "rowBreaks/6@id",
+        "colBreaks/3@id",
+    ] {
+        assert!(!found.contains_key(key), "{key} leaked: {found:?}");
+    }
+    assert_ne!(
+        found
+            .get("sheetFormatPr@defaultRowHeight")
+            .map(String::as_str),
+        Some("18"),
+        "{found:?}"
+    );
+    assert_ne!(
+        found.get("pageMargins@left").map(String::as_str),
+        Some("0.5"),
+        "{found:?}"
+    );
+}
+
+// Report has the highest sheet id, which IronCalc gives to the next sheet added.
+#[test]
+fn a_new_sheet_does_not_take_the_settings_of_a_deleted_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.xlsx");
+    layout_source(&path);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(SheetId(1)).unwrap();
+    book.add_sheet().unwrap();
+    let saved_path = dir.path().join("saved.xlsx");
+    save_xlsx(
+        book.save_snapshot(&saved_path, SaveTarget::Document)
+            .unwrap(),
+    )
+    .unwrap();
+    let saved = std::fs::read(&saved_path).unwrap();
+    assert_none_of_the_report_settings(&part(&saved, "xl/worksheets/sheet2.xml"));
+
+    let again = open_xlsx(&saved_path).unwrap().workbook.to_xlsx().unwrap();
+    assert_none_of_the_report_settings(&part(&again, "xl/worksheets/sheet2.xml"));
+}
+
+#[test]
+fn undoing_a_delete_past_a_new_sheet_brings_the_settings_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.xlsx");
+    layout_source(&path);
+    let original = settings(&part(
+        &std::fs::read(&path).unwrap(),
+        "xl/worksheets/sheet2.xml",
+    ));
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    book.delete_sheet(SheetId(1)).unwrap();
+    book.add_sheet().unwrap();
+    book.undo().unwrap();
+    book.undo().unwrap();
+    let saved = book.to_xlsx().unwrap();
+    assert_eq!(
+        without_outline_summary(settings(&part(&saved, "xl/worksheets/sheet2.xml"))),
+        original
+    );
+
+    book.redo().unwrap();
+    book.redo().unwrap();
+    let redone = book.to_xlsx().unwrap();
+    assert_none_of_the_report_settings(&part(&redone, "xl/worksheets/sheet2.xml"));
+
+    book.undo().unwrap();
+    book.undo().unwrap();
+    let back = book.to_xlsx().unwrap();
+    assert_eq!(
+        without_outline_summary(settings(&part(&back, "xl/worksheets/sheet2.xml"))),
+        original
+    );
+}
+
 #[test]
 fn inserting_above_the_outline_drops_it_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
