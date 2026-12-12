@@ -41,8 +41,6 @@ fn tool(
 
 // gpui-component's Button takes a role and a toggled state but not a position in the set.
 fn exclusive_choice(button: Button, checked: bool) -> Button {
-    #[cfg(test)]
-    tests::note_choice(checked);
     button
         .role(Role::RadioButton)
         .toggled(checked)
@@ -804,7 +802,9 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::base::Selectable;
     use gpui_kit::component::Theme;
+    use gpui_kit::component::button::Button;
     use gpui_kit::component::menu::PopupMenuItem;
     use gpui_kit::{Action, TestAppContext, px};
     use zenkai_types::{HAlign, VAlign};
@@ -814,26 +814,13 @@ mod tests {
     };
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
 
-    // What the alignment groups marked as radio buttons, in drawing order: the accessibility
-    // tree is not built under test.
-    thread_local! {
-        static CHOICES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    pub(super) fn note_choice(checked: bool) {
-        CHOICES.with(|choices| choices.borrow_mut().push(checked));
-    }
-
-    fn checked_after(draw: impl FnOnce()) -> Vec<bool> {
-        CHOICES.with(|choices| choices.borrow_mut().clear());
-        draw();
-        CHOICES.with(|choices| choices.take())
+    fn checked_flags(buttons: &[Button]) -> Vec<bool> {
+        buttons.iter().map(Selectable::is_selected).collect()
     }
 
     #[gpui_kit::test]
     fn the_horizontal_group_marks_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
-        let checked =
-            |align| checked_after(|| cx.update(|cx| drop(horizontal_alignment(cx, align))));
+        let checked = |align| cx.update(|cx| checked_flags(&horizontal_alignment(cx, align)));
         assert_eq!(checked(HAlign::Left), [true, false, false, false]);
         assert_eq!(checked(HAlign::Center), [false, true, false, false]);
         assert_eq!(checked(HAlign::Right), [false, false, true, false]);
@@ -846,8 +833,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_vertical_group_marks_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
-        let checked =
-            |valign| checked_after(|| cx.update(|cx| drop(vertical_alignment(cx, valign))));
+        let checked = |valign| cx.update(|cx| checked_flags(&vertical_alignment(cx, valign)));
         assert_eq!(checked(VAlign::Top), [true, false, false]);
         assert_eq!(checked(VAlign::Center), [false, true, false]);
         assert_eq!(checked(VAlign::Bottom), [false, false, true]);
@@ -904,7 +890,10 @@ mod tests {
     #[test]
     fn the_bar_draws_the_controls_the_overflow_model_counts_in_the_same_order() {
         let source = include_str!("toolbar.rs");
-        let render = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let render = source[source.find("pub fn render(").unwrap()..]
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
         let mut drawn = Vec::new();
         for kind in ["Control::button(", "Control::gap("] {
             for (at, _) in render.match_indices(kind) {
