@@ -28,6 +28,14 @@ impl PendingRecalculation {
         PendingRecalculation::Cells(Edits::default())
     }
 
+    pub(crate) fn is_nothing(&self) -> bool {
+        matches!(
+            self,
+            PendingRecalculation::Cells(edits)
+                if edits.cells.is_empty() && edits.sheets_with_rows_shown_or_hidden.is_empty()
+        )
+    }
+
     fn edits_mut(&mut self) -> Option<&mut Edits> {
         match self {
             PendingRecalculation::Cells(edits) | PendingRecalculation::CellsAndRules(edits) => {

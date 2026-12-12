@@ -227,6 +227,15 @@ fn rule_changes_in_an_edit_group_evaluate_the_rules_once() {
     assert_eq!(passes(&model), before + 1);
     model.end_edit_group().unwrap();
     assert_eq!(passes(&model), before + 2);
+
+    // Evaluated before it ends, so the step can be committed or abandoned after the work.
+    model.begin_edit_group().unwrap();
+    model.delete_conditional_formatting(0, 0).unwrap();
+    model.evaluate();
+    assert_eq!(passes(&model), before + 3);
+    model.end_edit_group().unwrap();
+    assert_eq!(passes(&model), before + 3);
+    assert!(model.can_undo() && !model.can_redo());
 }
 
 #[test]

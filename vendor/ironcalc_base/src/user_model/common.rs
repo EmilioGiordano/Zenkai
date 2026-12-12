@@ -280,6 +280,8 @@ pub struct UserModel<'a> {
 struct EditGroup {
     diffs: DiffList,
     was_paused: bool,
+    // Set by [UserModel::evaluate] while the group is open.
+    evaluated: bool,
 }
 
 /// Given the index of the currently selected sheet, returns the index that same
@@ -656,13 +658,15 @@ impl<'a> UserModel<'a> {
         self.edit_group = Some(EditGroup {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
+            evaluated: false,
         });
         self.pause_evaluation = true;
         Ok(())
     }
 
     /// Ends the group started by [UserModel::begin_edit_group]. What was edited before an
-    /// error is kept, as one undo step.
+    /// error is kept, as one undo step. A group evaluated with [UserModel::evaluate] after
+    /// its last edit is not evaluated again.
     pub fn end_edit_group(&mut self) -> Result<(), String> {
         let Some(group) = self.edit_group.take() else {
             return Err("No edit group is open".to_string());
@@ -672,7 +676,9 @@ impl<'a> UserModel<'a> {
             self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
-        self.evaluate_if_not_paused();
+        if !(group.evaluated && self.pending_recalculation.is_nothing()) {
+            self.evaluate_if_not_paused();
+        }
         Ok(())
     }
 
@@ -720,6 +726,9 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        if let Some(group) = &mut self.edit_group {
+            group.evaluated = true;
+        }
         match std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),

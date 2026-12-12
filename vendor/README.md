@@ -407,6 +407,11 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/user_model/common.rs`). Needs the edit group patch above. Test:
   `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
   `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::end_edit_group` does not evaluate again a group that `evaluate` already
+  evaluated after its last edit, so a caller can evaluate before choosing to end or
+  abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs
+  the edit group patch above. Test: `rule_changes_in_an_edit_group_evaluate_the_rules_once`
+  in `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.
