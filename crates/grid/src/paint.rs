@@ -63,48 +63,75 @@ fn own_colour(lift: Option<Hsla>, color: Rgb, fill: Option<Rgb>) -> Hsla {
     lifted_red_text(lift, Some(color), fill).unwrap_or_else(|| rgb_to_hsla(color))
 }
 
-type Side = (bool, Option<Rgb>, (f32, f32, f32, f32));
-
 #[derive(Clone, Copy)]
-struct BorderedCell<'a> {
-    style: &'a CellStyle,
+struct PixelRect {
     x: f32,
     y: f32,
     w: f32,
     h: f32,
 }
 
+#[derive(Clone, Copy)]
+struct BorderedCell<'a> {
+    style: &'a CellStyle,
+    area: PixelRect,
+}
+
+struct Side {
+    drawn: bool,
+    color: Option<Rgb>,
+    line: PixelRect,
+}
+
 struct Stroke {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    line: PixelRect,
     color: Hsla,
 }
 
 impl Stroke {
     fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
-        rect(origin, self.x, self.y, self.w, self.h)
+        let PixelRect { x, y, w, h } = self.line;
+        rect(origin, x, y, w, h)
     }
 }
 
+// The first row and column have no neighbour pixel to share: that one is the header's.
+#[derive(Clone, Copy)]
+struct HeaderSize {
+    height: f32,
+    width: f32,
+}
+
+#[derive(Clone, Copy)]
+struct BorderPalette {
+    foreground: Hsla,
+    lift: Option<Hsla>,
+}
+
 // Top and left lines sit on the neighbour's bottom and right pixel, so a border two adjacent
-// cells share stays one pixel thin. The first row and column have no neighbour pixel: that
-// one is the header's.
-fn cell_sides(cell: &BorderedCell, (header_height, row_header): (f32, f32)) -> [Side; 4] {
-    let BorderedCell { style, x, y, w, h } = *cell;
-    let top = if y > header_height { y - 1.0 } else { y };
-    let left = if x > row_header { x - 1.0 } else { x };
+// cells share stays one pixel thin.
+fn cell_sides(cell: &BorderedCell, header: HeaderSize) -> [Side; 4] {
+    let BorderedCell {
+        style,
+        area: PixelRect { x, y, w, h },
+    } = *cell;
+    let top = if y > header.height { y - 1.0 } else { y };
+    let left = if x > header.width { x - 1.0 } else { x };
     let colors = style.border_colors;
+    let side = |drawn, color, (x, y, w, h)| Side {
+        drawn,
+        color,
+        line: PixelRect { x, y, w, h },
+    };
     [
-        (style.border_top, colors.top, (left, top, w + x - left, 1.0)),
-        (
+        side(style.border_top, colors.top, (left, top, w + x - left, 1.0)),
+        side(
             style.border_left,
             colors.left,
             (left, top, 1.0, h + y - top),
         ),
-        (style.border_bottom, colors.bottom, (x, y + h - 1.0, w, 1.0)),
-        (style.border_right, colors.right, (x + w - 1.0, y, 1.0, h)),
+        side(style.border_bottom, colors.bottom, (x, y + h - 1.0, w, 1.0)),
+        side(style.border_right, colors.right, (x + w - 1.0, y, 1.0, h)),
     ]
 }
 
@@ -112,23 +139,20 @@ fn cell_sides(cell: &BorderedCell, (header_height, row_header): (f32, f32)) -> [
 // neighbour's automatic side never covers a coloured one on the pixel they share.
 fn for_each_border_stroke<'a>(
     cells: impl Iterator<Item = BorderedCell<'a>> + Clone,
-    header: (f32, f32),
-    (foreground, lift): (Hsla, Option<Hsla>),
+    header: HeaderSize,
+    palette: BorderPalette,
     mut paint: impl FnMut(Stroke),
 ) {
     let mut any_coloured = false;
     for cell in cells.clone() {
-        for (drawn, color, (x, y, w, h)) in cell_sides(&cell, header) {
-            if !drawn {
+        for side in cell_sides(&cell, header) {
+            if !side.drawn {
                 continue;
             }
-            if is_automatic(color, None) {
+            if is_automatic(side.color, None) {
                 paint(Stroke {
-                    x,
-                    y,
-                    w,
-                    h,
-                    color: foreground,
+                    line: side.line,
+                    color: palette.foreground,
                 });
             } else {
                 any_coloured = true;
@@ -139,17 +163,14 @@ fn for_each_border_stroke<'a>(
         return;
     }
     for cell in cells {
-        for (drawn, color, (x, y, w, h)) in cell_sides(&cell, header) {
-            if let Some(color) = color
-                && drawn
+        for side in cell_sides(&cell, header) {
+            if let Some(color) = side.color
+                && side.drawn
                 && !is_automatic(Some(color), None)
             {
                 paint(Stroke {
-                    x,
-                    y,
-                    w,
-                    h,
-                    color: own_colour(lift, color, None),
+                    line: side.line,
+                    color: own_colour(palette.lift, color, None),
                 });
             }
         }
@@ -566,17 +587,25 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 let cell = frame.cells.get(&pos)?;
                 Some(BorderedCell {
                     style: &cell.style,
-                    x: *x,
-                    y: *y,
-                    w: *w,
-                    h: *h,
+                    area: PixelRect {
+                        x: *x,
+                        y: *y,
+                        w: *w,
+                        h: *h,
+                    },
                 })
             })
         });
         for_each_border_stroke(
             bordered,
-            (frame.header_height, frame.row_header),
-            (c.foreground, c.red_text),
+            HeaderSize {
+                height: frame.header_height,
+                width: frame.row_header,
+            },
+            BorderPalette {
+                foreground: c.foreground,
+                lift: c.red_text,
+            },
             |stroke| window.paint_quad(fill(stroke.bounds(origin), stroke.color)),
         );
 
@@ -1803,9 +1832,9 @@ fn paint_editor(
 #[cfg(test)]
 mod tests {
     use super::{
-        BorderedCell, Columns, Rows, angled_degrees, first_visible_line, for_each_border_stroke,
-        is_rotated, is_stacked, lifted_red_text, overflows_right, range_rect, red_text_lift,
-        run_span, shrink_scale,
+        BorderPalette, BorderedCell, Columns, HeaderSize, PixelRect, Rows, angled_degrees,
+        first_visible_line, for_each_border_stroke, is_rotated, is_stacked, lifted_red_text,
+        overflows_right, range_rect, red_text_lift, run_span, shrink_scale,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
@@ -1843,6 +1872,20 @@ mod tests {
         assert_ne!(dark, contrast);
     }
 
+    const HEADER: HeaderSize = HeaderSize {
+        height: 20.0,
+        width: 44.0,
+    };
+
+    fn cell_area(x: f32) -> PixelRect {
+        PixelRect {
+            x,
+            y: 20.0,
+            w: 100.0,
+            h: 20.0,
+        }
+    }
+
     fn right_side_color(color: Option<Rgb>, lift: Option<Hsla>) -> Hsla {
         let style = CellStyle {
             border_right: true,
@@ -1854,16 +1897,16 @@ mod tests {
         };
         let cell = BorderedCell {
             style: &style,
-            x: 44.0,
-            y: 20.0,
-            w: 100.0,
-            h: 20.0,
+            area: cell_area(44.0),
         };
         let mut painted = Vec::new();
         for_each_border_stroke(
             [cell].into_iter(),
-            (20.0, 44.0),
-            (rgb(0xEE_EE_EE).into(), lift),
+            HEADER,
+            BorderPalette {
+                foreground: rgb(0xEE_EE_EE).into(),
+                lift,
+            },
             |stroke| painted.push(stroke.color),
         );
         painted[0]
@@ -1909,20 +1952,18 @@ mod tests {
         };
         let cells = [(&a1, 44.0), (&b1, 144.0)].map(|(style, x)| BorderedCell {
             style,
-            x,
-            y: 20.0,
-            w: 100.0,
-            h: 20.0,
+            area: cell_area(x),
         });
         let foreground = rgb(0xEE_EE_EE).into();
         let mut painted = Vec::new();
         for_each_border_stroke(
             cells.into_iter(),
-            (20.0, 44.0),
-            (foreground, None),
-            |stroke| {
-                painted.push((stroke.x, stroke.color));
+            HEADER,
+            BorderPalette {
+                foreground,
+                lift: None,
             },
+            |stroke| painted.push((stroke.line.x, stroke.color)),
         );
         let shared_pixel = 143.0;
         let on_pixel: Vec<_> = painted.iter().filter(|(x, _)| *x == shared_pixel).collect();
