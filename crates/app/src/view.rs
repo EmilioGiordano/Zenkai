@@ -3046,12 +3046,12 @@ impl Workspace {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let Some(selection) = self.single_area(cx) else {
-            return;
-        };
         if self.refuse_read_only(cx) {
             return;
         }
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3201,12 +3201,12 @@ impl Workspace {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let Some(selection) = self.single_area(cx) else {
-            return;
-        };
         if self.refuse_read_only(cx) {
             return;
         }
+        let Some(selection) = self.single_area(cx) else {
+            return;
+        };
         let Some(sheet) = self.active_sheet() else {
             return;
         };
@@ -3591,6 +3591,9 @@ impl Workspace {
         let selection = match action {
             StructureEdit::FreezePanes => self.primary_area(cx),
             StructureEdit::Lines(axis, change) => {
+                if self.refuse_read_only(cx) {
+                    return;
+                }
                 let areas = self.selected_areas(cx);
                 if areas.len() > 1 && self.documents.sheet_on_screen().is_some() {
                     self.edit_lines_of_areas(axis, change, areas, window, cx);
@@ -3801,6 +3804,9 @@ impl Workspace {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let areas = self.selected_areas(cx);
         let axis = if rows {
             LineAxis::Row
