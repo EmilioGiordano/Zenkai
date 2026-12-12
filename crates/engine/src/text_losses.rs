@@ -20,7 +20,15 @@ pub(crate) struct Losses {
     pub(crate) digits: u64,
     pub(crate) changed: u64,
     pub(crate) dates: u64,
+    // The dates that are a day and month, which take d-mmm; full dates keep their text.
+    pub(crate) day_months: u64,
     pub(crate) unparsed: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DateShape {
+    DayMonth,
+    Full,
 }
 
 impl Losses {
@@ -32,9 +40,11 @@ impl Losses {
                 self.zeros += u64::from(leading_zero_loss(text, job.marks));
                 self.digits += u64::from(many_digits(text, job.marks));
                 self.changed += u64::from(general_number_reworded(text, job.marks));
-                self.dates += u64::from(
-                    general_date(text, job.marks, job.dates).is_some_and(|date| date.fits(days)),
-                );
+                let shape = general_date(text, job.marks, job.dates)
+                    .filter(|(date, _)| date.fits(days))
+                    .map(|(_, shape)| shape);
+                self.dates += u64::from(shape.is_some());
+                self.day_months += u64::from(shape == Some(DateShape::DayMonth));
             }
             ColumnFormat::Date(_) => {
                 let converted = convert_within(piece, format, job.marks, job.dates, spaces, days);
@@ -102,10 +112,14 @@ fn many_digits(piece: &str, marks: NumberMarks) -> bool {
 
 // The date General makes of a day and month, or the workbook's own reader of a piece General
 // leaves to it.
-fn general_date(piece: &str, marks: NumberMarks, dates: YearlessDates) -> Option<CalendarDate> {
+fn general_date(
+    piece: &str,
+    marks: NumberMarks,
+    dates: YearlessDates,
+) -> Option<(CalendarDate, DateShape)> {
     match general(piece, marks, dates) {
-        Converted::YearlessDate(date) => Some(date),
-        Converted::Typed(text) => read_typed_date(&text),
+        Converted::YearlessDate(date) => Some((date, DateShape::DayMonth)),
+        Converted::Typed(text) => read_typed_date(&text).map(|date| (date, DateShape::Full)),
         _ => None,
     }
 }
@@ -209,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_day_before_the_1904_system_is_no_date_there() {
-        let date = |piece| general_date(piece, ENGLISH, ENGLISH_2026);
+        let date = |piece| general_date(piece, ENGLISH, ENGLISH_2026).map(|(date, _)| date);
         let before = date("12/31/1903");
         let first = date("1/1/1904");
         assert!(before.is_some_and(|date| date.fits(DateSystem::Date1900)));
