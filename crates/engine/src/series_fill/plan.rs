@@ -1,9 +1,8 @@
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
-use super::{PlannedLine, Seed, SeriesPlan, SeriesReach, Work, blocker, bounding, refused};
+use super::{PlannedLine, Seed, SeriesPlan, SeriesReach, Work, bounding, occupied_by, refused};
 use crate::auto_filter::rows_around;
 use crate::error::EngineError;
-use crate::model::content_cells_within;
 use crate::series::{DateUnit, Progression, SeriesRefusal, SeriesRequest, SeriesType, within};
 use crate::watch::Watch;
 use crate::workbook::{Engine, MAX_FILL_CELLS, Workbook};
@@ -207,13 +206,12 @@ impl Workbook {
         }
         let merges = self.merged(sheet);
         let sheet_data = self.sheet_data(sheet)?;
-        let mut occupied = 0;
-        for run in lines.iter().flat_map(|line| &line.runs) {
-            if let Some(refusal) = blocker(&merges, sheet_data, *run) {
-                return Err(refused(refusal));
-            }
-            occupied += content_cells_within(sheet_data, *run).len() as u64;
-        }
+        let occupied = occupied_by(
+            merges,
+            sheet_data,
+            lines.iter().flat_map(|line| &line.runs),
+            watch,
+        )?;
         watch.flush()?;
         Ok(SeriesPlan {
             written: bounding(lines.iter().flat_map(|line| line.runs.iter().copied())),
