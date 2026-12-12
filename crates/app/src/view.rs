@@ -82,9 +82,13 @@ mod format_painter;
 mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
+#[cfg(test)]
+mod goal_seek_paths;
 mod messages;
 #[cfg(test)]
 mod multi_area_paths;
+#[cfg(test)]
+mod name_box_paths;
 mod notice_card;
 mod notices;
 mod paste_special_alert;
