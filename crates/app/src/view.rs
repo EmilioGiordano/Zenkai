@@ -240,7 +240,6 @@ use notice_card::{STATUS_BAR_HEIGHT, severity_icon, severity_title};
 use notices::{Lifetime, Notices, Severity};
 use panels::PanelsState;
 use paste_special_dialog::PasteSpecialDialog;
-use paste_tiled::Tiling;
 use search::SearchOverlay;
 use sidebar::SidebarState;
 use size_dialog::SizeDialog;
@@ -3010,18 +3009,9 @@ impl Workspace {
         };
         let origin = self.grid.read(cx).selection().active;
         let internal = self.clipboard_source.take_if(|clip| clip.text == text);
-        let tiling = match &internal {
-            Some(clip) => self.tiling_of(clip, selection, cx),
-            None => Tiling::Once,
-        };
-        if matches!(tiling, Tiling::Stop) {
-            self.clipboard_source = internal;
-            return;
-        }
-        let tiled = match tiling {
-            Tiling::Over(target) => Some(target),
-            Tiling::Once | Tiling::Stop => None,
-        };
+        let tiled = internal
+            .as_ref()
+            .and_then(|clip| self.tiled_target(clip, selection));
         if tiled.is_none()
             && internal
                 .as_ref()

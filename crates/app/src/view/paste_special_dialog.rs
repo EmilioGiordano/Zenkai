@@ -5,7 +5,7 @@ use zenkai_engine::{Engine, Operation};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range};
 
-use super::paste_special_run::{CancelPaste, Pasting};
+use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
 use super::remove_duplicates::{Duplicates, Origin};
 use super::{Severity, Workspace};
 use crate::actions::{
@@ -196,6 +196,7 @@ impl Workspace {
         let pasting = Pasting {
             origin,
             state: dialog.state,
+            kind: PasteKind::Special,
             clip,
             target,
             runs,
@@ -337,7 +338,7 @@ impl Workspace {
     }
 }
 
-pub(super) fn refusal_text(refusal: Refusal) -> SharedString {
+fn refusal_text(refusal: Refusal) -> SharedString {
     match refusal {
         Refusal::PastSheetEdge => t!("notice.paste_past_sheet_edge").into(),
         Refusal::TransposeBlocked => t!("notice.paste_special_transpose_overlap").into(),
