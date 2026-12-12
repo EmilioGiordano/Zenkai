@@ -174,43 +174,48 @@ fn a_tiled_paste_over_visible_rows_of_a_filtered_sheet_fills_them(cx: &mut TestA
     );
 }
 
-fn rows_one_to_three_of_three_columns() -> Workbook {
+fn two_rows_of_four_columns() -> Workbook {
     book_with(&[
         ("A1", "1"),
         ("B1", "2"),
         ("C1", "3"),
-        ("A2", "4"),
-        ("B2", "5"),
-        ("C2", "6"),
+        ("D1", "4"),
+        ("A2", "5"),
+        ("B2", "6"),
+        ("C2", "7"),
+        ("D2", "8"),
     ])
 }
 
 #[gpui_kit::test]
 fn a_whole_row_pasted_below_the_data_still_lands(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, rows_one_to_three_of_three_columns());
+    let mut app = Harness::open(cx, two_rows_of_four_columns());
     app.select("A1:XFD1");
     app.dispatch(actions::Copy);
     app.select("A5:XFD5");
     app.dispatch(actions::Paste);
     assert_eq!(
-        inputs(&mut app, &["A5", "B5", "C5", "D5"]),
-        ["1", "2", "3", ""]
+        inputs(&mut app, &["A5", "B5", "C5", "D5", "E5"]),
+        ["1", "2", "3", "4", ""]
     );
 }
 
 #[gpui_kit::test]
 fn a_whole_row_pasted_over_another_whole_row_lands_once(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, rows_one_to_three_of_three_columns());
+    let mut app = Harness::open(cx, two_rows_of_four_columns());
     app.select("A1:XFD1");
     app.dispatch(actions::Copy);
     app.select("A2:XFD2");
     app.dispatch(actions::Paste);
     assert_eq!(
-        inputs(&mut app, &["A2", "B2", "C2", "D2"]),
-        ["1", "2", "3", ""]
+        inputs(&mut app, &["A2", "B2", "C2", "D2", "E2"]),
+        ["1", "2", "3", "4", ""]
     );
     app.undo();
-    assert_eq!(inputs(&mut app, &["A2", "B2", "C2"]), ["4", "5", "6"]);
+    assert_eq!(
+        inputs(&mut app, &["A2", "B2", "C2", "D2"]),
+        ["5", "6", "7", "8"]
+    );
 }
 
 #[gpui_kit::test]
@@ -221,9 +226,11 @@ fn a_whole_column_pasted_over_another_whole_column_lands_once(cx: &mut TestAppCo
             ("A1", "1"),
             ("A2", "2"),
             ("A3", "3"),
+            ("A4", "4"),
             ("C1", "7"),
             ("C2", "8"),
             ("C3", "9"),
+            ("C4", "10"),
         ]),
     );
     app.select("A1:A1048576");
@@ -231,8 +238,8 @@ fn a_whole_column_pasted_over_another_whole_column_lands_once(cx: &mut TestAppCo
     app.select("C1:C1048576");
     app.dispatch(actions::Paste);
     assert_eq!(
-        inputs(&mut app, &["C1", "C2", "C3", "C4"]),
-        ["1", "2", "3", ""]
+        inputs(&mut app, &["C1", "C2", "C3", "C4", "C5"]),
+        ["1", "2", "3", "4", ""]
     );
 }
 
@@ -244,6 +251,17 @@ fn one_cell_over_a_whole_column_still_lands_in_its_first_cell(cx: &mut TestAppCo
     app.select("C1:C1048576");
     app.dispatch(actions::Paste);
     assert_eq!(app.input("C1"), "7");
+}
+
+#[gpui_kit::test]
+fn one_cell_over_a_selection_too_big_to_fill_pastes_once_without_an_error(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, book_with(&[("A1", "7")]));
+    app.select("A1");
+    app.dispatch(actions::Copy);
+    app.select("D8:D1048576");
+    app.dispatch(actions::Paste);
+    assert_eq!(inputs(&mut app, &["D8", "D9"]), ["7", ""]);
+    assert!(app.notice_texts().is_empty());
 }
 
 fn merged_d3_to_e3() -> Workbook {
