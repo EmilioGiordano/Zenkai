@@ -1,6 +1,8 @@
 use gpui_kit::{Action, TestAppContext};
 use zenkai_engine::{Engine, Workbook};
-use zenkai_types::{CellPos, Rotation, SheetId};
+use zenkai_types::{
+    CellPos, DEFAULT_ROW_HEIGHT, LineSize, Range, Rotation, RowIdx, SheetId, StyleChange,
+};
 
 use super::harness::Harness;
 use crate::actions;
@@ -116,4 +118,101 @@ fn f4_after_a_toggle_off_turns_another_range_off(cx: &mut TestAppContext) {
     app.press("f4");
     assert_eq!(rotation_of(&mut app, "B1"), Rotation::Off);
     assert_eq!(rotation_of(&mut app, "B2"), Rotation::Off);
+}
+
+fn header_row() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, CellPos::parse_a1("C1").unwrap(), "Quarterly revenue")
+        .unwrap();
+    book
+}
+
+fn first_row(app: &mut Harness<'_>) -> LineSize {
+    app.with_workbook(|workbook, sheet| workbook.row_sizes(sheet, &[RowIdx::clamped(0)])[0])
+}
+
+#[gpui_kit::test]
+fn turning_text_grows_a_default_height_row_and_undo_gives_the_height_back(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, header_row());
+    app.select("C1");
+    app.dispatch(actions::RotateCCW);
+    let grown = first_row(&mut app);
+    assert!(grown.pixels > DEFAULT_ROW_HEIGHT, "{grown:?}");
+    app.undo();
+    assert_eq!(rotation_of(&mut app, "C1"), Rotation::Off);
+    assert_eq!(
+        first_row(&mut app),
+        LineSize {
+            pixels: DEFAULT_ROW_HEIGHT,
+            own: false
+        }
+    );
+}
+
+#[gpui_kit::test]
+fn turning_text_never_changes_a_row_with_a_custom_height(cx: &mut TestAppContext) {
+    let mut book = header_row();
+    book.set_row_height(SHEET, RowIdx::clamped(0), 30.0)
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("C1");
+    app.dispatch(actions::RotateCCW);
+    assert_eq!(rotation_of(&mut app, "C1"), Rotation::Degrees(45));
+    assert_eq!(
+        first_row(&mut app),
+        LineSize {
+            pixels: 30.0,
+            own: true
+        }
+    );
+}
+
+#[gpui_kit::test]
+fn vertical_text_grows_the_row_one_line_per_character(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, header_row());
+    app.select("C1");
+    app.dispatch(actions::RotateVerticalText);
+    let grown = first_row(&mut app);
+    assert!(
+        grown.pixels > DEFAULT_ROW_HEIGHT * 10.0,
+        "17 characters stacked: {grown:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn auto_fit_row_height_measures_rotated_text_and_undo_gives_the_height_back(
+    cx: &mut TestAppContext,
+) {
+    let mut book = header_row();
+    book.apply_style(
+        SHEET,
+        Range::single(CellPos::parse_a1("C1").unwrap()),
+        StyleChange::Rotation(Rotation::Degrees(45)),
+    )
+    .unwrap();
+    let mut app = Harness::open(cx, book);
+    assert_eq!(first_row(&mut app).pixels, DEFAULT_ROW_HEIGHT);
+    app.select("A1:XFD1");
+    app.dispatch(actions::AutoFitRowHeight);
+    let fitted = first_row(&mut app);
+    assert!(fitted.pixels > DEFAULT_ROW_HEIGHT, "{fitted:?}");
+    app.undo();
+    assert_eq!(first_row(&mut app).pixels, DEFAULT_ROW_HEIGHT);
+}
+
+#[gpui_kit::test]
+fn auto_fit_row_height_stops_at_the_tallest_row_excel_allows(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_input(SHEET, CellPos::parse_a1("A1").unwrap(), &"x".repeat(2000))
+        .unwrap();
+    book.apply_style(
+        SHEET,
+        Range::single(CellPos::parse_a1("A1").unwrap()),
+        StyleChange::Rotation(Rotation::Degrees(90)),
+    )
+    .unwrap();
+    let mut app = Harness::open(cx, book);
+    app.select("A1:XFD1");
+    app.dispatch(actions::AutoFitRowHeight);
+    assert_eq!(first_row(&mut app).pixels, 546.0);
 }
