@@ -803,6 +803,119 @@ fn copy_paste_undo_removes_duplicated_cf_rule() {
     assert_eq!(list[0].range, "A1:A5");
 }
 
+fn ranges(model: &crate::UserModel) -> Vec<String> {
+    let mut ranges: Vec<String> = model
+        .get_conditional_formatting_list(0)
+        .unwrap()
+        .into_iter()
+        .map(|cf| cf.range)
+        .collect();
+    ranges.sort();
+    ranges
+}
+
+#[test]
+fn copy_keeps_the_part_of_each_rule_inside_the_copied_area() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 3, 2, "1").unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A10", color_scale())
+        .unwrap();
+    model
+        .add_conditional_formatting(0, "C1", data_bar())
+        .unwrap();
+
+    model.set_selected_cell(2, 1).unwrap();
+    model.set_selected_range(2, 1, 3, 2).unwrap();
+    let cp = model.copy_to_clipboard().unwrap();
+
+    let copied: Vec<&str> = cp
+        .conditional_formats
+        .iter()
+        .map(|(range, _)| range.as_str())
+        .collect();
+    assert_eq!(copied, ["A2:A3"]);
+}
+
+#[test]
+fn paste_takes_the_rules_the_copy_took() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 2, 1, "1").unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A2", color_scale())
+        .unwrap();
+    model.set_selected_range(1, 1, 2, 1).unwrap();
+    let cp = model.copy_to_clipboard().unwrap();
+    // Another paste puts a rule over the source after the copy.
+    model
+        .add_conditional_formatting(0, "A2", data_bar())
+        .unwrap();
+
+    model.set_selected_cell(1, 3).unwrap();
+    model
+        .paste_from_clipboard_with_conditional_formats(
+            0,
+            (1, 1, 2, 1),
+            &cp.data,
+            &cp.conditional_formats,
+            false,
+        )
+        .unwrap();
+
+    assert_eq!(ranges(&model), ["A1:A2", "A2", "C1:C2"]);
+    let pasted = model
+        .get_conditional_formatting_list(0)
+        .unwrap()
+        .into_iter()
+        .find(|cf| cf.range == "C1:C2")
+        .unwrap();
+    assert!(matches!(pasted.cf_rule, CfRule::ColorScale { .. }));
+}
+
+#[test]
+fn paste_onto_its_own_place_adds_no_rule() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 2, 1, "1").unwrap();
+    model
+        .add_conditional_formatting(0, "A1:A2", color_scale())
+        .unwrap();
+    model.set_selected_range(1, 1, 2, 1).unwrap();
+    let cp = model.copy_to_clipboard().unwrap();
+
+    model.set_selected_cell(1, 1).unwrap();
+    model
+        .paste_from_clipboard_with_conditional_formats(
+            0,
+            (1, 1, 2, 1),
+            &cp.data,
+            &cp.conditional_formats,
+            false,
+        )
+        .unwrap();
+    assert_eq!(ranges(&model), ["A1:A2"]);
+
+    // A block pasted one row down still gets its rule.
+    model.set_selected_cell(2, 1).unwrap();
+    model
+        .paste_from_clipboard_with_conditional_formats(
+            0,
+            (1, 1, 2, 1),
+            &cp.data,
+            &cp.conditional_formats,
+            false,
+        )
+        .unwrap();
+    assert_eq!(ranges(&model), ["A1:A2", "A2:A3"]);
+
+    model.undo().unwrap();
+    assert_eq!(ranges(&model), ["A1:A2"]);
+    model.undo().unwrap();
+    assert_eq!(ranges(&model), ["A1:A2"]);
+    model.redo().unwrap();
+    model.redo().unwrap();
+    assert_eq!(ranges(&model), ["A1:A2", "A2:A3"]);
+}
+
 // ---------------------------------------------------------------------------
 // Row/column insert / delete / move: CF range updates
 // ---------------------------------------------------------------------------
