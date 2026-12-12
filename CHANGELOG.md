@@ -20,7 +20,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
 - With several whole columns or rows selected, dragging the border of one of them resizes it
   live with a tip that reads its size as Excel does (`Width: 13.00 (96 pixels)`), and on release
-  every selected line takes that size in one undo step; Esc during the drag puts it back.
+  every selected line takes that size in one undo step.
   Double-clicking the border, AutoFit, Column Width and Row Height act on every selected line,
   and the dialogs list the selected runs (`B:C, F, +3 more`)
   ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).

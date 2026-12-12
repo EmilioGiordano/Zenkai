@@ -159,26 +159,6 @@ fn a_drag_past_the_minimum_stops_there_for_every_selected_line(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn escape_during_a_drag_puts_the_line_back_and_writes_nothing(cx: &mut TestAppContext) {
-    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
-    app.select_areas(&B_C_AND_F);
-    let depth = undo_depth(&mut app);
-    let border = app.column_border("C");
-    let to = moved(border, 40.0, 0.0);
-    app.mouse_press_at(border, 1);
-    app.mouse_drag_to(to);
-    assert_eq!(shown_width(&mut app, "C"), 104.0);
-    app.press("escape");
-    assert_eq!(shown_width(&mut app, "C"), 64.0);
-    assert!(app.drawn_bounds("size-tip").is_none());
-    app.mouse_drag_to(moved(border, 60.0, 0.0));
-    app.mouse_release_at(moved(border, 60.0, 0.0), 1);
-    assert_eq!(shown_width(&mut app, "C"), 64.0);
-    assert_eq!(widths(&mut app, "BCF"), [64.0, 64.0, 64.0]);
-    assert_eq!(undo_depth(&mut app), depth);
-}
-
-#[gpui_kit::test]
 fn a_drag_in_a_read_only_workbook_is_refused_and_the_line_goes_back(cx: &mut TestAppContext) {
     let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
     app.update(|workspace, _| {

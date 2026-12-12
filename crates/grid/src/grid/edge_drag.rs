@@ -166,16 +166,6 @@ impl Grid {
         self.viewport_changed(cx);
     }
 
-    // Esc while the button is still down: the line goes back and nothing is written.
-    pub(super) fn cancel_edge_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.edge_drag.take() else {
-            return false;
-        };
-        self.restore_edge_size(drag.edge, drag.start_size);
-        self.viewport_changed(cx);
-        true
-    }
-
     // The app could not write the size, so the sheet must not keep showing it.
     pub fn revert_resize(&mut self, resize: LineResize, cx: &mut Context<Self>) {
         self.restore_edge_size(resize.edge, resize.from);

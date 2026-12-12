@@ -2309,9 +2309,6 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &ConfirmRight, _, cx| g.confirm(Direction::Right, cx)))
             .on_action(cx.listener(|g, _: &ConfirmLeft, _, cx| g.confirm(Direction::Left, cx)))
             .on_action(cx.listener(|g, _: &Cancel, _, cx| {
-                if g.cancel_edge_drag(cx) {
-                    return;
-                }
                 if g.editor.is_some() {
                     g.cancel_fill(cx);
                     g.cancel_edit(cx);
