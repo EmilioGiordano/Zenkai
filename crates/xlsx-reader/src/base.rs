@@ -445,6 +445,27 @@ mod tests {
         );
     }
 
+    // The chain leaves under the entry name the package keeps, and its content type under
+    // whatever spelling names the same part.
+    #[test]
+    fn a_calc_chain_spelled_another_way_is_cut_with_its_content_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = package(
+            dir.path(),
+            &[
+                (CONTENT_TYPES_PART, TYPES.as_bytes()),
+                (WORKBOOK_RELS_PART, RELS.as_bytes()),
+                ("xl//calcChain.xml", b"<calcChain/>"),
+            ],
+        );
+        let chain = base.calc_chain().unwrap().unwrap();
+        assert_eq!(chain.dropped, ["xl//calcChain.xml"]);
+        assert_eq!(
+            String::from_utf8(chain.rewritten[0].1.clone()).unwrap(),
+            r#"<Types xmlns="t"><Default Extension="xml" ContentType="a"/><Override PartName="/xl/workbook.xml" ContentType="w"/></Types>"#
+        );
+    }
+
     #[test]
     fn a_package_without_a_calc_chain_has_nothing_to_cut() {
         let dir = tempfile::tempdir().unwrap();
