@@ -8,12 +8,18 @@ use proptest::prelude::*;
 use zenkai_engine::{
     Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, HighlightRule,
     Preset, Qualifier, Repeats, RuleAdded, SeriesIn, SeriesRequest, SeriesType, Split,
-    TextToColumns, Workbook,
+    TextToColumns, Workbook, YearlessDates,
 };
-use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
+use zenkai_types::{
+    CellPos, ColIdx, FontName, FontSize, Language, Range, RowIdx, SheetId, StyleChange,
+};
 
 const SIDE: i64 = 5;
 const SHEET: SheetId = SheetId(0);
+const IN_2026: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2026,
+};
 const FONT_NAMES: [&str; 3] = ["Arial", "Times New Roman", "A & <B>"];
 
 #[derive(Clone, Debug)]
@@ -298,7 +304,7 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
         }
         // A refusal, such as a column with nothing to convert, changes nothing.
         Op::TextToColumns(c, a, b, beside) => {
-            let mut job = TextToColumns::new(range(*a, *c, *b, *c));
+            let mut job = TextToColumns::new(range(*a, *c, *b, *c), IN_2026);
             job.split = Split::Delimited {
                 delimiters: vec![Delimiter::Comma],
                 consecutive: Consecutive::EachSplits,

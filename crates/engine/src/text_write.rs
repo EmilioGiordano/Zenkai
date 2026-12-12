@@ -196,6 +196,7 @@ mod tests {
     use crate::sheet_settings::Carried;
     use crate::text_convert::{ColumnFormat, ImportDateOrder};
     use crate::workbook::evaluated_user_model;
+    use crate::yearless_date::ENGLISH_2026;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -225,7 +226,7 @@ mod tests {
     }
 
     fn planned(book: &Workbook, source: &str) -> (Range, Vec<BlockWrite>) {
-        let job = TextToColumns::new(Range::parse_a1(source).unwrap());
+        let job = TextToColumns::new(Range::parse_a1(source).unwrap(), ENGLISH_2026);
         let cancel = AtomicBool::new(false);
         let rows = book
             .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
@@ -260,7 +261,7 @@ mod tests {
         );
         book.set_input(SHEET, pos("A1"), "'31/12/1903\t2/1/1904")
             .unwrap();
-        let mut job = TextToColumns::new(Range::parse_a1("A1").unwrap());
+        let mut job = TextToColumns::new(Range::parse_a1("A1").unwrap(), ENGLISH_2026);
         job.formats = vec![ColumnFormat::Date(ImportDateOrder::Dmy); 2];
         let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
         let done = book

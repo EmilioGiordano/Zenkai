@@ -7,11 +7,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use zenkai_engine::{
     Breaks, ColumnFormat, Consecutive, Delimiter, Engine, EngineError, ImportDateOrder, Qualifier,
-    Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns, Workbook,
+    Split, SplitDone, SplitPlan, SplitRefusal, TextToColumns, Workbook, YearlessDates,
 };
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues, ValueKind};
+use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 const SHEET: SheetId = SheetId(0);
+const IN_2026: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2026,
+};
 
 fn pos(a1: &str) -> CellPos {
     CellPos::parse_a1(a1).unwrap()
@@ -38,7 +42,7 @@ fn comma_split() -> Split {
 }
 
 fn job(source: &str, split: Split) -> TextToColumns {
-    let mut job = TextToColumns::new(range(source));
+    let mut job = TextToColumns::new(range(source), IN_2026);
     job.split = split;
     job
 }
@@ -95,7 +99,7 @@ fn semicolon_values_split_into_the_columns_to_the_right() {
 #[test]
 fn finish_with_the_defaults_turns_numbers_stored_as_text_into_numbers() {
     let mut book = book_with(&[("A1", "'1,234.5"), ("A2", "'007"), ("A3", "'abc")]);
-    run(&mut book, &TextToColumns::new(range("A1:A3"))).unwrap();
+    run(&mut book, &TextToColumns::new(range("A1:A3"), IN_2026)).unwrap();
     assert_eq!(number(&book, "A1"), Some(1234.5));
     assert_eq!(number(&book, "A2"), Some(7.0));
     assert_eq!(book.cell(SHEET, pos("A3")).kind, ValueKind::Text);

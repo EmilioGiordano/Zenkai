@@ -69,6 +69,7 @@ mod used_end_property;
 mod watch;
 mod workbook;
 mod xlsx_read;
+mod yearless_date;
 
 pub use conditional_format::{
     ClearedRules, HighlightRule, MAX_DUPLICATE_PREVIEW_CELLS, MAX_PREVIEW_CELLS, MAX_VALUE_CHARS,
@@ -113,3 +114,4 @@ pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
     sheet_names_of,
 };
+pub use yearless_date::YearlessDates;

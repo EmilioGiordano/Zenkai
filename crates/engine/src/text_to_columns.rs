@@ -18,6 +18,7 @@ use crate::text_source::{SourceRows, offset_of, unless_cancelled, within_budget}
 use crate::text_split::Split;
 use crate::text_write::BlockWrite;
 use crate::workbook::{Engine, Workbook, col_i32, row_i32};
+use crate::yearless_date::YearlessDates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SplitRefusal {
@@ -57,17 +58,19 @@ pub struct TextToColumns {
     // By piece, from the first; pieces past the list are General.
     pub formats: Vec<ColumnFormat>,
     pub marks: NumberMarks,
+    pub dates: YearlessDates,
 }
 
 impl TextToColumns {
     // Excel's Finish on step 1: Delimited on Tab, every column General, into the first cell.
-    pub fn new(source: Range) -> TextToColumns {
+    pub fn new(source: Range, dates: YearlessDates) -> TextToColumns {
         TextToColumns {
             source,
             destination: source.start,
             split: Split::default(),
             formats: Vec::new(),
             marks: NumberMarks::default(),
+            dates,
         }
     }
 
@@ -392,6 +395,7 @@ impl Workbook {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::yearless_date::ENGLISH_2026;
 
     #[test]
     fn a_merge_is_found_among_separate_written_rows() {
@@ -418,7 +422,7 @@ mod tests {
         let sheet = SheetId(0);
         let source = Range::single(CellPos::default());
         book.set_input(sheet, source.start, "a\tb").unwrap();
-        let job = TextToColumns::new(source);
+        let job = TextToColumns::new(source, ENGLISH_2026);
         let (going, stopped) = (AtomicBool::new(false), AtomicBool::new(true));
         let rows = book
             .split_source(sheet, &job, &going, &AtomicU32::new(0))
@@ -436,7 +440,7 @@ mod tests {
 
     #[test]
     fn skipped_columns_pack_from_the_destination() {
-        let mut job = TextToColumns::new(Range::single(CellPos::default()));
+        let mut job = TextToColumns::new(Range::single(CellPos::default()), ENGLISH_2026);
         job.formats = vec![
             ColumnFormat::Skip,
             ColumnFormat::General,
