@@ -79,16 +79,6 @@ fn later_button(window: &mut Window, cx: &mut App) -> Stateful<Div> {
     )
 }
 
-fn primary_button(
-    id: &'static str,
-    label: &str,
-    action: fn() -> Box<dyn Action>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    shortcut_button(id, label, ButtonLook::CompactPrimary, window, cx, action)
-}
-
 fn button_row(buttons: Vec<Stateful<Div>>) -> AnyElement {
     h_flex()
         .justify_end()
@@ -119,32 +109,35 @@ pub(super) fn download_parts(
             parts
         }
         NoticeKind::UpdateReady(_) => {
-            let restart = primary_button(
+            let restart = shortcut_button(
                 "update-restart-now",
                 t!("update.restart_now"),
-                || Box::new(RestartToUpdate),
+                ButtonLook::CompactPrimary,
                 window,
                 cx,
+                || Box::new(RestartToUpdate),
             );
             vec![button_row(vec![later_button(window, cx), restart])]
         }
         NoticeKind::UpdateBlocked(_) => {
-            let releases = primary_button(
+            let releases = shortcut_button(
                 "update-open-releases",
                 t!("update.open_releases"),
-                || Box::new(OpenReleases),
+                ButtonLook::CompactPrimary,
                 window,
                 cx,
+                || Box::new(OpenReleases),
             );
             vec![button_row(vec![later_button(window, cx), releases])]
         }
         NoticeKind::UpdateNotInstalled => {
-            let install = primary_button(
+            let install = shortcut_button(
                 "update-open-install-page",
                 t!("update.open_install_page"),
-                || Box::new(OpenInstallPage),
+                ButtonLook::CompactPrimary,
                 window,
                 cx,
+                || Box::new(OpenInstallPage),
             );
             vec![button_row(vec![later_button(window, cx), install])]
         }
@@ -160,12 +153,13 @@ pub(super) fn download_parts(
             vec![button_row(vec![notes])]
         }
         NoticeKind::UpdateNotVerified(_) => {
-            let again = primary_button(
+            let again = shortcut_button(
                 "update-try-again",
                 t!("update.try_again"),
-                || Box::new(UpdateNow),
+                ButtonLook::CompactPrimary,
                 window,
                 cx,
+                || Box::new(UpdateNow),
             );
             vec![button_row(vec![later_button(window, cx), again])]
         }
