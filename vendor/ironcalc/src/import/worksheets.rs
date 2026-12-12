@@ -28,6 +28,7 @@ use crate::error::XlsxError;
 use super::{
     auto_filter::load_auto_filter,
     conditional_formatting::load_conditional_formatting,
+    part_names::relationship_part_name,
     shared_strings::{decode_xlsx_escapes, is_phonetic_run_text},
     tables::load_table,
     util::{get_attribute, get_bool, get_bool_false, get_color, get_number},
@@ -53,7 +54,28 @@ pub(crate) struct WorkbookXML {
 
 pub(crate) struct Relationship {
     pub(crate) target: String,
+    pub(crate) target_mode: Option<String>,
     pub(crate) rel_type: String,
+}
+
+impl Relationship {
+    /// The part this relationship of `xl/workbook.xml` points at.
+    pub(crate) fn part_name(&self) -> Option<String> {
+        relationship_part_name("xl/workbook.xml", &self.target, self.target_mode.as_deref())
+    }
+
+    pub(crate) fn required_part_name(&self) -> Result<String, XlsxError> {
+        self.part_name()
+            .ok_or_else(|| unresolved_target(&self.target))
+    }
+}
+
+fn unresolved_target(target: &str) -> XlsxError {
+    // A hostile target can be megabytes long; the start is enough to find it.
+    let start: String = target.chars().take(100).collect();
+    XlsxError::Workbook(format!(
+        "The relationship target {start} does not name a part of the package"
+    ))
 }
 
 impl WorkbookXML {
@@ -580,28 +602,17 @@ fn get_cell_from_excel(
     }
 }
 
-// Target="../comments1.xml" -> "<base>/comments1.xml"
-fn replace_relative_prefix(target: &mut String, base: &str) -> Result<(), XlsxError> {
-    if !target.is_char_boundary(2) {
-        return Err(XlsxError::Workbook(format!(
-            "The relationship target {target} cannot hold the relative prefix"
-        )));
-    }
-    target.replace_range(..2, base);
-    Ok(())
-}
-
 fn load_sheet_rels<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
-    path: &str,
+    sheet_path: &str,
     tables: &mut HashMap<String, Table>,
     sheet_name: &str,
 ) -> Result<Vec<Comment>, XlsxError> {
     // ...xl/worksheets/sheet6.xml -> xl/worksheets/_rels/sheet6.xml.rels
     let mut comments = Vec::new();
-    let Some((base, file)) = path.split_once("/worksheets/") else {
+    let Some((base, file)) = sheet_path.split_once("/worksheets/") else {
         return Err(XlsxError::Workbook(format!(
-            "The worksheet {path} is not in a worksheets folder"
+            "The worksheet {sheet_path} is not in a worksheets folder"
         )));
     };
     let mut path = base.to_string();
@@ -625,23 +636,16 @@ fn load_sheet_rels<R: Read + std::io::Seek>(
         .collect::<Vec<Node>>();
     for rel in rels {
         let t = get_attribute(&rel, "Type")?.to_string();
+        if !t.ends_with("comments") && !t.ends_with("table") {
+            continue;
+        }
+        let target = get_attribute(&rel, "Target")?;
+        let part = relationship_part_name(sheet_path, target, rel.attribute("TargetMode"))
+            .ok_or_else(|| unresolved_target(target))?;
         if t.ends_with("comments") {
-            let mut target = get_attribute(&rel, "Target")?.to_string();
-            // Target="../comments1.xlsx"
-            replace_relative_prefix(&mut target, base)?;
-            comments = load_comments(archive, &target)?;
-        } else if t.ends_with("table") {
-            let mut target = get_attribute(&rel, "Target")?.to_string();
-
-            let path = if let Some(p) = target.strip_prefix('/') {
-                p.to_string()
-            } else {
-                // Target="../table1.xlsx"
-                replace_relative_prefix(&mut target, base)?;
-                target
-            };
-
-            let table = load_table(archive, &path, sheet_name)?;
+            comments = load_comments(archive, &part)?;
+        } else {
+            let table = load_table(archive, &part, sheet_name)?;
             tables.insert(table.name.clone(), table);
         }
     }
@@ -1308,12 +1312,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
     for sheet in &workbook.worksheets {
         let rel = &rels[&sheet.id];
         if rel.rel_type.ends_with("worksheet") {
-            let path = &rel.target;
-            let path = if let Some(p) = path.strip_prefix('/') {
-                p.to_string()
-            } else {
-                format!("xl/{path}")
-            };
+            let path = rel.required_part_name()?;
             comments.insert(
                 &sheet.id,
                 load_sheet_rels(archive, &path, tables, &sheet.name)?,
@@ -1335,12 +1334,7 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
         let state = &sheet.state;
         let rel = &rels[rel_id];
         if rel.rel_type.ends_with("worksheet") {
-            let path = &rel.target;
-            let path = if let Some(p) = path.strip_prefix('/') {
-                p.to_string()
-            } else {
-                format!("xl/{path}")
-            };
+            let path = rel.required_part_name()?;
             let settings = SheetSettings {
                 name: sheet_name.to_string(),
                 id: sheet.sheet_id,
@@ -1401,13 +1395,58 @@ mod tests {
     }
 
     #[test]
-    fn a_relationship_target_too_short_to_be_relative_is_an_error_not_a_panic() {
+    fn a_relationship_target_naming_a_missing_part_is_an_error_not_a_panic() {
         let rels =
             "<Relationships><Relationship Type=\"x/comments\" Target=\"a\"/></Relationships>";
         let mut archive = archive_with(&[("xl/worksheets/_rels/s1.xml.rels", rels)]);
         let mut tables = HashMap::new();
         let result = load_sheet_rels(&mut archive, "xl/worksheets/s1.xml", &mut tables, "S");
         assert!(result.is_err());
+    }
+
+    const COMMENTS: &str = "<comments><commentList><comment ref=\"A1\"><text><t>hi</t></text></comment></commentList></comments>";
+
+    fn comments_rels(target: &str) -> String {
+        format!("<Relationships><Relationship Type=\"x/comments\" Target=\"{target}\"/></Relationships>")
+    }
+
+    #[test]
+    fn comments_load_from_a_relative_or_an_absolute_target() {
+        for target in [
+            "../comments/comment1.xml",
+            "/xl/comments/comment1.xml",
+            "./../comments/./comment1.xml",
+        ] {
+            let rels = comments_rels(target);
+            let mut archive = archive_with(&[
+                ("xl/worksheets/_rels/s1.xml.rels", &rels),
+                ("xl/comments/comment1.xml", COMMENTS),
+            ]);
+            let mut tables = HashMap::new();
+            let comments =
+                load_sheet_rels(&mut archive, "xl/worksheets/s1.xml", &mut tables, "S").unwrap();
+            assert_eq!(comments.len(), 1, "{target}");
+            assert_eq!(comments[0].text, "hi", "{target}");
+        }
+    }
+
+    #[test]
+    fn comments_above_the_package_root_or_external_are_an_error() {
+        let external = "<Relationships><Relationship Type=\"x/comments\" Target=\"../x\" TargetMode=\"External\"/></Relationships>";
+        for rels in [
+            comments_rels("../../../x"),
+            comments_rels("/../x"),
+            external.to_string(),
+        ] {
+            let mut archive = archive_with(&[
+                ("xl/worksheets/_rels/s1.xml.rels", &rels),
+                ("x", COMMENTS),
+                ("xl/x", COMMENTS),
+            ]);
+            let mut tables = HashMap::new();
+            let result = load_sheet_rels(&mut archive, "xl/worksheets/s1.xml", &mut tables, "S");
+            assert!(result.is_err(), "{rels}");
+        }
     }
 
     #[test]

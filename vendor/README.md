@@ -221,6 +221,18 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
+- The xlsx import resolves every relationship target it follows (worksheets, theme,
+  comments, tables) through one public function, `relationship_part_name`: an absolute
+  target such as `/xl/comments/comment1.xml`, which openpyxl writes, from the package root,
+  a relative one from the source part's folder with `.` and `..` applied. It replaces
+  overwriting the first two characters of a comments or table target with the sheet's
+  base folder, which turned an absolute target into `xll/comments/...` and failed the
+  file. An external, empty or overlong (`MAX_TARGET_BYTES`) target, or one climbing above
+  the package root, names no part and fails the import (`src/import/part_names.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Stands on its own. Tests: in
+  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`
+  and `comments_above_the_package_root_or_external_are_an_error` in
+  `src/import/worksheets.rs`.
 
 Zenkai-only, not for upstream:
 
