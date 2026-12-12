@@ -34,6 +34,8 @@ mod agent_review;
 #[cfg(test)]
 mod announced_paths;
 mod areas;
+#[cfg(test)]
+mod calm_panels_paths;
 mod chat_dock;
 mod close_dialog;
 mod closing;
