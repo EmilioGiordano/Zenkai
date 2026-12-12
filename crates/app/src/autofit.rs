@@ -1,14 +1,16 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
-    CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, RowIdx, SheetId, SheetSizes,
-    ValueKind,
+    CellPos, CellView, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, LineSize, Range,
+    Rotation, RowIdx, SheetId, SheetSizes, ValueKind,
 };
 
 use crate::line_size::Lines;
 
 pub const MAX_AUTOFIT_CELLS: usize = 100_000;
+const MAX_MERGED_WORK: usize = 4 * MAX_AUTOFIT_CELLS;
 pub const AUTOFIT_CHAR_WIDTH: f32 = 7.5;
 const CELL_PADDING: f32 = 12.0;
 const MIN_FITTED_WIDTH: f32 = 24.0;
@@ -32,6 +34,44 @@ pub fn wrapped_lines(text: &str, column_width: f32) -> f32 {
 
 pub fn height_of_lines(lines: f32) -> f32 {
     lines.min(MAX_FITTED_LINES) * LINE_HEIGHT + ROW_PADDING
+}
+
+// Turned text is as tall as its width times the sine of the angle plus its height times the
+// cosine; stacked text takes one line per character.
+pub fn rotated_height(rotation: Rotation, text: &str) -> Option<f32> {
+    match rotation {
+        Rotation::Degrees(degrees) => {
+            let angle = f32::from(degrees.unsigned_abs()).to_radians();
+            let widest = text
+                .split('\n')
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0);
+            let width = widest as f32 * AUTOFIT_CHAR_WIDTH;
+            let height = text.split('\n').count() as f32 * LINE_HEIGHT;
+            Some(width * angle.sin() + height * angle.cos() + ROW_PADDING)
+        }
+        Rotation::Stacked => {
+            let characters = text.chars().filter(|character| *character != '\n').count();
+            Some(characters as f32 * LINE_HEIGHT + ROW_PADDING)
+        }
+        Rotation::Off | Rotation::Kept(_) => None,
+    }
+}
+
+fn cell_height(view: &CellView, width: f32, default_height: f32) -> f32 {
+    let rotated = rotated_height(view.style.rotation, &view.text).unwrap_or(default_height);
+    let lines = if view.style.wrap && view.kind == ValueKind::Text {
+        wrapped_lines(&view.text, width)
+    } else {
+        1.0
+    };
+    let wrapped = if lines > 1.0 {
+        height_of_lines(lines)
+    } else {
+        default_height
+    };
+    default_height.max(rotated).max(wrapped)
 }
 
 pub fn column_width_of(characters: usize) -> f32 {
@@ -124,37 +164,95 @@ pub fn fit_columns(
     wb.set_column_widths(sheet, &runs)
 }
 
-// Each row of the runs gets the height of its tallest wrapped cell, or the sheet's own
-// row height when nothing wraps. A row with no cells or hidden stays as it is, and a cell
-// in a hidden column does not count.
+// Cells sorted by row meet the merged areas sorted by first row: the areas that cover the
+// current row are the only ones kept, as column spans looked up by binary search, and they
+// are rebuilt only when that set changes. Memory follows the cells and the areas. None when
+// the rebuilds pass `budget`, so a file of many staggered merges changes no row.
+fn outside_merged_within(
+    mut cells: Vec<CellPos>,
+    mut merged: Vec<Range>,
+    budget: usize,
+) -> Option<Vec<CellPos>> {
+    if merged.is_empty() {
+        return Some(cells);
+    }
+    merged.sort_by_key(|area| area.start.row);
+    cells.sort_unstable_by_key(|pos| (pos.row, pos.col));
+    let mut next = 0;
+    let mut active: Vec<Range> = Vec::new();
+    let mut ends: BinaryHeap<Reverse<RowIdx>> = BinaryHeap::new();
+    let mut spans: Vec<(ColIdx, ColIdx)> = Vec::new();
+    let mut reach: Vec<ColIdx> = Vec::new();
+    let mut work = 0;
+    let mut row = None;
+    let mut kept = Vec::with_capacity(cells.len());
+    for pos in cells {
+        if row != Some(pos.row) {
+            row = Some(pos.row);
+            let mut changed = false;
+            while ends.peek().is_some_and(|Reverse(end)| *end < pos.row) {
+                ends.pop();
+                changed = true;
+            }
+            while next < merged.len() && merged[next].start.row <= pos.row {
+                if merged[next].end.row >= pos.row {
+                    active.push(merged[next]);
+                    ends.push(Reverse(merged[next].end.row));
+                    changed = true;
+                }
+                next += 1;
+            }
+            if changed {
+                active.retain(|area| area.end.row >= pos.row);
+                work += active.len();
+                if work > budget {
+                    return None;
+                }
+                spans = active
+                    .iter()
+                    .map(|area| (area.start.col, area.end.col))
+                    .collect();
+                spans.sort_unstable();
+                reach.clear();
+                for (_, last) in &spans {
+                    let furthest = reach.last().map_or(*last, |far| (*far).max(*last));
+                    reach.push(furthest);
+                }
+            }
+        }
+        let before = spans.partition_point(|(first, _)| *first <= pos.col);
+        if !reach[..before].last().is_some_and(|last| pos.col <= *last) {
+            kept.push(pos);
+        }
+    }
+    Some(kept)
+}
+
+fn outside_merged(wb: &Workbook, sheet: SheetId, cells: Vec<CellPos>) -> Option<Vec<CellPos>> {
+    outside_merged_within(cells, wb.merged(sheet), MAX_MERGED_WORK)
+}
+
+// Each row of the runs gets the height of its tallest wrapped or turned cell, or the sheet's
+// own row height when nothing needs more. A row with no cells or hidden stays as it is, and
+// a cell in a hidden column or a merged area does not count.
 pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
     let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
-    for pos in filled_cells_in(wb, sheet, rows) {
+    let Some(cells) = outside_merged(wb, sheet, filled_cells_in(wb, sheet, rows)) else {
+        return Ok(());
+    };
+    for pos in cells {
         let width = measures.width(pos.col);
         if width <= 0.0 {
             continue;
         }
-        let view = wb.cell(sheet, pos);
-        let lines = if view.style.wrap && view.kind == ValueKind::Text {
-            wrapped_lines(&view.text, width)
-        } else {
-            1.0
-        };
-        let entry = tallest.entry(pos.row).or_insert(1.0);
-        *entry = entry.max(lines);
+        let height = cell_height(&wb.cell(sheet, pos), width, measures.default_height);
+        let entry = tallest.entry(pos.row).or_insert(measures.default_height);
+        *entry = entry.max(height);
     }
     let heights: Vec<(RowIdx, f32)> = tallest
         .into_iter()
         .filter(|(row, _)| !measures.hidden_rows.contains(row))
-        .map(|(row, lines)| {
-            let height = if lines > 1.0 {
-                height_of_lines(lines)
-            } else {
-                measures.default_height
-            };
-            (row, height)
-        })
         .filter(|(row, height)| {
             measures.row_entries.contains(row) || *height != measures.default_height
         })
@@ -162,16 +260,74 @@ pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(),
     wb.set_row_heights(sheet, &heights)
 }
 
+// Excel grows a row with no height of its own to show wrapped or turned text, never for a
+// merged cell; with more than MAX_AUTOFIT_CELLS cells in the areas no row changes.
+pub fn grow_rows(wb: &mut Workbook, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
+    let mut cells: Vec<CellPos> = Vec::new();
+    for range in areas {
+        let room = MAX_AUTOFIT_CELLS + 1 - cells.len();
+        cells.extend(wb.filled_cells_within(sheet, *range, room));
+        if cells.len() > MAX_AUTOFIT_CELLS {
+            return Ok(());
+        }
+    }
+    let Some(cells) = outside_merged(wb, sheet, cells) else {
+        return Ok(());
+    };
+    let rows: Vec<RowIdx> = cells
+        .iter()
+        .map(|pos| pos.row)
+        .collect::<BTreeSet<RowIdx>>()
+        .into_iter()
+        .collect();
+    let cols: Vec<ColIdx> = cells
+        .iter()
+        .map(|pos| pos.col)
+        .collect::<BTreeSet<ColIdx>>()
+        .into_iter()
+        .collect();
+    let row_sizes: HashMap<RowIdx, LineSize> = rows
+        .iter()
+        .copied()
+        .zip(wb.row_sizes(sheet, &rows))
+        .collect();
+    let column_widths: HashMap<ColIdx, f32> = cols
+        .iter()
+        .copied()
+        .zip(
+            wb.column_sizes(sheet, &cols)
+                .into_iter()
+                .map(|size| size.pixels),
+        )
+        .collect();
+    let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
+    for pos in cells {
+        let row = row_sizes[&pos.row];
+        let width = column_widths[&pos.col];
+        if row.own || width <= 0.0 {
+            continue;
+        }
+        let height = cell_height(&wb.cell(sheet, pos), width, row.pixels);
+        if height > row.pixels {
+            let entry = tallest.entry(pos.row).or_insert(height);
+            *entry = entry.max(height);
+        }
+    }
+    let grown: Vec<(RowIdx, f32)> = tallest.into_iter().collect();
+    wb.fit_row_heights(sheet, &grown)
+}
+
 #[cfg(test)]
 mod tests {
     use zenkai_engine::{Engine, Workbook};
     use zenkai_types::{
-        CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, Range, RowIdx, SheetId,
-        StyleChange,
+        CellPos, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, Range, Rotation, RowIdx,
+        SheetId, StyleChange,
     };
 
     use super::{
-        AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, height_of_lines, wrapped_lines,
+        AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, grow_rows, height_of_lines,
+        outside_merged_within, rotated_height, wrapped_lines,
     };
     use crate::line_size::Lines;
 
@@ -367,6 +523,181 @@ mod tests {
         let all = lines(LineAxis::Row, 0, zenkai_types::MAX_ROWS - 1);
         fit_rows(&mut book, SHEET, &[all]).unwrap();
         assert_eq!(heights(&book).len(), 1);
+    }
+
+    fn turned(book: &mut Workbook, cell: &str, rotation: Rotation) {
+        book.apply_style(
+            SHEET,
+            Range::single(at(cell)),
+            StyleChange::Rotation(rotation),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn turned_text_is_as_tall_as_its_width_times_the_sine_plus_its_height_times_the_cosine() {
+        let width = 10.0 * AUTOFIT_CHAR_WIDTH;
+        let at_45 = rotated_height(Rotation::Degrees(45), "abcdefghij").unwrap();
+        let expected = (width + 19.0) * std::f32::consts::FRAC_1_SQRT_2 + 4.0;
+        assert!((at_45 - expected).abs() < 0.01, "{at_45} {expected}");
+        assert_eq!(
+            at_45,
+            rotated_height(Rotation::Degrees(-45), "abcdefghij").unwrap()
+        );
+        let upright = rotated_height(Rotation::Degrees(90), "abcdefghij").unwrap();
+        assert!((upright - (width + 4.0)).abs() < 0.01, "{upright}");
+        assert_eq!(
+            rotated_height(Rotation::Stacked, "ab\ncd"),
+            Some(4.0 * 19.0 + 4.0)
+        );
+        assert_eq!(rotated_height(Rotation::Off, "abc"), None);
+        assert_eq!(rotated_height(Rotation::Kept(200), "abc"), None);
+    }
+
+    #[test]
+    fn a_row_fits_the_tallest_of_its_turned_and_wrapped_cells() {
+        let mut book = book_with(&[("A1", "abcdefghij"), ("B1", "one\ntwo\nthree")]);
+        turned(&mut book, "A1", Rotation::Degrees(90));
+        wrapped(&mut book, "B1");
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
+        let turned_height = rotated_height(Rotation::Degrees(90), "abcdefghij").unwrap();
+        assert!(turned_height > height_of_lines(3.0));
+        assert_eq!(heights(&book), [(0, turned_height.round())]);
+    }
+
+    #[test]
+    fn turning_grows_default_rows_only_and_undo_takes_it_back() {
+        let mut book = book_with(&[("A1", "abcdefghij"), ("A2", "abcdefghij"), ("A3", "x")]);
+        book.set_row_height(SHEET, RowIdx::clamped(1), 22.0)
+            .unwrap();
+        for cell in ["A1", "A2"] {
+            turned(&mut book, cell, Rotation::Degrees(45));
+        }
+        let before = book.sizes(SHEET);
+        let areas = [Range::parse_a1("A1:A3").unwrap()];
+        book.as_one_undo_step(|book| grow_rows(book, SHEET, &areas))
+            .unwrap();
+        let grown = heights(&book);
+        assert_eq!(grown.len(), 2, "{grown:?}");
+        assert_eq!(grown[0].0, 0);
+        assert!(grown[0].1 > DEFAULT_ROW_HEIGHT);
+        assert_eq!(grown[1], (1, 22.0));
+        book.undo().unwrap();
+        assert_eq!(book.sizes(SHEET), before);
+    }
+
+    #[test]
+    fn a_turned_cell_in_a_hidden_column_does_not_grow_its_row() {
+        let mut book = book_with(&[("A1", "abcdefghij")]);
+        turned(&mut book, "A1", Rotation::Degrees(45));
+        let column = Range::parse_a1("A1:A1048576").unwrap();
+        book.set_columns_hidden(SHEET, column, true).unwrap();
+        grow_rows(&mut book, SHEET, &[Range::parse_a1("A1:A1").unwrap()]).unwrap();
+        assert!(heights(&book).is_empty());
+    }
+
+    fn overlapping_merges() -> Workbook {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overlap.xlsx");
+        let mut source = rust_xlsxwriter::Workbook::new();
+        let sheet = source.add_worksheet();
+        let plain = rust_xlsxwriter::Format::new();
+        sheet.merge_range(0, 0, 0, 25, "", &plain).unwrap();
+        source.save(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out);
+            for index in 0..archive.len() {
+                let mut file = archive.by_index(index).unwrap();
+                let name = file.name().unwrap().to_string();
+                let mut part = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut part).unwrap();
+                if name == "xl/worksheets/sheet1.xml" {
+                    let xml = String::from_utf8(part).unwrap();
+                    part = xml
+                        .replace(r#"<mergeCells count="1">"#, r#"<mergeCells count="2">"#)
+                        .replace(
+                            r#"<mergeCell ref="A1:Z1"/>"#,
+                            r#"<mergeCell ref="A1:Z1"/><mergeCell ref="B1:C1"/>"#,
+                        )
+                        .into_bytes();
+                }
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                std::io::Write::write_all(&mut writer, &part).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        std::fs::write(&path, out.into_inner()).unwrap();
+        zenkai_engine::open_xlsx(&path).unwrap().workbook
+    }
+
+    #[test]
+    fn a_cell_in_a_wide_merge_is_found_even_when_a_narrower_merge_sits_inside_it() {
+        let mut book = overlapping_merges();
+        assert_eq!(book.merged(SHEET).len(), 2);
+        book.set_input(SHEET, at("E1"), "abcdefghij").unwrap();
+        turned(&mut book, "E1", Rotation::Degrees(45));
+        grow_rows(&mut book, SHEET, &[Range::parse_a1("E1:E1").unwrap()]).unwrap();
+        assert!(heights(&book).is_empty());
+        fit_rows(&mut book, SHEET, &[lines(LineAxis::Row, 0, 0)]).unwrap();
+        assert!(heights(&book).is_empty());
+    }
+
+    fn merged_area(first: (i64, i64), last: (i64, i64)) -> Range {
+        let corner = |(row, col)| CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col));
+        Range::new(corner(first), corner(last))
+    }
+
+    fn cell_at(row: i64, col: i64) -> CellPos {
+        CellPos::new(RowIdx::clamped(row), ColIdx::clamped(col))
+    }
+
+    #[test]
+    fn many_full_height_merges_beside_a_long_column_are_swept_once() {
+        let last_row = i64::from(zenkai_types::MAX_ROWS) - 1;
+        let merged: Vec<Range> = (1..16_384)
+            .map(|col| merged_area((0, col), (last_row, col)))
+            .collect();
+        let cells: Vec<CellPos> = (0..100_000).map(|row| cell_at(row, 0)).collect();
+        let budget = merged.len();
+        let kept = outside_merged_within(cells.clone(), merged, budget).unwrap();
+        assert_eq!(kept.len(), cells.len());
+    }
+
+    #[test]
+    fn merges_that_keep_changing_the_covering_set_pass_the_budget_and_give_none() {
+        let merged: Vec<Range> = (0..500)
+            .map(|row| merged_area((row, row), (row + 500, row)))
+            .collect();
+        let cells: Vec<CellPos> = (0..500).map(|row| cell_at(row, 900)).collect();
+        assert!(outside_merged_within(cells.clone(), merged.clone(), 10_000).is_none());
+        assert!(outside_merged_within(cells, merged, 500 * 500).is_some());
+    }
+
+    #[test]
+    fn the_cells_a_merge_covers_are_dropped_row_by_row() {
+        let merged = vec![merged_area((1, 1), (3, 2)), merged_area((0, 5), (0, 6))];
+        let cells = vec![
+            cell_at(0, 1),
+            cell_at(0, 5),
+            cell_at(1, 1),
+            cell_at(1, 2),
+            cell_at(3, 2),
+            cell_at(3, 3),
+            cell_at(4, 1),
+        ];
+        let kept = outside_merged_within(cells, merged, 100).unwrap();
+        assert_eq!(kept, [cell_at(0, 1), cell_at(3, 3), cell_at(4, 1)]);
+    }
+
+    #[test]
+    fn a_nested_or_overlapping_merge_does_not_hide_the_wider_one() {
+        let merged = vec![merged_area((0, 0), (0, 25)), merged_area((0, 1), (0, 2))];
+        let kept = outside_merged_within(vec![cell_at(0, 4), cell_at(0, 30)], merged, 100);
+        assert_eq!(kept, Some(vec![cell_at(0, 30)]));
     }
 
     #[test]

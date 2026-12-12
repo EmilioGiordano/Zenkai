@@ -70,8 +70,9 @@ impl<'a> RowIndex<'a> {
 
 impl Worksheet {
     /// The changes that give each listed row its height (in the unit of
-    /// [crate::Model::set_row_height]) and mark it as set by hand.
-    pub(crate) fn plan_row_heights(&self, heights: &[(i32, f64)]) -> Vec<RowChange> {
+    /// [crate::Model::set_row_height]). A height set `by_hand` marks the row so; otherwise the
+    /// height is the content's, and rows set by hand or hidden keep theirs.
+    pub(crate) fn plan_row_heights(&self, heights: &[(i32, f64)], by_hand: bool) -> Vec<RowChange> {
         let wanted: HashMap<i32, f64> = heights
             .iter()
             .copied()
@@ -80,6 +81,13 @@ impl Worksheet {
         let index = RowIndex::of(&self.rows);
         let mut changes: Vec<RowChange> = wanted
             .into_iter()
+            .filter(|(row, _)| {
+                by_hand
+                    || index
+                        .first
+                        .get(row)
+                        .is_none_or(|entry| !entry.custom_height && !entry.hidden)
+            })
             .filter_map(|(row, height)| {
                 let mut new = index
                     .first
@@ -89,12 +97,12 @@ impl Worksheet {
                         r: row,
                         height: 0.0,
                         custom_format: false,
-                        custom_height: true,
+                        custom_height: by_hand,
                         s: 0,
                         hidden: false,
                     });
                 new.height = height / constants::ROW_HEIGHT_FACTOR;
-                new.custom_height = true;
+                new.custom_height = by_hand;
                 index.change(row, Some(new))
             })
             .collect();

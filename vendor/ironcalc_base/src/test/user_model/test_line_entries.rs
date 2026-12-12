@@ -521,3 +521,57 @@ fn clearing_row_styles_changes_only_each_rows_first_entry_and_undoes_exactly() {
     model.redo().unwrap();
     assert_eq!(rows_of(&model)[0], row(3, 30.0, true));
 }
+
+#[test]
+fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others() {
+    let mut model = new_empty_user_model();
+    let styled = Row {
+        r: 3,
+        height: 12.0,
+        custom_format: true,
+        custom_height: false,
+        s: 1,
+        hidden: false,
+    };
+    let hidden = Row {
+        r: 2,
+        height: 12.0,
+        custom_format: false,
+        custom_height: false,
+        s: 0,
+        hidden: true,
+    };
+    model.model.workbook.worksheet_mut(0).unwrap().rows =
+        vec![row(1, 10.0, false), hidden.clone(), styled.clone()];
+    let before = rows_of(&model);
+
+    model
+        .fit_row_heights(0, &[(1, 62.5), (2, 62.5), (3, 62.5), (4, 62.5)])
+        .unwrap();
+    let after = rows_of(&model);
+    assert_eq!(after.len(), 4);
+    assert_eq!(after[..2], before[..2]);
+    assert_eq!(
+        after[2],
+        Row {
+            height: 62.5 / 1.5625,
+            ..styled
+        }
+    );
+    assert_eq!(
+        after[3],
+        Row {
+            r: 4,
+            height: 62.5 / 1.5625,
+            custom_format: false,
+            custom_height: false,
+            s: 0,
+            hidden: false,
+        }
+    );
+
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model), after);
+}
