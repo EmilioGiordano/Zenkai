@@ -335,11 +335,26 @@ impl Document {
         if self.edit_count != mark.edit_count + 1 {
             return false;
         }
+        self.restore(mark);
+        true
+    }
+
+    // For an edit and the edit that took it back. A recovery copy written in between holds
+    // the first edit's content, so the document stays marked as edited when one exists.
+    pub fn forget_edit_taken_back(&mut self, mark: EditMark) -> bool {
+        let recovery_holds_it = self.autosaved_at.is_some_and(|at| at > mark.edit_count);
+        if self.edit_count != mark.edit_count + 2 || recovery_holds_it {
+            return false;
+        }
+        self.restore(mark);
+        true
+    }
+
+    fn restore(&mut self, mark: EditMark) {
         self.dirty = mark.dirty;
         self.edit_count = mark.edit_count;
         self.last_edited = mark.last_edited;
         self.recovery_stale_since = mark.recovery_stale_since;
-        true
     }
 
     #[cfg(test)]
@@ -1328,6 +1343,40 @@ mod tests {
         assert_eq!(document.queue_user_edit(noop()), Ok(()));
         assert_eq!(document.queue_user_edit(noop()), Ok(()));
         assert!(!document.forget_unchanged_edit(mark));
+        assert!(document.dirty);
+        assert_eq!(document.edit_count(), 2);
+    }
+
+    #[test]
+    fn an_edit_taken_back_leaves_a_clean_document_clean() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(document.forget_edit_taken_back(mark));
+        assert!(!document.dirty);
+        assert_eq!(document.edit_count(), 0);
+    }
+
+    #[test]
+    fn an_edit_taken_back_is_kept_when_another_edit_came_after() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        for _ in 0..3 {
+            assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        }
+        assert!(!document.forget_edit_taken_back(mark));
+        assert_eq!(document.edit_count(), 3);
+    }
+
+    #[test]
+    fn an_edit_taken_back_is_kept_when_a_recovery_copy_holds_it() {
+        let mut document = document();
+        let mark = document.edit_mark();
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        document.set_autosaved_at(Some(document.edit_count()));
+        assert_eq!(document.queue_user_edit(noop()), Ok(()));
+        assert!(!document.forget_edit_taken_back(mark));
         assert!(document.dirty);
         assert_eq!(document.edit_count(), 2);
     }

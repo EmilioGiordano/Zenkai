@@ -389,7 +389,7 @@ impl Workspace {
         self.duplicates = Duplicates::Idle;
         self.close_condfmt_dialog();
         self.reset_text_columns();
-        self.reset_goal_seek(cx);
+        self.reset_goal_seek(window, cx);
         self.chart = None;
         self.rename = None;
         self.go_to = None;

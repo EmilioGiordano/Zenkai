@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -9,7 +9,7 @@ use zenkai_i18n::t;
 use super::remove_duplicates::{Duplicates, Origin};
 use super::{Severity, Workspace};
 use crate::actions::{ApplyGoalSeek, CloseGoalSeek, GoalSeek, KeepGoalSeek};
-use crate::document::{self, SharedWorkbook};
+use crate::document::{self, EditMark, SharedWorkbook};
 use crate::goal_seek::{Checked, Field, Fields, Place, Refusal, check};
 use crate::job_pill::SHOW_AFTER;
 use crate::line_size::Separator;
@@ -39,10 +39,18 @@ pub(super) struct Solving {
     pub(super) focus: FocusHandle,
 }
 
+// The solution written into the workbook while the status dialog is open, and what taking it
+// back needs: the undo depth before it and the document's state before it.
+pub(super) struct Preview {
+    depth: Arc<OnceLock<usize>>,
+    mark: EditMark,
+}
+
 pub(super) struct Status {
     pub(super) origin: Origin,
     pub(super) seek: Seek,
     pub(super) end: GoalSeekEnd,
+    preview: Preview,
     pub(super) focus: FocusHandle,
     pub(super) cancel_focus: FocusHandle,
     pub(super) ok_focus: FocusHandle,
@@ -313,10 +321,16 @@ impl Workspace {
         }
         match result {
             Ok(end) => {
+                let Some(preview) = self.write_goal_seek_preview(&origin, &seek, &end, window, cx)
+                else {
+                    self.focus_grid(window, cx);
+                    return;
+                };
                 let status = Status {
                     origin,
                     seek,
                     end,
+                    preview,
                     focus: cx.focus_handle(),
                     cancel_focus: cx.focus_handle().tab_stop(true),
                     ok_focus: cx.focus_handle().tab_stop(true),
@@ -338,48 +352,89 @@ impl Workspace {
         }
     }
 
-    // Cancel and Esc on either dialog, and Esc while solving. The workbook was never written,
-    // so there is nothing to restore.
+    // Cancel and Esc on either dialog, and Esc while solving. Only the status dialog has
+    // written anything, and that is taken back.
     pub(super) fn close_goal_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.goal_seek, Session::Idle) {
             return;
         }
-        self.reset_goal_seek(cx);
+        self.reset_goal_seek(window, cx);
         self.focus_grid(window, cx);
     }
 
-    pub(super) fn reset_goal_seek(&mut self, cx: &mut Context<Self>) {
-        if let Session::Solving(solving) = std::mem::take(&mut self.goal_seek) {
-            solving.cancel.store(true, Ordering::Relaxed);
-            self.clear_busy(t!("busy.goal_seeking"), cx);
+    pub(super) fn reset_goal_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match std::mem::take(&mut self.goal_seek) {
+            Session::Solving(solving) => {
+                solving.cancel.store(true, Ordering::Relaxed);
+                self.clear_busy(t!("busy.goal_seeking"), cx);
+            }
+            Session::Status(status) => {
+                self.take_back_goal_seek_preview(status.origin, status.preview, window, cx)
+            }
+            Session::Idle | Session::Entry(_) => {}
         }
-        self.goal_seek = Session::Idle;
         cx.notify();
     }
 
-    // OK on the status dialog: the value the search ended on is typed into the changing cell
-    // as one edit, which is one undo step.
+    // The solution goes into the workbook as one edit, so the grid shows what the dialog
+    // says. The search itself ran on a copy that is already gone. `None` when the edit was
+    // refused, with the user told why.
+    fn write_goal_seek_preview(
+        &mut self,
+        origin: &Origin,
+        seek: &Seek,
+        end: &GoalSeekEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Preview> {
+        let mark = self.documents.get(origin.document)?.edit_mark();
+        let depth = Arc::new(OnceLock::new());
+        let request = seek.checked.request;
+        let text = end.input_text.clone();
+        let recorded = Arc::clone(&depth);
+        let written = self.edit(window, cx, move |workbook| {
+            recorded.get_or_init(|| workbook.undo_depth());
+            workbook.set_input(request.sheet, request.change, &text)
+        });
+        if !written {
+            self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
+            return None;
+        }
+        Some(Preview { depth, mark })
+    }
+
+    fn take_back_goal_seek_preview(
+        &mut self,
+        origin: Origin,
+        preview: Preview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Preview { depth, mark } = preview;
+        let queued = self.edit_document(origin.document, window, cx, move |workbook| {
+            match depth.get() {
+                Some(&depth) => workbook.take_back_past(depth),
+                None => Ok(()),
+            }
+        });
+        let forgotten = queued
+            && self
+                .documents
+                .get_mut(origin.document)
+                .is_some_and(|document| document.forget_edit_taken_back(mark));
+        if forgotten {
+            self.retitle = true;
+        }
+    }
+
+    // OK on the status dialog: the solution is already in the workbook as one undo step.
     pub(super) fn keep_goal_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.goal_seek, Session::Status(_)) {
             return;
         }
-        let Session::Status(status) = std::mem::take(&mut self.goal_seek) else {
-            return;
-        };
-        let current = self
-            .documents
-            .active()
-            .is_some_and(|document| status.origin.is_current(document));
+        self.goal_seek = Session::Idle;
         self.focus_grid(window, cx);
-        if !current {
-            self.notify(Severity::Warning, t!("goal.stale"), cx);
-            return;
-        }
-        let request = status.seek.checked.request;
-        let text = status.end.input_text;
-        self.edit(window, cx, move |workbook| {
-            workbook.set_input(request.sheet, request.change, &text)
-        });
+        cx.notify();
     }
 
     pub(super) fn goal_seek_is_solving(&self) -> bool {

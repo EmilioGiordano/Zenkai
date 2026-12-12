@@ -3240,7 +3240,7 @@ impl Workspace {
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
-        self.reset_goal_seek(cx);
+        self.reset_goal_seek(window, cx);
         self.reset_grid(window, cx);
     }
 
