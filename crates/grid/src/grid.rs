@@ -8,7 +8,7 @@ use gpui_kit::assets::{IconName, IconNamed};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zenkai_types::{CellPos, CellStyle, ColIdx, Range, RowIdx, ValueKind};
+use zenkai_types::{CellPos, CellStyle, ColIdx, LineAxis, Range, RowIdx, ValueKind};
 
 use crate::actions::*;
 use crate::autocomplete;
@@ -22,6 +22,11 @@ use crate::layout::Layout;
 use crate::paint::{self, Colors, Frame, HighContrast};
 use crate::scrollbar::{self, Axis, Bar, BarHit, Scroll, THICKNESS, Track};
 use crate::suggestion_placement::{self as placement, Rect, Request};
+
+mod edge_drag;
+
+use edge_drag::{Edge, EdgeDrag};
+pub use edge_drag::{LineResize, SizeTip};
 
 pub const HEADER_HEIGHT: f32 = 22.0;
 const MIN_ROW_HEADER_WIDTH: f32 = 48.0;
@@ -189,13 +194,9 @@ pub enum GridEvent {
     EndRequested {
         extend: bool,
     },
-    ColumnResized {
-        col: ColIdx,
-        width: f32,
-    },
-    RowResized {
-        row: RowIdx,
-        height: f32,
+    LinesResized {
+        resize: LineResize,
+        areas: Vec<Range>,
     },
     FillRequested {
         source: Range,
@@ -212,9 +213,11 @@ pub enum GridEvent {
         text: String,
         ranges: Vec<Range>,
     },
-    AutoFitRequested(ColIdx),
+    AutoFitRequested {
+        axis: LineAxis,
+        areas: Vec<Range>,
+    },
     FilterButton(ColIdx),
-    AutoFitRowRequested(RowIdx),
     FormatPainterPaint(Range),
     FormatPainterCancelled,
 }
@@ -270,19 +273,6 @@ pub enum MenuTarget {
     ColumnHeader,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edge {
-    Column(ColIdx),
-    Row(RowIdx),
-}
-
-#[derive(Clone, Copy, Debug)]
-struct EdgeDrag {
-    edge: Edge,
-    start: f32,
-    start_size: f32,
-}
-
 const RESIZE_GRIP: f32 = 4.0;
 const MIN_COLUMN_WIDTH: f32 = 8.0;
 const MIN_ROW_HEIGHT: f32 = 4.0;
@@ -329,6 +319,7 @@ pub struct Grid {
     active_formula: SharedString,
     edge_drag: Option<EdgeDrag>,
     resize_hover: Option<Edge>,
+    size_tip: Option<SizeTip>,
     fill_target: Option<Range>,
     fill_hover: bool,
     fill_gesture: FillGesture,
@@ -406,6 +397,7 @@ impl Grid {
             active_formula: SharedString::default(),
             edge_drag: None,
             resize_hover: None,
+            size_tip: None,
             fill_target: None,
             fill_hover: false,
             fill_gesture: FillGesture::Plain,
@@ -564,6 +556,7 @@ impl Grid {
         self.marquee = Arc::default();
         self.painting_drag = None;
         self.header_drag = None;
+        self.edge_drag = None;
         self.selection = Selection {
             active: CellPos::default(),
             corner: CellPos::default(),
@@ -1354,41 +1347,6 @@ impl Grid {
         cx.notify();
     }
 
-    fn edge_size(&self, edge: Edge) -> f32 {
-        match edge {
-            Edge::Column(col) => self.layout.col_width(col),
-            Edge::Row(row) => self.layout.row_height(row),
-        }
-    }
-
-    fn set_edge_size(&mut self, edge: Edge, size: f32) {
-        let layout = Rc::make_mut(&mut self.layout);
-        match edge {
-            Edge::Column(col) => {
-                layout.set_col_width(col, size.max(MIN_COLUMN_WIDTH));
-                Rc::make_mut(&mut self.center_runs).lay_out(layout);
-            }
-            Edge::Row(row) => layout.set_row_height(row, size.max(MIN_ROW_HEIGHT)),
-        }
-    }
-
-    fn finish_edge_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = self.edge_drag.take() else {
-            return;
-        };
-        let size = self.edge_size(drag.edge);
-        // A click without movement is not an edit.
-        if (size - drag.start_size).abs() < 0.5 {
-            self.set_edge_size(drag.edge, drag.start_size);
-        } else {
-            cx.emit(match drag.edge {
-                Edge::Column(col) => GridEvent::ColumnResized { col, width: size },
-                Edge::Row(row) => GridEvent::RowResized { row, height: size },
-            });
-        }
-        self.viewport_changed(cx);
-    }
-
     // The cell a click at this window position would select; None on headers and scrollbars.
     pub fn cell_at(&self, position: Point<Pixels>) -> Option<CellPos> {
         if !self.bounds.contains(&position) || self.over_scrollbar(position) {
@@ -1448,20 +1406,18 @@ impl Grid {
             return;
         }
         if let Some((edge, start)) = self.edge_at(event.position) {
-            match edge {
-                Edge::Column(col) if event.click_count >= 2 => {
-                    cx.emit(GridEvent::AutoFitRequested(col));
-                }
-                Edge::Row(row) if event.click_count >= 2 => {
-                    cx.emit(GridEvent::AutoFitRowRequested(row));
-                }
-                _ => {
-                    self.edge_drag = Some(EdgeDrag {
-                        edge,
-                        start,
-                        start_size: self.edge_size(edge),
-                    });
-                }
+            if event.click_count >= 2 {
+                cx.emit(GridEvent::AutoFitRequested {
+                    axis: edge.axis(),
+                    areas: self.resized_areas(edge),
+                });
+            } else {
+                self.pointer = Some(event.position);
+                self.edge_drag = Some(EdgeDrag {
+                    edge,
+                    start,
+                    start_size: self.edge_size(edge),
+                });
             }
             return;
         }
@@ -1597,9 +1553,7 @@ impl Grid {
                 Edge::Column(_) => f32::from(event.position.x - self.bounds.origin.x),
                 Edge::Row(_) => f32::from(event.position.y - self.bounds.origin.y),
             } / self.zoom;
-            self.set_edge_size(drag.edge, drag.start_size + now - drag.start);
-            self.recompute_viewport(cx);
-            cx.notify();
+            self.drag_edge_to(drag, now, cx);
             return;
         }
         if self.fill_target.is_some() {
@@ -2355,6 +2309,9 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &ConfirmRight, _, cx| g.confirm(Direction::Right, cx)))
             .on_action(cx.listener(|g, _: &ConfirmLeft, _, cx| g.confirm(Direction::Left, cx)))
             .on_action(cx.listener(|g, _: &Cancel, _, cx| {
+                if g.cancel_edge_drag(cx) {
+                    return;
+                }
                 if g.editor.is_some() {
                     g.cancel_fill(cx);
                     g.cancel_edit(cx);
@@ -2484,6 +2441,7 @@ impl Render for Grid {
             .children(self.render_suggestions(window, cx))
             .children(self.render_filter_buttons(cx))
             .children(self.render_painter_badge(cx))
+            .children(self.render_size_tip(cx))
     }
 }
 

@@ -1,7 +1,7 @@
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{ColIdx, LineAxis, RowIdx, SheetId, SheetSizes};
 
-use crate::line_size::{Lines, Size};
+use crate::line_size::{LineRuns, Lines, Size};
 
 fn row_at(index: u32) -> RowIdx {
     RowIdx::clamped(i64::from(index))
@@ -100,13 +100,30 @@ pub fn apply(
     })
 }
 
+// Every run of several areas in one undo step, as if they were one selection.
+pub fn apply_runs(
+    wb: &mut Workbook,
+    sheet: SheetId,
+    lines: &LineRuns,
+    size: Size,
+) -> Result<(), EngineError> {
+    wb.as_one_undo_step(|wb| {
+        lines
+            .runs()
+            .iter()
+            .try_for_each(|run| apply(wb, sheet, *run, size))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
     use zenkai_types::{ColIdx, LineAxis, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId};
 
-    use super::apply;
-    use crate::line_size::{Entry, Lines, Separator, Size, display_value, format_number, parse};
+    use super::{apply, apply_runs};
+    use crate::line_size::{
+        Entry, LineRuns, Lines, Separator, Size, display_value, format_number, parse,
+    };
 
     const SHEET: SheetId = SheetId(0);
 
@@ -199,6 +216,25 @@ mod tests {
         assert!(!widths.is_empty() && widths.iter().all(|width| *width == 0.0));
         book.undo().unwrap();
         assert!(book.sizes(SHEET).columns.is_empty());
+    }
+
+    #[test]
+    fn several_runs_take_the_size_in_one_undo_step() {
+        let mut book = Workbook::new_empty().unwrap();
+        let areas = [
+            Range::parse_a1("A2:XFD3").unwrap(),
+            Range::parse_a1("A6:XFD6").unwrap(),
+        ];
+        let runs = LineRuns::of(LineAxis::Row, &areas).unwrap();
+        let depth = book.undo_depth();
+        apply_runs(&mut book, SHEET, &runs, Size::Pixels(40.0)).unwrap();
+        assert_eq!(heights(&book), [(1, 40.0), (2, 40.0), (5, 40.0)]);
+        assert_eq!(book.undo_depth(), depth + 1);
+        apply_runs(&mut book, SHEET, &runs, Size::Hidden).unwrap();
+        assert_eq!(heights(&book), [(1, 0.0), (2, 0.0), (5, 0.0)]);
+        book.undo().unwrap();
+        book.undo().unwrap();
+        assert!(heights(&book).is_empty());
     }
 
     #[test]

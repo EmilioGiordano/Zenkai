@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_engine::Engine;
 use zenkai_i18n::t;
-use zenkai_types::{LineAxis, SheetId};
+use zenkai_types::{LineAxis, Range, SheetId};
 
 use super::dialog_button::{ButtonLook, dialog_button};
 use super::dialog_controls::SECTION_GAP;
@@ -16,7 +16,7 @@ use crate::calm::{Calm, FieldMode, field_surface};
 use crate::contrast::readable;
 use crate::dialog_focus;
 use crate::interface_scale::rem_px;
-use crate::line_size::{Lines, Outcome, Prefill, Refusal, Separator, Slot, outcome};
+use crate::line_size::{LineRuns, Lines, Outcome, Prefill, Refusal, Separator, Slot, outcome};
 use crate::line_size_apply;
 use crate::line_size_text;
 
@@ -31,7 +31,7 @@ const ERROR_TEXT_CONTRAST: f32 = 4.5;
 const ERROR_ICON_CONTRAST: f32 = 3.0;
 
 pub(super) struct SizeDialog {
-    lines: Lines,
+    lines: LineRuns,
     sheet: SheetId,
     generation: u64,
     input: Entity<InputState>,
@@ -46,7 +46,8 @@ pub(super) struct SizeDialog {
 }
 
 impl Workspace {
-    // Excel's Row Height and Column Width: one size for every row or column of the selection.
+    // Excel's Row Height and Column Width: one size for every row or column the selected
+    // areas touch.
     pub(super) fn open_size_dialog(
         &mut self,
         axis: LineAxis,
@@ -56,7 +57,7 @@ impl Workspace {
         let open = self
             .size_dialog
             .as_ref()
-            .map(|dialog| (dialog.lines.axis, dialog.input.clone()));
+            .map(|dialog| (dialog.lines.axis(), dialog.input.clone()));
         match open {
             // The command again: back to the field, as the text selected in it.
             Some((open_axis, input)) if open_axis == axis => {
@@ -77,7 +78,7 @@ impl Workspace {
         {
             return;
         }
-        let Some(selection) = self.single_area(cx) else {
+        let Some(lines) = LineRuns::of(axis, &self.selected_areas(cx)) else {
             return;
         };
         let Some(document) = self.documents.active() else {
@@ -89,9 +90,8 @@ impl Workspace {
             self.notify(Severity::Warning, t!("notice.still_calculating"), cx);
             return;
         };
-        let lines = Lines::of(axis, selection);
         let separator = Separator::of(zenkai_i18n::active().language());
-        let prefill = Prefill::of(lines, &sizes);
+        let prefill = Prefill::of(&lines, &sizes);
         let prefill_text = prefill.text(axis, separator);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(prefill_text.clone()));
         let typing = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
@@ -130,8 +130,8 @@ impl Workspace {
             return;
         };
         let text = dialog.input.read(cx).value().to_string();
-        let (lines, sheet, generation) = (dialog.lines, dialog.sheet, dialog.generation);
-        match outcome(lines, &text, dialog.separator) {
+        let (lines, sheet, generation) = (dialog.lines.clone(), dialog.sheet, dialog.generation);
+        match outcome(&lines, &text, dialog.separator) {
             Outcome::Refuse(refusal) => self.refuse_size(refusal, window, cx),
             Outcome::Close => self.close_size_dialog(window, cx),
             Outcome::Apply(size) => {
@@ -143,13 +143,13 @@ impl Workspace {
                 if !unchanged {
                     self.notify(
                         Severity::Warning,
-                        line_size_text::stale_notice(lines.axis),
+                        line_size_text::stale_notice(lines.axis()),
                         cx,
                     );
                     return;
                 }
                 self.edit(window, cx, move |workbook| {
-                    line_size_apply::apply(workbook, sheet, lines, size)
+                    line_size_apply::apply_runs(workbook, sheet, &lines, size)
                 });
             }
         }
@@ -183,28 +183,28 @@ impl Workspace {
         dialog_focus::cycle(&dialog.focus, TAB_STOPS, forward, window, cx);
     }
 
-    // Each row or column of `lines` to its own content, in one undo step.
-    pub(super) fn auto_fit(&mut self, lines: Lines, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.active_sheet() else {
-            return;
-        };
-        self.edit(window, cx, move |workbook| {
-            workbook.as_one_undo_step(|workbook| {
-                autofit::fit_lines(workbook, sheet, lines.axis, &[lines])
-            })
-        });
-    }
-
     pub(super) fn auto_fit_selection(
         &mut self,
         axis: LineAxis,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let areas = self.selected_areas(cx);
+        self.auto_fit(axis, &areas, window, cx);
+    }
+
+    // Each row or column the areas touch to its own content, in one undo step.
+    pub(super) fn auto_fit(
+        &mut self,
+        axis: LineAxis,
+        areas: &[Range],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(sheet) = self.active_sheet() else {
             return;
         };
-        let lines = Lines::union_of(axis, &self.selected_areas(cx));
+        let lines = Lines::union_of(axis, areas);
         self.edit(window, cx, move |workbook| {
             workbook.as_one_undo_step(|workbook| autofit::fit_lines(workbook, sheet, axis, &lines))
         });
@@ -218,10 +218,10 @@ impl Workspace {
         let dialog = self.size_dialog.as_ref()?;
         let theme = cx.theme();
         let calm = Calm::of(cx);
-        let axis = dialog.lines.axis;
+        let axis = dialog.lines.axis();
         let text = dialog.input.read(cx).value().to_string();
         let slot = Slot::of(
-            dialog.lines,
+            &dialog.lines,
             dialog.prefill,
             &dialog.prefill_text,
             &text,
@@ -292,7 +292,7 @@ impl Workspace {
                     .text_color(icon_color)
             }))
             .child(div().flex_1().min_w_0().child(line_size_text::slot(
-                dialog.lines,
+                &dialog.lines,
                 slot,
                 dialog.separator,
             )));
@@ -349,7 +349,7 @@ impl Workspace {
                         div()
                             .text_sm()
                             .text_color(calm.muted_text)
-                            .child(line_size_text::scope(dialog.lines, dialog.prefill)),
+                            .child(line_size_text::scope(&dialog.lines, dialog.prefill)),
                     ),
             )
             .child(
@@ -375,5 +375,26 @@ impl Workspace {
                 .justify_center()
                 .child(panel),
         )
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    // What the open dialog reads: its scope line, the text in its field and the slot under it.
+    pub(super) fn size_dialog_texts(&self, cx: &App) -> Option<[String; 3]> {
+        let dialog = self.size_dialog.as_ref()?;
+        let text = dialog.input.read(cx).value().to_string();
+        let slot = Slot::of(
+            &dialog.lines,
+            dialog.prefill,
+            &dialog.prefill_text,
+            &text,
+            dialog.refused,
+        );
+        Some([
+            line_size_text::scope(&dialog.lines, dialog.prefill),
+            text,
+            line_size_text::slot(&dialog.lines, slot, dialog.separator),
+        ])
     }
 }

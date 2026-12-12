@@ -216,6 +216,7 @@ mod generate;
 mod harness;
 mod lifecycle;
 mod line_edit;
+mod line_resize;
 mod main_window;
 mod panels;
 mod prompt;
@@ -549,7 +550,11 @@ impl Workspace {
     // Everything but what reads or writes the user's files and samples the machine's memory,
     // so the app tests build the same workspace without touching either.
     fn assemble(window: &mut Window, cx: &mut Context<Self>) -> Workspace {
-        let grid = cx.new(|cx| Grid::new(t!("grid.sheet_label").into(), cx));
+        let grid = cx.new(|cx| {
+            let mut grid = Grid::new(t!("grid.sheet_label").into(), cx);
+            grid.set_size_tip(line_resize::size_tip());
+            grid
+        });
         let subscription = cx.subscribe_in(&grid, window, Self::on_grid_event);
         let colors = toolbar::ColorPickers {
             font: cx.new(|cx| ColorPickerState::new(window, cx)),
@@ -1589,19 +1594,8 @@ impl Workspace {
                 });
             }
             GridEvent::Jump { direction, extend } => self.jump(*direction, *extend, cx),
-            GridEvent::ColumnResized { col, width } => {
-                let Some(sheet) = self.active_sheet() else {
-                    return;
-                };
-                let (col, width) = (*col, *width);
-                self.edit(window, cx, move |wb| wb.set_column_width(sheet, col, width));
-            }
-            GridEvent::RowResized { row, height } => {
-                let Some(sheet) = self.active_sheet() else {
-                    return;
-                };
-                let (row, height) = (*row, *height);
-                self.edit(window, cx, move |wb| wb.set_row_height(sheet, row, height));
+            GridEvent::LinesResized { resize, areas } => {
+                self.resize_lines(*resize, areas, window, cx)
             }
             GridEvent::FillRequested {
                 source,
@@ -1622,14 +1616,7 @@ impl Workspace {
                 self.fill_down_to_data(*source, *gesture, window, cx)
             }
             GridEvent::FillFeedbackChanged => self.update_fill_hint(cx),
-            GridEvent::AutoFitRequested(col) => {
-                let lines = Lines::single(LineAxis::Column, u32::from(col.get()));
-                self.auto_fit(lines, window, cx)
-            }
-            GridEvent::AutoFitRowRequested(row) => {
-                let lines = Lines::single(LineAxis::Row, row.get());
-                self.auto_fit(lines, window, cx)
-            }
+            GridEvent::AutoFitRequested { axis, areas } => self.auto_fit(*axis, areas, window, cx),
             GridEvent::FilterButton(col) => self.open_filter_list(*col, window, cx),
             GridEvent::EndRequested { extend } => {
                 let Some(end) = self
