@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use zenkai_types::{
-    CellPos, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, Underline, VAlign, ValueKind,
+    CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, Underline, VAlign, ValueKind,
 };
 
 use crate::center_runs::{LaidRun, RunRows};
@@ -59,6 +59,61 @@ fn border_line(foreground: Hsla, lift: Option<Hsla>, color: Option<Rgb>) -> Hsla
         None | Some(Rgb(0)) => foreground,
         Some(rgb_color) => {
             lifted_red_text(lift, color, None).unwrap_or_else(|| rgb_to_hsla(rgb_color))
+        }
+    }
+}
+
+struct BorderedCell<'a> {
+    style: &'a CellStyle,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+struct Stroke {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Hsla,
+}
+
+impl Stroke {
+    fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
+        rect(origin, self.x, self.y, self.w, self.h)
+    }
+}
+
+// Top and left lines sit on the neighbour's bottom and right pixel, so a border two adjacent
+// cells share stays one pixel thin. The first row and column have no neighbour pixel: that
+// one is the header's.
+fn for_each_border_stroke<'a>(
+    cells: impl Iterator<Item = BorderedCell<'a>>,
+    (header_height, row_header): (f32, f32),
+    (foreground, lift): (Hsla, Option<Hsla>),
+    mut paint: impl FnMut(Stroke),
+) {
+    for BorderedCell { style, x, y, w, h } in cells {
+        let top = if y > header_height { y - 1.0 } else { y };
+        let left = if x > row_header { x - 1.0 } else { x };
+        let sides = style.border_colors;
+        let strokes = [
+            (style.border_top, sides.top, (left, top, w + x - left, 1.0)),
+            (style.border_left, sides.left, (left, top, 1.0, h + y - top)),
+            (style.border_bottom, sides.bottom, (x, y + h - 1.0, w, 1.0)),
+            (style.border_right, sides.right, (x + w - 1.0, y, 1.0, h)),
+        ];
+        for (drawn, color, (x, y, w, h)) in strokes {
+            if drawn {
+                paint(Stroke {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color: border_line(foreground, lift, color),
+                });
+            }
         }
     }
 }
@@ -468,6 +523,29 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             }
         }
 
+        let bordered = rows.ys.iter().flat_map(|(row, y, h)| {
+            columns.xs.iter().filter_map(|(col, x, w)| {
+                let pos = CellPos::new(*row, *col);
+                if Some(pos) == editing || merged(pos) {
+                    return None;
+                }
+                let cell = frame.cells.get(&pos)?;
+                Some(BorderedCell {
+                    style: &cell.style,
+                    x: *x,
+                    y: *y,
+                    w: *w,
+                    h: *h,
+                })
+            })
+        });
+        for_each_border_stroke(
+            bordered,
+            (frame.header_height, frame.row_header),
+            (c.foreground, c.red_text),
+            |stroke| window.paint_quad(fill(stroke.bounds(origin), stroke.color)),
+        );
+
         for (row, y, h) in &rows.ys {
             for (col_index, (col, x, w)) in columns.xs.iter().enumerate() {
                 let pos = CellPos::new(*row, *col);
@@ -477,41 +555,6 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
                 let Some(cell) = frame.cells.get(&pos) else {
                     continue;
                 };
-                // Top and left lines sit on the neighbour's bottom and right pixel, so a
-                // border two adjacent cells share stays one pixel thin.
-                // The first row and column have no neighbour pixel: that one is the header's.
-                let top = if *y > frame.header_height {
-                    y - 1.0
-                } else {
-                    *y
-                };
-                let left = if *x > frame.row_header { x - 1.0 } else { *x };
-                let line = |color| border_line(c.foreground, c.red_text, color);
-                let sides = cell.style.border_colors;
-                if cell.style.border_top {
-                    window.paint_quad(fill(
-                        rect(origin, left, top, w + x - left, 1.0),
-                        line(sides.top),
-                    ));
-                }
-                if cell.style.border_left {
-                    window.paint_quad(fill(
-                        rect(origin, left, top, 1.0, h + y - top),
-                        line(sides.left),
-                    ));
-                }
-                if cell.style.border_bottom {
-                    window.paint_quad(fill(
-                        rect(origin, *x, y + h - 1.0, *w, 1.0),
-                        line(sides.bottom),
-                    ));
-                }
-                if cell.style.border_right {
-                    window.paint_quad(fill(
-                        rect(origin, x + w - 1.0, *y, 1.0, *h),
-                        line(sides.right),
-                    ));
-                }
                 // A rotated cell never joins a centre run: it paints its own cell,
                 // clipped, instead of spilling over the run.
                 if cell.text.is_empty() || (!is_rotated(cell) && frame.center_runs.covers(pos)) {
@@ -1726,15 +1769,16 @@ fn paint_editor(
 #[cfg(test)]
 mod tests {
     use super::{
-        Columns, Rows, angled_degrees, border_line, first_visible_line, is_rotated, is_stacked,
-        lifted_red_text, overflows_right, range_rect, red_text_lift, run_span, shrink_scale,
+        BorderedCell, Columns, Rows, angled_degrees, border_line, first_visible_line,
+        for_each_border_stroke, is_rotated, is_stacked, lifted_red_text, overflows_right,
+        range_rect, red_text_lift, run_span, shrink_scale,
     };
     use crate::center_runs::{CenterRun, RunRows, StartedRun};
     use crate::grid::GridCell;
     use crate::layout::Layout;
     use gpui_kit::{point, px, rgb};
     use zenkai_types::{
-        CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, ValueKind,
+        BorderColors, CellPos, CellStyle, ColIdx, HAlign, Range, Rgb, Rotation, RowIdx, ValueKind,
     };
 
     #[test]
@@ -1791,6 +1835,48 @@ mod tests {
         assert_eq!(
             border_line(foreground, None, dark_red),
             rgb(0x9C_00_06).into()
+        );
+    }
+
+    // A1 draws a red right side on the pixel B1's automatic left side also covers.
+    #[test]
+    fn a_coloured_side_is_not_covered_by_the_neighbours_automatic_side() {
+        let red = Rgb(0xFF_00_00);
+        let a1 = CellStyle {
+            border_right: true,
+            border_colors: BorderColors {
+                right: Some(red),
+                ..BorderColors::default()
+            },
+            ..CellStyle::default()
+        };
+        let b1 = CellStyle {
+            border_left: true,
+            ..CellStyle::default()
+        };
+        let cells = [(&a1, 44.0), (&b1, 144.0)].map(|(style, x)| BorderedCell {
+            style,
+            x,
+            y: 20.0,
+            w: 100.0,
+            h: 20.0,
+        });
+        let foreground = rgb(0xEE_EE_EE).into();
+        let mut painted = Vec::new();
+        for_each_border_stroke(
+            cells.into_iter(),
+            (20.0, 44.0),
+            (foreground, None),
+            |stroke| {
+                painted.push((stroke.x, stroke.color));
+            },
+        );
+        let shared_pixel = 143.0;
+        let on_pixel: Vec<_> = painted.iter().filter(|(x, _)| *x == shared_pixel).collect();
+        assert_eq!(on_pixel.len(), 2, "both cells draw the shared pixel");
+        assert_eq!(
+            on_pixel.last().map(|(_, color)| *color),
+            Some(rgb(0xFF_00_00).into())
         );
     }
 
