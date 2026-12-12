@@ -162,16 +162,47 @@ pub fn fit_columns(
     wb.set_column_widths(sheet, &runs)
 }
 
+// Each merged area is spread over the rows that hold cells and looked up by column, so the
+// cost follows the cells and not the cells times the merged areas.
+fn outside_merged(wb: &Workbook, sheet: SheetId, mut cells: Vec<CellPos>) -> Vec<CellPos> {
+    let merged = wb.merged(sheet);
+    if merged.is_empty() {
+        return cells;
+    }
+    let rows: BTreeSet<RowIdx> = cells.iter().map(|pos| pos.row).collect();
+    let mut spans: HashMap<RowIdx, Vec<(ColIdx, ColIdx)>> = HashMap::new();
+    for area in &merged {
+        for row in rows.range(area.start.row..=area.end.row) {
+            spans
+                .entry(*row)
+                .or_default()
+                .push((area.start.col, area.end.col));
+        }
+    }
+    for row in spans.values_mut() {
+        row.sort();
+    }
+    cells.retain(|pos| {
+        let Some(row) = spans.get(&pos.row) else {
+            return true;
+        };
+        let before = row.partition_point(|(first, _)| *first <= pos.col);
+        !row[..before]
+            .last()
+            .is_some_and(|(_, last)| pos.col <= *last)
+    });
+    cells
+}
+
 // Each row of the runs gets the height of its tallest wrapped or turned cell, or the sheet's
 // own row height when nothing needs more. A row with no cells or hidden stays as it is, and
 // a cell in a hidden column or a merged area does not count.
 pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(), EngineError> {
     let measures = Measures::of(&wb.sizes(sheet));
-    let merged = wb.merged(sheet);
     let mut tallest: BTreeMap<RowIdx, f32> = BTreeMap::new();
-    for pos in filled_cells_in(wb, sheet, rows) {
+    for pos in outside_merged(wb, sheet, filled_cells_in(wb, sheet, rows)) {
         let width = measures.width(pos.col);
-        if width <= 0.0 || merged.iter().any(|area| area.contains(pos)) {
+        if width <= 0.0 {
             continue;
         }
         let height = cell_height(&wb.cell(sheet, pos), width, measures.default_height);
@@ -188,10 +219,8 @@ pub fn fit_rows(wb: &mut Workbook, sheet: SheetId, rows: &[Lines]) -> Result<(),
     wb.set_row_heights(sheet, &heights)
 }
 
-// Excel grows a row without a height of its own to show the wrapped or turned text just
-// formatted, and never for a merged cell. Rows set by hand, hidden rows and cells in hidden
-// columns stay as they are, and so does everything when the areas hold more than
-// MAX_AUTOFIT_CELLS cells. A row takes the tallest of its cells, once.
+// Excel grows a row with no height of its own to show wrapped or turned text, never for a
+// merged cell; with more than MAX_AUTOFIT_CELLS cells in the areas no row changes.
 pub fn grow_rows(wb: &mut Workbook, sheet: SheetId, areas: &[Range]) -> Result<(), EngineError> {
     let mut cells: Vec<CellPos> = Vec::new();
     for range in areas {
@@ -201,8 +230,7 @@ pub fn grow_rows(wb: &mut Workbook, sheet: SheetId, areas: &[Range]) -> Result<(
             return Ok(());
         }
     }
-    let merged = wb.merged(sheet);
-    cells.retain(|pos| !merged.iter().any(|area| area.contains(*pos)));
+    let cells = outside_merged(wb, sheet, cells);
     let rows: Vec<RowIdx> = cells
         .iter()
         .map(|pos| pos.row)
