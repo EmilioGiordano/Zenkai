@@ -39,7 +39,7 @@ fn tool(
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
-// gpui-component's Button takes a role and a toggled state but not a position in the set.
+// gpui-component's Button takes a role and a toggled state but not a position in the set (#529).
 fn exclusive_choice(button: Button, checked: bool) -> Button {
     button
         .role(Role::RadioButton)
@@ -814,31 +814,33 @@ mod tests {
     };
     use crate::actions::{AutoSum, AutoSumAverage, AutoSumCountNumbers, AutoSumMax, AutoSumMin};
 
-    fn checked_flags(buttons: &[Button]) -> Vec<bool> {
+    fn pressed_flags(buttons: &[Button]) -> Vec<bool> {
         buttons.iter().map(Selectable::is_selected).collect()
     }
 
     #[gpui_kit::test]
-    fn the_horizontal_group_marks_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
-        let checked = |align| cx.update(|cx| checked_flags(&horizontal_alignment(cx, align)));
-        assert_eq!(checked(HAlign::Left), [true, false, false, false]);
-        assert_eq!(checked(HAlign::Center), [false, true, false, false]);
-        assert_eq!(checked(HAlign::Right), [false, false, true, false]);
+    fn the_horizontal_group_presses_only_the_button_of_the_cells_alignment(
+        cx: &mut TestAppContext,
+    ) {
+        let pressed = |align| cx.update(|cx| pressed_flags(&horizontal_alignment(cx, align)));
+        assert_eq!(pressed(HAlign::Left), [true, false, false, false]);
+        assert_eq!(pressed(HAlign::Center), [false, true, false, false]);
+        assert_eq!(pressed(HAlign::Right), [false, false, true, false]);
         assert_eq!(
-            checked(HAlign::CenterContinuous),
+            pressed(HAlign::CenterContinuous),
             [false, false, false, true]
         );
-        assert_eq!(checked(HAlign::General), [false; 4]);
+        assert_eq!(pressed(HAlign::General), [false; 4]);
     }
 
     #[gpui_kit::test]
-    fn the_vertical_group_marks_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
-        let checked = |valign| cx.update(|cx| checked_flags(&vertical_alignment(cx, valign)));
-        assert_eq!(checked(VAlign::Top), [true, false, false]);
-        assert_eq!(checked(VAlign::Center), [false, true, false]);
-        assert_eq!(checked(VAlign::Bottom), [false, false, true]);
-        assert_eq!(checked(VAlign::Justify), [false; 3]);
-        assert_eq!(checked(VAlign::Distributed), [false; 3]);
+    fn the_vertical_group_presses_only_the_button_of_the_cells_alignment(cx: &mut TestAppContext) {
+        let pressed = |valign| cx.update(|cx| pressed_flags(&vertical_alignment(cx, valign)));
+        assert_eq!(pressed(VAlign::Top), [true, false, false]);
+        assert_eq!(pressed(VAlign::Center), [false, true, false]);
+        assert_eq!(pressed(VAlign::Bottom), [false, false, true]);
+        assert_eq!(pressed(VAlign::Justify), [false; 3]);
+        assert_eq!(pressed(VAlign::Distributed), [false; 3]);
     }
 
     #[test]
@@ -890,10 +892,7 @@ mod tests {
     #[test]
     fn the_bar_draws_the_controls_the_overflow_model_counts_in_the_same_order() {
         let source = include_str!("toolbar.rs");
-        let render = source[source.find("pub fn render(").unwrap()..]
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
+        let render = source.split("#[cfg(test)]").next().unwrap();
         let mut drawn = Vec::new();
         for kind in ["Control::button(", "Control::gap("] {
             for (at, _) in render.match_indices(kind) {
