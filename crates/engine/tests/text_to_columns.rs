@@ -512,7 +512,7 @@ fn the_finish_scan_counts_every_general_loss_separately() {
     assert_eq!(planned.general_zeros, 1);
     assert_eq!(planned.general_digits, 1);
     assert_eq!(planned.general_changed, 2);
-    assert_eq!(planned.general_dates, 1);
+    assert_eq!(planned.general_dates, 3);
     assert_eq!(planned.date_unparsed, 0);
 }
 
@@ -562,17 +562,17 @@ fn general_writes_dates_logicals_and_errors_as_values_and_the_rest_as_text() {
     let source = "'10/8/2026,2/29/1900,TRUE,false,#N/A,1:30,1-2,MAR1,Apt 4,-1-2,@1-2";
     let mut book = book_with(&[("A1", source)]);
     let planned = plan(&book, &job("A1", comma_split())).unwrap();
-    assert_eq!(planned.general_dates, 2);
+    assert_eq!(planned.general_dates, 4);
     run(&mut book, &job("A1", comma_split())).unwrap();
     assert_eq!(number(&book, "A1"), Some(46_303.0));
     assert_eq!(number(&book, "B1"), Some(60.0));
+    assert_day_month(&book, "G1", "2026-01-02");
+    assert_day_month(&book, "H1", "2026-03-01");
     for (at, shown, kind) in [
         ("C1", "TRUE", ValueKind::Bool),
         ("D1", "FALSE", ValueKind::Bool),
         ("E1", "#N/A", ValueKind::Error),
         ("F1", "1:30", ValueKind::Text),
-        ("G1", "1-2", ValueKind::Text),
-        ("H1", "MAR1", ValueKind::Text),
         ("I1", "Apt 4", ValueKind::Text),
         ("J1", "-1-2", ValueKind::Text),
         ("K1", "@1-2", ValueKind::Text),
