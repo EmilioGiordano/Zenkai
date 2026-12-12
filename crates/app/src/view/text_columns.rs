@@ -303,7 +303,7 @@ impl Wizard {
                 if text.is_empty() || self.format(piece) != ColumnFormat::General {
                     continue;
                 }
-                if zenkai_engine::general_changes(text, self.marks)
+                if zenkai_engine::general_changes(text, self.marks, self.dates)
                     && !examples.iter().any(|shown| shown == text)
                 {
                     examples.push(text.clone());

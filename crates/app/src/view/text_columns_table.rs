@@ -244,6 +244,7 @@ impl Workspace {
                             text,
                             ColumnFormat::Date(order),
                             wizard.marks,
+                            wizard.dates,
                             Spaces::Kept,
                         ),
                         Some(Converted::Text(_))

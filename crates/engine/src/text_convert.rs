@@ -4,6 +4,7 @@
 use crate::date_system::DateSystem;
 use crate::text_numbers::{CalendarDate, read_date, read_number};
 use crate::text_split::Spaces;
+use crate::yearless_date::{DAY_MONTH_FORMAT, YearlessDates, read_yearless_date};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportDateOrder {
@@ -105,6 +106,8 @@ pub enum Converted {
     // A number as the engine reads it: sign, currency, digits without grouping, a dot.
     Number(String),
     Date(CalendarDate),
+    // A day and month without a year, in the current year.
+    YearlessDate(CalendarDate),
     Text(String),
     // Left to the workbook's own reading of typed input: dates, times, TRUE, FALSE, errors.
     Typed(String),
@@ -113,7 +116,15 @@ pub enum Converted {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
     Text,
+    Date,
     Other,
+}
+
+// `format` is a number format the cell takes before `text`, so the engine keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellInput {
+    pub(crate) text: String,
+    pub(crate) format: Option<&'static str>,
 }
 
 pub(crate) fn kept_text(piece: &str, format: ColumnFormat, spaces: Spaces) -> &str {
@@ -128,9 +139,10 @@ pub fn convert(
     piece: &str,
     format: ColumnFormat,
     marks: NumberMarks,
+    dates: YearlessDates,
     spaces: Spaces,
 ) -> Option<Converted> {
-    convert_within(piece, format, marks, spaces, DateSystem::Date1900)
+    convert_within(piece, format, marks, dates, spaces, DateSystem::Date1900)
 }
 
 // A date that `days` has no serial for stays the text it is.
@@ -138,6 +150,7 @@ pub(crate) fn convert_within(
     piece: &str,
     format: ColumnFormat,
     marks: NumberMarks,
+    dates: YearlessDates,
     spaces: Spaces,
     days: DateSystem,
 ) -> Option<Converted> {
@@ -148,7 +161,10 @@ pub(crate) fn convert_within(
     let converted = match format {
         ColumnFormat::Skip => return None,
         ColumnFormat::Text => Converted::Text(kept.to_string()),
-        ColumnFormat::General => general(kept, marks),
+        ColumnFormat::General => match general(kept, marks, dates) {
+            Converted::YearlessDate(date) if !date.fits(days) => Converted::Text(kept.to_string()),
+            converted => converted,
+        },
         ColumnFormat::Date(order) => match read_date(kept.trim(), order) {
             Some(date) if date.fits(days) => Converted::Date(date),
             Some(_) => Converted::Text(kept.to_string()),
@@ -161,32 +177,45 @@ pub(crate) fn convert_within(
 
 // A Text cell keeps any input as text, so it takes the piece as written; elsewhere an
 // apostrophe, which is not kept, stops the engine from reading text as something else.
+// A day and month written into a cell without a date format gives it Excel's d-mmm.
 pub(crate) fn cell_input(
     piece: &str,
     format: ColumnFormat,
     marks: NumberMarks,
+    dates: YearlessDates,
     spaces: Spaces,
     days: DateSystem,
     target: TargetFormat,
-) -> Option<String> {
-    let converted = convert_within(piece, format, marks, spaces, days)?;
-    let input = match (converted, target) {
+) -> Option<CellInput> {
+    let converted = convert_within(piece, format, marks, dates, spaces, days)?;
+    let mut cell_format = None;
+    let text = match (converted, target) {
         (Converted::Empty, _) => String::new(),
         (Converted::Text(text) | Converted::Typed(text), TargetFormat::Text) => text,
-        (Converted::Number(_) | Converted::Date(_), TargetFormat::Text) => {
-            kept_text(piece, format, spaces).to_string()
+        (
+            Converted::Number(_) | Converted::Date(_) | Converted::YearlessDate(_),
+            TargetFormat::Text,
+        ) => kept_text(piece, format, spaces).to_string(),
+        (Converted::Number(number), _) => number,
+        (Converted::Date(date), _) => date.iso(),
+        (Converted::YearlessDate(date), TargetFormat::Date) => date.iso(),
+        (Converted::YearlessDate(date), TargetFormat::Other) => {
+            cell_format = Some(DAY_MONTH_FORMAT);
+            date.iso()
         }
-        (Converted::Number(number), TargetFormat::Other) => number,
-        (Converted::Date(date), TargetFormat::Other) => date.iso(),
-        (Converted::Text(text), TargetFormat::Other) => format!("'{text}"),
-        (Converted::Typed(text), TargetFormat::Other) => text,
+        (Converted::Text(text), _) => format!("'{text}"),
+        (Converted::Typed(text), _) => text,
     };
-    Some(input)
+    Some(CellInput {
+        text,
+        format: cell_format,
+    })
 }
 
-// Excel's General: numbers become numbers (leading zeros and grouping go), whatever the
-// workbook reads as a date, a time, a logical or an error becomes one, the rest stays text.
-pub(crate) fn general(piece: &str, marks: NumberMarks) -> Converted {
+// Excel's General: numbers become numbers (leading zeros and grouping go), a day and month
+// becomes a date of the current year, whatever the workbook reads as a date, a time, a
+// logical or an error becomes one, the rest stays text.
+pub(crate) fn general(piece: &str, marks: NumberMarks, dates: YearlessDates) -> Converted {
     if let Some(number) = read_number(piece, marks) {
         return Converted::Number(number);
     }
@@ -202,12 +231,16 @@ pub(crate) fn general(piece: &str, marks: NumberMarks) -> Converted {
     if piece.chars().all(numeric) {
         return Converted::Text(piece.to_string());
     }
+    if let Some(date) = read_yearless_date(piece, dates) {
+        return Converted::YearlessDate(date);
+    }
     Converted::Typed(piece.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::yearless_date::ENGLISH_2026;
 
     const ENGLISH: NumberMarks = NumberMarks::ENGLISH;
 
@@ -216,10 +249,12 @@ mod tests {
             piece,
             format,
             ENGLISH,
+            ENGLISH_2026,
             Spaces::Kept,
             DateSystem::Date1900,
             TargetFormat::Other,
         )
+        .map(|input| input.text)
         .unwrap()
     }
 
@@ -251,7 +286,13 @@ mod tests {
         assert_eq!(input("1e999", ColumnFormat::General), "'1e999");
         assert_eq!(input("$1e3", ColumnFormat::General), "'$1e3");
         assert_eq!(
-            convert("abc", ColumnFormat::General, ENGLISH, Spaces::Kept),
+            convert(
+                "abc",
+                ColumnFormat::General,
+                ENGLISH,
+                ENGLISH_2026,
+                Spaces::Kept
+            ),
             Some(Converted::Typed("abc".to_string()))
         );
     }
@@ -267,10 +308,12 @@ mod tests {
                 "5-",
                 ColumnFormat::General,
                 off,
+                ENGLISH_2026,
                 Spaces::Kept,
                 DateSystem::Date1900,
                 TargetFormat::Other
-            ),
+            )
+            .map(|input| input.text),
             Some("5-".to_string())
         );
         assert_eq!(read_number("-5-", ENGLISH), None);
@@ -284,10 +327,12 @@ mod tests {
                 piece,
                 ColumnFormat::General,
                 comma,
+                ENGLISH_2026,
                 Spaces::Kept,
                 DateSystem::Date1900,
                 TargetFormat::Other,
             )
+            .map(|input| input.text)
             .unwrap()
         };
         assert_eq!(read("1.234,56"), "1234.56");
@@ -333,10 +378,12 @@ mod tests {
                     piece,
                     ColumnFormat::Text,
                     ENGLISH,
+                    ENGLISH_2026,
                     Spaces::Trimmed,
                     DateSystem::Date1900,
                     TargetFormat::Text
-                ),
+                )
+                .map(|input| input.text),
                 Some(piece.to_string())
             );
         }
@@ -349,10 +396,12 @@ mod tests {
                 piece,
                 format,
                 ENGLISH,
+                ENGLISH_2026,
                 spaces,
                 DateSystem::Date1900,
                 TargetFormat::Text,
             )
+            .map(|input| input.text)
             .unwrap()
         };
         assert_eq!(into_text("007", ColumnFormat::General, Spaces::Kept), "007");
@@ -378,14 +427,23 @@ mod tests {
     #[test]
     fn skip_writes_nothing_and_an_empty_piece_empties_its_cell() {
         assert_eq!(
-            convert("x", ColumnFormat::Skip, ENGLISH, Spaces::Kept),
+            convert("x", ColumnFormat::Skip, ENGLISH, ENGLISH_2026, Spaces::Kept),
             None
         );
-        assert_eq!(convert("", ColumnFormat::Skip, ENGLISH, Spaces::Kept), None);
+        assert_eq!(
+            convert("", ColumnFormat::Skip, ENGLISH, ENGLISH_2026, Spaces::Kept),
+            None
+        );
         assert_eq!(input("", ColumnFormat::General), "");
         assert_eq!(input("", ColumnFormat::Text), "");
         assert_eq!(
-            convert("   ", ColumnFormat::General, ENGLISH, Spaces::Trimmed),
+            convert(
+                "   ",
+                ColumnFormat::General,
+                ENGLISH,
+                ENGLISH_2026,
+                Spaces::Trimmed
+            ),
             Some(Converted::Empty)
         );
     }
@@ -397,10 +455,12 @@ mod tests {
                 piece,
                 format,
                 ENGLISH,
+                ENGLISH_2026,
                 Spaces::Trimmed,
                 DateSystem::Date1900,
                 TargetFormat::Other,
             )
+            .map(|input| input.text)
             .unwrap()
         };
         assert_eq!(fixed("John      ", ColumnFormat::General), "John");
@@ -416,10 +476,67 @@ mod tests {
         for (piece, written) in [("31/12/1903", "'31/12/1903"), ("1/1/1904", "1904-01-01")] {
             for (target, expected) in [(TargetFormat::Other, written), (TargetFormat::Text, piece)]
             {
-                let input = cell_input(piece, dmy, ENGLISH, Spaces::Kept, days, target);
+                let input = cell_input(
+                    piece,
+                    dmy,
+                    ENGLISH,
+                    ENGLISH_2026,
+                    Spaces::Kept,
+                    days,
+                    target,
+                )
+                .map(|input| input.text);
                 assert_eq!(input.as_deref(), Some(expected));
             }
         }
+    }
+
+    #[test]
+    fn general_gives_a_day_and_month_the_d_mmm_format_unless_its_cell_has_a_date_or_text_one() {
+        let general = |piece, target| {
+            cell_input(
+                piece,
+                ColumnFormat::General,
+                ENGLISH,
+                ENGLISH_2026,
+                Spaces::Kept,
+                DateSystem::Date1900,
+                target,
+            )
+            .unwrap()
+        };
+        let input = |text: &str, format| CellInput {
+            text: text.to_string(),
+            format,
+        };
+        assert_eq!(
+            general("1-2", TargetFormat::Other),
+            input("2026-01-02", Some("d-mmm"))
+        );
+        assert_eq!(
+            general("MAR1", TargetFormat::Date),
+            input("2026-03-01", None)
+        );
+        assert_eq!(general("1-2", TargetFormat::Text), input("1-2", None));
+        assert_eq!(
+            general("1/2/2026", TargetFormat::Other),
+            input("1/2/2026", None)
+        );
+        let too_early = YearlessDates {
+            this_year: 1903,
+            ..ENGLISH_2026
+        };
+        assert_eq!(
+            convert_within(
+                "1-2",
+                ColumnFormat::General,
+                ENGLISH,
+                too_early,
+                Spaces::Kept,
+                DateSystem::Date1904
+            ),
+            Some(Converted::Text("1-2".to_string()))
+        );
     }
 
     #[test]
@@ -438,6 +555,7 @@ mod no_panic {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::yearless_date::ENGLISH_2026;
 
     fn format() -> impl Strategy<Value = ColumnFormat> {
         prop_oneof![
@@ -469,12 +587,12 @@ mod no_panic {
             let thousands = if decimal == '.' { ',' } else { '.' };
             let marks = NumberMarks::new(decimal, thousands, TrailingMinus::Negative).unwrap();
             let spaces = if trimmed { Spaces::Trimmed } else { Spaces::Kept };
-            let _ = cell_input(&piece, format, marks, spaces, DateSystem::Date1900, TargetFormat::Other);
+            let _ = cell_input(&piece, format, marks, ENGLISH_2026, spaces, DateSystem::Date1900, TargetFormat::Other);
         }
 
         #[test]
         fn text_input_gives_back_the_piece_after_the_engines_apostrophe(piece in any::<String>()) {
-            let input = cell_input(&piece, ColumnFormat::Text, NumberMarks::default(), Spaces::Kept, DateSystem::Date1900, TargetFormat::Other).unwrap();
+            let input = cell_input(&piece, ColumnFormat::Text, NumberMarks::default(), ENGLISH_2026, Spaces::Kept, DateSystem::Date1900, TargetFormat::Other).map(|input| input.text).unwrap();
             if piece.is_empty() {
                 prop_assert_eq!(input, "");
             } else {

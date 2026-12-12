@@ -12,6 +12,7 @@ use crate::text_numbers::{CalendarDate, read_number, read_typed_date};
 use crate::text_source::{SourceRows, unless_cancelled};
 use crate::text_to_columns::TextToColumns;
 use crate::workbook::Workbook;
+use crate::yearless_date::YearlessDates;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Losses {
@@ -31,11 +32,12 @@ impl Losses {
                 self.zeros += u64::from(leading_zero_loss(text, job.marks));
                 self.digits += u64::from(many_digits(text, job.marks));
                 self.changed += u64::from(general_number_reworded(text, job.marks));
-                self.dates +=
-                    u64::from(general_date(text, job.marks).is_some_and(|date| date.fits(days)));
+                self.dates += u64::from(
+                    general_date(text, job.marks, job.dates).is_some_and(|date| date.fits(days)),
+                );
             }
             ColumnFormat::Date(_) => {
-                let converted = convert_within(piece, format, job.marks, spaces, days);
+                let converted = convert_within(piece, format, job.marks, job.dates, spaces, days);
                 self.unparsed += u64::from(matches!(converted, Some(Converted::Text(_))));
             }
             ColumnFormat::Text | ColumnFormat::Skip => {}
@@ -63,11 +65,11 @@ impl Workbook {
     }
 }
 
-pub fn general_changes(piece: &str, marks: NumberMarks) -> bool {
+pub fn general_changes(piece: &str, marks: NumberMarks, dates: YearlessDates) -> bool {
     leading_zero_loss(piece, marks)
         || many_digits(piece, marks)
         || general_number_reworded(piece, marks)
-        || general_date(piece, marks).is_some()
+        || general_date(piece, marks, dates).is_some()
 }
 
 fn leading_zero_loss(piece: &str, marks: NumberMarks) -> bool {
@@ -98,9 +100,11 @@ fn many_digits(piece: &str, marks: NumberMarks) -> bool {
     piece.chars().filter(|c| c.is_ascii_digit()).count() > 15
 }
 
-// The date the workbook's own reader makes of a piece General leaves to it.
-fn general_date(piece: &str, marks: NumberMarks) -> Option<CalendarDate> {
-    match general(piece, marks) {
+// The date General makes of a day and month, or the workbook's own reader of a piece General
+// leaves to it.
+fn general_date(piece: &str, marks: NumberMarks, dates: YearlessDates) -> Option<CalendarDate> {
+    match general(piece, marks, dates) {
+        Converted::YearlessDate(date) => Some(date),
         Converted::Typed(text) => read_typed_date(&text),
         _ => None,
     }
@@ -130,17 +134,25 @@ fn general_number_reworded(piece: &str, marks: NumberMarks) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::yearless_date::ENGLISH_2026;
 
     const ENGLISH: NumberMarks = NumberMarks::ENGLISH;
 
     fn becomes_date(piece: &str) -> bool {
-        general_date(piece, ENGLISH).is_some()
+        general_date(piece, ENGLISH, ENGLISH_2026).is_some()
     }
 
     #[test]
     fn step_three_names_every_value_general_would_change() {
-        for piece in ["007", "12345678901234567890", "1.10", "1E5", "1-2-2026"] {
-            assert!(general_changes(piece, ENGLISH), "{piece}");
+        for piece in [
+            "007",
+            "12345678901234567890",
+            "1.10",
+            "1E5",
+            "1-2-2026",
+            "1-2",
+        ] {
+            assert!(general_changes(piece, ENGLISH, ENGLISH_2026), "{piece}");
         }
         for piece in [
             "abc",
@@ -152,7 +164,7 @@ mod tests {
             "-1-2",
             "@1-2",
         ] {
-            assert!(!general_changes(piece, ENGLISH), "{piece}");
+            assert!(!general_changes(piece, ENGLISH, ENGLISH_2026), "{piece}");
         }
     }
 
@@ -164,13 +176,15 @@ mod tests {
             "2026-01-02",
             "Jan/2/2026",
             "2/29/1900",
+            "1-2",
+            "MAR1",
+            "2-Mar",
         ] {
             assert!(becomes_date(piece), "{piece}");
         }
-        // The engine's reader keeps a date without a year as text, so General does too.
         for piece in [
-            "1-2",
-            "MAR1",
+            "13-13",
+            "A1-2",
             "Apt 4",
             "Main St 12",
             "-1-2",
@@ -195,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_day_before_the_1904_system_is_no_date_there() {
-        let date = |piece| general_date(piece, ENGLISH);
+        let date = |piece| general_date(piece, ENGLISH, ENGLISH_2026);
         let before = date("12/31/1903");
         let first = date("1/1/1904");
         assert!(before.is_some_and(|date| date.fits(DateSystem::Date1900)));
