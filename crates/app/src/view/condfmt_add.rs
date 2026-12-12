@@ -11,10 +11,11 @@ fn add_rule_write(
     selection: [Range; 1],
     rule: HighlightRule,
     preset: Preset,
-) -> impl FnOnce(&mut Workbook) -> Result<Written, EngineError> + Send + 'static {
-    move |workbook| {
+) -> impl FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError> + Send + 'static
+{
+    move |workbook, cancelled| {
         workbook
-            .add_highlight_rule(sheet, &selection, &rule, preset)
+            .add_highlight_rule(sheet, &selection, &rule, preset, cancelled)
             .map(Written::Rule)
     }
 }

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use zenkai_engine::{ClearedRules, EngineError, Workbook};
@@ -22,22 +23,24 @@ pub(super) struct Alert {
 }
 
 // The rules the selection touches are being read on the worker. The state and the pill stay
-// until the read returns, so reads never stack; Esc only marks its result as discarded, and
-// `token` tells the result from one of an older read.
+// until the read returns, so reads never stack; Esc stops the read and marks its result as
+// discarded, and `token` tells the result from one of an older read.
 pub(super) struct Reading {
     pub(super) origin: Origin,
     pub(super) selection: [Range; 1],
     token: Arc<()>,
     discarded: bool,
+    pub(super) cancel: Arc<AtomicBool>,
 }
 
 fn clear_rules_write(
     sheet: SheetId,
     selection: [Range; 1],
-) -> impl FnOnce(&mut Workbook) -> Result<Written, EngineError> + Send + 'static {
-    move |workbook| {
+) -> impl FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError> + Send + 'static
+{
+    move |workbook, cancelled| {
         workbook
-            .clear_rules(sheet, &selection)
+            .clear_rules(sheet, &selection, cancelled)
             .map(Written::Cleared)
     }
 }
@@ -88,20 +91,24 @@ impl Workspace {
         let (origin, sheet) = (Origin::of(document, selection), document.sheet);
         let token = Arc::new(());
         let sent = Arc::clone(&token);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
         self.condfmt = CondFmt::Reading(Box::new(Reading {
             origin,
             selection: ranges,
             token,
             discarded: false,
+            cancel,
         }));
         self.start_long_job(LongJob::ClearingRules, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outlook =
-                cx.background_executor()
-                    .spawn(async move {
-                        document::read_shared(&shared).clear_rules_outlook(sheet, &ranges)
-                    })
-                    .await;
+            let outlook = cx
+                .background_executor()
+                .spawn(async move {
+                    let cancelled = || stop.load(Ordering::Relaxed);
+                    document::read_shared(&shared).clear_rules_outlook(sheet, &ranges, cancelled)
+                })
+                .await;
             let update = this.update_in(cx, |this, window, cx| {
                 this.finish_clear_outlook(&sent, outlook, window, cx)
             });
@@ -177,11 +184,12 @@ impl Workspace {
         }
     }
 
-    // Esc while the rules are read: the result is dropped when it arrives.
+    // Esc while the rules are read: the read stops and its result is dropped when it arrives.
     pub(super) fn discard_condfmt_read(&mut self, cx: &mut Context<Self>) {
         if let CondFmt::Reading(reading) = &mut self.condfmt
             && !reading.discarded
         {
+            reading.cancel.store(true, Ordering::Relaxed);
             reading.discarded = true;
             self.notify(Severity::Info, t!("condfmt.cancelled"), cx);
         }
@@ -230,7 +238,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use zenkai_engine::{ClearedRules, Engine, HighlightRule, OtherRule, Preset, Workbook};
-    use zenkai_types::{CellPos, Range, SheetId};
+    use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
     use super::{AfterOutlook, after_outlook, clear_rules_write};
     use crate::view::condfmt_job::{Outcome, Slot, Written, apply, edit};
@@ -254,6 +262,7 @@ mod tests {
             &range("A1:A2"),
             &HighlightRule::GreaterThan("10".to_string()),
             Preset::LightRedFill,
+            || false,
         )
         .unwrap();
         book
@@ -349,6 +358,52 @@ mod tests {
             after_outlook(&outlook(1, 0, vec![(OtherRule::DataBar, 1)])),
             AfterOutlook::Ask
         );
+    }
+
+    fn shown(book: &Workbook) -> Vec<CellStyle> {
+        Range::parse_a1("A1:A3")
+            .unwrap()
+            .positions()
+            .map(|at| book.shown_style(SHEET, at).unwrap())
+            .collect()
+    }
+
+    // One rule A1:A2 removes and one A1:A3 trims: a cancel can arrive before the write, at
+    // each rule the plan reads, at each change the write makes, or after it.
+    #[test]
+    fn a_cancel_at_any_point_of_the_real_clear_keeps_every_rule_and_adds_no_step() {
+        let mut book = highlighted_column();
+        book.add_highlight_rule(
+            SHEET,
+            &range("A1:A3"),
+            &HighlightRule::LessThan("5".to_string()),
+            Preset::RedText,
+            || false,
+        )
+        .unwrap();
+        let (before, depth) = (shown(&book), book.undo_depth());
+        for stop_at in 0..6 {
+            let calls = Cell::new(0);
+            let (outcome, result) = apply(
+                &mut book,
+                || {
+                    calls.set(calls.get() + 1);
+                    calls.get() > stop_at
+                },
+                clear_rules_write(SHEET, range("A1:A2")),
+            );
+            assert_eq!(outcome, Outcome::Cancelled, "cancel after {stop_at} checks");
+            assert!(result.is_ok());
+            assert_eq!(shown(&book), before, "cancel after {stop_at} checks");
+            assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
+        }
+        let (outcome, _) = apply(
+            &mut book,
+            || false,
+            clear_rules_write(SHEET, range("A1:A2")),
+        );
+        assert!(matches!(outcome, Outcome::Written(Written::Cleared(_))));
+        assert_ne!(shown(&book), before);
     }
 
     #[test]

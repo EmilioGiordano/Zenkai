@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
-use zenkai_types::{CellPos, Range, SheetId};
+use std::cell::Cell;
+
+use zenkai_types::{CellPos, CellStyle, Range, SheetId};
 
 use super::*;
 use crate::workbook::Engine;
@@ -28,7 +30,7 @@ fn many_rules() -> Workbook {
     for value in 0..30 {
         let sqref = if value < 20 { "A1:A3" } else { "A1:A9" };
         let rule = HighlightRule::GreaterThan(value.to_string());
-        book.add_highlight_rule(SHEET, &areas(sqref), &rule, Preset::LightRedFill)
+        book.add_highlight_rule(SHEET, &areas(sqref), &rule, Preset::LightRedFill, || false)
             .unwrap();
     }
     book
@@ -38,7 +40,7 @@ fn many_rules() -> Workbook {
 fn clearing_many_rules_evaluates_the_rules_once() {
     let mut book = many_rules();
     let before = rule_passes(&book);
-    let cleared = book.clear_rules(SHEET, &areas("A1:A3")).unwrap();
+    let cleared = book.clear_rules(SHEET, &areas("A1:A3"), || false).unwrap();
     assert_eq!((cleared.removed, cleared.trimmed), (20, 10));
     assert_eq!(rule_passes(&book), before + 1);
 }
@@ -49,8 +51,85 @@ fn adding_a_rule_evaluates_the_rules_once() {
     let before = rule_passes(&book);
     let rule = HighlightRule::LessThan("9".to_string());
     let added = book
-        .add_highlight_rule(SHEET, &areas("A1:A4"), &rule, Preset::RedText)
+        .add_highlight_rule(SHEET, &areas("A1:A4"), &rule, Preset::RedText, || false)
         .unwrap();
     assert_eq!(added, RuleAdded::Added);
     assert_eq!(rule_passes(&book), before + 1);
+}
+
+fn sheet_state(book: &Workbook) -> (String, Vec<CellStyle>) {
+    let sheet = &book.model.get_model().workbook.worksheets[0];
+    let styles = Range::parse_a1("A1:A9")
+        .unwrap()
+        .positions()
+        .map(|at| book.shown_style(SHEET, at).unwrap())
+        .collect();
+    (format!("{:?}", sheet.conditional_formatting), styles)
+}
+
+// Raised from its `stop_at + 1`th check on, as a cancel arriving at that point would be.
+fn cancel_after(stop_at: usize) -> impl Fn() -> bool {
+    let checks = Cell::new(0);
+    move || {
+        checks.set(checks.get() + 1);
+        checks.get() > stop_at
+    }
+}
+
+#[test]
+fn a_cancel_anywhere_in_a_clear_leaves_the_rules_and_the_history_as_they_were() {
+    let mut book = many_rules();
+    let (before, depth) = (sheet_state(&book), book.undo_depth());
+    let checks = Cell::new(0);
+    let count_checks = || {
+        checks.set(checks.get() + 1);
+        false
+    };
+    book.clear_rules(SHEET, &areas("A1:A3"), count_checks)
+        .unwrap();
+    // One check per rule the plan reads and one per change the write makes.
+    assert_eq!(checks.get(), 30 + 30);
+    book.undo().unwrap();
+    assert_eq!(sheet_state(&book), before);
+
+    for stop_at in 0..checks.get() {
+        let cleared = book.clear_rules(SHEET, &areas("A1:A3"), cancel_after(stop_at));
+        assert!(
+            matches!(cleared, Err(EngineError::Cancelled)),
+            "cancel after {stop_at} checks"
+        );
+        assert_eq!(sheet_state(&book), before, "cancel after {stop_at} checks");
+        assert_eq!(book.undo_depth(), depth, "cancel after {stop_at} checks");
+    }
+    book.undo().unwrap();
+    let rules = &book.model.get_model().workbook.worksheets[0].conditional_formatting;
+    assert_eq!(
+        rules.len(),
+        29,
+        "the step undo takes back is still the last add"
+    );
+}
+
+#[test]
+fn a_cancel_stops_the_outlook_read() {
+    let book = many_rules();
+    let read = book.clear_rules_outlook(SHEET, &areas("A1:A3"), cancel_after(10));
+    assert!(matches!(read, Err(EngineError::Cancelled)));
+}
+
+#[test]
+fn a_cancel_while_the_rules_are_compared_adds_nothing() {
+    let mut book = many_rules();
+    let (before, depth) = (sheet_state(&book), book.undo_depth());
+    let rule = HighlightRule::LessThan("9".to_string());
+    let added = book.add_highlight_rule(
+        SHEET,
+        &areas("A1:A4"),
+        &rule,
+        Preset::RedText,
+        cancel_after(10),
+    );
+    assert!(matches!(added, Err(EngineError::Cancelled)));
+    assert_eq!(sheet_state(&book), before);
+    assert_eq!(book.undo_depth(), depth);
 }

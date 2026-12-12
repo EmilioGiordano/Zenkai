@@ -320,13 +320,14 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
                     &[range(*a, *b, *c, *d)],
                     &highlight_rule(*rule),
                     Preset::ALL[*preset],
+                    || false,
                 )
                 .is_ok_and(|added| added == RuleAdded::Added);
         }
         // Clearing where no rule reaches records no undo step.
         Op::ClearRules(a, b, c, d) => {
             return book
-                .clear_rules(SHEET, &[range(*a, *b, *c, *d)])
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)], || false)
                 .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
         }
     };

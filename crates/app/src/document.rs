@@ -1202,6 +1202,7 @@ mod tests {
                 &[selection],
                 &rule,
                 Preset::LightRedFillDarkRedText,
+                || false,
             )
             .unwrap();
         Document::new(WorkbookId(0), SpaceId(0), 1, workbook, None, Vec::new())

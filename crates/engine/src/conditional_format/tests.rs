@@ -43,7 +43,7 @@ fn text(value: &str) -> String {
 }
 
 fn add(book: &mut Workbook, sqref: &str, rule: HighlightRule) -> RuleAdded {
-    book.add_highlight_rule(SHEET, &areas(sqref), &rule, Preset::LightRedFill)
+    book.add_highlight_rule(SHEET, &areas(sqref), &rule, Preset::LightRedFill, || false)
         .unwrap()
 }
 
@@ -198,7 +198,7 @@ fn each_preset_draws_excels_format() {
     for (preset, (fill, font, border)) in Preset::ALL.into_iter().zip(expected) {
         let mut book = column_a(&["1"]);
         let rule = HighlightRule::GreaterThan(text("0"));
-        book.add_highlight_rule(SHEET, &areas("A1"), &rule, preset)
+        book.add_highlight_rule(SHEET, &areas("A1"), &rule, preset, || false)
             .unwrap();
         let style = book.shown_style(SHEET, pos("A1")).unwrap();
         assert_eq!(style.fill, fill.map(Rgb), "{preset:?}");
@@ -276,7 +276,7 @@ fn a_rule_already_on_the_sheet_is_not_added_again() {
     assert_eq!(stored_rules(&book), once);
     assert_eq!(add(&mut book, "A1:A3", rule.clone()), RuleAdded::Added);
     let other = book
-        .add_highlight_rule(SHEET, &areas("A1:A2"), &rule, Preset::RedText)
+        .add_highlight_rule(SHEET, &areas("A1:A2"), &rule, Preset::RedText, || false)
         .unwrap();
     assert_eq!(other, RuleAdded::Added);
 }
@@ -300,7 +300,7 @@ fn adding_a_rule_is_one_undo_step() {
 fn a_preview_stores_nothing_and_draws_the_rule_on_top() {
     let mut book = column_a(&["1", "20", "", "30"]);
     let red_text = HighlightRule::GreaterThan(text("0"));
-    book.add_highlight_rule(SHEET, &areas("A1:A4"), &red_text, Preset::RedText)
+    book.add_highlight_rule(SHEET, &areas("A1:A4"), &red_text, Preset::RedText, || false)
         .unwrap();
     let before = stored_rules(&book);
     let can_undo = book.model.can_undo();
@@ -414,7 +414,7 @@ fn values_that_make_no_rule_are_refused_by_field() {
     let before = stored_rules(&book);
     let rule = HighlightRule::GreaterThan(text("=SUM("));
     assert!(
-        book.add_highlight_rule(SHEET, &selection, &rule, Preset::RedText)
+        book.add_highlight_rule(SHEET, &selection, &rule, Preset::RedText, || false)
             .is_err()
     );
     assert_eq!(stored_rules(&book), before);
@@ -427,7 +427,7 @@ fn refusal_mirrors_every_add_time_check() {
     let empty: Vec<Range> = Vec::new();
     assert!(book.highlight_rule_refusal(SHEET, &empty, &rule).is_err());
     assert!(
-        book.add_highlight_rule(SHEET, &empty, &rule, Preset::RedText)
+        book.add_highlight_rule(SHEET, &empty, &rule, Preset::RedText, || false)
             .is_err()
     );
     let many: Vec<Range> = (0..=super::areas::MAX_AREAS)
@@ -435,7 +435,7 @@ fn refusal_mirrors_every_add_time_check() {
         .collect();
     assert!(book.highlight_rule_refusal(SHEET, &many, &rule).is_err());
     assert!(
-        book.add_highlight_rule(SHEET, &many, &rule, Preset::RedText)
+        book.add_highlight_rule(SHEET, &many, &rule, Preset::RedText, || false)
             .is_err()
     );
     assert!(
@@ -443,7 +443,7 @@ fn refusal_mirrors_every_add_time_check() {
             .is_err()
     );
     assert!(
-        book.add_highlight_rule(SheetId(9), &areas("A1"), &rule, Preset::RedText)
+        book.add_highlight_rule(SheetId(9), &areas("A1"), &rule, Preset::RedText, || false)
             .is_err()
     );
     assert_eq!(
@@ -463,7 +463,7 @@ fn an_identical_range_in_another_order_is_already_there() {
         Range::parse_a1("A1").unwrap(),
     ];
     assert_eq!(
-        book.add_highlight_rule(SHEET, &reordered, &rule, Preset::LightRedFill)
+        book.add_highlight_rule(SHEET, &reordered, &rule, Preset::LightRedFill, || false)
             .unwrap(),
         RuleAdded::AlreadyThere
     );
@@ -491,6 +491,7 @@ fn a_range_too_split_to_compare_is_an_error_only_for_the_same_rule() {
         &areas("B1:B32768"),
         &HighlightRule::GreaterThan(text("10")),
         Preset::LightRedFill,
+        || false,
     );
     assert!(same.is_err());
     assert_eq!(stored_rules(&book), before);
@@ -510,7 +511,7 @@ fn clearing_overlapping_areas_counts_the_disjoint_selection() {
         Range::parse_a1("A1:A2").unwrap(),
         Range::parse_a1("A1:A2").unwrap(),
     ];
-    let cleared = book.clear_rules(SHEET, &overlapping).unwrap();
+    let cleared = book.clear_rules(SHEET, &overlapping, || false).unwrap();
     assert_eq!((cleared.removed, cleared.trimmed), (1, 0));
     assert!(!filled(&book, "A1"));
 }
@@ -520,7 +521,7 @@ fn clearing_many_overlapping_areas_is_not_refused_on_their_raw_count() {
     let mut book = column_a(&["1", "2"]);
     add(&mut book, "A1:A2", HighlightRule::GreaterThan(text("0")));
     let repeated = vec![Range::parse_a1("A1:A2").unwrap(); super::areas::MAX_AREAS + 1];
-    let cleared = book.clear_rules(SHEET, &repeated).unwrap();
+    let cleared = book.clear_rules(SHEET, &repeated, || false).unwrap();
     assert_eq!((cleared.removed, cleared.trimmed), (1, 0));
 }
 
@@ -549,7 +550,9 @@ fn clearing_removes_rules_inside_and_trims_rules_reaching_out() {
     let before = stored_rules(&book);
     let selection = areas("A1:A2 B2");
 
-    let outlook = book.clear_rules_outlook(SHEET, &selection).unwrap();
+    let outlook = book
+        .clear_rules_outlook(SHEET, &selection, || false)
+        .unwrap();
     assert_eq!(
         outlook,
         ClearedRules {
@@ -560,7 +563,10 @@ fn clearing_removes_rules_inside_and_trims_rules_reaching_out() {
     );
     assert_eq!(stored_rules(&book), before, "the outlook changes nothing");
 
-    assert_eq!(book.clear_rules(SHEET, &selection).unwrap(), outlook);
+    assert_eq!(
+        book.clear_rules(SHEET, &selection, || false).unwrap(),
+        outlook
+    );
     let sheet = &book.model.get_model().workbook.worksheets[0];
     let ranges: Vec<&str> = sheet
         .conditional_formatting
@@ -579,7 +585,7 @@ fn clearing_removes_rules_inside_and_trims_rules_reaching_out() {
 fn clearing_where_no_rule_reaches_changes_nothing() {
     let mut book = column_a(&["1"]);
     add(&mut book, "A1", HighlightRule::GreaterThan(text("0")));
-    let cleared = book.clear_rules(SHEET, &areas("B1:B9")).unwrap();
+    let cleared = book.clear_rules(SHEET, &areas("B1:B9"), || false).unwrap();
     assert_eq!(cleared, ClearedRules::default());
     // Nothing to clear records no undo step: the step that undoes is still the add.
     book.undo().unwrap();
@@ -590,10 +596,10 @@ fn clearing_where_no_rule_reaches_changes_nothing() {
 fn clearing_part_of_a_whole_column_rule_keeps_the_rest() {
     let mut book = column_a(&["1", "2", "3"]);
     add(&mut book, "A:A", HighlightRule::LessThan(text("9")));
-    let cleared = book.clear_rules(SHEET, &areas("A2:A3")).unwrap();
+    let cleared = book.clear_rules(SHEET, &areas("A2:A3"), || false).unwrap();
     assert_eq!((cleared.removed, cleared.trimmed), (0, 1));
     assert!(filled(&book, "A1") && !filled(&book, "A2") && filled(&book, "A4"));
-    let cleared = book.clear_rules(SHEET, &areas("A:A")).unwrap();
+    let cleared = book.clear_rules(SHEET, &areas("A:A"), || false).unwrap();
     assert_eq!((cleared.removed, cleared.trimmed), (1, 0));
     assert!(!filled(&book, "A1") && !filled(&book, "A4"));
 }
@@ -671,6 +677,7 @@ fn a_saved_rule_is_written_for_excel_and_foreign_rules_stay_as_they_were() {
         &areas("E1:E9"),
         &HighlightRule::GreaterThan(text("10")),
         Preset::LightRedFillDarkRedText,
+        || false,
     )
     .unwrap();
     let ours = described_rules(&book)
@@ -761,14 +768,14 @@ proptest! {
         let mut book = Workbook::new_empty().unwrap();
         book.set_inputs(SHEET, CellPos::default(), &rows).unwrap();
         for (rule, areas) in &earlier {
-            book.add_highlight_rule(SHEET, areas, rule, Preset::RedText).unwrap();
+            book.add_highlight_rule(SHEET, areas, rule, Preset::RedText, || false).unwrap();
         }
         let before = sheet_state(&book);
         let changed = if clear {
-            let cleared = book.clear_rules(SHEET, &target).unwrap();
+            let cleared = book.clear_rules(SHEET, &target, || false).unwrap();
             cleared.removed + cleared.trimmed > 0
         } else {
-            book.add_highlight_rule(SHEET, &target, &rule, preset).unwrap() == RuleAdded::Added
+            book.add_highlight_rule(SHEET, &target, &rule, preset, || false).unwrap() == RuleAdded::Added
         };
         let after = sheet_state(&book);
         if !changed {
@@ -806,7 +813,7 @@ proptest! {
             return Err(TestCaseError::fail("the preview was skipped"));
         };
         let previewed: Vec<CellPos> = cells.into_iter().map(|(at, _)| at).collect();
-        book.add_highlight_rule(SHEET, &target, &rule, Preset::LightRedFill).unwrap();
+        book.add_highlight_rule(SHEET, &target, &rule, Preset::LightRedFill, || false).unwrap();
         let formatted: Vec<CellPos> = shown
             .positions()
             .filter(|at| book.shown_style(SHEET, *at).unwrap().fill == LIGHT_RED)

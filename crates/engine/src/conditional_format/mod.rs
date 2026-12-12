@@ -104,6 +104,7 @@ impl Workbook {
         selection: &[Range],
         rule: &HighlightRule,
         preset: Preset,
+        cancelled: impl Fn() -> bool,
     ) -> Result<RuleAdded, EngineError> {
         self.rules_sheet(sheet)?;
         let areas = areas::disjoint(selection)?;
@@ -112,7 +113,7 @@ impl Workbook {
             .stored_shape(sheet, rule, areas::anchor(&areas))
             .map_err(refusal_error)?;
         let format = preset.format();
-        if self.holds_rule(sheet, &range, &shape, &format)? {
+        if self.holds_rule(sheet, &range, &shape, &format, &cancelled)? {
             return Ok(RuleAdded::AlreadyThere);
         }
         self.model
@@ -225,46 +226,54 @@ impl Workbook {
         &self,
         sheet: SheetId,
         selection: &[Range],
+        cancelled: impl Fn() -> bool,
     ) -> Result<ClearedRules, EngineError> {
-        Ok(self.clear_plan(sheet, selection)?.outlook)
+        Ok(self.clear_plan(sheet, selection, &cancelled)?.outlook)
     }
 
+    // A cancel takes back what was already changed, so it leaves no undo step.
     pub fn clear_rules(
         &mut self,
         sheet: SheetId,
         selection: &[Range],
+        cancelled: impl Fn() -> bool,
     ) -> Result<ClearedRules, EngineError> {
-        let plan = self.clear_plan(sheet, selection)?;
+        let plan = self.clear_plan(sheet, selection, &cancelled)?;
         if plan.changes.is_empty() {
             return Ok(plan.outlook);
         }
+        let depth = self.undo_depth();
         // From the last rule back, so a removal never moves a rule still to change.
-        self.as_one_undo_step(|book| {
-            book.model
-                .edit_keeping_cells(|model| {
-                    // Each change alone evaluates every rule of the workbook again; paused, the
-                    // step evaluates them once when it ends.
-                    let resumed = !model.is_evaluation_paused();
-                    model.pause_evaluation();
-                    let changed = plan
-                        .changes
-                        .iter()
-                        .rev()
-                        .try_for_each(|change| match change {
-                            RuleChange::Remove(index) => {
-                                model.delete_conditional_formatting(sheet.0, *index)
-                            }
-                            RuleChange::Trim(index, range) => {
-                                model.set_conditional_formatting_range(sheet.0, *index, range)
-                            }
-                        });
-                    if resumed {
-                        model.resume_evaluation();
+        let written = self.as_one_undo_step(|book| {
+            book.model.edit_keeping_cells(|model| {
+                // Each change alone evaluates every rule of the workbook again; paused, the
+                // step evaluates them once when it ends.
+                let resumed = !model.is_evaluation_paused();
+                model.pause_evaluation();
+                let changed = plan.changes.iter().rev().try_for_each(|change| {
+                    if cancelled() {
+                        return Err(EngineError::Cancelled);
                     }
-                    changed
-                })
-                .map_err(rejected)
-        })?;
+                    match change {
+                        RuleChange::Remove(index) => {
+                            model.delete_conditional_formatting(sheet.0, *index)
+                        }
+                        RuleChange::Trim(index, range) => {
+                            model.set_conditional_formatting_range(sheet.0, *index, range)
+                        }
+                    }
+                    .map_err(rejected)
+                });
+                if resumed {
+                    model.resume_evaluation();
+                }
+                changed
+            })
+        });
+        if matches!(written, Err(EngineError::Cancelled)) {
+            self.take_back_past(depth)?;
+        }
+        written?;
         self.model.count_style_edit();
         Ok(plan.outlook)
     }
@@ -277,7 +286,12 @@ impl Workbook {
             .map_err(|_| EngineError::UnknownSheet(sheet))
     }
 
-    fn clear_plan(&self, sheet: SheetId, selection: &[Range]) -> Result<ClearPlan, EngineError> {
+    fn clear_plan(
+        &self,
+        sheet: SheetId,
+        selection: &[Range],
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<ClearPlan, EngineError> {
         if selection.is_empty() {
             return Ok(ClearPlan {
                 changes: Vec::new(),
@@ -290,6 +304,9 @@ impl Workbook {
         let mut changes = Vec::new();
         let mut outlook = ClearedRules::default();
         for (index, rule) in (0u32..).zip(&worksheet.conditional_formatting) {
+            if cancelled() {
+                return Err(EngineError::Cancelled);
+            }
             // A rule whose range Zenkai cannot read is left as it is.
             let Some(areas) = areas::parse_sqref(&rule.range) else {
                 continue;
@@ -346,10 +363,14 @@ impl Workbook {
         range: &str,
         shape: &RuleShape,
         format: &Dxf,
+        cancelled: &impl Fn() -> bool,
     ) -> Result<bool, EngineError> {
         let worksheet = self.rules_sheet(sheet)?;
         let dxfs = &self.model.get_model().workbook.styles.dxfs;
         for stored in &worksheet.conditional_formatting {
+            if cancelled() {
+                return Err(EngineError::Cancelled);
+            }
             let same_rule = shaped_format(&stored.cf_rule).is_some_and(|dxf_id| {
                 stored.cf_rule == shape.with_format(dxf_id)
                     && usize::try_from(dxf_id)
