@@ -52,7 +52,7 @@ use zenkai_types::{
 };
 
 const LOCALE: &str = "en";
-pub(crate) const MAX_FILL_CELLS: u64 = 1_000_000;
+pub const MAX_FILL_CELLS: u64 = 1_000_000;
 // IronCalc's undo history keeps about 1.5 KB per styled cell (measured: 2.8M cells cost
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;

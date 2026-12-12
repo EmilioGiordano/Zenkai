@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::*;
-use zenkai_engine::{Engine, Orientation};
+use zenkai_engine::{Engine, MAX_FILL_CELLS, Orientation};
 use zenkai_types::Range;
 
 use super::Workspace;
@@ -10,9 +10,6 @@ use super::remove_duplicates::Origin;
 use crate::internal_clip::InternalClip;
 use crate::internal_clip::special::{Merges, is_whole_line};
 use crate::paste_special::State;
-
-// The engine's own limit on a fill; past it the engine refuses, and a paste must not.
-const MAX_FILL_CELLS: u64 = 1_000_000;
 
 impl Workspace {
     // Fill is only ever an addition: whatever cannot be filled (a cut, a whole line, a
