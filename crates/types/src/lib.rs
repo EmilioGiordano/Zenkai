@@ -315,8 +315,6 @@ pub struct AlignmentSummary {
     pub rotation: Uniform<Rotation>,
 }
 
-// The colour of each side of a cell's border; a side without one is drawn in the automatic
-// colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct BorderColors {
     pub top: Option<Rgb>,

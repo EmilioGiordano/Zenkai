@@ -1,5 +1,3 @@
-// A border's colour from the file, and from a conditional format's Red Border, reaches the
-// style the grid draws; a border without a colour stays automatic.
 #![allow(clippy::unwrap_used)]
 
 use std::path::Path;
@@ -11,14 +9,14 @@ use zenkai_types::{CellPos, CellStyle, Rgb, SheetId};
 const SHEET: SheetId = SheetId(0);
 const RED: Rgb = Rgb(0xFF_00_00);
 const BLUE: Rgb = Rgb(0x00_00_FF);
+const WHITE: Rgb = Rgb(0xFF_FF_FF);
 
 fn at(text: &str) -> CellPos {
     CellPos::parse_a1(text).unwrap()
 }
 
-// A1 has red borders, C1 thin borders without a colour, E1 a red top and a blue bottom only,
-// G1 theme-coloured borders next to a font in the same theme colour. The cells keep a blank
-// one between them because a cell also shows the borders its neighbours draw on its side.
+// The cells keep a blank one between them because a cell also shows the borders its
+// neighbours draw on its side.
 fn borders_file(path: &Path) {
     let mut source = Source::new();
     let sheet = source.add_worksheet();
@@ -33,8 +31,7 @@ fn borders_file(path: &Path) {
         .set_border_bottom_color(Color::RGB(0x00_00_FF));
     let theme = Format::new()
         .set_border(FormatBorder::Thin)
-        .set_border_color(Color::Theme(4, 3))
-        .set_font_color(Color::Theme(4, 3));
+        .set_border_color(Color::Theme(0, 0));
     sheet.write_string_with_format(0, 0, "a", &red).unwrap();
     sheet.write_string_with_format(0, 2, "b", &plain).unwrap();
     sheet.write_string_with_format(0, 4, "c", &mixed).unwrap();
@@ -86,14 +83,16 @@ fn each_side_keeps_its_own_colour() {
 }
 
 #[test]
-fn a_theme_coloured_border_resolves_as_a_theme_coloured_font_does() {
+fn a_theme_coloured_border_resolves_to_the_themes_rgb() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("borders.xlsx");
     borders_file(&path);
     for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
         let themed = style(&path, reader, "G1");
-        assert!(themed.font_color.is_some());
-        assert_eq!(themed.border_colors.top, themed.font_color);
-        assert_eq!(themed.border_colors.right, themed.font_color);
+        let sides = themed.border_colors;
+        assert_eq!(
+            [sides.top, sides.left, sides.bottom, sides.right],
+            [Some(WHITE); 4]
+        );
     }
 }
