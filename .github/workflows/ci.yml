@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest"]' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && '["ubuntu-latest","windows-latest","macos-latest"]') || (github.event_name == 'push' && '["ubuntu-latest","windows-latest","macos-latest"]') || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest"]' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && '["ubuntu-latest","windows-latest","macos-latest"]') || (github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]') || (github.event_name == 'push' && '["ubuntu-latest","windows-latest","macos-latest"]') || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -96,7 +96,7 @@ jobs:
           fi
 
       - name: Install cargo-nextest
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref == 'refs/heads/next'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.ref == 'refs/heads/next'
         uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-nextest
@@ -104,7 +104,7 @@ jobs:
       # nextest runs every test in its own process but skips doctests, so those run apart. bash
       # stops at the first failure; pwsh on Windows would report only the last command's code.
       - name: Test
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref == 'refs/heads/next'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.ref == 'refs/heads/next'
         shell: bash
         run: |
           cargo nextest run
@@ -118,7 +118,7 @@ jobs:
   # their own cache. opt-level 2 keeps debug assertions and overflow checks but runs the suites fast.
   vendor:
     name: Vendor
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
