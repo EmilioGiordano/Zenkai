@@ -25,6 +25,8 @@ const FONT_NAMES: [&str; 3] = ["Arial", "Times New Roman", "A & <B>"];
 #[derive(Clone, Debug)]
 enum Op {
     Set(i64, i64, String),
+    // What typing into a cell writes, which reads a day and month as a date.
+    Type(i64, i64, String),
     Block(i64, i64, Vec<Vec<String>>),
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
@@ -66,6 +68,8 @@ fn value() -> impl Strategy<Value = String> {
         (-50i32..50).prop_map(|n| n.to_string()),
         // Inputs that also set a number format on the cell.
         prop::sample::select(vec!["5%", "2024-01-15", "$5"]).prop_map(str::to_string),
+        // Days and months that typing and Text to Columns turn into dates.
+        prop::sample::select(vec!["1-2", "MAR1", "1-2,MAR1", "x,3/4"]).prop_map(str::to_string),
         "[a-z]{1,4}",
         (0..SIDE, 0..SIDE).prop_map(|(r, c)| format!("=A1+{}", cell_name(r, c))),
         Just("=SUM(A1:C3)".to_string()),
@@ -132,6 +136,7 @@ fn op() -> impl Strategy<Value = Op> {
     ];
     prop_oneof![
         (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Set(r, c, v)),
+        (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Type(r, c, v)),
         (
             at.clone(),
             at.clone(),
@@ -207,6 +212,7 @@ fn highlight_rule(kind: usize) -> HighlightRule {
 fn apply(book: &mut Workbook, op: &Op) -> bool {
     let result = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
+        Op::Type(r, c, v) => book.enter_typed(SHEET, pos(*r, *c), v, IN_2026),
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
         // A clear over cells without contents changes nothing and records no undo step.
         Op::Clear(a, b, c, d) => {

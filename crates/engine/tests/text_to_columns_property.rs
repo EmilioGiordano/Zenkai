@@ -383,13 +383,18 @@ proptest! {
             "[0-9]{1,2}/[0-9]{1,2}/[-+]?[0-9]{1,3}",
             "[0-9]{1,2}-[0-9]{1,2}",
             "[A-Z][a-z]{2} [0-9]{1,2}",
+            "(ENE|abr|Dic|Mar|may|June|Sep|marzo)[-/ ]?[0-9]{1,3}",
+            "[0-9]{1,3}[-/ ](ene|Mar|DIC|Apr|agosto)",
         ], " {0,2}")
             .prop_map(|(before, date, after)| format!("{before}{date}{after}")),
+        spanish in any::<bool>(),
     ) {
         let mut book = Workbook::new_empty().unwrap();
         let source = pos(0, 0);
         book.set_input(SHEET, source, &format!("'{written}")).unwrap();
-        let job = TextToColumns::new(Range::single(source), IN_2026);
+        let language = if spanish { Language::Spanish } else { Language::English };
+        let dates = YearlessDates { language, ..IN_2026 };
+        let job = TextToColumns::new(Range::single(source), dates);
         let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
         let done = book.text_to_columns(SHEET, &job, &cancel, &rows_read).unwrap();
         let is_date = book.cell(SHEET, source).kind == ValueKind::Number;
