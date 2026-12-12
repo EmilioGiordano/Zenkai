@@ -11,9 +11,12 @@ use crate::internal_clip::InternalClip;
 use crate::internal_clip::special::{Merges, is_whole_line};
 use crate::paste_special::State;
 
+// The engine's own limit on a fill; past it the engine refuses, and a paste must not.
+const MAX_FILL_CELLS: u64 = 1_000_000;
+
 impl Workspace {
     // Fill is only ever an addition: whatever cannot be filled (a cut, a whole line, a
-    // selection that is not a multiple, merged cells, a busy workbook) is pasted once.
+    // selection that is not a multiple, merged cells, a fill past the limit, a busy workbook) is pasted once.
     pub(super) fn tiled_target(&self, clip: &InternalClip, selection: Range) -> Option<Range> {
         if clip.cut
             || selection.cell_count() <= 1
@@ -39,6 +42,7 @@ impl Workspace {
         clip.special_target(sheet, selection, used_end, Orientation::AsCopied, merges)
             .ok()
             .flatten()
+            .filter(|target| target.cell_count() <= MAX_FILL_CELLS)
     }
 
     pub(super) fn paste_tiled(
