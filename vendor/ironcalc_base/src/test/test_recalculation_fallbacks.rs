@@ -208,6 +208,28 @@ fn a_rule_change_evaluates_the_rules_without_the_formulas() {
 }
 
 #[test]
+fn rule_changes_in_an_edit_group_evaluate_the_rules_once() {
+    let mut model = evaluated_model();
+    model.resume_evaluation();
+    let passes = |model: &UserModel| model.get_model().conditional_formatting_evaluations();
+    let before = passes(&model);
+    model.delete_conditional_formatting(0, 1).unwrap();
+    assert_eq!(passes(&model), before + 1);
+
+    model.begin_edit_group().unwrap();
+    model
+        .add_conditional_formatting(0, "C1:C5", color_scale())
+        .unwrap();
+    model
+        .set_conditional_formatting_range(0, 0, "A1:A3")
+        .unwrap();
+    model.delete_conditional_formatting(0, 1).unwrap();
+    assert_eq!(passes(&model), before + 1);
+    model.end_edit_group().unwrap();
+    assert_eq!(passes(&model), before + 2);
+}
+
+#[test]
 fn undoing_a_structural_change() {
     let mut model = evaluated_model();
     model.resume_evaluation();

@@ -988,6 +988,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `conditional_formatting_rules` and
   `a_rule_change_evaluates_the_rules_without_the_formulas` in
   `src/test/test_recalculation_fallbacks.rs`.
+- `Model::conditional_formatting_evaluations` counts the passes over every conditional
+  formatting rule since the model was created, as `full_evaluations` counts full
+  evaluations, so a caller can check that a batch of rule edits evaluates the rules once
+  (`src/cf_runs.rs`, `src/incremental.rs`, `src/model.rs`, `src/new_empty.rs`). Needs
+  the conditional formatting runs patch, and its test the edit group one. Test:
+  `rule_changes_in_an_edit_group_evaluate_the_rules_once` in
+  `src/test/test_recalculation_fallbacks.rs`.
 - `conditional_formatting_matches` (on `Model` and `UserModel`) returns the cells inside a
   shown rectangle that a rule would format over a range, without storing the rule or
   touching the stored results, for a live preview: a rule that looks at one cell at a time
