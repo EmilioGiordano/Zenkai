@@ -370,6 +370,7 @@ mod tests {
     use super::*;
     use crate::fill::FillMode;
     use crate::workbook::Engine;
+    use crate::yearless_date::ENGLISH_2026;
     use zenkai_types::{CellPos, Contents, Range, SheetId};
 
     fn number_at(book: &Workbook, pos: CellPos) -> Option<f64> {
@@ -1366,6 +1367,55 @@ line 2"
                     filled.input(SheetId(0), at(a1)),
                     keyed.input(SheetId(0), at(a1)),
                     "{typed} at {a1}"
+                );
+            }
+        }
+    }
+
+    // Ctrl+Enter reads a day and month as Enter does, each cell by its own format.
+    #[test]
+    fn fill_typed_puts_in_every_cell_what_typing_it_there_would() {
+        let at = |a1: &str| CellPos::parse_a1(a1).unwrap();
+        let cells = ["A1", "A2", "A3", "A4"];
+        let formatted = || {
+            let mut book = Workbook::new_empty().unwrap();
+            for (a1, code) in [("A2", "dd/mm/yyyy"), ("A3", "@"), ("A4", "# ?/?")] {
+                book.set_number_format(SheetId(0), Range::single(at(a1)), code)
+                    .unwrap();
+            }
+            book
+        };
+        let range = Range::parse_a1("A1:A4").unwrap();
+        for typed in ["1-2", "MAR1", "1/2", "1/2/2024", "5%", "007", "'007", "x"] {
+            let mut filled = formatted();
+            filled
+                .fill_typed(SheetId(0), at("A1"), typed, range, ENGLISH_2026)
+                .unwrap();
+            let mut keyed = formatted();
+            for a1 in cells {
+                keyed
+                    .enter_typed(SheetId(0), at(a1), typed, ENGLISH_2026)
+                    .unwrap();
+            }
+            for a1 in cells {
+                assert_eq!(
+                    filled.cell(SheetId(0), at(a1)),
+                    keyed.cell(SheetId(0), at(a1)),
+                    "{typed} at {a1}"
+                );
+                assert_eq!(
+                    filled.input(SheetId(0), at(a1)),
+                    keyed.input(SheetId(0), at(a1)),
+                    "{typed} at {a1}"
+                );
+            }
+            filled.undo().unwrap();
+            let fresh = formatted();
+            for a1 in cells {
+                assert_eq!(
+                    filled.cell(SheetId(0), at(a1)),
+                    fresh.cell(SheetId(0), at(a1)),
+                    "{typed} undone at {a1}"
                 );
             }
         }

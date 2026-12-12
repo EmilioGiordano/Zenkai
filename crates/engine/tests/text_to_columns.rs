@@ -786,3 +786,25 @@ fn one_undo_takes_back_the_dates_and_their_format() {
     book.redo().unwrap();
     assert_eq!(every_cell(&book), after);
 }
+
+#[test]
+fn a_day_and_month_into_another_number_format_is_written_as_typed() {
+    let formats = [("B1", "# ?/?"), ("C1", "0.00")];
+    let mut book = book_with(&[("A1", "'x,1/2,1-2")]);
+    let mut keyed = Workbook::new_empty().unwrap();
+    for (at, code) in formats {
+        book.set_number_format(SHEET, range(at), code).unwrap();
+        keyed.set_number_format(SHEET, range(at), code).unwrap();
+    }
+    keyed.set_input(SHEET, pos("B1"), "1/2").unwrap();
+    keyed.set_input(SHEET, pos("C1"), "1-2").unwrap();
+    run(&mut book, &job("A1", comma_split())).unwrap();
+    for (at, code) in formats {
+        assert_eq!(
+            book.cell(SHEET, pos(at)),
+            keyed.cell(SHEET, pos(at)),
+            "{at}"
+        );
+        assert_eq!(book.cell(SHEET, pos(at)).style.num_fmt, code, "{at}");
+    }
+}

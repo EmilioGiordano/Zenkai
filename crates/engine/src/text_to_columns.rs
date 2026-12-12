@@ -441,6 +441,27 @@ mod tests {
         ));
     }
 
+    // Each day and month may take d-mmm, and undo keeps every styled cell.
+    #[test]
+    fn days_and_months_past_the_style_budget_are_refused() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let source = Range::parse_a1("A1:A2").unwrap();
+        book.set_input(sheet, source.start, "'1-2\tMAR1").unwrap();
+        book.set_input(sheet, source.end, "'x\t3/4").unwrap();
+        let job = TextToColumns::new(source, ENGLISH_2026);
+        let going = AtomicBool::new(false);
+        let rows = book
+            .split_source(sheet, &job, &going, &AtomicU32::new(0))
+            .unwrap();
+        let plan = book.checked_plan(sheet, &job, &rows, &going, 3).unwrap();
+        assert_eq!(plan.general_dates, 3);
+        assert!(matches!(
+            book.checked_plan(sheet, &job, &rows, &going, 2),
+            Err(EngineError::TextToColumns(SplitRefusal::TooLarge))
+        ));
+    }
+
     #[test]
     fn skipped_columns_pack_from_the_destination() {
         let mut job = TextToColumns::new(Range::single(CellPos::default()), ENGLISH_2026);
