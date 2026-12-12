@@ -466,6 +466,28 @@ mod tests {
         ));
     }
 
+    // Full dates are pasted as typed and never styled, so only days and months count.
+    #[test]
+    fn only_days_and_months_count_against_the_style_budget() {
+        let mut book = Workbook::new_empty().unwrap();
+        let sheet = SheetId(0);
+        let source = Range::parse_a1("A1:A2").unwrap();
+        book.set_input(sheet, source.start, "'1/2/2026\t2026-01-02")
+            .unwrap();
+        book.set_input(sheet, source.end, "'1-2\t3/4/2026").unwrap();
+        let job = TextToColumns::new(source, ENGLISH_2026);
+        let going = AtomicBool::new(false);
+        let rows = book
+            .split_source(sheet, &job, &going, &AtomicU32::new(0))
+            .unwrap();
+        let plan = book.checked_plan(sheet, &job, &rows, &going, 1).unwrap();
+        assert_eq!(plan.general_dates, 4);
+        assert!(matches!(
+            book.checked_plan(sheet, &job, &rows, &going, 0),
+            Err(EngineError::TextToColumns(SplitRefusal::TooLarge))
+        ));
+    }
+
     #[test]
     fn skipped_columns_pack_from_the_destination() {
         let mut job = TextToColumns::new(Range::single(CellPos::default()), ENGLISH_2026);
