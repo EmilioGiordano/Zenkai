@@ -249,6 +249,7 @@ impl Workspace {
         });
         let card = calm
             .float(v_flex().id("notice-card"), CARD_RADIUS)
+            .occlude()
             .p(rem_px(CARD_PADDING))
             .gap(rem_px(CARD_GAP))
             .when(ring, |card| {
