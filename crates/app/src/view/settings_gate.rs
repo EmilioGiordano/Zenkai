@@ -38,6 +38,21 @@ impl Workspace {
         self.shown_settings_problem = state.problem;
     }
 
+    // A session restored after the strip appeared would take the keyboard from it; the focus
+    // it wanted is where the strip hands the keyboard back.
+    pub(super) fn focus_unless_held_strip_has_it(
+        &mut self,
+        target: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shown_held.is_some() && self.held_focus.contains_focused(window, cx) {
+            self.held_return_focus = Some(target);
+            return;
+        }
+        window.focus(&target, cx);
+    }
+
     pub(super) fn decide_held_settings(&mut self, decision: HeldDecision, cx: &mut Context<Self>) {
         // Apply only what the bar showed: a newer file change may have replaced it since.
         agent_settings::decide_held(cx, self.shown_held.clone(), decision);
