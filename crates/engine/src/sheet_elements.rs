@@ -245,7 +245,7 @@ pub struct Elements {
     linked: Linked,
     standalone: Vec<Element>,
     // The notes the relationships point at, which a move takes to their new cells. Only
-    // while `linked` is kept and holds nothing else.
+    // while `linked` is kept and holds nothing else but the tables beside them.
     notes: Option<Notes>,
 }
 
@@ -562,13 +562,16 @@ impl Elements {
     }
 
     // The note parts the relationships point at, as the package was read. Kept only when
-    // nothing else points into the relationships but the legacyDrawing that shows them.
+    // nothing else points into the relationships but the legacyDrawing that shows them and
+    // the sheet's tables.
     pub fn notes_read(&mut self, parts: &NoteParts) {
         let Linked::Kept { elements, .. } = &self.linked else {
             return;
         };
-        let [drawing] = elements.as_slice() else {
-            return;
+        let drawing = match elements.as_slice() {
+            [drawing] => drawing,
+            [drawing, tables] if tables.name == "tableParts" => drawing,
+            _ => return,
         };
         if drawing.name != "legacyDrawing"
             || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
@@ -588,6 +591,12 @@ impl Elements {
     // cells. The ignored numbers go too, out of what an undo brings back: `IgnoredNumbers`
     // moves them, both ways, and the caller writes them again.
     pub fn moved(&mut self, op: LineOp) -> Option<Elements> {
+        let notes_alone = self.all().all(|element| element.name != "tableParts");
+        self.moved_carrying_notes(op, notes_alone)
+    }
+
+    // `notes_stay`: nothing else the relationships point at is left wrong by the move.
+    fn moved_carrying_notes(&mut self, op: LineOp, notes_stay: bool) -> Option<Elements> {
         let axis = match op.axis {
             LineAxis::Row => Axis::Rows,
             LineAxis::Column => Axis::Columns,
@@ -601,21 +610,29 @@ impl Elements {
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
-        match &mut self.notes {
-            Some(notes) => notes.shift(op),
-            None => self.linked = Linked::Dropped,
+        match (&mut self.notes, notes_stay) {
+            (Some(notes), true) => notes.shift(op),
+            _ => {
+                self.linked = Linked::Dropped;
+                self.notes = None;
+            }
         }
         self.standalone.retain(|e| e.reach.survives(axis, from));
         before
     }
 
     // Same as `moved`, except that the tables named by `rel_ids` shifted cleanly and stay
-    // linked while every other linked element on the sheet is dropped.
+    // linked while every other linked element on the sheet is dropped. Notes beside the
+    // tables move with their cells, and keep the relationships whole, only while every
+    // table the sheet points at shifted.
     pub(crate) fn moved_keeping_tables(
         &mut self,
         op: LineOp,
         rel_ids: &[String],
     ) -> Option<Elements> {
+        if self.notes.is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
+            return self.moved_carrying_notes(op, true);
+        }
         if rel_ids.is_empty() || self.linked == Linked::Dropped {
             return self.moved(op);
         }
@@ -696,6 +713,10 @@ impl Elements {
         self.standalone.retain(|e| e.reach != Reach::Workbook);
         before
     }
+}
+
+fn same_ids(some: &[String], others: &[String]) -> bool {
+    some.iter().collect::<BTreeSet<_>>() == others.iter().collect::<BTreeSet<_>>()
 }
 
 fn table_parts_element(rel_ids: &[String]) -> Option<Element> {
