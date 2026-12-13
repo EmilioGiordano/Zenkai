@@ -29,9 +29,13 @@ const CHAIN_TYPE: &str =
 const SHEET: SheetId = SheetId(0);
 
 // The entries each package renames, from their plain name.
-const SPELLINGS: [&[(&str, &str)]; 5] = [
+const SPELLINGS: [&[(&str, &str)]; 8] = [
     &[(SHARED_STRINGS, "xl/SharedStrings.xml")],
     &[(STYLES, "xl/Styles.xml")],
+    &[(SHARED_STRINGS, "xl/x/../sharedStrings.xml")],
+    // Through a folder the readers skip, which the spelled part is not in.
+    &[(SHARED_STRINGS, "xl/media/../sharedStrings.xml")],
+    &[(STYLES, "xl/media/../styles.xml")],
     &[
         (SHARED_STRINGS, "XL/SHAREDSTRINGS.XML"),
         (STYLES, "xl/./styles.xml"),
@@ -258,5 +262,80 @@ fn a_package_without_its_workbook_part_is_refused() {
                 "{missing} {reader:?}"
             );
         }
+    }
+}
+
+fn with_copy(
+    mut entries: Entries,
+    from: &str,
+    to: &str,
+    edit: impl Fn(String) -> String,
+) -> Entries {
+    let copy = edit(text_of(&entries, from)).into_bytes();
+    entries.push((to.to_string(), copy));
+    entries
+}
+
+// An entry of the exact name is the part, whatever another entry spelling it holds.
+#[test]
+fn an_exact_entry_wins_over_one_spelling_it_another_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = plain(dir.path());
+    let decoy = with_copy(
+        entries(&plain),
+        SHARED_STRINGS,
+        "xl//sharedStrings.xml",
+        |text| text.replace("alpha", "decoy"),
+    );
+    let document = dir.path().join("decoy.xlsx");
+    write_entries(&document, &decoy);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let opened = open_xlsx_with(&document, reader).unwrap();
+        assert_eq!(opened.fallback, None, "{reader:?}");
+        assert_eq!(
+            opened.workbook.cell(SHEET, pos("A1")).text,
+            "alpha",
+            "{reader:?}"
+        );
+    }
+    let mut book = open_xlsx(&document).unwrap().workbook;
+    book.set_input(SHEET, pos("A3"), "gamma").unwrap();
+    let expected = cells(&book);
+    save_xlsx(book.save_snapshot(&document, SaveTarget::Document).unwrap()).unwrap();
+    let saved = entries(&document);
+    assert_eq!(names(&saved), names(&decoy));
+    assert!(text_of(&saved, "xl//sharedStrings.xml").contains("decoy"));
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let reopened = open_xlsx_with(&document, reader).unwrap().workbook;
+        assert_eq!(cells(&reopened), expected, "{reader:?}");
+    }
+}
+
+// Two entries spelling the shared strings, neither by its exact name, leave no way to tell
+// which one holds the text; the file is refused instead of opening with every text empty.
+#[test]
+fn two_spellings_of_a_part_read_by_name_refuse_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = plain(dir.path());
+    let spelled = renamed(
+        entries(&plain),
+        &[(SHARED_STRINGS, "xl//sharedStrings.xml")],
+    );
+    let twice = with_copy(
+        spelled,
+        "xl//sharedStrings.xml",
+        "XL/sharedStrings.xml",
+        |text| text,
+    );
+    let document = dir.path().join("twice.xlsx");
+    write_entries(&document, &twice);
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let error = open_xlsx_with(&document, reader).err();
+        assert!(
+            error
+                .as_ref()
+                .is_some_and(|error| error.to_string().contains("xl/sharedStrings.xml")),
+            "{reader:?}: {error:?}"
+        );
     }
 }
