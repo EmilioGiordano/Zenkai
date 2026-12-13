@@ -277,10 +277,11 @@ fn run_move(book: &mut Workbook, op: LineOp) {
 fn verify_saved_matches_model(
     book: &Workbook,
     path: &Path,
+    target: SaveTarget,
     expected: Option<&ModelTable>,
 ) -> Result<(), TestCaseError> {
     let sheet = SheetId(0);
-    let snap = book.save_snapshot(path, SaveTarget::Document).unwrap();
+    let snap = book.save_snapshot(path, target).unwrap();
     match expected {
         Some(model_table) => {
             prop_assert!(snap.dropped().is_empty(), "dropped {:?}", snap.dropped());
@@ -498,7 +499,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
                     }
                 }
 
-                verify_saved_matches_model(&book, &path, history.last())
+                verify_saved_matches_model(&book, &path, SaveTarget::Document, history.last())
             },
         )
         .unwrap();
@@ -584,7 +585,7 @@ fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
             } else {
                 dropped.fetch_add(1, Ordering::Relaxed);
             }
-            verify_saved_matches_model(&book, &path, expected)
+            verify_saved_matches_model(&book, &path, SaveTarget::Document, expected)
         })
         .unwrap();
 
@@ -599,4 +600,50 @@ fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
     );
     assert!(dr >= 5, "dropped={dr}");
     assert!(jo >= 10, "joined={jo}");
+}
+
+// The step's undo must give back what its first move found, also when only a later move
+// of the step changed the table.
+#[test]
+fn undoing_and_redoing_two_joined_moves_restores_the_table_each_time() {
+    let first_left_it = AtomicUsize::new(0);
+    let config = ProptestConfig {
+        cases: 60,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let mut runner = proptest::test_runner::TestRunner::new(config);
+    runner
+        .run(
+            &(any_move_strategy(), any_move_strategy()),
+            |(first, then)| {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("joined_prop.xlsx");
+                let check = dir.path().join("check.xlsx");
+                write_table_book(&path);
+                let mut book = open_xlsx(&path).unwrap().workbook;
+                let initial = ModelTable::initial();
+                let after_first = initial.apply(first);
+                let moved = after_first.clone().and_then(|t| t.apply(then));
+                if after_first.as_ref() == Some(&initial) && moved.as_ref() != Some(&initial) {
+                    first_left_it.fetch_add(1, Ordering::Relaxed);
+                }
+                book.as_one_undo_step(|book| {
+                    run_move(book, first);
+                    run_move(book, then);
+                    Ok(())
+                })
+                .unwrap();
+                verify_saved_matches_model(&book, &check, SaveTarget::Copy, moved.as_ref())?;
+                book.undo().unwrap();
+                verify_saved_matches_model(&book, &check, SaveTarget::Copy, Some(&initial))?;
+                book.redo().unwrap();
+                verify_saved_matches_model(&book, &check, SaveTarget::Copy, moved.as_ref())?;
+                book.undo().unwrap();
+                verify_saved_matches_model(&book, &check, SaveTarget::Copy, Some(&initial))
+            },
+        )
+        .unwrap();
+    let left = first_left_it.load(Ordering::Relaxed);
+    assert!(left >= 5, "first_left_it={left}");
 }
