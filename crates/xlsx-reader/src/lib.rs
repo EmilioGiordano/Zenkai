@@ -46,9 +46,7 @@ pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
 pub use verify::{PartDigest, Written, check_written, check_xml};
 
 use crate::formulas::Names;
-use crate::package::{
-    importer_comment_loads, importer_worksheet_paths, read_package, stub_archive,
-};
+use crate::package::{importer_part_loads, importer_worksheet_paths, read_package, stub_archive};
 use crate::parallel::{Job, Open, ReadPlan, SheetStreams, SheetTask};
 use crate::sheet_stream::{StreamedSheet, Tuning, stream_config, stream_worksheet};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted, read_part_if_checked};
@@ -493,13 +491,14 @@ fn scan_archive<R: Read + Seek>(
     // The importer loads the worksheets the package relationships name, so those parts
     // are the ones counted, once for every sheet naming them. Where the package has no
     // readable index the importer fails on the file, so every part is counted only as a
-    // guard. A comments part is counted for every relationship that names it, as the
-    // importer keeps a copy per sheet. Every part still streams through the caps below,
-    // and IronCalc still decides the file.
+    // guard. A part the importer parses beside the sheets, wherever it lies, is checked
+    // whole and charged for every time it is parsed, as the importer keeps a copy per
+    // sheet. Every part still streams through the caps below, and IronCalc still decides
+    // the file.
     let mut entries = PartEntries::default();
     let package_sheets = importer_worksheet_paths(archive, &mut entries, meter, budgets)?;
-    let comment_loads = match &package_sheets {
-        Some(sheets) => importer_comment_loads(archive, &mut entries, meter, budgets, sheets)?,
+    let part_loads = match &package_sheets {
+        Some(sheets) => importer_part_loads(archive, &mut entries, meter, budgets, sheets)?,
         None => std::collections::HashMap::new(),
     };
     for index in 0..archive.len() {
@@ -518,7 +517,7 @@ fn scan_archive<R: Read + Seek>(
             None => Some(NonZeroU64::MIN),
         };
         let count_cells = loads.is_some();
-        if skipped_part(&entry_name) && !count_cells && !comment_loads.contains_key(&entry_name) {
+        if skipped_part(&entry_name) && !count_cells && !part_loads.contains_key(&entry_name) {
             let entry = archive
                 .by_index(index)
                 .map_err(|e| ReadError::Unreadable(e.to_string()))?;
@@ -534,7 +533,7 @@ fn scan_archive<R: Read + Seek>(
             meter,
             budgets,
             count_cells,
-            comment_loads
+            part_loads
                 .get(&entry_name)
                 .copied()
                 .unwrap_or(NonZeroU64::MIN),
