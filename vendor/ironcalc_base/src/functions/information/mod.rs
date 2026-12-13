@@ -268,8 +268,7 @@ impl<'a> Model<'a> {
             return CalcResult::Number(cell.sheet as f64 + 1.0);
         }
         // The arg could be a defined name or a table
-        // let  = &args[0];
-        match &args[0] {
+        match without_implicit_intersection(&args[0]) {
             Node::DefinedNameKind((name, scope, _)) => {
                 // Let's see if it is a defined name
                 if let Some(defined_name) = self
@@ -387,7 +386,8 @@ impl<'a> Model<'a> {
             let sheet_count = self.workbook.worksheets.len() as f64;
             return CalcResult::Number(sheet_count);
         }
-        match &args[0] {
+        let reference = without_implicit_intersection(&args[0]);
+        match reference {
             Node::DefinedNameKind((name, scope, _)) => {
                 if let Some(parsed) = self
                     .parsed_defined_names
@@ -412,7 +412,7 @@ impl<'a> Model<'a> {
             }
             _ => {}
         }
-        match self.evaluate_node_with_reference(&args[0], cell) {
+        match self.evaluate_node_with_reference(reference, cell) {
             CalcResult::Range { left, right } => {
                 CalcResult::Number(left.sheet.abs_diff(right.sheet) as f64 + 1.0)
             }
@@ -567,5 +567,14 @@ impl<'a> Model<'a> {
                 message: "Invalid type_text".to_string(),
             },
         }
+    }
+}
+
+// SHEET and SHEETS read their argument as a reference, so an `@` stored by an older import
+// or written by the user only hides it: `SHEET(@CELL("contents",A1))` must not be #ERROR!.
+fn without_implicit_intersection(node: &Node) -> &Node {
+    match node {
+        Node::ImplicitIntersection { child, .. } => child.as_ref(),
+        node => node,
     }
 }
