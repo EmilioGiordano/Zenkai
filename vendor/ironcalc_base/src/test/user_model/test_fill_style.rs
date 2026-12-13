@@ -105,8 +105,20 @@ fn two_fills_then_undo_twice_restore_the_state_before_both() {
     model.undo().unwrap();
     model.undo().unwrap();
     assert_eq!(model.get_cell_style(0, 3, 1).unwrap(), before);
-    assert!(model.model.workbook.worksheet(0).unwrap().cell(2, 1).is_none());
-    assert!(model.model.workbook.worksheet(0).unwrap().cell(4, 1).is_none());
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(2, 1)
+        .is_none());
+    assert!(model
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(4, 1)
+        .is_none());
 }
 
 #[test]
@@ -123,12 +135,24 @@ fn fills_on_the_undo_and_redo_stacks_survive_the_history_round_trip() {
     let bytes = model.to_bytes_with_history().unwrap();
     let mut restored = crate::UserModel::from_bytes_with_history(&bytes, "en").unwrap();
     assert_eq!(restored.get_cell_style(0, 3, 1).unwrap(), source);
-    assert!(restored.model.workbook.worksheet(0).unwrap().cell(5, 1).is_none());
+    assert!(restored
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(5, 1)
+        .is_none());
     restored.redo().unwrap();
     assert_eq!(restored.get_cell_style(0, 6, 1).unwrap(), source);
     restored.undo().unwrap();
     restored.undo().unwrap();
-    assert!(restored.model.workbook.worksheet(0).unwrap().cell(2, 1).is_none());
+    assert!(restored
+        .model
+        .workbook
+        .worksheet(0)
+        .unwrap()
+        .cell(2, 1)
+        .is_none());
     restored.redo().unwrap();
     assert_eq!(restored.get_cell_style(0, 2, 1).unwrap(), source);
 }
