@@ -1673,7 +1673,7 @@ mod tests {
         }
     }
 
-    fn note_parts(drawing_id: &str) -> NoteParts {
+    fn note_parts(drawing_id: &str, table_ids: &[&str]) -> NoteParts {
         let part = |name: &str, text: &str| NotePart {
             name: name.to_string(),
             text: text.to_string(),
@@ -1700,13 +1700,14 @@ mod tests {
             ),
             drawing_id: drawing_id.to_string(),
             threaded: None,
+            table_ids: table_ids.iter().map(|id| id.to_string()).collect(),
         }
     }
 
     fn noted(body: &str, drawing_id: &str) -> Elements {
         let mut sheet = elements(body);
         sheet.links_read(&known(&[SheetLink::Comments, SheetLink::Drawing]));
-        sheet.notes_read(&note_parts(drawing_id));
+        sheet.notes_read(&note_parts(drawing_id, &[]));
         sheet
     }
 
@@ -1751,7 +1752,7 @@ mod tests {
             SheetLink::Drawing,
             SheetLink::Table,
         ]));
-        sheet.notes_read(&note_parts("rId1"));
+        sheet.notes_read(&note_parts("rId1", &["rId2", "rId3"]));
         sheet
     }
 
@@ -1797,7 +1798,7 @@ mod tests {
     #[test]
     fn notes_go_with_relationships_a_move_elsewhere_drops() {
         let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);
-        sheet.notes_read(&note_parts("rId1"));
+        sheet.notes_read(&note_parts("rId1", &[]));
         assert!(sheet.notes().is_some());
         sheet.moved_elsewhere();
         assert_eq!(sheet.relationships(), Relationships::Dropped);

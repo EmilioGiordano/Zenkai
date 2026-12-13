@@ -37,6 +37,9 @@ pub struct NoteParts {
     // The relationship id the sheet's legacyDrawing names.
     pub drawing_id: String,
     pub threaded: Option<NotePart>,
+    // The ids of the table relationships beside the notes, which the sheet's tableParts
+    // must list for a move to shift them.
+    pub table_ids: Vec<String>,
 }
 
 // One relationship of a worksheet, with the part it points at inside the package; None for
@@ -83,6 +86,7 @@ struct Targets {
     drawing: String,
     drawing_id: String,
     threaded: Option<String>,
+    table_ids: Vec<String>,
 }
 
 // The note parts a sheet's relationships point at; None when they point at anything but
@@ -92,13 +96,15 @@ fn note_targets(found: &[Relationship]) -> Option<Targets> {
     let mut comments = Vec::new();
     let mut drawings = Vec::new();
     let mut threaded = Vec::new();
+    let mut table_ids = Vec::new();
     for relationship in found {
         let part = relationship.part.clone()?;
         match relationship.kind.as_str() {
             "comments" => comments.push(part),
             "vmlDrawing" => drawings.push((part, relationship.id.clone()?)),
             "threadedComment" => threaded.push(part),
-            "printerSettings" | "table" => {}
+            "table" => table_ids.push(relationship.id.clone()?),
+            "printerSettings" => {}
             _ => return None,
         }
     }
@@ -111,6 +117,7 @@ fn note_targets(found: &[Relationship]) -> Option<Targets> {
         drawing,
         drawing_id,
         threaded: threaded.pop(),
+        table_ids,
     })
 }
 
@@ -203,6 +210,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             drawing,
             drawing_id: targets.drawing_id,
             threaded,
+            table_ids: targets.table_ids,
         }))
     }
 }
@@ -389,6 +397,7 @@ mod tests {
         links.push(SheetLink::Table);
         let parts = notes_of(&entries(rels(&with_table)), &links).unwrap();
         assert_eq!(parts.drawing_id, "rId1");
+        assert_eq!(parts.table_ids, ["rId3"]);
     }
 
     #[test]
