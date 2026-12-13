@@ -255,8 +255,14 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
 - The A1 lexer reads a name that reads as a cell but is followed by `[`, such as
   `Tbl1[Qty]`, as a structured reference instead of a cell followed by an illegal `[`, so a
   table whose name another application allowed resolves (`src/expressions/lexer/mod.rs`).
-  Stands on its own. Tests: `table_named_like_a_cell` in
-  `src/expressions/lexer/test/test_tables.rs` and `src/expressions/parser/tests/test_tables.rs`.
+  Anything that is not a full structured reference, such as `Tbl1[]` or `A1[`, is read as
+  before. Stands on its own. Tests: `src/expressions/lexer/test/test_tables.rs` and
+  `src/expressions/parser/tests/test_tables.rs`.
+- A structured reference whose column name has no closing `]`, such as `tbInfo[Qty`, is an
+  illegal token instead of a reference to a column named `Qty`
+  (`src/expressions/lexer/structured_references.rs`). Stands on its own. Test:
+  `table_reference_without_its_closing_bracket_is_illegal` in
+  `src/expressions/lexer/test/test_tables.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on

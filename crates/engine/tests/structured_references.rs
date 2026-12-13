@@ -119,3 +119,16 @@ fn fast_reader_sums_a_table_named_like_a_cell() {
 fn ironcalc_reader_sums_a_table_named_like_a_cell() {
     sum_survives_open_edit_and_save(XlsxReader::IronCalc, "Tbl1");
 }
+
+// A formula the parser cannot read keeps its text; `Tbl1[]` once came back as the cell `Tbl1`.
+#[test]
+fn unreadable_references_to_a_table_named_like_a_cell_keep_their_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    for formula in ["=SUM(Tbl1[])", "=SUM(A1[])", "=SUM(tbl1[qty])"] {
+        book.set_input(SHEET, at("G1"), formula).unwrap();
+        assert_eq!(book.input(SHEET, at("G1")), formula);
+    }
+}
