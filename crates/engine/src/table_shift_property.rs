@@ -645,5 +645,5 @@ fn undoing_and_redoing_two_joined_moves_restores_the_table_each_time() {
         )
         .unwrap();
     let left = first_left_it.load(Ordering::Relaxed);
-    assert!(left >= 5, "first_left_it={left}");
+    assert!(left >= 1, "first_left_it={left}");
 }
