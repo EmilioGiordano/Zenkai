@@ -8,8 +8,8 @@ use zenkai_engine::{Engine, Unsupported, Workbook, open_xlsx};
 use zenkai_types::{CellPos, ColIdx, RowIdx};
 
 use super::{
-    Beside, SHEET, SHEET_RELS, Saved, Step, TABLE, apply, assert_notes_follow, cell, labels, part,
-    save, write_source,
+    Beside, SHEET, SHEET_RELS, Saved, Step, TABLE, apply, assert_notes_follow, cell, edit_part,
+    entries, labels, part, save, write_source, zipped,
 };
 
 const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
@@ -25,14 +25,24 @@ fn notes() -> Vec<CellPos> {
         .collect()
 }
 
+const SECOND_TABLE: &str = "xl/tables/table2.xml";
+
 fn opened(dir: &Path) -> Workbook {
+    opened_beside(dir, Beside::Table)
+}
+
+fn opened_beside(dir: &Path, beside: Beside) -> Workbook {
     let source = dir.join("source.xlsx");
-    write_source(&source, &notes(), true, Beside::Table);
+    write_source(&source, &notes(), true, beside);
     open_xlsx(&source).unwrap().workbook
 }
 
 fn table_ref(bytes: &[u8]) -> String {
-    let table = part(bytes, TABLE).unwrap();
+    part_ref(bytes, TABLE)
+}
+
+fn part_ref(bytes: &[u8], name: &str) -> String {
+    let table = part(bytes, name).unwrap();
     let document = roxmltree::Document::parse(&table).unwrap();
     document
         .root_element()
@@ -178,4 +188,86 @@ fn a_column_inserted_inside_the_table_drops_it_and_reports_the_notes_with_it() {
     assert!(!sheet.contains("<legacyDrawing "), "{sheet}");
     assert!(!sheet.contains("<tableParts "), "{sheet}");
     assert_eq!(part(&saved.bytes, SHEET_RELS), None);
+}
+
+// A hostile file whose relationships point at a table the sheet does not list in tableParts:
+// the table is loaded but never shifted, so the notes beside it cannot keep the relationships
+// whole, and a move drops them and says so instead of saving the table on its old range.
+#[test]
+fn a_table_the_sheet_does_not_list_keeps_a_move_from_carrying_the_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    write_source(&source, &notes(), true, Beside::Table);
+    let mut parts = entries(&std::fs::read(&source).unwrap());
+    edit_part(&mut parts, SHEET_PART, |sheet| {
+        let start = sheet.find("<tableParts").unwrap();
+        let end = sheet.find("</tableParts>").unwrap() + "</tableParts>".len();
+        format!("{}{}", &sheet[..start], &sheet[end..])
+    });
+    std::fs::write(&source, zipped(&parts)).unwrap();
+    let mut book = open_xlsx(&source).unwrap().workbook;
+    apply(&mut book, Step::InsertRows(22, 1));
+    let saved = save(&book, &dir.path().join("book.xlsx"));
+    assert!(
+        saved.dropped.contains(&Unsupported::Comments),
+        "{:?}",
+        saved.dropped
+    );
+    let rels = part(&saved.bytes, SHEET_RELS);
+    let stale = rels.is_some_and(|rels| rels.contains("relationships/table\""))
+        && table_ref(&saved.bytes) != "K21:M25";
+    assert!(!stale, "the table part keeps {}", table_ref(&saved.bytes));
+}
+
+// One of two tables drops: the one left shifts and keeps its relationship, and the notes go
+// with the dropped table's and the save says so; Undo before a save brings all of them back.
+#[test]
+fn a_move_that_drops_one_of_two_tables_reports_the_notes_and_undo_brings_all_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = opened_beside(dir.path(), Beside::TwoTables);
+    let path = dir.path().join("book.xlsx");
+    // Inside the second table, past the first.
+    apply(&mut book, Step::InsertColumns(17, 1));
+    let snapshot = book
+        .save_snapshot(
+            &dir.path().join("check.xlsx"),
+            zenkai_engine::SaveTarget::Copy,
+        )
+        .unwrap();
+    for kind in [Unsupported::Tables, Unsupported::Comments] {
+        assert!(
+            snapshot.dropped().contains(&kind),
+            "{:?}",
+            snapshot.dropped()
+        );
+    }
+    book.undo().unwrap();
+    let undone = save(&book, &path);
+    assert_both(&undone, &book, OPENED);
+    assert_eq!(part_ref(&undone.bytes, SECOND_TABLE), "Q21:R24");
+
+    book.redo().unwrap();
+    let lossy = save(&book, &path);
+    for kind in [Unsupported::Tables, Unsupported::Comments] {
+        assert!(lossy.dropped.contains(&kind), "{:?}", lossy.dropped);
+    }
+    let sheet = part(&lossy.bytes, SHEET_PART).unwrap();
+    assert!(!sheet.contains("<legacyDrawing "), "{sheet}");
+    assert!(sheet.contains("<tableParts count=\"1\">"), "{sheet}");
+    let (ids, kinds) = declared_kinds(&lossy.bytes);
+    assert_eq!(referenced_ids(&sheet), ids);
+    assert_eq!(kinds, BTreeSet::from(["table".to_string()]));
+    assert_eq!(table_ref(&lossy.bytes), OPENED);
+
+    // The file lacks the notes now: a save after Undo says so again rather than claiming them.
+    book.undo().unwrap();
+    let after_undo = save(&book, &path);
+    let sheet = part(&after_undo.bytes, SHEET_PART).unwrap();
+    if !sheet.contains("<legacyDrawing ") {
+        assert!(
+            after_undo.dropped.contains(&Unsupported::Comments),
+            "{:?}",
+            after_undo.dropped
+        );
+    }
 }

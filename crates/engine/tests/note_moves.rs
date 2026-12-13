@@ -10,7 +10,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use proptest::prelude::*;
-use rust_xlsxwriter::{Note, Table, Workbook as Source};
+use rust_xlsxwriter::{Note, Table, Workbook as Source, Worksheet};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
@@ -70,27 +70,38 @@ fn edit_part(entries: &mut [(String, Vec<u8>)], name: &str, edit: impl FnOnce(St
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Beside {
     Nothing,
-    // A table on K21:M24, under the headers TABLE_HEADERS, clear of every note.
+    // A table on K21:M24, under the headers TA, TB and TC, clear of every note.
     Table,
+    // That table and a second one on Q21:R24, under TD and TE.
+    TwoTables,
 }
 
-const TABLE_HEADERS: [&str; 3] = ["TA", "TB", "TC"];
+// Rows 21 to 24 from `first_column` on, a header row and three rows of numbers.
+fn write_table(sheet: &mut Worksheet, first_column: u16, headers: &[&str]) {
+    for (column, header) in (first_column..).zip(headers) {
+        sheet.write_string(20, column, *header).unwrap();
+        for row in 21..=23u32 {
+            sheet
+                .write_number(row, column, f64::from(row * 100 + u32::from(column)))
+                .unwrap();
+        }
+    }
+    let last_column = first_column + u16::try_from(headers.len()).unwrap() - 1;
+    sheet
+        .add_table(20, first_column, 23, last_column, &Table::new())
+        .unwrap();
+}
 
 // Each note's cell holds the note's own label, so where the label is after the moves is
 // where the note must be.
 fn write_source(path: &Path, notes: &[CellPos], threaded: bool, beside: Beside) {
     let mut book = Source::new();
     let sheet = book.add_worksheet();
-    if beside == Beside::Table {
-        for (column, header) in (10u16..).zip(TABLE_HEADERS) {
-            sheet.write_string(20, column, header).unwrap();
-            for row in 21..=23u32 {
-                sheet
-                    .write_number(row, column, f64::from(row * 100 + u32::from(column)))
-                    .unwrap();
-            }
-        }
-        sheet.add_table(20, 10, 23, 12, &Table::new()).unwrap();
+    if beside != Beside::Nothing {
+        write_table(sheet, 10, &["TA", "TB", "TC"]);
+    }
+    if beside == Beside::TwoTables {
+        write_table(sheet, 16, &["TD", "TE"]);
     }
     for (index, at) in notes.iter().enumerate() {
         let (row, column) = (at.row.get(), at.col.get());
@@ -270,30 +281,58 @@ fn save_and_check(book: &Workbook, path: &Path, count: usize, threaded: bool) {
     assert_eq!(labels(&reopened, count), expected);
 }
 
-// Beside a table, a move that drops the table (a column inserted inside it, its header
-// deleted) may drop the notes with it; until a save reports the table lost, it must lose
-// nothing. Returns whether the table was lost.
-fn save_and_check_beside(
-    book: &Workbook,
-    path: &Path,
-    count: usize,
-    threaded: bool,
-    beside: Beside,
-) -> bool {
-    if beside == Beside::Table {
-        let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
-        if snapshot.dropped().contains(&Unsupported::Tables) {
-            return true;
+// What the saves into one file reported so far. Beside a table, a move that drops it (a
+// column inserted inside it, its header deleted) drops the notes with it and says so; a later
+// save into that file cannot write back what it lacks, even after an undo, and must say so
+// or keep the notes on their cells.
+#[derive(Default)]
+struct Reported {
+    tables: bool,
+    notes: bool,
+}
+
+impl Reported {
+    fn save_and_check(
+        &mut self,
+        book: &Workbook,
+        path: &Path,
+        count: usize,
+        threaded: bool,
+        beside: Beside,
+    ) {
+        if beside == Beside::Nothing {
+            save_and_check(book, path, count, threaded);
+            return;
         }
+        let saved = save(book, path);
+        let lost = [
+            Unsupported::Tables,
+            Unsupported::Comments,
+            Unsupported::Images,
+        ];
+        assert!(
+            saved.dropped.iter().all(|kind| lost.contains(kind)),
+            "{:?}",
+            saved.dropped
+        );
+        if !self.tables && !saved.dropped.contains(&Unsupported::Tables) {
+            assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
+        }
+        self.tables |= saved.dropped.contains(&Unsupported::Tables);
+        self.notes |= saved.dropped.contains(&Unsupported::Comments);
+        let sheet = part(&saved.bytes, "xl/worksheets/sheet1.xml").unwrap();
+        let expected = labels(book, count);
+        match sheet.contains("<legacyDrawing ") {
+            true => assert_notes_follow(&saved.bytes, &expected, threaded),
+            false => assert!(self.notes, "notes went unreported: {:?}", saved.dropped),
+        }
+        if !self.tables {
+            assert!(sheet.contains("<tableParts"), "{sheet}");
+            assert!(part(&saved.bytes, TABLE).is_some());
+        }
+        let reopened = open_xlsx(path).unwrap().workbook;
+        assert_eq!(labels(&reopened, count), expected);
     }
-    save_and_check(book, path, count, threaded);
-    if beside == Beside::Table {
-        let saved = std::fs::read(path).unwrap();
-        let sheet = part(&saved, "xl/worksheets/sheet1.xml").unwrap();
-        assert!(sheet.contains("<tableParts"), "{sheet}");
-        assert!(part(&saved, TABLE).is_some());
-    }
-    false
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -355,13 +394,10 @@ proptest! {
         let path = dir.path().join("book.xlsx");
         let mut book = open_xlsx(&source).unwrap().workbook;
         let mut undoable = 0;
-        let mut table_lost = false;
+        let mut reported = Reported::default();
         for step in steps {
             match step {
-                Step::Save if table_lost => {}
-                Step::Save => {
-                    table_lost = save_and_check_beside(&book, &path, notes.len(), threaded, beside);
-                }
+                Step::Save => reported.save_and_check(&book, &path, notes.len(), threaded, beside),
                 Step::Undo if undoable > 0 => {
                     book.undo().unwrap();
                     undoable -= 1;
@@ -373,14 +409,12 @@ proptest! {
                 }
             }
         }
-        if table_lost || save_and_check_beside(&book, &path, notes.len(), threaded, beside) {
-            return Ok(());
-        }
+        reported.save_and_check(&book, &path, notes.len(), threaded, beside);
         // Notes read back from a file this save wrote move again.
         let mut reopened = open_xlsx(&path).unwrap().workbook;
         reopened.insert_rows(SHEET, RowIdx::new(0).unwrap(), 1).unwrap();
         let reopened_path = dir.path().join("reopened.xlsx");
-        save_and_check_beside(&reopened, &reopened_path, notes.len(), threaded, beside);
+        reported.save_and_check(&reopened, &reopened_path, notes.len(), threaded, beside);
     }
 }
 
