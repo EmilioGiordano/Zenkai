@@ -1,5 +1,5 @@
 use zenkai_engine::{Copied, Engine, EngineError, Workbook};
-use zenkai_types::{CellPos, MAX_COLS, MAX_ROWS, Range, SheetId, WorkbookId};
+use zenkai_types::{CellPos, ColIdx, MAX_COLS, MAX_ROWS, Range, RowIdx, SheetId, WorkbookId};
 
 use crate::clipboard;
 use crate::visible_cells::CopyShape;
@@ -27,6 +27,9 @@ pub struct InternalClip {
     pub range: Range,
     pub sheet: SheetId,
     pub shape: CopyShape,
+    // The cells a paste reads values from and lands as: a whole row or column holds nothing
+    // past the used area, so it is clipped there as its blocks are; any other copy is `shape`.
+    pub cells: CopyShape,
 }
 
 // What a background copy was started against; its result lands only if all of it still holds.
@@ -35,6 +38,12 @@ pub struct CopyStamp {
     pub request: u64,
     pub document: WorkbookId,
     pub generation: u64,
+}
+
+fn is_whole_line(range: Range) -> bool {
+    let whole_rows = range.start.col == ColIdx::default() && range.end.col == ColIdx::LAST;
+    let whole_cols = range.start.row == RowIdx::default() && range.end.row == RowIdx::LAST;
+    whole_rows || whole_cols
 }
 
 pub fn copy_still_current(started: CopyStamp, now: Option<CopyStamp>) -> bool {
@@ -94,6 +103,11 @@ impl InternalClip {
             [only] => only.copied.text.clone(),
             _ => clipboard::shown_text(workbook, sheet, &used),
         };
+        let cells = if is_whole_line(range) {
+            used
+        } else {
+            shape.clone()
+        };
         Ok(CopyOutcome::Copied(InternalClip {
             blocks,
             text,
@@ -101,20 +115,27 @@ impl InternalClip {
             range,
             sheet,
             shape,
+            cells,
         }))
     }
 
     // Blocks past the sheet edge would clamp onto the same cells. A single block keeps
-    // the engine's own handling of the edge.
+    // the engine's own handling of the edge. Whole lines are as long as the sheet, as Excel
+    // pastes them only from row 1 or column A.
     pub fn runs_past_the_edge_at(&self, origin: CellPos) -> bool {
-        self.blocks.len() > 1
-            && self.blocks.iter().any(|block| {
-                origin.row.get() + block.row_offset + block.source.rows() > MAX_ROWS
-                    || u32::from(origin.col.get())
-                        + u32::from(block.col_offset)
-                        + u32::from(block.source.cols())
-                        > u32::from(MAX_COLS)
-            })
+        let whole_lines_off_the_edge = is_whole_line(self.range)
+            && (origin.row.get() + self.shape.row_count() > MAX_ROWS
+                || u32::from(origin.col.get()) + u32::from(self.shape.col_count())
+                    > u32::from(MAX_COLS));
+        whole_lines_off_the_edge
+            || self.blocks.len() > 1
+                && self.blocks.iter().any(|block| {
+                    origin.row.get() + block.row_offset + block.source.rows() > MAX_ROWS
+                        || u32::from(origin.col.get())
+                            + u32::from(block.col_offset)
+                            + u32::from(block.source.cols())
+                            > u32::from(MAX_COLS)
+                })
     }
 
     pub fn paste(
@@ -145,7 +166,6 @@ impl InternalClip {
 mod tests {
     use super::*;
     use crate::visible_cells::{CopyScope, layout_hiding};
-    use zenkai_types::{ColIdx, RowIdx};
 
     const SHEET: SheetId = SheetId(0);
 

@@ -186,12 +186,15 @@ impl Workspace {
             Some(Refusal::Blocked) => return,
             None => {}
         }
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let Some(id) = self.documents.active_id() else {
             return;
         };
         let repeat = change.clone();
         if self.clipboard_source.take().is_some() {
-            self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+            self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         }
         let Some(mark) = self.documents.get(id).map(|document| document.edit_mark()) else {
             return;

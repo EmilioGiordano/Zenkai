@@ -212,7 +212,7 @@ pub struct Frame {
     pub extra_selections: Arc<[Range]>,
     pub active: CellPos,
     pub editor: Option<Editor>,
-    pub marquee: Option<Range>,
+    pub marquee: Arc<[Range]>,
     pub pending: Option<Range>,
     pub review_marks: Rc<HashSet<CellPos>>,
     pub fill_target: Option<Range>,
@@ -1465,9 +1465,10 @@ fn paint_selection(
                 ));
             }
         }
-        if let Some(marquee) = frame.marquee
-            && let Some(area) = range_rect(marquee, columns, rows, origin)
-        {
+        for marquee in frame.marquee.iter() {
+            let Some(area) = range_rect(*marquee, columns, rows, origin) else {
+                continue;
+            };
             // The copied range is usually also the selection, whose solid accent border
             // would hide accent dashes, so the ants alternate foreground over background.
             window.paint_quad(quad(

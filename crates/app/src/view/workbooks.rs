@@ -379,7 +379,7 @@ impl Workspace {
         self.error_menu = None;
         self.error_state = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
-        self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+        self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         self.format_dialog = None;
         self.tab_color = None;
         self.unhide = None;

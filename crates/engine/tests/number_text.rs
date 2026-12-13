@@ -233,6 +233,49 @@ fn ignores_follow_their_cells_through_inserts_and_deletes() {
     assert_eq!(flags(&reopened, &["B1", "C1", "C5"]), [false, true, false]);
 }
 
+// Insert and Delete over several whole rows or columns move each run inside one step, after
+// an earlier edit so the step does not start from an empty history.
+#[test]
+fn ignores_moved_by_several_moves_of_one_step_are_undone_and_redone_together() {
+    let mut book = text_rows(&[&["1", "2"], &["3", "4"], &["5", "6"]]);
+    book.set_input(SHEET, pos(5, 3), "x").unwrap();
+    book.ignore_number_text(SHEET, &[pos(0, 0), pos(2, 1)], true)
+        .unwrap();
+    let in_one_step = |book: &mut Workbook| {
+        book.as_one_undo_step(|book| {
+            book.insert_rows(SHEET, RowIdx::clamped(2), 1)?;
+            book.insert_rows(SHEET, RowIdx::clamped(1), 1)
+        })
+    };
+    in_one_step(&mut book).unwrap();
+    assert_eq!(flags(&book, &["A1", "A3", "B5"]), [false, true, false]);
+    book.undo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A2", "B3"]), [false, true, false]);
+    book.redo().unwrap();
+    assert_eq!(flags(&book, &["A1", "A3", "B5"]), [false, true, false]);
+    book.undo().unwrap();
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["A1", "A2", "B3"]), [false, true, false]);
+}
+
+#[test]
+fn a_step_whose_later_move_fails_takes_back_the_ignores_its_first_move_shifted() {
+    let mut book = text_rows(&[&["1", "2"], &["3", "4"], &["5", "6"]]);
+    book.set_input(SHEET, pos(5, 3), "x").unwrap();
+    book.ignore_number_text(SHEET, &[pos(2, 1)], true).unwrap();
+    let depth = book.undo_depth();
+    let moved = book.as_one_undo_step(|book| {
+        book.insert_rows(SHEET, RowIdx::clamped(1), 1)?;
+        book.insert_rows(SHEET, RowIdx::clamped(0), 1_048_576)
+    });
+    assert!(moved.is_err());
+    book.take_back_past(depth).unwrap();
+    assert_eq!(book.undo_depth(), depth);
+    assert_eq!(flags(&book, &["A2", "B3"]), [true, false]);
+    let reopened = saved_and_reopened(&book);
+    assert_eq!(flags(&reopened, &["A2", "B3"]), [true, false]);
+}
+
 #[test]
 fn ignores_of_the_session_follow_their_cells_too() {
     let mut book = text_rows(&[&["1"], &["2"]]);

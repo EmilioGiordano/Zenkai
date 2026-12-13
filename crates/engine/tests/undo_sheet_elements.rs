@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use rust_xlsxwriter::{DataValidation, DataValidationRule, Workbook as Source};
-use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
+use zenkai_engine::{Engine, EngineError, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
 
 const SHEET: SheetId = SheetId(0);
@@ -356,6 +356,65 @@ fn a_move_the_model_refuses_leaves_the_undo_history_aligned() {
     assert_eq!(saved_elements(&book, &dir.path().join("undone.xlsx")), held);
 }
 
+// Insert and Delete over several whole rows or columns move each run inside one step. A save
+// while the elements are dropped would lose the hyperlink's relationship, so the redo is
+// checked on a book of its own.
+#[test]
+fn moves_made_in_one_step_are_undone_and_redone_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, held) = baseline(dir.path());
+    let in_one_step = |book: &mut Workbook| {
+        book.as_one_undo_step(|book| {
+            book.delete_rows(SHEET, row(1), 1)?;
+            book.insert_columns(SHEET, column(0), 1)
+        })
+    };
+    let mut edited = open_xlsx(&path).unwrap().workbook;
+    edited.delete_rows(SHEET, row(1), 1).unwrap();
+    edited.insert_columns(SHEET, column(0), 1).unwrap();
+    let edited = saved_elements(&edited, &dir.path().join("edited.xlsx"));
+
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let depth = book.undo_depth();
+    in_one_step(&mut book).unwrap();
+    assert_eq!(book.undo_depth(), depth + 1);
+    book.undo().unwrap();
+    book.redo().unwrap();
+    book.undo().unwrap();
+    assert_eq!(saved_elements(&book, &dir.path().join("undone.xlsx")), held);
+    book.delete_rows(SHEET, row(1), 1).unwrap();
+    book.undo().unwrap();
+    assert_eq!(saved_elements(&book, &dir.path().join("again.xlsx")), held);
+
+    let mut redone = open_xlsx(&path).unwrap().workbook;
+    in_one_step(&mut redone).unwrap();
+    redone.undo().unwrap();
+    redone.redo().unwrap();
+    assert_eq!(
+        saved_elements(&redone, &dir.path().join("redone.xlsx")),
+        edited
+    );
+}
+
+#[test]
+fn a_step_whose_later_move_fails_is_taken_back_with_what_its_first_move_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, held) = baseline(dir.path());
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let depth = book.undo_depth();
+    let moved = book.as_one_undo_step(|book| {
+        book.delete_rows(SHEET, row(1), 1)?;
+        book.insert_columns(SHEET, column(0), u16::MAX)
+    });
+    assert!(moved.is_err());
+    book.take_back_past(depth).unwrap();
+    assert_eq!(book.undo_depth(), depth);
+    assert_eq!(saved_elements(&book, &dir.path().join("taken.xlsx")), held);
+    book.insert_rows(SHEET, row(0), 1).unwrap();
+    book.undo().unwrap();
+    assert_eq!(saved_elements(&book, &dir.path().join("again.xlsx")), held);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Move {
     InsertRows(i64, u32),
@@ -364,14 +423,17 @@ enum Move {
     DeleteColumns(i64, u16),
 }
 
-fn apply(book: &mut Workbook, step: Move) {
+fn moved(book: &mut Workbook, step: Move) -> Result<(), EngineError> {
     match step {
         Move::InsertRows(at, n) => book.insert_rows(SHEET, row(at), n),
         Move::DeleteRows(at, n) => book.delete_rows(SHEET, row(at), n),
         Move::InsertColumns(at, n) => book.insert_columns(SHEET, column(at), n),
         Move::DeleteColumns(at, n) => book.delete_columns(SHEET, column(at), n),
     }
-    .unwrap();
+}
+
+fn apply(book: &mut Workbook, step: Move) {
+    moved(book, step).unwrap();
 }
 
 fn step() -> impl Strategy<Value = Move> {
@@ -397,6 +459,32 @@ proptest! {
         for step in &steps {
             apply(&mut edited, *step);
             apply(&mut book, *step);
+        }
+        let edited = saved_elements(&edited, &dir.path().join("edited.xlsx"));
+        for _ in &steps {
+            book.undo().unwrap();
+        }
+        prop_assert_eq!(&saved_elements(&book, &dir.path().join("undone.xlsx")), &held);
+        for _ in &steps {
+            book.redo().unwrap();
+        }
+        prop_assert_eq!(&saved_elements(&book, &dir.path().join("redone.xlsx")), &edited);
+    }
+
+    #[test]
+    fn undoing_steps_of_several_moves_restores_the_elements_and_redoing_matches_the_edits(
+        steps in prop::collection::vec(prop::collection::vec(step(), 1..4), 1..4)
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, held) = baseline(dir.path());
+        let mut edited = open_xlsx(&path).unwrap().workbook;
+        let mut book = open_xlsx(&path).unwrap().workbook;
+        for moves in &steps {
+            for step in moves {
+                apply(&mut edited, *step);
+            }
+            book.as_one_undo_step(|book| moves.iter().try_for_each(|step| moved(book, *step)))
+                .unwrap();
         }
         let edited = saved_elements(&edited, &dir.path().join("edited.xlsx"));
         for _ in &steps {

@@ -9,6 +9,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Several whole columns or rows can be selected with the mouse, as in Excel: drag across the
+  headers, Shift+click to extend from the active cell, Ctrl+click (Cmd+click on macOS) to add
+  an area. Ctrl+Space and Shift+Space turn every area into whole columns or rows, and
+  Shift+arrows then keep one. Copy takes every area in sheet order as one clip that pastes side
+  by side or stacked, with one dashed frame per area; Insert and Delete rows or columns act on
+  every area in one undo step, and after an insert the new blank lines stay selected; the
+  status bar totals cover every area; a right click on a header inside any selected line keeps
+  the selection; and in a read-only workbook every editing command says so and Copy still works
+  ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
