@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::test::util::new_empty_model;
+use crate::types::{SheetState, Table, TableStyleInfo};
+use crate::{test::util::new_empty_model, Model};
 
 #[test]
 fn arguments() {
@@ -31,7 +32,111 @@ fn arguments() {
     assert_eq!(model._get_text("A7"), *"#ERROR!");
 
     assert_eq!(model._get_text("A8"), *"1");
-    assert_eq!(model._get_text("A9"), *"#N/IMPL!");
+    assert_eq!(model._get_text("A9"), *"#REF!");
+}
+
+#[test]
+fn sheet() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("Sheet2!A1", "Sheet1");
+    model._set("A1", "=SHEET(Sheet2!A1)");
+    model._set("A2", "=SHEET(\"Sheet2\")");
+    model._set("A3", "=SHEET()");
+    model._set("A4", "=SHEET(\"Nope\")");
+    model._set("A5", "=SHEET(Sheet2!A1:B2)");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"2");
+    assert_eq!(model._get_text("A2"), *"2");
+    assert_eq!(model._get_text("A3"), *"1");
+    assert_eq!(model._get_text("A4"), *"#N/A");
+    assert_eq!(model._get_text("A5"), *"2");
+}
+
+#[test]
+fn sheets_reference() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("A1", "=SHEETS(Sheet2!A1)");
+    model._set("A2", "=SHEETS(Sheet2!A1:B2)");
+    model._set("A3", "=SHEETS(1)");
+    model._set("A4", "=SHEETS(#REF!)");
+    model._set("A5", "=SHEETS(\"x\")");
+    model._set("A6", "=SHEETS(TRUE)");
+    model._set("A7", "=SHEETS()");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"1");
+    assert_eq!(model._get_text("A2"), *"1");
+    assert_eq!(model._get_text("A3"), *"#REF!");
+    assert_eq!(model._get_text("A4"), *"#REF!");
+    assert_eq!(model._get_text("A5"), *"#REF!");
+    assert_eq!(model._get_text("A6"), *"#REF!");
+    assert_eq!(model._get_text("A7"), *"2");
+}
+
+#[test]
+fn sheets_defined_name_and_table() {
+    let mut seed = new_empty_model();
+    seed.add_sheet("Sheet2").unwrap();
+    seed.workbook.tables.insert(
+        "Table1".to_string(),
+        Table {
+            name: "Table1".to_string(),
+            display_name: "Table1".to_string(),
+            sheet_name: "Sheet2".to_string(),
+            reference: "A1:B2".to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns: vec![],
+            style_info: TableStyleInfo::default(),
+            has_filters: false,
+        },
+    );
+    let mut model = Model::from_workbook(seed.workbook, "en").unwrap();
+    model
+        .new_defined_name("MyName", None, "Sheet2!$A$1")
+        .unwrap();
+    model
+        .new_defined_name("MyRange", None, "Sheet1!$A$1:$B$2")
+        .unwrap();
+    model._set("A1", "=SHEETS(MyName)");
+    model._set("A2", "=SHEETS(Table1)");
+    model._set("A3", "=SHEETS(MyRange)");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"1");
+    assert_eq!(model._get_text("A2"), *"1");
+    assert_eq!(model._get_text("A3"), *"1");
+}
+
+#[test]
+fn hidden_sheets_are_counted() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model.add_sheet("Sheet3").unwrap();
+    model.set_sheet_state(1, SheetState::Hidden).unwrap();
+    model.set_sheet_state(2, SheetState::VeryHidden).unwrap();
+    model._set("A1", "=SHEETS()");
+    model._set("A2", "=SHEET(Sheet2!A1)");
+    model._set("A3", "=SHEET(Sheet3!A1)");
+    model._set("A4", "=SHEETS(Sheet2!A1)");
+    model._set("A5", "=SHEETS(Sheet3!A1)");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"3");
+    assert_eq!(model._get_text("A2"), *"2");
+    assert_eq!(model._get_text("A3"), *"3");
+    assert_eq!(model._get_text("A4"), *"1");
+    assert_eq!(model._get_text("A5"), *"1");
 }
 
 #[test]
