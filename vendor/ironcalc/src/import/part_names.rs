@@ -1,7 +1,10 @@
 //! Resolves relationship targets to the ZIP entry names of package parts.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::io::{Read, Seek};
+
+use crate::error::XlsxError;
 
 /// Relationship targets longer than this are not followed. Part names in real
 /// packages are well under a hundred bytes, and Windows paths stop at 260; the
@@ -58,6 +61,25 @@ pub fn relationships_part(part: &str) -> String {
     }
 }
 
+/// Two or more entries spell the part, none of them by its exact name, so which one holds
+/// it cannot be told.
+#[derive(Debug)]
+pub struct AmbiguousPart(pub String);
+
+impl fmt::Display for AmbiguousPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "more than one entry spells the part {}", self.0)
+    }
+}
+
+impl std::error::Error for AmbiguousPart {}
+
+impl From<AmbiguousPart> for XlsxError {
+    fn from(error: AmbiguousPart) -> Self {
+        XlsxError::Workbook(error.to_string())
+    }
+}
+
 /// Finds the entry of one archive that holds a resolved part. Part names
 /// compare without ASCII case, and a writer may spell an entry with empty,
 /// `.` or `..` segments (`xl//comments1.xml`) that the resolved name drops.
@@ -66,28 +88,31 @@ pub struct PartEntries {
     // Built on the first part the archive lacks by its exact name: one entry
     // name per spelling, no larger than the names the archive already holds.
     // A spelling two entries share names neither, as readers disagree on
-    // which one they take.
+    // which one they take, and is an error rather than a missing part.
     by_spelling: Option<HashMap<String, Option<String>>>,
 }
 
 impl PartEntries {
     /// The name of the entry holding `part`: the entry of that exact name,
     /// else the only entry spelling it another way, else `part` itself, so
-    /// that opening it reports the part missing.
+    /// that opening it reports the part missing. Several entries spelling it
+    /// another way are an error.
     pub fn entry_name<R: Read + Seek>(
         &mut self,
         archive: &mut zip::ZipArchive<R>,
         part: &str,
-    ) -> String {
+    ) -> Result<String, AmbiguousPart> {
         if archive.by_name(part).is_ok() {
-            return part.to_string();
+            return Ok(part.to_string());
         }
         let by_spelling = self
             .by_spelling
             .get_or_insert_with(|| spellings(archive.file_names()));
-        spelling(part)
-            .and_then(|key| by_spelling.get(&key).cloned().flatten())
-            .unwrap_or_else(|| part.to_string())
+        match spelling(part).and_then(|key| by_spelling.get(&key)) {
+            Some(Some(entry)) => Ok(entry.clone()),
+            Some(None) => Err(AmbiguousPart(part.to_string())),
+            None => Ok(part.to_string()),
+        }
     }
 }
 
@@ -115,6 +140,7 @@ mod tests {
     use std::io::{Cursor, Write};
 
     use super::{relationship_part_name, relationships_part, PartEntries, MAX_TARGET_BYTES};
+    use crate::error::XlsxError;
 
     const SHEET: &str = "xl/worksheets/sheet1.xml";
 
@@ -225,11 +251,15 @@ mod tests {
         let mut archive = archive_of(&["xl//comments1.xml", "xl/comments1.xml"]);
         let mut entries = PartEntries::default();
         assert_eq!(
-            entries.entry_name(&mut archive, "xl/comments1.xml"),
+            entries
+                .entry_name(&mut archive, "xl/comments1.xml")
+                .unwrap(),
             "xl/comments1.xml"
         );
         assert_eq!(
-            entries.entry_name(&mut archive, "xl//comments1.xml"),
+            entries
+                .entry_name(&mut archive, "xl//comments1.xml")
+                .unwrap(),
             "xl//comments1.xml"
         );
     }
@@ -247,12 +277,16 @@ mod tests {
             ("xl/tables/table1.xml", "xl/./Tables/../tables/Table1.XML"),
             ("xl/Worksheets/Sheet1.xml", "xl/worksheets/sheet1.xml"),
         ] {
-            assert_eq!(entries.entry_name(&mut archive, part), entry, "{part}");
+            assert_eq!(
+                entries.entry_name(&mut archive, part).unwrap(),
+                entry,
+                "{part}"
+            );
         }
     }
 
     #[test]
-    fn a_spelling_two_entries_share_or_one_above_the_root_names_no_entry() {
+    fn a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry() {
         let mut archive = archive_of(&[
             "xl//comments1.xml",
             "XL/comments1.xml",
@@ -260,8 +294,13 @@ mod tests {
             "xl/../../y.xml",
         ]);
         let mut entries = PartEntries::default();
-        for part in ["xl/comments1.xml", "x.xml", "y.xml"] {
-            assert_eq!(entries.entry_name(&mut archive, part), part);
+        let error: XlsxError = entries
+            .entry_name(&mut archive, "xl/comments1.xml")
+            .unwrap_err()
+            .into();
+        assert!(error.to_string().contains("xl/comments1.xml"), "{error}");
+        for part in ["x.xml", "y.xml"] {
+            assert_eq!(entries.entry_name(&mut archive, part).unwrap(), part);
         }
     }
 
@@ -273,9 +312,12 @@ mod tests {
         let mut archive = archive_of(&[&at_cap, &past_cap]);
         let mut entries = PartEntries::default();
         let part = format!("x/{}", "a".repeat(MAX_TARGET_BYTES - 3));
-        assert_eq!(entries.entry_name(&mut archive, &part), at_cap);
+        assert_eq!(entries.entry_name(&mut archive, &part).unwrap(), at_cap);
         let part = format!("y/{}", "a".repeat(MAX_TARGET_BYTES - 2));
-        assert_eq!(entries.entry_name(&mut archive, &part), part);
-        assert_eq!(entries.entry_name(&mut archive, &past_cap), past_cap);
+        assert_eq!(entries.entry_name(&mut archive, &part).unwrap(), part);
+        assert_eq!(
+            entries.entry_name(&mut archive, &past_cap).unwrap(),
+            past_cap
+        );
     }
 }
