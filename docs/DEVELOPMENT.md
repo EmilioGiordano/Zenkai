@@ -28,6 +28,40 @@ PDFs from a development build, build the host and put the pinned DLL next to the
 powershell -File packaging\windows\fetch-pdfium.ps1 -Destination target\release
 ```
 
+## Build and run on Linux and macOS
+
+Requirements: rustup. On Linux, install the GPUI system packages:
+
+```sh
+sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev \
+  libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig1-dev \
+  libfreetype-dev libvulkan1
+```
+
+On macOS, install Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`
+if `xcrun -sdk macosx metal --version` fails).
+
+Then, on any platform:
+
+```sh
+cargo build --release -p zenkai -p zenkai-mcp -p zenkai-pdf-host -p zenkai-values-host -j 4
+./target/release/zenkai                    # empty workbook
+./target/release/zenkai path/to/book.xlsx  # open a file
+```
+
+`-j 4` keeps the first build (GPUI is large) from saturating the machine; drop it on a
+dedicated build box. The release binary is `target/release/zenkai`. Run from there, it is
+not in the install layout (see Packaging), so the updater stays off and Check for Updates opens
+the Releases page.
+
+PDFs are read by `zenkai-pdf-host`, a separate process, so a crash inside pdfium cannot take
+Zenkai down. It and the PDF library are loaded from the folder of `zenkai` only. Without either,
+everything else works and the PDF tab says the viewer is unavailable. To read PDFs from a
+development build, build the host and put the library next to the exe.
+
+PDFs do not open (see #269). There is no updater, no tray behavior, and Check for Updates
+opens the Releases page.
+
 ## Agents over MCP
 
 Zenkai can let an MCP client, such as Claude Code, read and edit the workbook that is open,
