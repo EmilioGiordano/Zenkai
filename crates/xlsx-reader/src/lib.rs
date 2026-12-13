@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::types::Workbook;
-use ironcalc::import::PartEntries;
+use ironcalc::import::{PartEntries, relationship_part_name};
 
 pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
@@ -76,9 +76,14 @@ pub struct OpenedBook {
 }
 
 // Parts the model never uses and IronCalc's importer never parses are never
-// decompressed; the caller still learns about them through `inspect`.
+// decompressed; the caller still learns about them through `inspect`. The entry is judged
+// by the part it spells once empty, `.` and `..` segments are applied, as the importer
+// finds it: `xl/media/../theme/theme1.xml` is the theme. One that spells no part is kept.
 pub fn skipped_part(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+    let Some(part) = relationship_part_name("", name, None) else {
+        return false;
+    };
+    let part = part.to_ascii_lowercase();
     [
         "xl/pivotcache/",
         "xl/pivottables/",
@@ -87,7 +92,7 @@ pub fn skipped_part(name: &str) -> bool {
         "xl/media/",
     ]
     .iter()
-    .any(|prefix| name.starts_with(prefix))
+    .any(|prefix| part.starts_with(prefix))
 }
 
 // Builds the same workbook as IronCalc's `load_from_xlsx_bytes`. The zip is read
