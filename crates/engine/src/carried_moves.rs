@@ -91,40 +91,58 @@ impl MoveTaken {
 }
 
 // What each row or column move took, for the undo and redo of that move. The entries line
-// up with the steps that move rows or columns in the model's own history: the moves of one
-// step are joined into one entry (`join_since`), and only a new edit empties the redo side.
+// up with the steps that move rows or columns in the model's own history: the moves made
+// while a step is open are folded into one entry as they come, and only a new edit empties
+// the redo side.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Moves {
     undone: Vec<MoveTaken>,
     redone: Vec<MoveTaken>,
+    // The count of entries when the open step began. Folding each move in as it comes keeps
+    // one snapshot per sheet for the whole step, however many moves it makes.
+    step_from: Option<usize>,
 }
 
 impl Moves {
     pub(crate) fn push(&mut self, taken: MoveTaken) {
         self.redone.clear();
-        self.undone.push(taken);
+        if self.step_entry().is_some()
+            && let Some(entry) = self.undone.last_mut()
+        {
+            *entry = std::mem::take(entry).followed_by(taken);
+        } else {
+            self.undone.push(taken);
+        }
+    }
+
+    // The entry the open step has made so far, if it has moved anything yet.
+    fn step_entry(&self) -> Option<&MoveTaken> {
+        let from = self.step_from?;
+        self.undone.get(from..)?.last()
+    }
+
+    // Whether the open step already holds what the sheet's tables were when it began, so a
+    // later move of the step has no need to copy them.
+    pub(crate) fn step_holds_tables_of(&self, sheet_id: u32) -> bool {
+        self.step_entry()
+            .is_some_and(|entry| entry.tables.iter().any(|(id, _)| *id == sheet_id))
     }
 
     pub(crate) fn redo_emptied(&mut self) {
         self.redone.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         self.undone.len()
     }
 
-    // The moves made since there were `since` entries are one step of the model, so its
-    // undo gives back what the first of them found.
-    pub(crate) fn join_since(&mut self, since: usize) {
-        if self.undone.len() <= since + 1 {
-            return;
-        }
-        let joined = self
-            .undone
-            .split_off(since)
-            .into_iter()
-            .reduce(MoveTaken::followed_by);
-        self.undone.extend(joined);
+    pub(crate) fn open_step(&mut self) {
+        self.step_from = Some(self.undone.len());
+    }
+
+    pub(crate) fn close_step(&mut self) {
+        self.step_from = None;
     }
 
     pub(crate) fn pop(&mut self, step: HistoryStep) -> Option<MoveTaken> {
@@ -197,5 +215,36 @@ impl Restored {
             sheet.retain(|_, count| *count > 0);
         }
         counts.retain(|_, sheet| !sheet.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MoveTaken, Moves};
+    use crate::table_shift::SheetTables;
+
+    fn tables_of(sheet_id: u32) -> MoveTaken {
+        MoveTaken {
+            tables: vec![(
+                sheet_id,
+                Some(SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                }),
+            )],
+            ..MoveTaken::default()
+        }
+    }
+
+    #[test]
+    fn only_the_open_step_holds_the_tables_it_took() {
+        let mut moves = Moves::default();
+        moves.push(tables_of(1));
+        moves.open_step();
+        assert!(!moves.step_holds_tables_of(1));
+        moves.push(tables_of(2));
+        assert!(moves.step_holds_tables_of(2));
+        assert!(!moves.step_holds_tables_of(1));
+        moves.close_step();
+        assert!(!moves.step_holds_tables_of(2));
     }
 }
