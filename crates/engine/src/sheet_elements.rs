@@ -563,7 +563,8 @@ impl Elements {
 
     // The note parts the relationships point at, as the package was read. Kept only when
     // nothing else points into the relationships but the legacyDrawing that shows them and
-    // the sheet's tables.
+    // the tables tableParts lists: a table the relationships hold beside them is loaded too,
+    // and only listed tables shift with a move.
     pub fn notes_read(&mut self, parts: &NoteParts) {
         let Linked::Kept { elements, .. } = &self.linked else {
             return;
@@ -575,6 +576,7 @@ impl Elements {
         };
         if drawing.name != "legacyDrawing"
             || relationship_id(&drawing.xml).as_deref() != Some(parts.drawing_id.as_str())
+            || !same_ids(&self.table_part_rel_ids(), &parts.table_ids)
         {
             return;
         }
