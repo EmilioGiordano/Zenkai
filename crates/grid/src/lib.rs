@@ -28,8 +28,9 @@ pub use center_runs::{CenterRun, RunCell, RunsWindow, StartedRun, window_runs};
 pub use fill_handle::{FillFeedback, FillGesture};
 pub use filter_button::FilterBar;
 pub use grid::{
-    Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, MAX_TYPED_PREVIEW_CELLS,
-    MenuTarget, PainterMode, Selection, SheetView, ViewState, cached_ranges, step, typed_preview,
+    Direction, EditMode, Editor, Grid, GridCell, GridEvent, Hidden, LineResize,
+    MAX_TYPED_PREVIEW_CELLS, MenuTarget, PainterMode, Selection, SheetView, SizeTip, ViewState,
+    cached_ranges, step, typed_preview,
 };
 pub use header_select::{spans_all_columns, spans_all_rows};
 pub use layout::Layout;
