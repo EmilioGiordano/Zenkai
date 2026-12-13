@@ -1203,3 +1203,66 @@ fn test_multibyte_rgb_color_is_absent() {
     assert_eq!(workbook.worksheets[0].color, Color::None);
     assert_eq!(workbook.styles.fonts[0].color, Color::None);
 }
+
+fn example_with_entries(rename: &[(&str, &str)], remove: &[&str]) -> Vec<u8> {
+    let bytes = fs::read("tests/example.xlsx").unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        if remove.contains(&name.as_str()) {
+            continue;
+        }
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        let name = rename
+            .iter()
+            .find(|(from, _)| *from == name)
+            .map_or(name, |(_, to)| to.to_string());
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &body).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn test_parts_read_by_name_load_under_another_spelling() {
+    let expected =
+        load_from_xlsx_bytes(&example_with_entries(&[], &[]), "home", "en", "UTC").unwrap();
+    assert!(!expected.shared_strings.is_empty());
+    let spellings: [&[(&str, &str)]; 4] = [
+        &[("xl/sharedStrings.xml", "xl/SharedStrings.xml")],
+        &[("xl/styles.xml", "XL/Styles.xml")],
+        &[
+            ("xl/workbook.xml", "xl//workbook.xml"),
+            ("xl/_rels/workbook.xml.rels", "xl/./_rels/Workbook.xml.rels"),
+        ],
+        &[
+            ("docProps/core.xml", "docProps/Core.xml"),
+            ("docProps/app.xml", "docProps//app.xml"),
+        ],
+    ];
+    for spelling in spellings {
+        let bytes = example_with_entries(spelling, &[]);
+        let workbook = load_from_xlsx_bytes(&bytes, "home", "en", "UTC").unwrap();
+        assert!(workbook == expected, "{spelling:?}");
+    }
+}
+
+#[test]
+fn test_missing_workbook_parts_still_fail_the_import() {
+    for missing in [
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/styles.xml",
+    ] {
+        let bytes = example_with_entries(&[], &[missing]);
+        assert!(
+            load_from_xlsx_bytes(&bytes, "home", "en", "UTC").is_err(),
+            "{missing}"
+        );
+    }
+}
