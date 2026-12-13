@@ -21,10 +21,9 @@ const PKG_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relations
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    InsertRows { at: u32, count: u32 },
-    DeleteRows { at: u32, count: u32 },
-    InsertCols { at: u16, count: u16 },
-    DeleteCols { at: u16, count: u16 },
+    Move(LineOp),
+    // Two moves in one undo step, as an insert or delete over several whole lines makes.
+    Joined(LineOp, LineOp),
     Undo,
     Redo,
 }
@@ -257,6 +256,24 @@ fn read_part(path: &Path, entry: &str) -> Option<String> {
     Some(text)
 }
 
+fn run_move(book: &mut Workbook, op: LineOp) {
+    let sheet = SheetId(0);
+    match (op.axis, op.change) {
+        (LineAxis::Row, LineChange::Insert) => book
+            .insert_rows(sheet, RowIdx::new(op.at).unwrap(), op.count)
+            .unwrap(),
+        (LineAxis::Row, LineChange::Delete) => book
+            .delete_rows(sheet, RowIdx::new(op.at).unwrap(), op.count)
+            .unwrap(),
+        (LineAxis::Column, LineChange::Insert) => book
+            .insert_columns(sheet, ColIdx::new(op.at as u16).unwrap(), op.count as u16)
+            .unwrap(),
+        (LineAxis::Column, LineChange::Delete) => book
+            .delete_columns(sheet, ColIdx::new(op.at as u16).unwrap(), op.count as u16)
+            .unwrap(),
+    }
+}
+
 fn verify_saved_matches_model(
     book: &Workbook,
     path: &Path,
@@ -325,12 +342,31 @@ fn safe_step_strategy() -> impl Strategy<Value = SafeStep> {
     ]
 }
 
+fn line_op(axis: LineAxis, change: LineChange, at: u32, count: u32) -> LineOp {
+    LineOp {
+        axis,
+        change,
+        at,
+        count,
+    }
+}
+
+fn any_move_strategy() -> impl Strategy<Value = LineOp> {
+    use LineAxis::{Column, Row};
+    use LineChange::{Delete, Insert};
+    prop_oneof![
+        4 => (0u32..14, 1u32..4).prop_map(|(at, count)| line_op(Row, Insert, at, count)),
+        4 => (0u32..14, 1u32..3).prop_map(|(at, count)| line_op(Row, Delete, at, count)),
+        3 => (0u32..8, 1u32..3).prop_map(|(at, count)| line_op(Column, Insert, at, count)),
+        3 => (0u32..8, 1u32..3).prop_map(|(at, count)| line_op(Column, Delete, at, count)),
+    ]
+}
+
 fn any_step_strategy() -> impl Strategy<Value = Step> {
     prop_oneof![
-        4 => (0u32..14, 1u32..4).prop_map(|(at, count)| Step::InsertRows { at, count }),
-        4 => (0u32..14, 1u32..3).prop_map(|(at, count)| Step::DeleteRows { at, count }),
-        3 => (0u16..8, 1u16..3).prop_map(|(at, count)| Step::InsertCols { at, count }),
-        3 => (0u16..8, 1u16..3).prop_map(|(at, count)| Step::DeleteCols { at, count }),
+        14 => any_move_strategy().prop_map(Step::Move),
+        4 => (any_move_strategy(), any_move_strategy())
+            .prop_map(|(first, then)| Step::Joined(first, then)),
         2 => Just(Step::Undo),
         1 => Just(Step::Redo),
     ]
@@ -357,7 +393,6 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
                 let path = dir.path().join("safe_prop.xlsx");
                 write_table_book(&path);
                 let mut book = open_xlsx(&path).unwrap().workbook;
-                let sheet = SheetId(0);
                 let mut history = vec![ModelTable::initial()];
                 let mut redo: Vec<ModelTable> = Vec::new();
 
@@ -457,28 +492,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
                         _ => None,
                     };
                     if let Some(op) = op {
-                        match (op.axis, op.change) {
-                            (LineAxis::Row, LineChange::Insert) => book
-                                .insert_rows(sheet, RowIdx::new(op.at).unwrap(), op.count)
-                                .unwrap(),
-                            (LineAxis::Row, LineChange::Delete) => book
-                                .delete_rows(sheet, RowIdx::new(op.at).unwrap(), op.count)
-                                .unwrap(),
-                            (LineAxis::Column, LineChange::Insert) => book
-                                .insert_columns(
-                                    sheet,
-                                    ColIdx::new(op.at as u16).unwrap(),
-                                    op.count as u16,
-                                )
-                                .unwrap(),
-                            (LineAxis::Column, LineChange::Delete) => book
-                                .delete_columns(
-                                    sheet,
-                                    ColIdx::new(op.at as u16).unwrap(),
-                                    op.count as u16,
-                                )
-                                .unwrap(),
-                        }
+                        run_move(&mut book, op);
                         history.push(cur.apply(op).unwrap());
                         redo.clear();
                     }
@@ -509,6 +523,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
 fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
     let shifted = AtomicUsize::new(0);
     let dropped = AtomicUsize::new(0);
+    let joined = AtomicUsize::new(0);
 
     let config = ProptestConfig {
         cases: 40,
@@ -522,59 +537,30 @@ fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
             let path = dir.path().join("mixed_prop.xlsx");
             write_table_book(&path);
             let mut book = open_xlsx(&path).unwrap().workbook;
-            let sheet = SheetId(0);
             let mut history: Vec<Option<ModelTable>> = vec![Some(ModelTable::initial())];
             let mut redo: Vec<Option<ModelTable>> = Vec::new();
 
             for step in steps {
                 let current = history.last().unwrap().clone();
                 match step {
-                    Step::InsertRows { at, count } => {
-                        book.insert_rows(sheet, RowIdx::new(at).unwrap(), count)
-                            .unwrap();
-                        let op = LineOp {
-                            axis: LineAxis::Row,
-                            change: LineChange::Insert,
-                            at,
-                            count,
-                        };
+                    Step::Move(op) => {
+                        run_move(&mut book, op);
                         history.push(current.and_then(|t| t.apply(op)));
                         redo.clear();
                     }
-                    Step::DeleteRows { at, count } => {
-                        book.delete_rows(sheet, RowIdx::new(at).unwrap(), count)
-                            .unwrap();
-                        let op = LineOp {
-                            axis: LineAxis::Row,
-                            change: LineChange::Delete,
-                            at,
-                            count,
-                        };
-                        history.push(current.and_then(|t| t.apply(op)));
-                        redo.clear();
-                    }
-                    Step::InsertCols { at, count } => {
-                        book.insert_columns(sheet, ColIdx::new(at).unwrap(), count)
-                            .unwrap();
-                        let op = LineOp {
-                            axis: LineAxis::Column,
-                            change: LineChange::Insert,
-                            at: u32::from(at),
-                            count: u32::from(count),
-                        };
-                        history.push(current.and_then(|t| t.apply(op)));
-                        redo.clear();
-                    }
-                    Step::DeleteCols { at, count } => {
-                        book.delete_columns(sheet, ColIdx::new(at).unwrap(), count)
-                            .unwrap();
-                        let op = LineOp {
-                            axis: LineAxis::Column,
-                            change: LineChange::Delete,
-                            at: u32::from(at),
-                            count: u32::from(count),
-                        };
-                        history.push(current.and_then(|t| t.apply(op)));
+                    Step::Joined(first, then) => {
+                        book.as_one_undo_step(|book| {
+                            run_move(book, first);
+                            run_move(book, then);
+                            Ok(())
+                        })
+                        .unwrap();
+                        joined.fetch_add(1, Ordering::Relaxed);
+                        history.push(
+                            current
+                                .and_then(|t| t.apply(first))
+                                .and_then(|t| t.apply(then)),
+                        );
                         redo.clear();
                     }
                     Step::Undo => {
@@ -602,13 +588,15 @@ fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
         })
         .unwrap();
 
-    let (sh, dr) = (
+    let (sh, dr, jo) = (
         shifted.load(Ordering::Relaxed),
         dropped.load(Ordering::Relaxed),
+        joined.load(Ordering::Relaxed),
     );
     let _ = writeln!(
         std::io::stderr(),
-        "table_shift_property (mixed): shifted={sh} dropped={dr}"
+        "table_shift_property (mixed): shifted={sh} dropped={dr} joined={jo}"
     );
     assert!(dr >= 5, "dropped={dr}");
+    assert!(jo >= 10, "joined={jo}");
 }
