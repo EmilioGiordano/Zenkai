@@ -102,3 +102,26 @@ fn simple_table() {
         "SUBTOTAL(109,'Sheet One'!$A$2:$A$3)"
     );
 }
+
+#[test]
+fn table_named_like_a_cell() {
+    let worksheets = vec!["Sheet One".to_string()];
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 1,
+        column: 5,
+    };
+
+    let t = parser.parse("SUM(Tbl1[Qty])+Tbl1", &cell_reference);
+    assert_eq!(
+        to_english_localized_string(&t, &cell_reference),
+        "SUM($B$2:$B$4)+TBL1"
+    );
+    let t = parser.parse("SUM(Tbl1[[#Data],[Qty]])", &cell_reference);
+    assert_eq!(
+        to_english_localized_string(&t, &cell_reference),
+        "SUM($B$2:$B$4)"
+    );
+}

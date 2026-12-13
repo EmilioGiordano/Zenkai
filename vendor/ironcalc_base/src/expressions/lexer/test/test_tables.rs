@@ -71,3 +71,19 @@ fn table_totals_no_reference() {
     );
     assert_eq!(lx.next_token(), EOF);
 }
+
+#[test]
+fn table_named_like_a_cell() {
+    let mut lx = new_lexer("Tbl1[[#Data],[Qty]]+Tbl1");
+    assert_eq!(
+        lx.next_token(),
+        StructuredReference {
+            table_name: "Tbl1".to_string(),
+            specifier: Some(TableSpecifier::Data),
+            table_reference: Some(TableReference::ColumnReference("Qty".to_string()))
+        }
+    );
+    assert!(matches!(lx.next_token(), Addition(_)));
+    assert!(matches!(lx.next_token(), Reference { .. }));
+    assert_eq!(lx.next_token(), EOF);
+}
