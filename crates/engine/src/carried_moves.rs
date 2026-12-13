@@ -217,3 +217,34 @@ impl Restored {
         counts.retain(|_, sheet| !sheet.is_empty());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{MoveTaken, Moves};
+    use crate::table_shift::SheetTables;
+
+    fn tables_of(sheet_id: u32) -> MoveTaken {
+        MoveTaken {
+            tables: vec![(
+                sheet_id,
+                Some(SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                }),
+            )],
+            ..MoveTaken::default()
+        }
+    }
+
+    #[test]
+    fn only_the_open_step_holds_the_tables_it_took() {
+        let mut moves = Moves::default();
+        moves.push(tables_of(1));
+        moves.open_step();
+        assert!(!moves.step_holds_tables_of(1));
+        moves.push(tables_of(2));
+        assert!(moves.step_holds_tables_of(2));
+        assert!(!moves.step_holds_tables_of(1));
+        moves.close_step();
+        assert!(!moves.step_holds_tables_of(2));
+    }
+}
