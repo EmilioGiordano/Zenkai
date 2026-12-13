@@ -1048,6 +1048,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Stands on its own. Tests: `arguments`, `sheet`, `sheets_reference`,
   `sheets_defined_name_and_table` and `hidden_sheets_are_counted` in
   `src/test/test_cell_info_n_sheets.rs`.
+- `SHEET` and `SHEETS` take their argument as a reference (Vector signature, scalar
+  result), so an xlsx import no longer adds `@` to it, and both read through an `@`
+  already stored. Depends on the entry above. Tests: `imported_reference_arguments`,
+  `explicit_intersection_argument`, `sheets_over_a_range_is_not_a_dynamic_array` and
+  `sheets_counts_every_sheet_a_span_covers` in `src/test/test_cell_info_n_sheets.rs`,
+  `sheet_functions_take_a_reference` in `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
 
 Zenkai-only, not for upstream:
 
