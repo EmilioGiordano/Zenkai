@@ -246,6 +246,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/part_names.rs`, and `comments_load_from_an_entry_spelled_another_way` and
   `relationships_spelled_another_way_than_their_sheet_still_load` in
   `src/import/worksheets.rs`.
+- The parts the importer reads by a fixed name, `xl/workbook.xml` with its relationships,
+  `xl/sharedStrings.xml`, `xl/styles.xml` and `docProps/core.xml` and `docProps/app.xml`,
+  are found through `PartEntries` too, so an entry such as `xl/SharedStrings.xml` or
+  `xl//workbook.xml` loads instead of reading as no shared strings, which emptied every text
+  cell without an error, or failing the file. A part the archive lacks under every spelling
+  is missing as before: the workbook, its relationships and the styles still fail the import
+  (`src/import/mod.rs`, `src/import/metadata.rs`, `src/import/shared_strings.rs`,
+  `src/import/styles.rs`, `src/import/workbook.rs`). Depends on the patch above. Tests:
+  `test_parts_read_by_name_load_under_another_spelling` and
+  `test_missing_workbook_parts_still_fail_the_import` in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
