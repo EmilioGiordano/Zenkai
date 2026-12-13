@@ -748,9 +748,31 @@ pub fn defaults() -> Vec<Binding> {
 // Excel for Mac turns the filter on and off with Cmd+Shift+F.
 fn macos_defaults() -> Vec<Binding> {
     if cfg!(target_os = "macos") {
-        bind("cmd-shift-f", ToggleAutoFilter, GRID)
-            .into_iter()
-            .collect()
+        [
+            // Clipboard
+            bind("cmd-c", Copy, CONTEXT),
+            bind("cmd-x", Cut, CONTEXT),
+            bind("cmd-v", Paste, CONTEXT),
+            // Undo/Redo
+            bind("cmd-z", Undo, CONTEXT),
+            bind("cmd-y", Redo, CONTEXT),
+            // File
+            bind("cmd-n", NewWorkbook, CONTEXT),
+            bind("cmd-o", Open, CONTEXT),
+            // Select all
+            bind("cmd-a", SelectAll, GRID),
+            // Find
+            bind("cmd-f", Find, CONTEXT),
+            // Bold/Italic/Underline
+            bind("cmd-b", ToggleBold, CONTEXT),
+            bind("cmd-i", ToggleItalic, CONTEXT),
+            bind("cmd-u", ToggleUnderline, CONTEXT),
+            // Existing filter
+            bind("cmd-shift-f", ToggleAutoFilter, GRID),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     } else {
         Vec::new()
     }
