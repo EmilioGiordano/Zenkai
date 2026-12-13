@@ -1718,6 +1718,61 @@ mod tests {
         assert_eq!(header.notes(), None);
     }
 
+    const NOTES_AND_TABLES: &str = concat!(
+        r#"<legacyDrawing r:id="rId1"/>"#,
+        r#"<tableParts count="2"><tablePart r:id="rId2"/><tablePart r:id="rId3"/></tableParts>"#
+    );
+
+    fn noted_beside_tables() -> Elements {
+        let mut sheet = elements(NOTES_AND_TABLES);
+        sheet.links_read(&known(&[
+            SheetLink::Comments,
+            SheetLink::Drawing,
+            SheetLink::Table,
+        ]));
+        sheet.notes_read(&note_parts("rId1"));
+        sheet
+    }
+
+    fn table_ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn notes_beside_tables_move_with_their_cells_while_every_table_shifts() {
+        let mut sheet = noted_beside_tables();
+        let read = sheet.notes().unwrap().print();
+        let before = sheet
+            .moved_keeping_tables(rows_from(1), &table_ids(&["rId3", "rId2"]))
+            .unwrap();
+        assert_eq!(before.notes().unwrap().print(), read);
+        assert_eq!(sheet.relationships(), Relationships::Kept);
+        assert_ne!(sheet.notes().unwrap().print(), read);
+        assert_eq!(written(&sheet), NOTES_AND_TABLES);
+        assert_eq!(
+            sheet.moved_elsewhere_with_tables(true, &table_ids(&["rId2", "rId3"])),
+            None
+        );
+        assert!(sheet.notes().is_some());
+    }
+
+    #[test]
+    fn notes_beside_a_table_a_move_drops_go_with_it() {
+        let mut one_left = noted_beside_tables();
+        one_left.moved_keeping_tables(rows_from(1), &table_ids(&["rId2"]));
+        assert_eq!(one_left.relationships(), Relationships::TablesOnly);
+        assert_eq!(one_left.notes(), None);
+        let mut none_left = noted_beside_tables();
+        none_left.moved_keeping_tables(rows_from(1), &[]);
+        assert_eq!(none_left.relationships(), Relationships::Dropped);
+        assert_eq!(none_left.notes(), None);
+        // Tables the carried layer cannot shift move through `moved`.
+        let mut unmanaged = noted_beside_tables();
+        unmanaged.moved(rows_from(1));
+        assert_eq!(unmanaged.relationships(), Relationships::Dropped);
+        assert_eq!(unmanaged.notes(), None);
+    }
+
     #[test]
     fn notes_go_with_relationships_a_move_elsewhere_drops() {
         let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);

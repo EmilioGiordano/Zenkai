@@ -376,13 +376,26 @@ mod tests {
     }
 
     #[test]
-    fn notes_beside_anything_else_are_not_read() {
+    fn notes_beside_tables_are_read() {
         let with_table = format!(
             "{}{}",
             noted(),
             relationship(3, "table", "../tables/table1.xml")
         );
-        assert_eq!(notes_of(&entries(rels(&with_table)), &NOTES), None);
+        let mut links = NOTES.to_vec();
+        links.push(SheetLink::Table);
+        let parts = notes_of(&entries(rels(&with_table)), &links).unwrap();
+        assert_eq!(parts.drawing_id, "rId1");
+    }
+
+    #[test]
+    fn notes_beside_anything_but_tables_are_not_read() {
+        let with_chart = format!(
+            "{}{}",
+            noted(),
+            relationship(3, "chart", "../charts/chart1.xml")
+        );
+        assert_eq!(notes_of(&entries(rels(&with_chart)), &NOTES), None);
         let printer = format!(
             "{}{}",
             noted(),
