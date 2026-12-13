@@ -228,6 +228,8 @@ mod whole_line_edit_paths;
 mod whole_line_insert_paths;
 #[cfg(test)]
 mod whole_line_paths;
+#[cfg(test)]
+mod whole_line_table_paths;
 mod workbooks;
 use crate::job_pill::{JobPill, LongJob, SHOW_AFTER};
 use gpui_kit::component::Icon;
