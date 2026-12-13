@@ -455,6 +455,34 @@ fn a_part_spelled_through_a_skipped_folder_is_still_checked() {
     }
 }
 
+// A relationship can name a part inside a folder the readers skip; the importer still parses
+// it, so the walk before IronCalc's reader checks it like any other part it loads.
+#[test]
+fn a_table_inside_a_skipped_folder_is_still_checked() {
+    let table = format!(
+        r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:A2">{}{}</table>"#,
+        "<x>".repeat(1_000),
+        "</x>".repeat(1_000)
+    );
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../media/table1.xml"/></Relationships>"#;
+    let base = workbook_with_sheet(&sheet(r#"<c r="A1"><v>1</v></c>"#));
+    let bytes = with_extra_part(
+        with_extra_part(base, "xl/worksheets/_rels/sheet1.xml.rels", rels),
+        "xl/media/table1.xml",
+        &table,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    std::fs::write(&path, bytes).unwrap();
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let error = open_xlsx_with(&path, reader).err();
+        assert!(
+            matches!(&error, Some(EngineError::Unsafe(reason)) if reason.contains("nests elements deeper")),
+            "{reader:?}: {error:?}"
+        );
+    }
+}
+
 #[test]
 fn long_operator_chain_is_rejected_not_a_stack_overflow() {
     let cell = format!(r#"<c r="A1"><f>{}1</f></c>"#, "1+".repeat(20_000));
