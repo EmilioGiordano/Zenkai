@@ -15,8 +15,6 @@ const NOTE_PART: &str = "xl/comments1.xml";
 const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
 const HEADERS: [&str; 3] = ["Name", "Qty", "Price"];
 const OPENED: &str = "B4:D6";
-// A save reports a dropped note's legacy drawing as images too.
-const NOTE_DROPS: [Unsupported; 2] = [Unsupported::Images, Unsupported::Comments];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Beside {
@@ -24,7 +22,8 @@ enum Beside {
     Note,
 }
 
-// The table spans B4:D6 under HEADERS; with `Beside::Note`, F2 holds a note beside it.
+// The table spans B4:D6 under HEADERS; with `Beside::Note`, G3 holds a note beside it, on
+// no line the cases delete.
 fn source(dir: &Path, beside: Beside) -> PathBuf {
     let path = dir.join("source.xlsx");
     let mut source = Source::new();
@@ -39,7 +38,7 @@ fn source(dir: &Path, beside: Beside) -> PathBuf {
     }
     sheet.add_table(3, 1, 5, 3, &Table::new()).unwrap();
     if beside == Beside::Note {
-        sheet.insert_note(1, 5, &Note::new("beside")).unwrap();
+        sheet.insert_note(2, 6, &Note::new("beside")).unwrap();
     }
     source.save(&path).unwrap();
     path
@@ -106,20 +105,14 @@ fn assert_table_at(app: &mut Harness<'_>, saved: &Saved, reference: &str) {
     );
 }
 
-// Beside a table a moved note is dropped and reported (#247); Undo brings it back.
-fn assert_state(
-    app: &mut Harness<'_>,
-    dir: &Path,
-    reference: &str,
-    beside: Beside,
-    dropped: &[Unsupported],
-) {
+// Beside a table a moved note moves with its cell and the save writes both (#517).
+fn assert_state(app: &mut Harness<'_>, dir: &Path, reference: &str, beside: Beside) {
     let name = format!("check-{}.xlsx", reference.replace(':', "-"));
     let saved = save(app, &dir.join(name), SaveTarget::Copy);
     assert_table_at(app, &saved, reference);
-    assert_eq!(saved.dropped, dropped);
+    assert_eq!(saved.dropped, []);
     let sheet = part(&saved.bytes, SHEET_PART).expect("the sheet is written");
-    let kept = beside == Beside::Note && !dropped.contains(&Unsupported::Comments);
+    let kept = beside == Beside::Note;
     assert_eq!(sheet.contains("<legacyDrawing "), kept, "{sheet}");
     if kept {
         let note = part(&saved.bytes, NOTE_PART).expect("the note is written");
@@ -149,11 +142,7 @@ fn undo_and_redo_each_case(cx: &mut TestAppContext, beside: Beside) {
     let dir = tempfile::tempdir().unwrap();
     let book = open_xlsx(&source(dir.path(), beside)).unwrap().workbook;
     let mut app = Harness::open(cx, book);
-    let moved_drops: &[Unsupported] = match beside {
-        Beside::Nothing => &[],
-        Beside::Note => &NOTE_DROPS,
-    };
-    assert_state(&mut app, dir.path(), OPENED, beside, &[]);
+    assert_state(&mut app, dir.path(), OPENED, beside);
     for (axis, change, moved_to) in CASES {
         let areas = match axis {
             LineAxis::Row => [rows(2), rows(9)],
@@ -161,13 +150,13 @@ fn undo_and_redo_each_case(cx: &mut TestAppContext, beside: Beside) {
         };
         app.select_areas(&[&areas[0], &areas[1]]);
         edit_lines(&mut app, axis, change);
-        assert_state(&mut app, dir.path(), moved_to, beside, moved_drops);
+        assert_state(&mut app, dir.path(), moved_to, beside);
         app.undo();
-        assert_state(&mut app, dir.path(), OPENED, beside, &[]);
+        assert_state(&mut app, dir.path(), OPENED, beside);
         app.dispatch(actions::Redo);
-        assert_state(&mut app, dir.path(), moved_to, beside, moved_drops);
+        assert_state(&mut app, dir.path(), moved_to, beside);
         app.undo();
-        assert_state(&mut app, dir.path(), OPENED, beside, &[]);
+        assert_state(&mut app, dir.path(), OPENED, beside);
     }
 }
 
@@ -204,7 +193,7 @@ fn several_whole_lines_around_a_table_survive_a_save_and_reopen_after_undo(
     edit_lines(&mut app, LineAxis::Row, LineChange::Insert);
     let edited = dir.path().join("edited.xlsx");
     let saved = save(&mut app, &edited, SaveTarget::Document);
-    assert_eq!(saved.dropped, NOTE_DROPS);
+    assert_eq!(saved.dropped, []);
     assert_table_at(&mut app, &saved, "B5:D7");
 
     reopen(&mut app, &edited);
