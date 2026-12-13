@@ -12,8 +12,11 @@ use crate::documents::Documents;
 
 const TABLE_PART: &str = "xl/tables/table1.xml";
 const NOTE_PART: &str = "xl/comments1.xml";
+const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
 const HEADERS: [&str; 3] = ["Name", "Qty", "Price"];
 const OPENED: &str = "B4:D6";
+// A save reports a dropped note's legacy drawing as images too.
+const NOTE_DROPS: [Unsupported; 2] = [Unsupported::Images, Unsupported::Comments];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Beside {
@@ -115,10 +118,11 @@ fn assert_state(
     let saved = save(app, &dir.join(name), SaveTarget::Copy);
     assert_table_at(app, &saved, reference);
     assert_eq!(saved.dropped, dropped);
-    let note = part(&saved.bytes, NOTE_PART);
+    let sheet = part(&saved.bytes, SHEET_PART).expect("the sheet is written");
     let kept = beside == Beside::Note && !dropped.contains(&Unsupported::Comments);
-    assert_eq!(note.is_some(), kept, "{note:?}");
-    if let Some(note) = note {
+    assert_eq!(sheet.contains("<legacyDrawing "), kept, "{sheet}");
+    if kept {
+        let note = part(&saved.bytes, NOTE_PART).expect("the note is written");
         assert!(note.contains("beside"), "{note}");
     }
 }
@@ -147,7 +151,7 @@ fn undo_and_redo_each_case(cx: &mut TestAppContext, beside: Beside) {
     let mut app = Harness::open(cx, book);
     let moved_drops: &[Unsupported] = match beside {
         Beside::Nothing => &[],
-        Beside::Note => &[Unsupported::Comments],
+        Beside::Note => &NOTE_DROPS,
     };
     assert_state(&mut app, dir.path(), OPENED, beside, &[]);
     for (axis, change, moved_to) in CASES {
@@ -200,7 +204,7 @@ fn several_whole_lines_around_a_table_survive_a_save_and_reopen_after_undo(
     edit_lines(&mut app, LineAxis::Row, LineChange::Insert);
     let edited = dir.path().join("edited.xlsx");
     let saved = save(&mut app, &edited, SaveTarget::Document);
-    assert_eq!(saved.dropped, [Unsupported::Comments]);
+    assert_eq!(saved.dropped, NOTE_DROPS);
     assert_table_at(&mut app, &saved, "B5:D7");
 
     reopen(&mut app, &edited);
