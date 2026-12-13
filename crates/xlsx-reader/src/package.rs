@@ -24,10 +24,13 @@ const MAX_SHEET_NAME_CHARS: usize = 31;
 // The worksheets the importer loads, with how many sheets load each: by archive entry, which
 // the cells are charged by, and by the part each relationship resolves to, which the sheet's
 // own relationships follow from. Two spellings of one entry are one entry and two parts.
+// Beside them, the entries of every theme the workbook relationships name, any of which the
+// importer may take.
 #[derive(Default)]
 pub(crate) struct ImporterSheets {
     pub(crate) by_entry: HashMap<String, NonZeroU64>,
     pub(crate) by_part: HashMap<String, NonZeroU64>,
+    pub(crate) themes: Vec<String>,
 }
 
 pub(crate) struct WorksheetPart {
@@ -282,6 +285,13 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
     }
     // A target naming no part fails the importer, so it loads nothing to count.
     let mut sheets = ImporterSheets::default();
+    for (kind, part) in targets.values() {
+        if let Some(part) = part
+            && kind.ends_with("/theme")
+        {
+            sheets.themes.push(entries.entry_name(archive, part));
+        }
+    }
     let one_more = |loads: &mut NonZeroU64| *loads = loads.saturating_add(1);
     for id in &sheet_ids {
         if let Some((kind, Some(part))) = targets.get(id.as_str())
@@ -325,11 +335,13 @@ fn peek_part<R: Read + Seek>(
     Ok(String::from_utf8(bytes).ok())
 }
 
-// The comments parts the importer loads, with how many times: once for every comments
-// relationship of every load of a sheet, each load keeping its own copy. Targets are
-// resolved and found as the importer finds them. A relationships part that is missing or
-// does not parse, and a target naming no part, are skipped, as the importer fails on them.
-pub(crate) fn importer_comment_loads<R: Read + Seek>(
+// The parts besides the worksheets the importer parses, with how many times: a sheet's
+// relationships part, and each comments and table part they name, once for every load of
+// the sheet, and each theme once. A relationship can name a part in a folder the walk would
+// skip, so these are found here and never skipped. Targets are resolved and found as the
+// importer finds them. A relationships part that is missing or does not parse, and a target
+// naming no part, are passed over, as the importer fails on them.
+pub(crate) fn importer_part_loads<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     entries: &mut PartEntries,
     meter: &CompressedMeter,
@@ -337,11 +349,17 @@ pub(crate) fn importer_comment_loads<R: Read + Seek>(
     sheets: &ImporterSheets,
 ) -> Result<HashMap<String, NonZeroU64>, ReadError> {
     let mut loads: HashMap<String, u64> = HashMap::new();
+    for theme in &sheets.themes {
+        let count = loads.entry(theme.clone()).or_default();
+        *count = count.saturating_add(1);
+    }
     for (sheet, sheet_loads) in &sheets.by_part {
         let rels_name = entries.entry_name(archive, &relationships_part(sheet))?;
         let Some(rels) = peek_part(archive, &rels_name, meter, budgets)? else {
             continue;
         };
+        let count = loads.entry(rels_name).or_default();
+        *count = count.saturating_add(sheet_loads.get());
         let Ok(rels) = roxmltree::Document::parse(&rels) else {
             continue;
         };
@@ -353,7 +371,7 @@ pub(crate) fn importer_comment_loads<R: Read + Seek>(
             else {
                 continue;
             };
-            if !kind.ends_with("comments") {
+            if !kind.ends_with("comments") && !kind.ends_with("table") {
                 continue;
             }
             let Some(part) = relationship_part_name(sheet, target, node.attribute("TargetMode"))
