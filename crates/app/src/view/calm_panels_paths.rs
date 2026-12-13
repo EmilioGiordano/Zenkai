@@ -141,11 +141,11 @@ fn the_focus_returns_to_the_grid_when_the_held_strip_closes_with_a_button_focuse
     assert!(app.is_focused(&grid));
 }
 
-#[gpui_kit::test]
-fn enter_keeps_the_held_settings_when_a_document_was_presented_after_the_strip_took_the_focus(
-    cx: &mut TestAppContext,
-) {
-    let folder = tempfile::tempdir().unwrap();
+fn with_the_held_strip_up<'a>(
+    cx: &'a mut TestAppContext,
+    folder: &tempfile::TempDir,
+) -> Harness<'a> {
+    cx.executor().allow_parking();
     let paths = SettingsPaths {
         folder: folder.path().to_path_buf(),
     };
@@ -153,18 +153,95 @@ fn enter_keeps_the_held_settings_when_a_document_was_presented_after_the_strip_t
     app.update(|_, cx| {
         cx.update_global::<AgentConfig, _>(|config, _| config.paths = Some(paths.clone()))
     });
-    app.select("A1");
     hold_settings(&mut app, Some(dangerous_change()));
-    app.update_in(|workspace, window, cx| workspace.present_active(window, cx));
+    app
+}
+
+fn held_is_answered(app: &mut Harness<'_>) -> bool {
+    app.update(|_, cx| cx.global::<AgentConfig>().state.held.is_none())
+}
+
+fn settle_a_load(app: &mut Harness<'_>) {
+    for _ in 0..5 {
+        app.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn enter_answers_the_held_strip_after_a_workbook_is_opened(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = with_the_held_strip_up(cx, &folder);
+    app.update_in(|workspace, window, cx| {
+        workspace.open_document(Workbook::new_empty().unwrap(), None, Vec::new(), window, cx);
+    });
     app.settle();
     let before = app.update(|workspace, cx| workspace.grid.read(cx).selection());
     app.press("enter");
     let after = app.update(|workspace, cx| workspace.grid.read(cx).selection());
     assert!(
-        app.update(|_, cx| cx.global::<AgentConfig>().state.held.is_none()),
+        held_is_answered(&mut app),
         "Enter answered the held settings"
     );
     assert_eq!(before, after, "Enter did not reach the grid");
+}
+
+#[gpui_kit::test]
+fn enter_answers_the_held_strip_after_a_text_file_is_opened(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("notes.md");
+    std::fs::write(&notes, "first line").unwrap();
+    let mut app = with_the_held_strip_up(cx, &folder);
+    app.update_in(|workspace, window, cx| workspace.open_path(notes, window, cx));
+    settle_a_load(&mut app);
+    assert!(app.update(|workspace, _| workspace.documents.shown_text().is_some()));
+    app.press("enter");
+    assert!(
+        held_is_answered(&mut app),
+        "Enter answered the held settings"
+    );
+}
+
+#[gpui_kit::test]
+fn enter_answers_the_held_strip_after_a_pdf_is_opened(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let paper = folder.path().join("paper.pdf");
+    std::fs::write(&paper, "not read here").unwrap();
+    let mut app = with_the_held_strip_up(cx, &folder);
+    app.update_in(|workspace, window, cx| workspace.open_path(paper, window, cx));
+    settle_a_load(&mut app);
+    assert!(app.update(|workspace, _| workspace.documents.shown_pdf().is_some()));
+    app.press("enter");
+    assert!(
+        held_is_answered(&mut app),
+        "Enter answered the held settings"
+    );
+}
+
+#[gpui_kit::test]
+fn the_strip_gives_the_focus_to_the_grid_when_the_text_that_was_shown_closes_over_a_workbook(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("notes.md");
+    std::fs::write(&notes, "first line").unwrap();
+    let mut app = with_the_held_strip_up(cx, &folder);
+    app.update_in(|workspace, window, cx| workspace.open_path(notes, window, cx));
+    settle_a_load(&mut app);
+    let text = app.update(|workspace, _| workspace.documents.shown_id().unwrap());
+    app.update_in(|workspace, window, cx| workspace.create_document(window, cx));
+    app.update_in(|workspace, window, cx| workspace.switch_to(text, window, cx));
+    settle_a_load(&mut app);
+    assert!(app.update(|workspace, _| workspace.documents.shown_text().is_some()));
+    app.update_in(|workspace, window, cx| workspace.close_active(window, cx));
+    settle_a_load(&mut app);
+    assert!(app.update(|workspace, _| workspace.documents.shown_text().is_none()));
+    app.press("enter");
+    assert!(
+        held_is_answered(&mut app),
+        "Enter answered the held settings"
+    );
+    let grid = grid_focus(&mut app);
+    assert!(app.is_focused(&grid));
 }
 
 fn the_review_bar_gives_the_focus_back_when_it_goes_away(
