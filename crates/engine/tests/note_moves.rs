@@ -1,8 +1,8 @@
 // Spec: a save warns before losing content. Rows or columns inserted or deleted on a sheet
-// whose relationships hold only notes take each note to the cell it moved to, as Excel does,
-// in the comments, the threaded comments and the VML shapes alike; a note whose cell was
-// deleted goes without a warning, and undoing the move brings it back. Notes that cannot be
-// read with certainty are dropped and reported, as before.
+// whose relationships hold only notes, or notes and tables, take each note to the cell it
+// moved to, as Excel does, in the comments, the threaded comments and the VML shapes alike;
+// a note whose cell was deleted goes without a warning, and undoing the move brings it back.
+// Notes that cannot be read with certainty are dropped and reported, as before.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,15 +10,19 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use proptest::prelude::*;
-use rust_xlsxwriter::{Note, Workbook as Source};
+use rust_xlsxwriter::{Note, Table, Workbook as Source};
 use zenkai_engine::{Engine, SaveTarget, Unsupported, Workbook, open_xlsx, save_xlsx};
 use zenkai_types::{CellPos, ColIdx, RowIdx, SheetId};
+
+#[path = "note_moves/tables.rs"]
+mod tables;
 
 const SHEET: SheetId = SheetId(0);
 const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
 const COMMENTS: &str = "xl/comments1.xml";
 const DRAWING: &str = "xl/drawings/vmlDrawing1.vml";
 const THREADED: &str = "xl/threadedComments/threadedComment1.xml";
+const TABLE: &str = "xl/tables/table1.xml";
 // Far enough for every note after the moves a case makes.
 const SCANNED_ROWS: u32 = 64;
 const SCANNED_COLUMNS: u16 = 32;
@@ -63,11 +67,31 @@ fn edit_part(entries: &mut [(String, Vec<u8>)], name: &str, edit: impl FnOnce(St
     entry.1 = edit(text).into_bytes();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Beside {
+    Nothing,
+    // A table on K21:M24, under the headers TABLE_HEADERS, clear of every note.
+    Table,
+}
+
+const TABLE_HEADERS: [&str; 3] = ["TA", "TB", "TC"];
+
 // Each note's cell holds the note's own label, so where the label is after the moves is
 // where the note must be.
-fn write_source(path: &Path, notes: &[CellPos], threaded: bool) {
+fn write_source(path: &Path, notes: &[CellPos], threaded: bool, beside: Beside) {
     let mut book = Source::new();
     let sheet = book.add_worksheet();
+    if beside == Beside::Table {
+        for (column, header) in (10u16..).zip(TABLE_HEADERS) {
+            sheet.write_string(20, column, header).unwrap();
+            for row in 21..=23u32 {
+                sheet
+                    .write_number(row, column, f64::from(row * 100 + u32::from(column)))
+                    .unwrap();
+            }
+        }
+        sheet.add_table(20, 10, 23, 12, &Table::new()).unwrap();
+    }
     for (index, at) in notes.iter().enumerate() {
         let (row, column) = (at.row.get(), at.col.get());
         sheet.write_string(row, column, label(index)).unwrap();
@@ -246,6 +270,32 @@ fn save_and_check(book: &Workbook, path: &Path, count: usize, threaded: bool) {
     assert_eq!(labels(&reopened, count), expected);
 }
 
+// Beside a table, a move that drops the table (a column inserted inside it, its header
+// deleted) may drop the notes with it; until a save reports the table lost, it must lose
+// nothing. Returns whether the table was lost.
+fn save_and_check_beside(
+    book: &Workbook,
+    path: &Path,
+    count: usize,
+    threaded: bool,
+    beside: Beside,
+) -> bool {
+    if beside == Beside::Table {
+        let snapshot = book.save_snapshot(path, SaveTarget::Document).unwrap();
+        if snapshot.dropped().contains(&Unsupported::Tables) {
+            return true;
+        }
+    }
+    save_and_check(book, path, count, threaded);
+    if beside == Beside::Table {
+        let saved = std::fs::read(path).unwrap();
+        let sheet = part(&saved, "xl/worksheets/sheet1.xml").unwrap();
+        assert!(sheet.contains("<tableParts"), "{sheet}");
+        assert!(part(&saved, TABLE).is_some());
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Step {
     InsertRows(u32, u32),
@@ -291,18 +341,27 @@ proptest! {
     fn notes_follow_their_cells_through_moves_undos_saves_and_reopens(
         cells in prop::collection::btree_set((0u32..16, 0u16..8), 1..7),
         threaded in any::<bool>(),
+        table in any::<bool>(),
         steps in prop::collection::vec(step(), 1..10),
     ) {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.xlsx");
         let notes: Vec<CellPos> = cells.into_iter().map(|(row, column)| cell(row, column)).collect();
-        write_source(&source, &notes, threaded);
+        let beside = match table {
+            true => Beside::Table,
+            false => Beside::Nothing,
+        };
+        write_source(&source, &notes, threaded, beside);
         let path = dir.path().join("book.xlsx");
         let mut book = open_xlsx(&source).unwrap().workbook;
         let mut undoable = 0;
+        let mut table_lost = false;
         for step in steps {
             match step {
-                Step::Save => save_and_check(&book, &path, notes.len(), threaded),
+                Step::Save if table_lost => {}
+                Step::Save => {
+                    table_lost = save_and_check_beside(&book, &path, notes.len(), threaded, beside);
+                }
                 Step::Undo if undoable > 0 => {
                     book.undo().unwrap();
                     undoable -= 1;
@@ -314,11 +373,14 @@ proptest! {
                 }
             }
         }
-        save_and_check(&book, &path, notes.len(), threaded);
+        if table_lost || save_and_check_beside(&book, &path, notes.len(), threaded, beside) {
+            return Ok(());
+        }
         // Notes read back from a file this save wrote move again.
         let mut reopened = open_xlsx(&path).unwrap().workbook;
         reopened.insert_rows(SHEET, RowIdx::new(0).unwrap(), 1).unwrap();
-        save_and_check(&reopened, &dir.path().join("reopened.xlsx"), notes.len(), threaded);
+        let reopened_path = dir.path().join("reopened.xlsx");
+        save_and_check_beside(&reopened, &reopened_path, notes.len(), threaded, beside);
     }
 }
 
@@ -328,7 +390,7 @@ fn undoing_a_delete_brings_the_note_back() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.xlsx");
     let notes = [cell(1, 1), cell(4, 1)];
-    write_source(&source, &notes, true);
+    write_source(&source, &notes, true, Beside::Nothing);
     let original = std::fs::read(&source).unwrap();
     let path = dir.path().join("book.xlsx");
     let mut book = open_xlsx(&source).unwrap().workbook;
@@ -353,7 +415,7 @@ fn undoing_a_delete_brings_the_note_back() {
 fn a_save_without_moves_leaves_the_note_parts_as_they_were() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.xlsx");
-    write_source(&source, &[cell(2, 2)], true);
+    write_source(&source, &[cell(2, 2)], true, Beside::Nothing);
     let original = std::fs::read(&source).unwrap();
     let mut book = open_xlsx(&source).unwrap().workbook;
     book.set_input(SHEET, cell(0, 0), "edited").unwrap();
@@ -375,7 +437,7 @@ fn notes_that_cannot_be_rewritten_are_dropped_and_reported() {
     for (case, edit) in edits {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.xlsx");
-        write_source(&source, &[cell(2, 2)], false);
+        write_source(&source, &[cell(2, 2)], false, Beside::Nothing);
         let mut parts = entries(&std::fs::read(&source).unwrap());
         edit_part(&mut parts, DRAWING, edit);
         std::fs::write(&source, zipped(&parts)).unwrap();
@@ -395,7 +457,7 @@ fn notes_that_cannot_be_rewritten_are_dropped_and_reported() {
 fn a_threaded_comment_without_its_note_drops_and_reports_the_notes() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.xlsx");
-    write_source(&source, &[cell(2, 2)], true);
+    write_source(&source, &[cell(2, 2)], true, Beside::Nothing);
     let mut parts = entries(&std::fs::read(&source).unwrap());
     edit_part(&mut parts, THREADED, |xml| {
         xml.replacen("ref=\"C3\"", "ref=\"H9\"", 1)
@@ -418,7 +480,7 @@ fn a_threaded_comment_without_its_note_drops_and_reports_the_notes() {
 fn a_note_part_spelled_another_way_is_written_where_the_package_keeps_it() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.xlsx");
-    write_source(&source, &[cell(1, 1)], false);
+    write_source(&source, &[cell(1, 1)], false, Beside::Nothing);
     let spelled = "xl//comments1.xml";
     let mut parts = entries(&std::fs::read(&source).unwrap());
     let comments = parts.iter_mut().find(|(name, _)| name == COMMENTS).unwrap();
