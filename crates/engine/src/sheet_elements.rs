@@ -71,6 +71,14 @@ enum Axis {
     Columns,
 }
 
+// What a move on the sheet does with its notes and the relationships they need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotesOnMove {
+    // Nothing else the relationships point at is left wrong by the move.
+    Shift,
+    Drop,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relationships {
     Kept,
@@ -593,12 +601,14 @@ impl Elements {
     // cells. The ignored numbers go too, out of what an undo brings back: `IgnoredNumbers`
     // moves them, both ways, and the caller writes them again.
     pub fn moved(&mut self, op: LineOp) -> Option<Elements> {
-        let notes_alone = self.all().all(|element| element.name != "tableParts");
-        self.moved_carrying_notes(op, notes_alone)
+        let notes = match self.all().any(|element| element.name == "tableParts") {
+            true => NotesOnMove::Drop,
+            false => NotesOnMove::Shift,
+        };
+        self.moved_carrying_notes(op, notes)
     }
 
-    // `notes_stay`: nothing else the relationships point at is left wrong by the move.
-    fn moved_carrying_notes(&mut self, op: LineOp, notes_stay: bool) -> Option<Elements> {
+    fn moved_carrying_notes(&mut self, op: LineOp, notes: NotesOnMove) -> Option<Elements> {
         let axis = match op.axis {
             LineAxis::Row => Axis::Rows,
             LineAxis::Column => Axis::Columns,
@@ -612,8 +622,8 @@ impl Elements {
                 .iter()
                 .any(|e| !e.reach.survives(axis, from));
         let before = changed.then(|| self.clone());
-        match (&mut self.notes, notes_stay) {
-            (Some(notes), true) => notes.shift(op),
+        match (&mut self.notes, notes) {
+            (Some(notes), NotesOnMove::Shift) => notes.shift(op),
             _ => {
                 self.linked = Linked::Dropped;
                 self.notes = None;
@@ -633,7 +643,7 @@ impl Elements {
         rel_ids: &[String],
     ) -> Option<Elements> {
         if self.notes.is_some() && same_ids(rel_ids, &self.table_part_rel_ids()) {
-            return self.moved_carrying_notes(op, true);
+            return self.moved_carrying_notes(op, NotesOnMove::Shift);
         }
         if rel_ids.is_empty() || self.linked == Linked::Dropped {
             return self.moved(op);
