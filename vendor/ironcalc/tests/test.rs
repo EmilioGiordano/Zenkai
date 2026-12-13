@@ -1266,3 +1266,32 @@ fn test_missing_workbook_parts_still_fail_the_import() {
         );
     }
 }
+
+#[test]
+fn test_two_spellings_of_a_part_read_by_name_fail_the_import() {
+    let bytes = example_with_entries(&[("xl/sharedStrings.xml", "xl//sharedStrings.xml")], &[]);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        let mut names = vec![name.clone()];
+        if name == "xl//sharedStrings.xml" {
+            names.push("XL/sharedStrings.xml".to_string());
+        }
+        for name in names {
+            writer
+                .start_file(name, zip::write::FileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, &body).unwrap();
+        }
+    }
+    let twice = writer.finish().unwrap().into_inner();
+    let error = load_from_xlsx_bytes(&twice, "home", "en", "UTC").unwrap_err();
+    assert!(
+        error.to_string().contains("xl/sharedStrings.xml"),
+        "{error}"
+    );
+}
