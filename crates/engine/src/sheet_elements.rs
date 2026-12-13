@@ -1795,6 +1795,22 @@ mod tests {
         assert_eq!(unmanaged.notes(), None);
     }
 
+    // A table the relationships hold but tableParts does not list is loaded and never
+    // shifted, so the notes cannot keep the relationships whole.
+    #[test]
+    fn notes_beside_tables_the_sheet_does_not_list_are_not_kept() {
+        let mut unlisted = elements(r#"<legacyDrawing r:id="rId1"/>"#);
+        unlisted.notes_read(&note_parts("rId1", &["rId2"]));
+        assert_eq!(unlisted.notes(), None);
+        unlisted.moved(rows_from(1));
+        assert_eq!(unlisted.relationships(), Relationships::Dropped);
+        for table_ids in [&["rId2"][..], &["rId2", "rId3", "rId4"]] {
+            let mut other = elements(NOTES_AND_TABLES);
+            other.notes_read(&note_parts("rId1", table_ids));
+            assert_eq!(other.notes(), None, "{table_ids:?}");
+        }
+    }
+
     #[test]
     fn notes_go_with_relationships_a_move_elsewhere_drops() {
         let mut sheet = elements(r#"<legacyDrawing r:id="rId1"/>"#);
