@@ -256,6 +256,15 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/styles.rs`, `src/import/workbook.rs`). Depends on the patch above. Tests:
   `test_parts_read_by_name_load_under_another_spelling` and
   `test_missing_workbook_parts_still_fail_the_import` in `tests/test.rs`.
+- `PartEntries::entry_name` returns `AmbiguousPart` when no entry has the part's exact name
+  and several spell it another way (`xl//sharedStrings.xml` and `XL/sharedStrings.xml`),
+  instead of the part's own name, which opened as missing: every text cell loaded empty
+  without an error. The importer fails such a file, whichever part it is
+  (`src/import/part_names.rs`, `src/import/mod.rs`, `src/import/metadata.rs`,
+  `src/import/worksheets.rs`). Depends on the two patches above. Tests:
+  `a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry` in
+  `src/import/part_names.rs` and `test_two_spellings_of_a_part_read_by_name_fail_the_import`
+  in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 

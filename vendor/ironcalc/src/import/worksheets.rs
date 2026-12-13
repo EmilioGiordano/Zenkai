@@ -75,7 +75,9 @@ impl Relationship {
         archive: &mut zip::read::ZipArchive<R>,
         entries: &mut PartEntries,
     ) -> Result<String, XlsxError> {
-        Ok(entries.entry_name(archive, &self.required_part_name()?))
+        entries
+            .entry_name(archive, &self.required_part_name()?)
+            .map_err(XlsxError::from)
     }
 }
 
@@ -626,7 +628,7 @@ fn load_sheet_rels<R: Read + std::io::Seek>(
             "The worksheet {sheet_part} is not in a worksheets folder"
         )));
     }
-    let path = entries.entry_name(archive, &relationships_part(sheet_part));
+    let path = entries.entry_name(archive, &relationships_part(sheet_part))?;
     let file = archive.by_name(&path);
     if file.is_err() {
         return Ok(comments);
@@ -650,7 +652,7 @@ fn load_sheet_rels<R: Read + std::io::Seek>(
         let target = get_attribute(&rel, "Target")?;
         let part = relationship_part_name(sheet_part, target, rel.attribute("TargetMode"))
             .ok_or_else(|| unresolved_target(target))?;
-        let part = entries.entry_name(archive, &part);
+        let part = entries.entry_name(archive, &part)?;
         if t.ends_with("comments") {
             comments = load_comments(archive, &part)?;
         } else {

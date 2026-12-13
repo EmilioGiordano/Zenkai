@@ -4,7 +4,6 @@ use ironcalc_base::types::Metadata;
 
 use crate::error::XlsxError;
 
-use super::part_names::PartEntries;
 use super::util::get_value_or_default;
 
 struct AppData {
@@ -70,12 +69,11 @@ fn load_app<R: Read + std::io::Seek>(
 
 pub(super) fn load_metadata<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
-    entries: &mut PartEntries,
+    app_path: &str,
+    core_path: &str,
 ) -> Result<Metadata, XlsxError> {
-    let app_path = entries.entry_name(archive, "docProps/app.xml");
-    let app_data = load_app(archive, &app_path)?;
-    let core_path = entries.entry_name(archive, "docProps/core.xml");
-    let core_data = load_core(archive, &core_path)?;
+    let app_data = load_app(archive, app_path)?;
+    let core_data = load_core(archive, core_path)?;
     Ok(Metadata {
         application: app_data.application,
         app_version: app_data.app_version,
