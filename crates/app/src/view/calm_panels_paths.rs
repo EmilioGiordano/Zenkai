@@ -199,6 +199,13 @@ fn enter_answers_the_held_strip_after_a_text_file_is_opened(cx: &mut TestAppCont
         held_is_answered(&mut app),
         "Enter answered the held settings"
     );
+    let (text, edited) = app.update(|workspace, cx| {
+        let shown = workspace.documents.shown_text().unwrap();
+        let pane = &workspace.text_panes.get(&shown.id).unwrap().pane;
+        (pane.read(cx).text(cx).to_string(), shown.dirty)
+    });
+    assert_eq!(text, "first line");
+    assert!(!edited);
 }
 
 #[gpui_kit::test]
@@ -240,6 +247,49 @@ fn the_strip_gives_the_focus_to_the_grid_when_the_text_that_was_shown_closes_ove
         held_is_answered(&mut app),
         "Enter answered the held settings"
     );
+    let grid = grid_focus(&mut app);
+    assert!(app.is_focused(&grid));
+}
+
+#[gpui_kit::test]
+fn the_strip_hands_the_focus_to_the_grid_after_the_text_it_was_shown_over_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("notes.md");
+    std::fs::write(&notes, "first line").unwrap();
+    cx.executor().allow_parking();
+    let paths = SettingsPaths {
+        folder: folder.path().to_path_buf(),
+    };
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.update(|_, cx| {
+        cx.update_global::<AgentConfig, _>(|config, _| config.paths = Some(paths.clone()))
+    });
+    app.update_in(|workspace, window, cx| workspace.open_path(notes, window, cx));
+    settle_a_load(&mut app);
+    let text = app.update(|workspace, _| workspace.documents.shown_id().unwrap());
+    app.update_in(|workspace, window, cx| workspace.create_document(window, cx));
+    app.update_in(|workspace, window, cx| workspace.switch_to(text, window, cx));
+    settle_a_load(&mut app);
+    hold_settings(&mut app, Some(dangerous_change()));
+    app.update_in(|workspace, window, cx| {
+        let shown = workspace.documents.shown_text().unwrap();
+        let target = workspace
+            .text_panes
+            .get(&shown.id)
+            .unwrap()
+            .pane
+            .read(cx)
+            .focus_target(cx);
+        window.focus(&target, cx);
+    });
+    app.update_in(|workspace, window, cx| workspace.close_active(window, cx));
+    settle_a_load(&mut app);
+    let strip = app.update(|workspace, _| workspace.held_focus.clone());
+    app.update_in(|_, window, cx| window.focus(&strip, cx));
+    app.press("enter");
+    assert!(held_is_answered(&mut app));
     let grid = grid_focus(&mut app);
     assert!(app.is_focused(&grid));
 }
