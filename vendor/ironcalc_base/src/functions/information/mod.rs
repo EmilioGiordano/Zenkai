@@ -320,16 +320,20 @@ impl<'a> Model<'a> {
                     message: format!("Name not found: {name}"),
                 }
             }
-            arg => {
-                // Now it should be the name of a sheet
-                let sheet_name = match self.get_string(arg, cell) {
-                    Ok(s) => s,
-                    Err(e) => return e,
-                };
-                if let Some(sheet_index) = self.get_sheet_index_by_name(&sheet_name) {
-                    return CalcResult::Number(sheet_index as f64 + 1.0);
+            arg => match self.evaluate_node_with_reference(arg, cell) {
+                CalcResult::Range { left, .. } => {
+                    return CalcResult::Number(left.sheet as f64 + 1.0);
                 }
-            }
+                value => {
+                    let sheet_name = match self.cast_to_string(value, cell) {
+                        Ok(s) => s,
+                        Err(e) => return e,
+                    };
+                    if let Some(sheet_index) = self.get_sheet_index_by_name(&sheet_name) {
+                        return CalcResult::Number(sheet_index as f64 + 1.0);
+                    }
+                }
+            },
         }
         CalcResult::Error {
             error: Error::NA,
@@ -379,15 +383,46 @@ impl<'a> Model<'a> {
         if arg_count > 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if arg_count == 1 {
-            return CalcResult::Error {
-                error: Error::NIMPL,
-                origin: cell,
-                message: "Sheets function with an argument is not implemented".to_string(),
-            };
+        if arg_count == 0 {
+            let sheet_count = self.workbook.worksheets.len() as f64;
+            return CalcResult::Number(sheet_count);
         }
-        let sheet_count = self.workbook.worksheets.len() as f64;
-        CalcResult::Number(sheet_count)
+        match &args[0] {
+            Node::DefinedNameKind((name, scope, _)) => {
+                if let Some(parsed) = self
+                    .parsed_defined_names
+                    .get(&(*scope, name.to_lowercase()))
+                {
+                    return match parsed {
+                        ParsedDefinedName::CellReference(_) => CalcResult::Number(1.0),
+                        ParsedDefinedName::RangeReference(range) => CalcResult::Number(
+                            range.left.sheet.abs_diff(range.right.sheet) as f64 + 1.0,
+                        ),
+                        ParsedDefinedName::InvalidDefinedNameFormula
+                        | ParsedDefinedName::LambdaDefinition(..) => CalcResult::Error {
+                            error: Error::REF,
+                            origin: cell,
+                            message: "Invalid reference".to_string(),
+                        },
+                    };
+                }
+            }
+            Node::TableNameKind(name) if self.workbook.tables.contains_key(name) => {
+                return CalcResult::Number(1.0);
+            }
+            _ => {}
+        }
+        match self.evaluate_node_with_reference(&args[0], cell) {
+            CalcResult::Range { left, right } => {
+                CalcResult::Number(left.sheet.abs_diff(right.sheet) as f64 + 1.0)
+            }
+            error @ CalcResult::Error { .. } => error,
+            _ => CalcResult::Error {
+                error: Error::REF,
+                origin: cell,
+                message: "Invalid reference".to_string(),
+            },
+        }
     }
 
     /// CELL(info_type, [reference])

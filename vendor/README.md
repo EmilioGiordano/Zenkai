@@ -1038,6 +1038,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
   `copy_within_stops_at_the_given_last_row_and_column` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- `SHEET(reference)` reads the sheet of the reference instead of the value of the cell it
+  points at, and `SHEETS(reference)` counts the sheets the reference spans (1 for the
+  single-sheet references, ranges, defined names and tables this engine resolves) instead
+  of returning `#N/IMPL!`; a defined name resolves to its cell or range directly, as
+  `SHEET` already did, because evaluating a one-cell name gives the cell's value.
+  `SHEETS` with a non-reference argument (a number, text or a boolean) returns `#REF!`,
+  as Microsoft documents, instead of `#VALUE!` (`src/functions/information/mod.rs`).
+  Stands on its own. Tests: `arguments`, `sheet`, `sheets_reference`,
+  `sheets_defined_name_and_table` and `hidden_sheets_are_counted` in
+  `src/test/test_cell_info_n_sheets.rs`.
 
 Zenkai-only, not for upstream:
 
