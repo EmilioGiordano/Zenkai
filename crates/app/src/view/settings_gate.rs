@@ -38,17 +38,19 @@ impl Workspace {
         self.shown_settings_problem = state.problem;
     }
 
-    // A session restored after the strip appeared would take the keyboard from it; the focus
-    // it wanted is where the strip hands the keyboard back.
+    // Any document that comes on screen while the strip is up (open, restore, switch, close)
+    // must not take the keyboard from it, and the strip hands back the newest target.
     pub(super) fn focus_unless_held_strip_has_it(
         &mut self,
         target: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shown_held.is_some() && self.held_focus.contains_focused(window, cx) {
-            self.held_return_focus = Some(target);
-            return;
+        if self.shown_held.is_some() {
+            self.held_return_focus = Some(target.clone());
+            if self.held_focus.contains_focused(window, cx) {
+                return;
+            }
         }
         window.focus(&target, cx);
     }
