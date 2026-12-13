@@ -3,8 +3,8 @@ use zenkai_grid::{
     Cancel, ConfirmDown, ConfirmInSelection, ConfirmLeft, ConfirmRight, ConfirmUp, CycleReference,
     DeleteBackward, DeleteForward, EditCell, InsertLineBreak, JumpDown, JumpLeft, JumpRight,
     JumpSelectDown, JumpSelectLeft, JumpSelectRight, JumpSelectUp, JumpUp, MoveDown, MoveLeft,
-    MoveRight, MoveUp, PageDown, PageUp, RowStart, SelectAll, SelectColumn, SelectDown, SelectLeft,
-    SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart, SelectSheetEnd,
+    MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll, SelectColumn, SelectDown,
+    SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart, SelectSheetEnd,
     SelectSheetStart, SelectUp, SheetEnd, SheetStart,
 };
 
@@ -77,6 +77,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", Cancel, GRID),
         bind("delete", DeleteForward, GRID),
         bind("backspace", DeleteBackward, GRID),
+        bind("ctrl-backspace", ScrollToActive, GRID),
         bind("ctrl-n", NewWorkbook, CONTEXT),
         bind("ctrl-o", Open, CONTEXT),
         bind("ctrl-s", Save, CONTEXT),

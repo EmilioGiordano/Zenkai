@@ -2224,6 +2224,7 @@ impl Render for Grid {
             )
             .on_action(cx.listener(|g, _: &RowStart, _, cx| g.row_start(false, cx)))
             .on_action(cx.listener(|g, _: &SelectRowStart, _, cx| g.row_start(true, cx)))
+            .on_action(cx.listener(|g, _: &ScrollToActive, _, cx| g.scroll_to_active(cx)))
             .on_action(cx.listener(|g, _: &SheetStart, _, cx| g.sheet_start(false, cx)))
             .on_action(cx.listener(|g, _: &SelectSheetStart, _, cx| g.sheet_start(true, cx)))
             .on_action(cx.listener(|g, _: &SheetEnd, _, cx| g.sheet_end(false, cx)))
@@ -2500,6 +2501,13 @@ impl Grid {
         let target = CellPos::new(moving.row, ColIdx::default());
         let selection = moved_selection(self.selection, extend, target);
         self.select(selection.active, selection.corner, cx);
+    }
+
+    fn scroll_to_active(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.reveal(Some(self.selection.active.row), Some(self.selection.active.col), cx);
     }
 
     fn sheet_start(&mut self, extend: bool, cx: &mut Context<Self>) {
