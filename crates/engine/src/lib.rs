@@ -23,6 +23,7 @@ mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
 mod model;
+mod note_drawing;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;
@@ -48,12 +49,23 @@ mod series;
 mod series_fill;
 mod sheet_copy;
 mod sheet_elements;
+mod sheet_notes;
 mod sheet_settings;
 mod shown_cells;
 mod sort_header;
 mod streamed_write;
 mod style_growth;
+mod table_formula;
+mod table_formula_scan;
 mod table_headers;
+mod table_range;
+mod table_shift;
+#[cfg(test)]
+mod table_shift_property;
+#[cfg(test)]
+mod table_shift_tests;
+mod table_xml;
+mod table_xml_edit;
 mod text_convert;
 mod text_losses;
 mod text_numbers;

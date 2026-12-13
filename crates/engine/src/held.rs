@@ -161,6 +161,12 @@ impl Held {
                     .copied()
                     .filter(|kind| *kind != Unsupported::PrinterSettings)
                     .collect(),
+                Relationships::TablesOnly => owned
+                    .linked
+                    .iter()
+                    .copied()
+                    .filter(|kind| *kind == Unsupported::Tables)
+                    .collect(),
                 Relationships::Dropped => BTreeSet::new(),
             },
         };

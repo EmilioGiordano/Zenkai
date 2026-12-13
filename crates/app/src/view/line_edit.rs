@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::*;
 use zenkai_engine::{Engine, EngineError, Workbook};
-use zenkai_grid::{spans_all_columns, spans_all_rows};
+use zenkai_grid::{Selection, spans_all_columns, spans_all_rows};
 use zenkai_i18n::t;
 use zenkai_types::{
     CellPos, ColIdx, LineAxis, LineChange, MAX_COLS, Range, RowIdx, SheetId, WorkbookId,
@@ -20,8 +20,28 @@ pub(super) struct LinesInserting {
     document: WorkbookId,
     sheet: SheetId,
     areas: Vec<Range>,
-    shifted: Vec<Range>,
+    shifted: Shifted,
     inserted: Arc<AtomicBool>,
+}
+
+// The selection after the insert: the active area keeps its active cell and its drag direction.
+struct Shifted {
+    selection: Selection,
+    rest: Vec<Range>,
+}
+
+fn shifted_selection(selection: Selection, areas: &[Range], shifted: &[Range]) -> Option<Shifted> {
+    let (from, to) = (areas.first()?, shifted.first()?);
+    let rows = i64::from(to.start.row.get()) - i64::from(from.start.row.get());
+    let cols = i64::from(to.start.col.get()) - i64::from(from.start.col.get());
+    let moved = |at: CellPos| CellPos::new(at.row.offset(rows), at.col.offset(cols));
+    Some(Shifted {
+        selection: Selection {
+            active: moved(selection.active),
+            corner: moved(selection.corner),
+        },
+        rest: shifted[1..].to_vec(),
+    })
 }
 
 pub(super) fn whole_lines_axis(areas: &[Range]) -> Option<LineAxis> {
@@ -152,6 +172,7 @@ impl Workspace {
         let Some(document) = self.documents.active().map(|document| document.id) else {
             return;
         };
+        let selection = self.grid.read(cx).selection();
         let inserted = Arc::new(AtomicBool::new(false));
         let ran = Arc::clone(&inserted);
         let (edit_runs, edit_areas) = (runs.clone(), areas.clone());
@@ -162,15 +183,25 @@ impl Workspace {
             ran.store(true, Ordering::Release);
             Ok(())
         });
-        if queued && change == LineChange::Insert {
-            self.lines_inserting = Some(LinesInserting {
-                document,
-                sheet,
-                shifted: after_insert(axis, &runs, &areas),
-                areas,
-                inserted,
-            });
+        if !queued || change != LineChange::Insert {
+            return;
         }
+        // Two inserts in flight shift the lines twice, so neither moves the selection.
+        if self.lines_inserting.take().is_some() {
+            return;
+        }
+        let Some(shifted) =
+            shifted_selection(selection, &areas, &after_insert(axis, &runs, &areas))
+        else {
+            return;
+        };
+        self.lines_inserting = Some(LinesInserting {
+            document,
+            sheet,
+            shifted,
+            areas,
+            inserted,
+        });
     }
 
     // Called when a batch of `id` ends. The selection moves only while it is still the one
@@ -193,8 +224,9 @@ impl Workspace {
             .active()
             .is_some_and(|document| document.id == id && document.sheet == pending.sheet);
         if on_screen && self.selected_areas(cx) == pending.areas {
-            self.grid
-                .update(cx, |grid, cx| grid.select_ranges(&pending.shifted, cx));
+            self.grid.update(cx, |grid, cx| {
+                grid.select_ranges_from(pending.shifted.selection, &pending.shifted.rest, cx)
+            });
         }
     }
 

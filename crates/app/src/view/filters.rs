@@ -269,7 +269,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_filter(
+    pub(super) fn apply_filter(
         &mut self,
         sheet: SheetId,
         col: ColIdx,
@@ -282,7 +282,7 @@ impl Workspace {
             Outcome::Clear => None,
             Outcome::Set(shown) => Some(shown),
         };
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.refuse_read_only(cx) {
             return;
         }
         let Some(id) = self.documents.active_id() else {

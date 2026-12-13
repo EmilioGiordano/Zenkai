@@ -186,6 +186,9 @@ impl Workspace {
             Some(Refusal::Blocked) => return,
             None => {}
         }
+        if self.refuse_read_only(cx) {
+            return;
+        }
         let Some(id) = self.documents.active_id() else {
             return;
         };

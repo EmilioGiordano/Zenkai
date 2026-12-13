@@ -8,6 +8,7 @@ use zenkai_types::{CellPos, ColIdx, Range, SheetId};
 
 use super::harness::Harness;
 use crate::actions;
+use crate::filter::list_state::Outcome;
 use crate::internal_clip::special::Content;
 
 const SHEET: SheetId = SheetId(0);
@@ -396,6 +397,55 @@ fn an_edit_refused_in_a_read_only_workbook_keeps_the_frames_and_the_clip(cx: &mu
     assert_refused_keeping_the_copy(&mut app, depth, "insert rows");
     app.dispatch(actions::HideRows);
     assert_refused_keeping_the_copy(&mut app, depth, "hide rows");
+    app.select_areas(&[&columns("B", "C"), &columns("E", "E")]);
+    app.dispatch(actions::RotateUp);
+    assert_refused_keeping_the_copy(&mut app, depth, "rotate");
+    app.update_in_window(|workspace, window, cx| {
+        let column = ColIdx::default();
+        workspace.apply_filter(SHEET, column, Outcome::Clear, window, cx)
+    });
+    assert_refused_keeping_the_copy(&mut app, depth, "filter");
+}
+
+#[gpui_kit::test]
+fn the_read_only_notice_wins_over_the_shape_refusals(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    copy_columns_b_c_and_e(&mut app);
+    app.update(|workspace, _| {
+        if let Some(document) = workspace.documents.active_mut() {
+            document.read_only = true;
+        }
+    });
+    let read_only = t!("notice.read_only_refused").to_string();
+    app.select_areas(&[&columns("B", "B"), &rows(3, 3)]);
+    app.dispatch(actions::InsertColumns);
+    assert_eq!(app.notice_texts().first(), Some(&read_only), "insert");
+    app.dispatch(actions::DeleteRows);
+    assert_eq!(app.notice_texts().first(), Some(&read_only), "delete");
+    app.dispatch(actions::HideColumns);
+    assert_eq!(app.notice_texts().first(), Some(&read_only), "hide");
+    app.press("ctrl-v");
+    assert_eq!(app.notice_texts().first(), Some(&read_only), "paste");
+}
+
+#[gpui_kit::test]
+fn paste_of_whole_columns_away_from_row_one_is_refused_and_keeps_the_copy(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    copy_columns_b_c_and_e(&mut app);
+    let depth = app.with_workbook(|book, _| book.undo_depth());
+    app.select("H2:H2");
+    app.press("ctrl-v");
+    assert!(
+        app.notice_texts()
+            .contains(&t!("notice.paste_past_sheet_edge").to_string())
+    );
+    assert_eq!(app.input("H2"), "");
+    assert_eq!(app.with_workbook(|book, _| book.undo_depth()), depth);
+    assert!(app.update(|workspace, _| workspace.clipboard_source.is_some()));
+    assert_eq!(frames(&mut app).len(), 2);
+    app.select("H1:H1");
+    app.press("ctrl-v");
+    assert_eq!(app.input("H1"), "b1");
 }
 
 #[gpui_kit::test]

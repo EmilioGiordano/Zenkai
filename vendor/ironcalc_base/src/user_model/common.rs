@@ -19,8 +19,8 @@ use crate::{
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
-        VerticalAlignment, Workbook,
+        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Table,
+        Theme, VerticalAlignment, Workbook,
     },
 };
 
@@ -3016,6 +3016,12 @@ impl<'a> UserModel<'a> {
         }];
         self.push_diff_list(diff_list);
         self.model.set_timezone(timezone)
+    }
+
+    /// Replaces the table definitions the formula parser resolves structured references against
+    /// without changing `workbook.tables`.
+    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        self.model.set_parser_tables(tables);
     }
 
     /// Sets the locale for the model
