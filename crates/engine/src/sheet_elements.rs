@@ -370,6 +370,16 @@ impl Elements {
         self.all().filter_map(|e| element_kind(e.name)).collect()
     }
 
+    // What an undo that brings these elements back must report when a save cannot write
+    // them: the kinds, and the notes, which no element of the sheet names a kind for.
+    pub(crate) fn restored_kinds(&self) -> BTreeSet<Unsupported> {
+        let mut kinds = self.kinds();
+        if self.notes.is_some() {
+            kinds.insert(Unsupported::Comments);
+        }
+        kinds
+    }
+
     pub fn relationships(&self) -> Relationships {
         match self.linked {
             Linked::Kept { .. } => Relationships::Kept,
