@@ -524,13 +524,14 @@ impl BasePackage {
     // file can change on disk and keep its length and modification time.
     pub fn facts(&mut self) -> Result<BaseFacts, ReadError> {
         let package = read_package(&mut self.archive, &self.meter, &self.budgets)?;
+        let styles_name = self.entry_name(STYLES_PART);
         Ok(BaseFacts {
             worksheets: package
                 .worksheets
                 .into_iter()
                 .map(|part| part.path)
                 .collect(),
-            styles: style_counts(&mut self.archive, &self.meter, &self.budgets)?,
+            styles: style_counts(&mut self.archive, &styles_name, &self.meter, &self.budgets)?,
         })
     }
 

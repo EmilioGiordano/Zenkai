@@ -100,7 +100,9 @@ pub(crate) fn read_package<R: Read + Seek>(
     meter: &CompressedMeter,
     budgets: &Budgets,
 ) -> Result<Package, ReadError> {
-    let workbook = read_text(archive, WORKBOOK_PART, meter, budgets)?;
+    let mut entries = PartEntries::default();
+    let workbook_name = entries.entry_name(archive, WORKBOOK_PART);
+    let workbook = read_text(archive, &workbook_name, meter, budgets)?;
     let workbook = roxmltree::Document::parse(&workbook).map_err(unreadable)?;
     let mut sheets = Vec::new();
     for node in workbook.descendants().filter(|n| n.has_tag_name("sheet")) {
@@ -155,7 +157,8 @@ pub(crate) fn read_package<R: Read + Seek>(
         ));
     }
 
-    let rels = read_text(archive, "xl/_rels/workbook.xml.rels", meter, budgets)?;
+    let rels_name = entries.entry_name(archive, &relationships_part(WORKBOOK_PART));
+    let rels = read_text(archive, &rels_name, meter, budgets)?;
     let rels = roxmltree::Document::parse(&rels).map_err(unreadable)?;
     let mut targets = HashMap::new();
     for node in rels
@@ -174,7 +177,6 @@ pub(crate) fn read_package<R: Read + Seek>(
         );
         targets.insert(attribute("Id")?, (attribute("Type")?, part));
     }
-    let mut entries = PartEntries::default();
     // Named by the entry the archive holds, as written, so the parts read, replaced and
     // saved are the package's own.
     let mut entry_of = |part: &Option<String>| {
@@ -234,7 +236,8 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
 ) -> Result<Option<ImporterSheets>, ReadError> {
     // The workbook's DOM is gone before the rels' is built, so the two never coexist.
     let sheet_ids: Vec<String> = {
-        let Some(workbook) = peek_part(archive, WORKBOOK_PART, meter, budgets)? else {
+        let workbook_name = entries.entry_name(archive, WORKBOOK_PART);
+        let Some(workbook) = peek_part(archive, &workbook_name, meter, budgets)? else {
             return Ok(None);
         };
         let Ok(workbook) = roxmltree::Document::parse(&workbook) else {
@@ -254,7 +257,8 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
             })
             .collect()
     };
-    let Some(rels) = peek_part(archive, "xl/_rels/workbook.xml.rels", meter, budgets)? else {
+    let rels_name = entries.entry_name(archive, &relationships_part(WORKBOOK_PART));
+    let Some(rels) = peek_part(archive, &rels_name, meter, budgets)? else {
         return Ok(None);
     };
     let Ok(rels) = roxmltree::Document::parse(&rels) else {
