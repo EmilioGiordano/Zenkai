@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use zenkai_engine::{
-    Engine, SaveTarget, Unsupported, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
+    Engine, EngineError, SaveTarget, Unsupported, XlsxReader, open_xlsx, open_xlsx_with, save_xlsx,
 };
 use zenkai_types::{CellPos, SheetId};
 
@@ -403,6 +403,53 @@ fn deeply_nested_elements_are_refused_not_a_stack_overflow() {
             assert!(
                 error.contains("nests elements deeper"),
                 "{reader:?}: {error}"
+            );
+        }
+    }
+}
+
+// A part reached through a folder the readers skip, `xl/media/../theme/theme1.xml`, is still
+// the part a relationship names and the importer parses, so it gets every check.
+#[test]
+fn a_part_spelled_through_a_skipped_folder_is_still_checked() {
+    let deep = |root: &str| {
+        format!(
+            r#"<{root} xmlns="urn:x">{}{}</{root}>"#,
+            "<x>".repeat(1_000),
+            "</x>".repeat(1_000)
+        )
+    };
+    let theme_relationship = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>"#;
+    let base = workbook_with_sheet(&sheet(r#"<c r="A1"><v>1</v></c>"#));
+    let rels = {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(base.clone())).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("xl/_rels/workbook.xml.rels")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text.replace("</Relationships>", theme_relationship)
+    };
+    let with_theme =
+        with_replaced_part(base.clone(), "xl/_rels/workbook.xml.rels", rels.as_bytes());
+    let cases = [
+        with_extra_part(with_theme, "xl/media/../theme/theme1.xml", &deep("theme")),
+        with_extra_part(
+            base,
+            "xl/media/../worksheets/_rels/sheet1.xml.rels",
+            &deep("Relationships"),
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skipped.xlsx");
+    for (case, bytes) in cases.into_iter().enumerate() {
+        std::fs::write(&path, bytes).unwrap();
+        for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+            let error = open_xlsx_with(&path, reader).err();
+            assert!(
+                matches!(&error, Some(EngineError::Unsafe(reason)) if reason.contains("nests elements deeper")),
+                "{case} {reader:?}: {error:?}"
             );
         }
     }
