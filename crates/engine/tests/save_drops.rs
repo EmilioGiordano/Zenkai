@@ -721,7 +721,10 @@ fn a_row_inserted_above_a_table_and_a_note_shifts_both() {
         elements.contains(&"legacyDrawing".to_string()),
         "{elements:?}"
     );
-    assert_eq!(referenced_ids(&sheet), declared_ids(&saved.bytes));
+    // The sheet names no comments part: only its relationships point at it, so they declare
+    // one id more than the sheet references, and they are kept as read.
+    assert!(referenced_ids(&sheet).is_subset(&declared_ids(&saved.bytes)));
+    assert_eq!(part(&saved.bytes, HELD_RELS), part(&original, HELD_RELS));
     let rels = String::from_utf8(part(&saved.bytes, HELD_RELS).unwrap()).unwrap();
     assert!(rels.contains("relationships/table\""), "{rels}");
     assert!(rels.contains("relationships/comments\""), "{rels}");
