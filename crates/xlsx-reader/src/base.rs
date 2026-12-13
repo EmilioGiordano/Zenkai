@@ -307,8 +307,10 @@ impl BasePackage {
     }
 
     // The entry holding `part`, under whatever spelling the package keeps it.
-    pub fn entry_name(&mut self, part: &str) -> String {
-        self.entries.entry_name(&mut self.archive, part)
+    pub fn entry_name(&mut self, part: &str) -> Result<String, ReadError> {
+        self.entries
+            .entry_name(&mut self.archive, part)
+            .map_err(ReadError::from)
     }
 
     // In archive order, which a save keeps.
@@ -333,7 +335,7 @@ impl BasePackage {
     // A part a calcChain relationship names is left out only when it is a calculation chain
     // and nothing else needs it: a hostile file can point that relationship at any part.
     pub fn calc_chain(&mut self) -> Result<Option<CalcChain>, ReadError> {
-        let rels_name = self.entry_name(WORKBOOK_RELS_PART);
+        let rels_name = self.entry_name(WORKBOOK_RELS_PART)?;
         let rels_text = self.read_text(&rels_name)?;
         let rels = roxmltree::Document::parse(&rels_text).map_err(unreadable)?;
         let (chains, others): (Vec<_>, Vec<_>) = rels
@@ -391,7 +393,7 @@ impl BasePackage {
             }
         }
         let workbook_rels = without_ranges(&rels_text, chains.iter().map(|n| n.range()).collect());
-        let types_name = self.entry_name(CONTENT_TYPES_PART);
+        let types_name = self.entry_name(CONTENT_TYPES_PART)?;
         let types_text = self.read_text(&types_name)?;
         let types = roxmltree::Document::parse(&types_text).map_err(unreadable)?;
         let overrides = types
@@ -473,7 +475,7 @@ impl BasePackage {
         replaced: &[usize],
         names: &str,
     ) -> Result<Vec<u8>, ReadError> {
-        let name = self.entry_name(WORKBOOK_PART);
+        let name = self.entry_name(WORKBOOK_PART)?;
         let text = self.read_text(&name)?;
         with_filter_names(&text, replaced, names)
     }
@@ -486,7 +488,9 @@ impl BasePackage {
         appended: &[u8],
         out: &mut impl Write,
     ) -> io::Result<()> {
-        let name = self.entry_name(SHARED_STRINGS_PART);
+        let name = self
+            .entry_name(SHARED_STRINGS_PART)
+            .map_err(io::Error::other)?;
         let entry = self.archive.by_name(&name).map_err(io::Error::other)?;
         let mut guard = self.budgets.stream(entry, &self.meter, &name);
         copy_appended(&mut guard, expected, appended, out)
@@ -501,7 +505,7 @@ impl BasePackage {
         appendix: &StyleAppendix,
         out: &mut impl Write,
     ) -> io::Result<()> {
-        let name = self.entry_name(STYLES_PART);
+        let name = self.entry_name(STYLES_PART).map_err(io::Error::other)?;
         let text = self.read_text(&name).map_err(io::Error::other)?;
         out.write_all(appended(&text, expected, appendix)?.as_bytes())
     }
@@ -526,7 +530,7 @@ impl BasePackage {
     // file can change on disk and keep its length and modification time.
     pub fn facts(&mut self) -> Result<BaseFacts, ReadError> {
         let package = read_package(&mut self.archive, &self.meter, &self.budgets)?;
-        let styles_name = self.entry_name(STYLES_PART);
+        let styles_name = self.entry_name(STYLES_PART)?;
         Ok(BaseFacts {
             worksheets: package
                 .worksheets
@@ -539,7 +543,7 @@ impl BasePackage {
 
     // The items of the shared strings part, when a save could append to it.
     pub fn shared_string_count(&mut self) -> Result<Option<usize>, ReadError> {
-        let name = self.entry_name(SHARED_STRINGS_PART);
+        let name = self.entry_name(SHARED_STRINGS_PART)?;
         let entry = self.archive.by_name(&name).map_err(unreadable)?;
         let mut guard = self.budgets.stream(entry, &self.meter, &name);
         let mut scan = StringScan::default();

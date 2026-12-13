@@ -109,7 +109,7 @@ pub fn check_written(
                 })
             })
             .map(|sheet| entries.entry_name(archive, &relationships_part(&sheet.path)))
-            .collect();
+            .collect::<Result<_, _>>()?;
         let written: HashSet<&str> = names.iter().map(String::as_str).collect();
         let mut left_out: Vec<(&str, usize)> = indexes
             .iter()

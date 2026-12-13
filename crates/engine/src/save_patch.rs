@@ -311,8 +311,8 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let names = base.part_names().map_err(read_failed)?;
     // The parts every reader opens by a fixed name are written back under the spelling the
     // package keeps them.
-    let strings_part = base.entry_name(SHARED_STRINGS_PART);
-    let styles_part = base.entry_name(STYLES_PART);
+    let strings_part = base.entry_name(SHARED_STRINGS_PART).map_err(read_failed)?;
+    let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     check_facts(saved, &mut base)?;
     // Appending checks the count as it copies.
     if !plan.sheets.is_empty() && plan.strings.is_empty() {
@@ -327,7 +327,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         if let SheetPatch::Whole(job) = job
             && job.relationships() == Relationships::Dropped
         {
-            rels.insert(base.entry_name(&relationships_part(&job.part)));
+            rels.insert(
+                base.entry_name(&relationships_part(&job.part))
+                    .map_err(read_failed)?,
+            );
         }
     }
     let chain = if plan.sheets.is_empty() {
@@ -343,7 +346,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let workbook = base
             .workbook_with_filter_names(&names.replaced, &names.xml)
             .map_err(read_failed)?;
-        rewritten.insert(base.entry_name(WORKBOOK_PART), workbook);
+        rewritten.insert(
+            base.entry_name(WORKBOOK_PART).map_err(read_failed)?,
+            workbook,
+        );
     }
     drop(checks);
     let mut sheets: HashMap<String, SheetPatch> = plan

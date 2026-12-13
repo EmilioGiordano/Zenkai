@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::types::Workbook;
-use ironcalc::import::{PartEntries, relationship_part_name};
+use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
 pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
@@ -65,6 +65,12 @@ pub enum ReadError {
     Unsupported(String),
     #[error("the file is no longer being read")]
     Cancelled,
+}
+
+impl From<AmbiguousPart> for ReadError {
+    fn from(error: AmbiguousPart) -> Self {
+        ReadError::Unreadable(error.to_string())
+    }
 }
 
 pub type Inspect<'a> = dyn Fn(&str, &[u8]) -> Result<(), ReadError> + Sync + 'a;
@@ -334,8 +340,8 @@ fn read_phases<R: Read + Seek>(
         .in_scope(|| links::sheet_links(&mut archive, meter, &budgets, &worksheet_paths))?;
     // The importer read these two by name, under whatever spelling the archive keeps them.
     let mut entries = PartEntries::default();
-    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART);
-    let styles_name = entries.entry_name(&mut archive, STYLES_PART);
+    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
+    let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
     let shared_strings = tracing::info_span!("open_shared_strings_layout").in_scope(|| {
         layout::shared_strings_layout(
             &mut archive,
