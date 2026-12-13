@@ -240,13 +240,15 @@ impl MarkdownPane {
         self.set_mode(self.mode.next(), window, cx);
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
         match self.mode {
-            ViewMode::Preview => window.focus(&self.focus, cx),
-            ViewMode::Split | ViewMode::Source => self
-                .editor
-                .update(cx, |editor, cx| editor.focus(window, cx)),
+            ViewMode::Preview => self.focus.clone(),
+            ViewMode::Split | ViewMode::Source => self.editor.focus_handle(cx),
         }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_target(cx), cx);
     }
 
     // Find and Replace belong to the editor, so they are asked of it directly rather than by a

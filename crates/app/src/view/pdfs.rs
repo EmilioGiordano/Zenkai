@@ -134,8 +134,12 @@ impl Workspace {
         self.stats = None;
         self.forget_find_results();
         window.set_window_title(&self.window_title());
-        if let Some(pane) = self.pdf_panes.get(&id) {
-            pane.view.update(cx, |view, cx| view.focus(window, cx));
+        let target = self
+            .pdf_panes
+            .get(&id)
+            .map(|pane| pane.view.read(cx).focus_target(cx));
+        if let Some(target) = target {
+            self.focus_unless_held_strip_has_it(target, window, cx);
         }
         cx.notify();
     }
