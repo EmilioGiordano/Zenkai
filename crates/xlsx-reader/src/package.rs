@@ -289,7 +289,7 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
         if let Some(part) = part
             && kind.ends_with("/theme")
         {
-            sheets.themes.push(entries.entry_name(archive, part));
+            sheets.themes.push(entries.entry_name(archive, part)?);
         }
     }
     let one_more = |loads: &mut NonZeroU64| *loads = loads.saturating_add(1);
