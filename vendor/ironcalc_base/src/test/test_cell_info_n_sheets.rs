@@ -1,7 +1,26 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::calc_result::Range;
+use crate::expressions::parser::static_analysis::add_implicit_intersection;
+use crate::expressions::parser::stringify::to_english_string;
+use crate::expressions::types::{CellReferenceIndex, CellReferenceRC};
+use crate::model::ParsedDefinedName;
 use crate::types::{SheetState, Table, TableStyleInfo};
 use crate::{test::util::new_empty_model, Model};
+
+// Stores `formula` the way both xlsx importers do: parsed, then given the automatic
+// implicit intersections that Excel leaves out of the file.
+fn set_as_imported(model: &mut Model<'_>, cell: &str, formula: &str) {
+    let reference = model._parse_reference(cell);
+    let context = CellReferenceRC {
+        sheet: model.workbook.worksheets[reference.sheet as usize].get_name(),
+        row: reference.row,
+        column: reference.column,
+    };
+    let mut node = model.parser.parse(formula, &context);
+    add_implicit_intersection(&mut node, true);
+    model._set(cell, &format!("={}", to_english_string(&node, &context)));
+}
 
 #[test]
 fn arguments() {
@@ -76,6 +95,103 @@ fn sheets_reference() {
     assert_eq!(model._get_text("A5"), *"#REF!");
     assert_eq!(model._get_text("A6"), *"#REF!");
     assert_eq!(model._get_text("A7"), *"2");
+}
+
+#[test]
+fn imported_reference_arguments() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("A1", "Sheet2");
+    set_as_imported(&mut model, "B1", "SHEETS(Sheet2!A1:B2)");
+    set_as_imported(&mut model, "B2", "SHEET(Sheet2!A1:B2)");
+    set_as_imported(&mut model, "B3", "SHEET(CELL(\"contents\",A1))");
+    set_as_imported(&mut model, "B4", "SHEET(INDEX(Sheet2!A1:A5,2))");
+    set_as_imported(&mut model, "B5", "SHEETS(INDEX(Sheet2!A1:A5,2))");
+
+    model.evaluate();
+
+    assert_eq!(model._get_formula("B1"), *"=SHEETS(Sheet2!A1:B2)");
+    assert_eq!(model._get_formula("B2"), *"=SHEET(Sheet2!A1:B2)");
+    assert_eq!(model._get_text("B1"), *"1");
+    assert_eq!(model._get_text("B2"), *"2");
+    assert_eq!(model._get_text("B3"), *"2");
+    assert_eq!(model._get_text("B4"), *"2");
+    assert_eq!(model._get_text("B5"), *"1");
+}
+
+#[test]
+fn explicit_intersection_argument() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("A1", "Sheet2");
+    model._set("B1", "=SHEET(@CELL(\"contents\",A1))");
+    model._set("B2", "=SHEET(@Sheet2!A1:B2)");
+    model._set("B3", "=SHEETS(@Sheet2!A1:B2)");
+    model._set("B4", "=SHEETS(@CELL(\"contents\",A1))");
+    model._set("B5", "=SHEET(@INDEX(Sheet2!A1:A5,2))");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("B1"), *"2");
+    assert_eq!(model._get_text("B2"), *"2");
+    assert_eq!(model._get_text("B3"), *"1");
+    assert_eq!(model._get_text("B4"), *"#REF!");
+    assert_eq!(model._get_text("B5"), *"2");
+}
+
+#[test]
+fn sheets_over_a_range_is_not_a_dynamic_array() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("A1", "=SHEETS(Sheet2!A1:B2)");
+    model._set("A2", "=SHEET(Sheet2!A1:B2)");
+
+    model.evaluate();
+
+    assert!(model._get_cell("A1").dynamic_range().is_none());
+    assert!(model._get_cell("A2").dynamic_range().is_none());
+    assert_eq!(model._get_text("A1"), *"1");
+    assert_eq!(model._get_text("A2"), *"2");
+}
+
+// The parser has no 3-D references, so the span is injected as an already parsed name.
+#[test]
+fn sheets_counts_every_sheet_a_span_covers() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model.add_sheet("Sheet3").unwrap();
+    model
+        .new_defined_name("Span", None, "Sheet1!$A$1:$B$2")
+        .unwrap();
+    model
+        .new_defined_name("BackwardSpan", None, "Sheet1!$A$1:$B$2")
+        .unwrap();
+    model._set("A1", "=SHEETS(Span)");
+    model._set("A2", "=SHEETS(BackwardSpan)");
+    let at = |sheet| CellReferenceIndex {
+        sheet,
+        row: 1,
+        column: 1,
+    };
+    model.parsed_defined_names.insert(
+        (None, "span".to_string()),
+        ParsedDefinedName::RangeReference(Range {
+            left: at(0),
+            right: at(2),
+        }),
+    );
+    model.parsed_defined_names.insert(
+        (None, "backwardspan".to_string()),
+        ParsedDefinedName::RangeReference(Range {
+            left: at(2),
+            right: at(1),
+        }),
+    );
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"3");
+    assert_eq!(model._get_text("A2"), *"2");
 }
 
 #[test]
