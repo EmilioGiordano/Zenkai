@@ -309,6 +309,40 @@ impl BasePackage {
         with_filter_names(&text, replaced, names)
     }
 
+    pub fn relationships_keeping_ids(
+        &mut self,
+        rels_part: &str,
+        keep_ids: &[String],
+    ) -> Result<Vec<u8>, ReadError> {
+        let text = self.read_text(rels_part)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let document = roxmltree::Document::parse(text).map_err(unreadable)?;
+        let mut matched = std::collections::HashSet::with_capacity(keep_ids.len());
+        let mut removed = Vec::new();
+        for node in document
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
+        {
+            if let Some(id) = node.attribute("Id")
+                && keep_ids.iter().any(|wanted| wanted == id)
+            {
+                if !matched.insert(id) {
+                    return Err(unreadable(
+                        "a kept relationship appears twice in the sheet relationships part",
+                    ));
+                }
+            } else {
+                removed.push(node.range());
+            }
+        }
+        if matched.len() != keep_ids.len() {
+            return Err(unreadable(
+                "a kept relationship is missing from the sheet relationships part",
+            ));
+        }
+        Ok(without_ranges(text, removed))
+    }
+
     // The shared strings part with `appended`, whole <si> elements, before </sst>. The
     // open checked the part can take them (`SharedStrings::Aligned`).
     pub fn copy_shared_strings(
@@ -680,5 +714,24 @@ mod tests {
         let mut base = package(dir.path(), &[(WORKBOOK_PART, workbook.as_bytes())]);
         let written = base.workbook_with_filter_names(&[0], NAME_0).unwrap();
         assert!(String::from_utf8(written).unwrap().contains(NAME_0));
+    }
+
+    #[test]
+    fn relationships_keeping_ids_drops_only_unlisted_entries_and_checks_presence() {
+        let dir = tempfile::tempdir().unwrap();
+        let sheet_rels = "xl/worksheets/_rels/sheet1.xml.rels";
+        let xml = r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="x/table" Target="../tables/table1.xml"/><Relationship Id="rId2" Type="x/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+        let mut base = package(dir.path(), &[(sheet_rels, xml.as_bytes())]);
+        let kept = base
+            .relationships_keeping_ids(sheet_rels, &["rId1".to_string()])
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(kept).unwrap(),
+            r#"<Relationships xmlns="r"><Relationship Id="rId1" Type="x/table" Target="../tables/table1.xml"/></Relationships>"#
+        );
+        assert!(
+            base.relationships_keeping_ids(sheet_rels, &["rId9".to_string()])
+                .is_err()
+        );
     }
 }

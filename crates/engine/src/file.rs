@@ -117,6 +117,7 @@ pub fn open_xlsx_cancellable(
     let xlsx_read::FileRead {
         read,
         settings,
+        tables,
         parts,
     } = xlsx_read::read_xlsx_file(path, &name, reader, cancel)?;
     xlsx_read::check_not_cancelled(cancel)?;
@@ -136,7 +137,15 @@ pub fn open_xlsx_cancellable(
     let held = &read.unsupported;
     let workbook = tracing::info_span!("open_workbook_build").in_scope(|| {
         preflight::run_with_engine_stack(|| {
-            Workbook::from_file(read.book, settings, file, known, held, cancel.as_ref())
+            Workbook::from_file(
+                read.book,
+                settings,
+                tables,
+                file,
+                known,
+                held,
+                cancel.as_ref(),
+            )
         })
     })?;
     Ok(Opened {

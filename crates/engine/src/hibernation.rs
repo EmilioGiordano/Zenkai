@@ -99,6 +99,7 @@ impl Workbook {
                 kept.opened.clone(),
             );
             workbook.ignored = Arc::clone(&kept.ignored);
+            workbook.sync_parser_tables();
             Ok(workbook)
         })
     }
