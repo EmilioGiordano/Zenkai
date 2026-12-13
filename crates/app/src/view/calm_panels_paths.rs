@@ -1,5 +1,6 @@
 use gpui_kit::{Action, BorrowAppContext, FocusHandle, Focusable, TestAppContext, px};
 use zenkai_agent::settings::{HeldChange, Settings};
+use zenkai_agent::settings_file::SettingsPaths;
 use zenkai_engine::{Engine, Workbook};
 use zenkai_types::{CellPos, CellRef, SheetId};
 
@@ -138,6 +139,32 @@ fn the_focus_returns_to_the_grid_when_the_held_strip_closes_with_a_button_focuse
     tab_into(&mut app, &strip);
     hold_settings(&mut app, None);
     assert!(app.is_focused(&grid));
+}
+
+#[gpui_kit::test]
+fn enter_keeps_the_held_settings_when_a_document_was_presented_after_the_strip_took_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = SettingsPaths {
+        folder: folder.path().to_path_buf(),
+    };
+    let mut app = Harness::open(cx, Workbook::new_empty().unwrap());
+    app.update(|_, cx| {
+        cx.update_global::<AgentConfig, _>(|config, _| config.paths = Some(paths.clone()))
+    });
+    app.select("A1");
+    hold_settings(&mut app, Some(dangerous_change()));
+    app.update_in(|workspace, window, cx| workspace.present_active(window, cx));
+    app.settle();
+    let before = app.update(|workspace, cx| workspace.grid.read(cx).selection());
+    app.press("enter");
+    let after = app.update(|workspace, cx| workspace.grid.read(cx).selection());
+    assert!(
+        app.update(|_, cx| cx.global::<AgentConfig>().state.held.is_none()),
+        "Enter answered the held settings"
+    );
+    assert_eq!(before, after, "Enter did not reach the grid");
 }
 
 fn the_review_bar_gives_the_focus_back_when_it_goes_away(
