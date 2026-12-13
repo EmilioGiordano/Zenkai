@@ -106,27 +106,25 @@ pub(crate) struct Moves {
 impl Moves {
     pub(crate) fn push(&mut self, taken: MoveTaken) {
         self.redone.clear();
-        match self.step_entry() {
-            Some(entry) => *entry = std::mem::take(entry).followed_by(taken),
-            None => self.undone.push(taken),
+        if self.step_entry().is_some()
+            && let Some(entry) = self.undone.last_mut()
+        {
+            *entry = std::mem::take(entry).followed_by(taken);
+        } else {
+            self.undone.push(taken);
         }
     }
 
-    fn step_entry(&mut self) -> Option<&mut MoveTaken> {
+    // The entry the open step has made so far, if it has moved anything yet.
+    fn step_entry(&self) -> Option<&MoveTaken> {
         let from = self.step_from?;
-        if self.undone.len() > from {
-            self.undone.last_mut()
-        } else {
-            None
-        }
+        self.undone.get(from..)?.last()
     }
 
     // Whether the open step already holds what the sheet's tables were when it began, so a
     // later move of the step has no need to copy them.
     pub(crate) fn step_holds_tables_of(&self, sheet_id: u32) -> bool {
-        self.step_from
-            .filter(|from| self.undone.len() > *from)
-            .and(self.undone.last())
+        self.step_entry()
             .is_some_and(|entry| entry.tables.iter().any(|(id, _)| *id == sheet_id))
     }
 
