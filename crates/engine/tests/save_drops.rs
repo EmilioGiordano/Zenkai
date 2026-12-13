@@ -694,10 +694,10 @@ fn inserting_a_row_above_a_table_shifts_its_range_and_drops_nothing() {
     open_xlsx(&saved.path).unwrap();
 }
 
-// Notes move only on a sheet whose relationships hold nothing else (#247), so beside a table
-// they go and the save says so, while the table still shifts and keeps its relationship.
+// As in Excel, a row inserted above a table and a note moves both, and the save writes both
+// with every relationship the sheet points at (#517).
 #[test]
-fn a_row_inserted_above_a_table_and_a_note_shifts_the_table_and_reports_the_note() {
+fn a_row_inserted_above_a_table_and_a_note_shifts_both() {
     let dir = tempfile::tempdir().unwrap();
     let path = source(dir.path(), |held| {
         with_table(held);
@@ -708,31 +708,27 @@ fn a_row_inserted_above_a_table_and_a_note_shifts_the_table_and_reports_the_note
     assert!(children(&held_sheet(&original)).contains(&"tableParts".to_string()));
 
     let saved = inserted_row(&path, 0, "inserted.xlsx");
-    assert!(
-        saved.dropped.contains(&Unsupported::Comments),
-        "{:?}",
-        saved.dropped
-    );
-    assert!(
-        !saved.dropped.contains(&Unsupported::Tables),
-        "{:?}",
-        saved.dropped
-    );
+    assert!(saved.dropped.is_empty(), "{:?}", saved.dropped);
     assert_eq!(saved.kept, scan(&saved.bytes));
     let table = String::from_utf8(part(&saved.bytes, "xl/tables/table1.xml").unwrap()).unwrap();
     assert!(table.contains(r#"ref="A2:C4""#), "{table}");
+    let comments = String::from_utf8(part(&saved.bytes, "xl/comments1.xml").unwrap()).unwrap();
+    assert!(comments.contains(r#"ref="E2""#), "{comments}");
     let sheet = held_sheet(&saved.bytes);
     let elements = children(&sheet);
     assert!(elements.contains(&"tableParts".to_string()), "{elements:?}");
     assert!(
-        !elements.contains(&"legacyDrawing".to_string()),
+        elements.contains(&"legacyDrawing".to_string()),
         "{elements:?}"
     );
-    assert_eq!(referenced_ids(&sheet), declared_ids(&saved.bytes));
+    // The sheet names no comments part: only its relationships point at it, so they declare
+    // one id more than the sheet references, and they are kept as read.
+    assert!(referenced_ids(&sheet).is_subset(&declared_ids(&saved.bytes)));
+    assert_eq!(part(&saved.bytes, HELD_RELS), part(&original, HELD_RELS));
     let rels = String::from_utf8(part(&saved.bytes, HELD_RELS).unwrap()).unwrap();
     assert!(rels.contains("relationships/table\""), "{rels}");
-    assert!(!rels.contains("relationships/comments\""), "{rels}");
-    assert!(!rels.contains("relationships/vmlDrawing\""), "{rels}");
+    assert!(rels.contains("relationships/comments\""), "{rels}");
+    assert!(rels.contains("relationships/vmlDrawing\""), "{rels}");
 
     let mut reopened = open_xlsx(&saved.path).unwrap().workbook;
     reopened
@@ -742,6 +738,8 @@ fn a_row_inserted_above_a_table_and_a_note_shifts_the_table_and_reports_the_note
     assert!(again.dropped.is_empty(), "{:?}", again.dropped);
     let table = String::from_utf8(part(&again.bytes, "xl/tables/table1.xml").unwrap()).unwrap();
     assert!(table.contains(r#"ref="A3:C5""#), "{table}");
+    let comments = String::from_utf8(part(&again.bytes, "xl/comments1.xml").unwrap()).unwrap();
+    assert!(comments.contains(r#"ref="E3""#), "{comments}");
     open_xlsx(&again.path).unwrap();
 }
 
