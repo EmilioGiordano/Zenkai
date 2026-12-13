@@ -6,8 +6,8 @@ use crate::expressions::types::CellReferenceIndex;
 use crate::implicit_intersection::implicit_intersection;
 use crate::lookup_indexes::{Equality, SearchFrom, Vector};
 use crate::{
-    calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
-    utils::ParsedReference,
+    calc_result::CalcResult, expressions::parser::Node, expressions::token::{Error, TokenType}, model::Model,
+    utils::ParsedReference, expressions::lexer::{Lexer, LexerMode},
 };
 
 use super::binary_search::binary_search_on_array;
@@ -870,20 +870,23 @@ impl<'a> Model<'a> {
         let value = self.get_string(&args[0], cell);
         match value {
             Ok(s) => {
-                if args.len() == 2 {
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Not implemented".to_string(),
-                    };
-                }
+        let r1c1 = args.len() == 2 && {
+            match self.get_string(&args[1], cell) {
+                Ok(s) => s == "FALSE",
+                Err(_) => false,
+            }
+        };
 
-                let parsed_reference = ParsedReference::parse_reference_formula(
-                    Some(cell.sheet),
-                    &s,
-                    self.locale,
-                    |name| self.get_sheet_index_by_name(name),
-                );
+                let parsed_reference = if r1c1 {
+                    self.parse_reference_r1c1(&s, cell, true)
+                } else {
+                    ParsedReference::parse_reference_formula(
+                        Some(cell.sheet),
+                        &s,
+                        self.locale,
+                        |name| self.get_sheet_index_by_name(name),
+                    )
+                };
 
                 let parsed_reference = match parsed_reference {
                     Ok(reference) => reference,
@@ -905,6 +908,94 @@ impl<'a> Model<'a> {
                 }
             }
             Err(v) => v,
+        }
+    }
+
+    fn parse_reference_r1c1(&self, reference: &str, cell: CellReferenceIndex, r1c1: bool) -> Result<ParsedReference, String> {
+        let language = crate::language::get_language("en").expect("");
+        let locale = crate::locale::get_locale("en").expect("");
+        let mode = if r1c1 { LexerMode::R1C1 } else { LexerMode::A1 };
+        let mut lexer = Lexer::new(reference, mode, locale, language);
+
+        let reference_token = lexer.next_token();
+        let eof_token = lexer.next_token();
+
+        if TokenType::EOF != eof_token {
+            return Err("Invalid reference. Expected only one token.".to_string());
+        }
+
+        match reference_token {
+            TokenType::Reference {
+                sheet: sheet_name,
+                column: column_id,
+                row: row_id,
+                ..
+            } => {
+                let sheet_index;
+                if let Some(name) = sheet_name {
+                    match self.get_sheet_index_by_name(&name) {
+                        Some(i) => sheet_index = i,
+                        None => {
+                            return Err(format!(
+                                "Invalid reference. Sheet \"{}\" could not be found.",
+                                name.as_str(),
+                            ));
+                        }
+                    }
+                } else if let Some(sheet_index_context) = Some(cell.sheet) {
+                    sheet_index = sheet_index_context;
+                } else {
+                    return Err(
+                        "Reference doesn't contain sheet name and relative cell is not known."
+                            .to_string(),
+                    );
+                }
+
+                Ok(ParsedReference::CellReference(CellReferenceIndex {
+                    sheet: sheet_index,
+                    row: row_id,
+                    column: column_id,
+                }))
+            }
+            TokenType::Range {
+                sheet: sheet_name,
+                left,
+                right,
+            } => {
+                let sheet_index;
+                if let Some(name) = sheet_name {
+                    match self.get_sheet_index_by_name(&name) {
+                        Some(i) => sheet_index = i,
+                        None => {
+                            return Err(format!(
+                                "Invalid reference. Sheet \"{}\" could not be found.",
+                                name.as_str(),
+                            ));
+                        }
+                    }
+                } else if let Some(sheet_index_context) = Some(cell.sheet) {
+                    sheet_index = sheet_index_context;
+                } else {
+                    return Err(
+                        "Reference doesn't contain sheet name and relative cell is not known."
+                            .to_string(),
+                    );
+                }
+
+                Ok(ParsedReference::Range(
+                    CellReferenceIndex {
+                        sheet: sheet_index,
+                        row: left.row,
+                        column: left.column,
+                    },
+                    CellReferenceIndex {
+                        sheet: sheet_index,
+                        row: right.row,
+                        column: right.column,
+                    },
+                ))
+            }
+            _ => Err("Invalid reference. First token is not a reference.".to_string()),
         }
     }
 
