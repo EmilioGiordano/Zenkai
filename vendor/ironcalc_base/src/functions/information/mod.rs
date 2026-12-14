@@ -8,6 +8,7 @@ use crate::{
         types::CellReferenceIndex,
         utils::number_to_column,
     },
+    functions::Function,
     get_all_timezones,
     model::{Model, ParsedDefinedName},
 };
@@ -258,6 +259,17 @@ impl<'a> Model<'a> {
             },
         }
     }
+
+    fn sheet_function_reference(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node {
+            Node::FunctionKind {
+                kind: Function::Index,
+                args,
+            } => self.index_reference(args, cell),
+            node => self.evaluate_node_with_reference(node, cell),
+        }
+    }
+
     pub(crate) fn fn_sheet(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count > 1 {
@@ -268,8 +280,7 @@ impl<'a> Model<'a> {
             return CalcResult::Number(cell.sheet as f64 + 1.0);
         }
         // The arg could be a defined name or a table
-        // let  = &args[0];
-        match &args[0] {
+        match without_implicit_intersection(&args[0]) {
             Node::DefinedNameKind((name, scope, _)) => {
                 // Let's see if it is a defined name
                 if let Some(defined_name) = self
@@ -320,7 +331,7 @@ impl<'a> Model<'a> {
                     message: format!("Name not found: {name}"),
                 }
             }
-            arg => match self.evaluate_node_with_reference(arg, cell) {
+            arg => match self.sheet_function_reference(arg, cell) {
                 CalcResult::Range { left, .. } => {
                     return CalcResult::Number(left.sheet as f64 + 1.0);
                 }
@@ -387,7 +398,8 @@ impl<'a> Model<'a> {
             let sheet_count = self.workbook.worksheets.len() as f64;
             return CalcResult::Number(sheet_count);
         }
-        match &args[0] {
+        let reference = without_implicit_intersection(&args[0]);
+        match reference {
             Node::DefinedNameKind((name, scope, _)) => {
                 if let Some(parsed) = self
                     .parsed_defined_names
@@ -412,7 +424,7 @@ impl<'a> Model<'a> {
             }
             _ => {}
         }
-        match self.evaluate_node_with_reference(&args[0], cell) {
+        match self.sheet_function_reference(reference, cell) {
             CalcResult::Range { left, right } => {
                 CalcResult::Number(left.sheet.abs_diff(right.sheet) as f64 + 1.0)
             }
@@ -567,5 +579,14 @@ impl<'a> Model<'a> {
                 message: "Invalid type_text".to_string(),
             },
         }
+    }
+}
+
+// SHEET and SHEETS resolve a name, a table or INDEX by the node itself, so a typed `@`
+// must not hide which one it is.
+fn without_implicit_intersection(node: &Node) -> &Node {
+    match node {
+        Node::ImplicitIntersection { child, .. } => child.as_ref(),
+        node => node,
     }
 }

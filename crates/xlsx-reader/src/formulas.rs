@@ -295,6 +295,27 @@ mod tests {
     }
 
     #[test]
+    fn sheet_functions_keep_a_range_argument_as_a_reference() {
+        let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+        let mut parser = new_parser_english(sheets, Vec::new(), HashMap::new());
+        for (text, intersected) in [
+            ("_xlfn.SHEETS(Sheet2!A1:B2)", false),
+            ("_xlfn.SHEET(Sheet2!A1:B2)", false),
+            ("SIN(Sheet2!A1:B2)", true),
+        ] {
+            let job = FormulaJob {
+                text: text.to_string(),
+                row: 1,
+                column: 1,
+                array: false,
+                sharing: Sharing::PerCell,
+            };
+            let node = parse_node(&mut parser, "Sheet1", &job);
+            assert_eq!(to_rc_format(&node).contains('@'), intersected, "{text}");
+        }
+    }
+
+    #[test]
     fn only_a_parse_error_keeps_the_cell_text() {
         assert!(keeps_cell_text(&parsed("A1*(2")));
         assert!(keeps_cell_text(&parsed("1+SUM(B1,(2")));
