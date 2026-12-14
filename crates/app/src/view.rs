@@ -3843,6 +3843,11 @@ impl Workspace {
         let Some(selection) = self.single_area(cx) else {
             return;
         };
+        let filter = if filtered_out(self.filter_view()).is_empty() {
+            auto_sum::FilterState::Unfiltered
+        } else {
+            auto_sum::FilterState::Filtered
+        };
         let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
             return;
         };
@@ -3867,7 +3872,7 @@ impl Workspace {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
                     self.edit(window, cx, move |wb| {
-                        auto_sum::write_totals(wb, sheet, aggregate, &totals)
+                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)
                     });
                 }
                 Err(auto_sum::TooLarge) => {
@@ -3876,7 +3881,7 @@ impl Workspace {
             }
         } else {
             let source = auto_sum::inferred_source(active, is_number, MAX_AUTOSUM_SCAN);
-            let proposal = aggregate.proposal(source);
+            let proposal = aggregate.proposal(source, filter);
             self.grid.update(cx, |grid, cx| {
                 grid.begin_edit(active, proposal.text, proposal.caret, EditMode::Enter, cx)
             });
