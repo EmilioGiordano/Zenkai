@@ -8,6 +8,7 @@ use crate::{
         types::CellReferenceIndex,
         utils::number_to_column,
     },
+    functions::Function,
     get_all_timezones,
     model::{Model, ParsedDefinedName},
 };
@@ -258,6 +259,17 @@ impl<'a> Model<'a> {
             },
         }
     }
+
+    fn sheet_function_reference(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node {
+            Node::FunctionKind {
+                kind: Function::Index,
+                args,
+            } => self.index_reference(args, cell),
+            node => self.evaluate_node_with_reference(node, cell),
+        }
+    }
+
     pub(crate) fn fn_sheet(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count > 1 {
@@ -319,7 +331,7 @@ impl<'a> Model<'a> {
                     message: format!("Name not found: {name}"),
                 }
             }
-            arg => match self.evaluate_node_with_reference(arg, cell) {
+            arg => match self.sheet_function_reference(arg, cell) {
                 CalcResult::Range { left, .. } => {
                     return CalcResult::Number(left.sheet as f64 + 1.0);
                 }
@@ -412,7 +424,7 @@ impl<'a> Model<'a> {
             }
             _ => {}
         }
-        match self.evaluate_node_with_reference(reference, cell) {
+        match self.sheet_function_reference(reference, cell) {
             CalcResult::Range { left, right } => {
                 CalcResult::Number(left.sheet.abs_diff(right.sheet) as f64 + 1.0)
             }
