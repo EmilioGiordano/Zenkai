@@ -5,7 +5,7 @@ use zenkai_engine::{Engine, Operation};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, Range};
 
-use super::paste_special_run::{CancelPaste, Pasting};
+use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
 use super::remove_duplicates::{Duplicates, Origin};
 use super::{Severity, Workspace};
 use crate::actions::{
@@ -196,6 +196,7 @@ impl Workspace {
         let pasting = Pasting {
             origin,
             state: dialog.state,
+            kind: PasteKind::Special,
             clip,
             target,
             runs,

@@ -87,6 +87,8 @@ mod messages;
 mod multi_area_paths;
 mod notice_card;
 mod notices;
+#[cfg(test)]
+mod paste_fill_paths;
 mod paste_special_alert;
 mod paste_special_check;
 mod paste_special_dialog;
@@ -94,6 +96,7 @@ mod paste_special_render;
 mod paste_special_run;
 mod paste_special_warning;
 mod paste_special_write;
+mod paste_tiled;
 mod pdfs;
 #[cfg(test)]
 mod region_paths;
@@ -3006,9 +3009,13 @@ impl Workspace {
         };
         let origin = self.grid.read(cx).selection().active;
         let internal = self.clipboard_source.take_if(|clip| clip.text == text);
-        if internal
+        let tiled = internal
             .as_ref()
-            .is_some_and(|clip| clip.runs_past_the_edge_at(origin))
+            .and_then(|clip| self.tiled_target(clip, selection));
+        if tiled.is_none()
+            && internal
+                .as_ref()
+                .is_some_and(|clip| clip.runs_past_the_edge_at(origin))
         {
             self.clipboard_source = internal;
             self.notify(Severity::Warning, t!("notice.paste_past_sheet_edge"), cx);
@@ -3040,7 +3047,7 @@ impl Workspace {
             self.grid.read(cx).layout(),
             selection,
             (height, width),
-            Range::new(origin, end),
+            tiled.unwrap_or_else(|| Range::new(origin, end)),
             action,
         );
         match route {
@@ -3054,6 +3061,10 @@ impl Workspace {
                 return;
             }
             PasteRoute::Plain => {}
+        }
+        if let (Some(clip), Some(target)) = (internal.clone(), tiled) {
+            self.paste_tiled(clip, target, window, cx);
+            return;
         }
         if let Some(rows) = external {
             self.edit(window, cx, move |wb| wb.set_inputs(sheet, origin, &rows));
