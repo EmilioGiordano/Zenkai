@@ -1,6 +1,6 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
+    Action, AnyWindowHandle, App, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
     Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window,
     WindowBounds, WindowOptions, point, px, size,
 };
@@ -305,5 +305,9 @@ impl<'a> Harness<'a> {
         change: impl FnOnce(&mut Workspace, &mut gpui_kit::Context<Workspace>) -> R,
     ) -> R {
         self.workspace.update(self.cx, change)
+    }
+
+    pub(super) fn update_app<R>(&mut self, change: impl FnOnce(&mut App) -> R) -> R {
+        self.cx.update(change)
     }
 }

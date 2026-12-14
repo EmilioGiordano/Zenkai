@@ -140,7 +140,11 @@ impl Workspace {
         }
     }
 
-    fn chat_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChatPanel> {
+    pub(super) fn chat_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChatPanel> {
         if let Some(panel) = &self.chat.panel {
             return panel.clone();
         }

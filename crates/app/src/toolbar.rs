@@ -324,6 +324,7 @@ pub struct BarState<'a> {
     pub filtered: bool,
     pub painter: FormatPainterButton,
     pub side_panels_px: f32,
+    pub focus: &'a FocusHandle,
 }
 
 struct Control {
@@ -363,6 +364,7 @@ pub fn render(
         filtered,
         painter: painter_state,
         side_panels_px,
+        focus,
     } = state;
     let theme = cx.theme();
     let rotation = style.rotation;
@@ -746,6 +748,8 @@ pub fn render(
         .collect();
     let keep = drawn(&slots);
     let mut bar = h_flex()
+        .key_context("PaneStop")
+        .track_focus(focus)
         .h(rem_px(36.0))
         .px_2()
         .gap_0p5()
