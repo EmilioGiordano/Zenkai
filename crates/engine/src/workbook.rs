@@ -57,7 +57,7 @@ pub(crate) const MAX_FILL_CELLS: u64 = 1_000_000;
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;
 const STYLE_HISTORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
-const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
+pub(crate) const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
 pub(crate) const LANGUAGE: &str = "en";
 // Stored heights are in points, which give Excel's pixels; widths are in `column_units`.
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
@@ -573,6 +573,31 @@ fn visible_pixels(pixels: f32) -> Result<f64, EngineError> {
 }
 
 impl Workbook {
+    // `rows` into `range` but for the rows a filter hides, as one undo step.
+    pub(crate) fn fill_rows(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        rows: &[Vec<String>],
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if skipped.is_empty() {
+            return self.set_inputs(sheet, range.start, rows);
+        }
+        let runs = crate::auto_filter::rows_around(range, skipped);
+        self.as_one_undo_step(|book| {
+            runs.iter().try_for_each(|(first, last)| {
+                let offset = (first.get() - range.start.row.get()) as usize;
+                let count = (last.get() - first.get()) as usize + 1;
+                book.set_inputs(
+                    sheet,
+                    CellPos::new(*first, range.start.col),
+                    &rows[offset..offset + count],
+                )
+            })
+        })
+    }
+
     // What a column and a row with no size of their own measure, when the sheet says.
     fn default_sizes_of(
         &self,
@@ -2422,21 +2447,7 @@ impl Engine for Workbook {
                 .collect::<Result<Vec<_>, _>>()
         })?;
         let skipped = self.skipped_rows(sheet, range)?;
-        if skipped.is_empty() {
-            return self.set_inputs(sheet, range.start, &rows);
-        }
-        let runs = crate::auto_filter::rows_around(range, &skipped);
-        self.as_one_undo_step(|book| {
-            runs.iter().try_for_each(|(first, last)| {
-                let offset = (first.get() - range.start.row.get()) as usize;
-                let count = (last.get() - first.get()) as usize + 1;
-                book.set_inputs(
-                    sheet,
-                    CellPos::new(*first, range.start.col),
-                    &rows[offset..offset + count],
-                )
-            })
-        })
+        self.fill_rows(sheet, range, &rows, &skipped)
     }
 
     fn extend(
