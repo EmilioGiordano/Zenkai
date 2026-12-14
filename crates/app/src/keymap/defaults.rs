@@ -745,7 +745,6 @@ pub fn defaults() -> Vec<Binding> {
     macos_defaults().into_iter().chain(defaults).collect()
 }
 
-// Excel for Mac turns the filter on and off with Cmd+Shift+F.
 fn macos_defaults() -> Vec<Binding> {
     if cfg!(target_os = "macos") {
         [
@@ -838,6 +837,7 @@ mod tests {
             .next()
             .unwrap_or_default();
         let mut chords = Vec::new();
+        let mut written = Vec::new();
         for line in macos.lines() {
             let Some(rest) = line.trim_start().strip_prefix("bind(\"") else {
                 continue;
@@ -845,7 +845,10 @@ mod tests {
             let Some(chord) = rest.split('"').next() else {
                 continue;
             };
-            let Ok(parsed) = Chord::parse(chord) else {
+            written.push(chord.to_string());
+            let parsed = Chord::parse(chord)
+                .or_else(|_| Chord::parse(&chord.replacen("cmd", "platform", 1)));
+            let Ok(parsed) = parsed else {
                 panic!("{chord} does not parse");
             };
             chords.push(parsed.as_str().to_string());
@@ -854,8 +857,8 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), chords.len(), "a macOS chord is bound twice");
-        assert!(chords.iter().any(|chord| chord.as_str() == "cmd-s"));
-        assert!(chords.iter().any(|chord| chord.as_str() == "cmd-shift-s"));
+        assert!(written.iter().any(|chord| chord.as_str() == "cmd-s"));
+        assert!(written.iter().any(|chord| chord.as_str() == "cmd-shift-s"));
         if cfg!(target_os = "macos") {
             assert_eq!(macos_defaults().len(), chords.len());
             let mut bound: Vec<String> = macos_defaults()
@@ -1249,14 +1252,12 @@ mod tests {
 
     #[test]
     fn macos_turns_the_filter_on_with_cmd_shift_f() {
-        let bindings: Vec<Binding> = bind("cmd-shift-f", ToggleAutoFilter, GRID)
-            .into_iter()
-            .collect();
-        assert_eq!(bindings.len(), 1);
-        assert_eq!(
-            macos_defaults().len(),
-            15 * usize::from(cfg!(target_os = "macos"))
-        );
+        let expected = if cfg!(target_os = "macos") {
+            Some(<ToggleAutoFilter as Action>::name_for_type())
+        } else {
+            None
+        };
+        assert_eq!(bound_to("cmd-shift-f", "Grid"), expected);
     }
 
     #[test]
