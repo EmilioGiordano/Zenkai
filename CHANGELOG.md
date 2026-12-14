@@ -18,6 +18,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   work on multiple selections." instead of acting on the first area alone. A right click
   inside any selected area keeps the selection
   ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
+- The Name Box takes several areas separated by the list separator of the language (a
+  semicolon in Spanish) or a comma, such as `C3;E5:F6`, and selects all of them; a part that
+  is not a reference shows the usual notice instead of being dropped
+  ([#491](https://github.com/EmilioGiordano/Zenkai/issues/491)).
 - Select Current Region (Ctrl+*), Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
   region of a table of more than a million rows instead of stopping at 2,000,000 cells. A large
   sheet is read in the background with a "Finding the data" pill; when the data is too scattered
@@ -111,9 +115,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Goal Seek (palette, Data group) finds the value of one number that brings a formula to a
   target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
   changing cell, then a status with the target and the current value. It tries up to 100
-  values with Excel's 0.001 tolerance without touching the workbook, so Cancel leaves it
-  as it was and OK writes the value as one undo step
-  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381)).
+  values with Excel's 0.001 tolerance on a copy, then the sheet shows the solution behind
+  the status, which is modal: edits, undo, redo, Save and Save As wait until OK keeps the
+  values as one undo step or Cancel puts the old ones back and leaves nothing in the history
+  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381),
+  [#491](https://github.com/EmilioGiordano/Zenkai/issues/491)).
 - Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells
   copied in Zenkai as All, Formulas, Values or Formats, optionally Transposed, as one undo
   step. Formulas keep the target's formats, Formats keep the target's contents, Values paste

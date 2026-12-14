@@ -82,9 +82,13 @@ mod format_painter;
 mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
+#[cfg(test)]
+mod goal_seek_paths;
 mod messages;
 #[cfg(test)]
 mod multi_area_paths;
+#[cfg(test)]
+mod name_box_paths;
 mod notice_card;
 mod notices;
 mod paste_special_alert;
@@ -1721,6 +1725,9 @@ impl Workspace {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static,
     ) -> bool {
+        if self.goal_seek_previews(id) {
+            return false;
+        }
         let shown = self.documents.active_id() == Some(id);
         let Some(document) = self.documents.get_mut(id) else {
             return false;
@@ -2184,6 +2191,9 @@ impl Workspace {
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_during_goal_seek_preview(cx) {
+            return;
+        }
         // Text typed in the formula bar is entered before saving, as in Excel.
         self.close_formula_bar(true, window, cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
@@ -2333,6 +2343,9 @@ impl Workspace {
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_during_goal_seek_preview(cx) {
+            return;
+        }
         self.close_formula_bar(true, window, cx);
         if let Some(id) = self.documents.shown_text().map(|text| text.id) {
             self.save_text_as(id, window, cx);
@@ -3236,7 +3249,7 @@ impl Workspace {
         self.unhide = None;
         self.duplicates = remove_duplicates::Duplicates::Idle;
         self.reset_text_columns();
-        self.reset_goal_seek(cx);
+        self.reset_goal_seek(window, cx);
         self.reset_grid(window, cx);
     }
 
@@ -3971,7 +3984,8 @@ impl Workspace {
             return;
         };
         let (current, sheets) = (document.sheet, document.sheets.clone());
-        let names = if go_to::needs_names(target) {
+        let separator = go_to::list_separator(zenkai_i18n::active().language());
+        let names = if go_to::needs_names(target, separator) {
             let read = document.workbook().map(|workbook| workbook.defined_names());
             let Some(names) = read else {
                 self.notify(Severity::Warning, t!("notice.go_to_busy"), cx);
@@ -3981,10 +3995,11 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        match go_to::resolve(target, current, &sheets, &names) {
-            Ok((sheet, range)) => {
+        match go_to::resolve_areas(target, separator, current, &sheets, &names) {
+            Ok((sheet, ranges)) => {
                 self.switch_sheet(sheet, window, cx);
-                self.grid.update(cx, |grid, cx| grid.show_range(range, cx));
+                self.grid
+                    .update(cx, |grid, cx| grid.select_ranges(&ranges, cx));
             }
             Err(error) => {
                 let message = match error {
