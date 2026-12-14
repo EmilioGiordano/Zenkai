@@ -582,8 +582,8 @@ impl<'a> Model<'a> {
     }
 }
 
-// SHEET and SHEETS read their argument as a reference, so an `@` stored by an older import
-// or written by the user only hides it: `SHEET(@CELL("contents",A1))` must not be #ERROR!.
+// SHEET and SHEETS resolve a name, a table or INDEX by the node itself, so a typed `@`
+// must not hide which one it is.
 fn without_implicit_intersection(node: &Node) -> &Node {
     match node {
         Node::ImplicitIntersection { child, .. } => child.as_ref(),
