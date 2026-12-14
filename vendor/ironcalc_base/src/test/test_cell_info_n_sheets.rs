@@ -125,8 +125,8 @@ fn explicit_intersection_argument() {
     model.add_sheet("Sheet2").unwrap();
     model._set("A1", "Sheet2");
     model._set("B1", "=SHEET(@CELL(\"contents\",A1))");
-    model._set("B2", "=SHEET(@Sheet2!A1:B2)");
-    model._set("B3", "=SHEETS(@Sheet2!A1:B2)");
+    model._set("B2", "=SHEET(@Sheet2!B1:B5)");
+    model._set("B3", "=SHEETS(@Sheet2!B1:B5)");
     model._set("B4", "=SHEETS(@CELL(\"contents\",A1))");
     model._set("B5", "=SHEET(@INDEX(Sheet2!A1:A5,2))");
 
@@ -168,6 +168,7 @@ fn sheets_counts_every_sheet_a_span_covers() {
         .unwrap();
     model._set("A1", "=SHEETS(Span)");
     model._set("A2", "=SHEETS(BackwardSpan)");
+    model._set("A3", "=SHEETS(CHOOSE(1,Span))");
     let at = |sheet| CellReferenceIndex {
         sheet,
         row: 1,
@@ -192,6 +193,48 @@ fn sheets_counts_every_sheet_a_span_covers() {
 
     assert_eq!(model._get_text("A1"), *"3");
     assert_eq!(model._get_text("A2"), *"2");
+    assert_eq!(model._get_text("A3"), *"3");
+}
+
+#[test]
+fn reference_functions_as_argument() {
+    let cases = [
+        ("SHEET(OFFSET(Sheet2!A1,1,1))", "2"),
+        ("SHEETS(OFFSET(Sheet2!A1,1,1,2,2))", "1"),
+        ("SHEET(INDIRECT(\"Sheet2!B2\"))", "2"),
+        ("SHEETS(INDIRECT(\"Sheet2!A1:B2\"))", "1"),
+        ("SHEET(CHOOSE(2,A1,Sheet2!A1:B2))", "2"),
+        ("SHEETS(CHOOSE(1,Sheet2!A1:B2))", "1"),
+    ];
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("A1", "Sheet1");
+    for (row, (formula, _)) in cases.iter().enumerate() {
+        model._set(&format!("B{}", row + 1), &format!("={formula}"));
+        set_as_imported(&mut model, &format!("C{}", row + 1), formula);
+    }
+
+    model.evaluate();
+
+    for (row, (formula, expected)) in cases.iter().enumerate() {
+        for column in ["B", "C"] {
+            let cell = format!("{column}{}", row + 1);
+            assert_eq!(model._get_text(&cell), *expected, "{cell}: {formula}");
+        }
+    }
+}
+
+#[test]
+fn imported_intersection_over_a_value_is_that_value() {
+    let mut model = new_empty_model();
+    model._set("A2", "x");
+    set_as_imported(&mut model, "B1", "CHOOSE(1,INDEX(A1:A5,2))");
+    set_as_imported(&mut model, "B2", "ISFORMULA(CHOOSE(1,INDEX(A1:A5,2)))");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("B1"), *"x");
+    assert_eq!(model._get_text("B2"), *"FALSE");
 }
 
 #[test]
