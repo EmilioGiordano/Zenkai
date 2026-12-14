@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- Cell borders are drawn in the colour the file gives them, one per side, and the Red Border
+  preset of conditional formatting draws a red border instead of one in the text colour; a
+  border without a colour keeps following the theme
+  ([#443](https://github.com/EmilioGiordano/Zenkai/issues/443)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
