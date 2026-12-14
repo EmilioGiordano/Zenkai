@@ -562,6 +562,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-:", InsertTime, CONTEXT),
         bind("escape", CloseGoTo, Some("NameBox")),
         bind("escape", CloseFind, Some("FindBar")),
+        bind("tab", FocusNextControl, Some("FindBar")),
+        bind("shift-tab", FocusPreviousControl, Some("FindBar")),
         bind("escape", CancelFormulaBar, Some("FormulaBar")),
         bind("escape", ClosePalette, Some("Palette")),
         bind("escape", CancelThemePicker, Some("ThemePicker")),
@@ -2210,6 +2212,60 @@ mod tests {
                 "Workspace && FillingSeries",
                 <CancelFillSeries as Action>::name_for_type(),
                 &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn the_find_bar_keeps_its_two_shortcuts_and_adds_only_escape_and_tab() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context) && binding.action.name() == action
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        for action in [
+            <FindNext as Action>::name_for_type(),
+            <FindPrevious as Action>::name_for_type(),
+            <ReplaceMatch as Action>::name_for_type(),
+            <ReplaceAllMatches as Action>::name_for_type(),
+            <ToggleFindOptions as Action>::name_for_type(),
+            <CancelFind as Action>::name_for_type(),
+        ] {
+            assert!(
+                !defaults()
+                    .iter()
+                    .any(|binding| binding.action.name() == action),
+                "{action}"
+            );
+        }
+        let cases: [(&str, &'static str, &[&str]); 5] = [
+            ("Workspace", <Find as Action>::name_for_type(), &["ctrl-f"]),
+            (
+                "Workspace",
+                <Replace as Action>::name_for_type(),
+                &["ctrl-h"],
+            ),
+            (
+                "FindBar",
+                <CloseFind as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "FindBar",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "FindBar",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
             ),
         ];
         for (context, action, keys) in cases {

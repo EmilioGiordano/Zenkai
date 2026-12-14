@@ -9,6 +9,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The find bar (Ctrl+F, Ctrl+H) has Excel's Find and Replace options: Options >> shows Within
+  (Sheet or Workbook), Search (By Rows or By Columns), Look in (Formulas or Values), Match case
+  and Match entire cell contents, remembered until Zenkai closes. Look in: Formulas matches
+  what the formula bar shows and Values what the cell shows, skipping hidden and filtered rows.
+  Replace mode adds Replace All, Replace and Find Next buttons: Replace first selects a match,
+  then replaces it and moves on; Replace All works on the sheet, the selected cells or the
+  whole workbook (hidden sheets skipped) as one undo step, says how many cells it changed and
+  how many it could not, and Esc or Cancel stops a long search or replace with nothing written.
+  Enter in Replace with: now finds the next match instead of replacing everything
+  ([#146](https://github.com/EmilioGiordano/Zenkai/issues/146)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
