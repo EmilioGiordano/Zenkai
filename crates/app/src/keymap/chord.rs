@@ -114,7 +114,11 @@ pub fn display(stroke: &Keystroke) -> String {
         parts.push("Shift".into());
     }
     if modifiers.platform {
-        parts.push("Win".into());
+        parts.push(if cfg!(target_os = "macos") {
+            "Cmd".into()
+        } else {
+            "Win".into()
+        });
     }
     parts.push(match stroke.key.as_str() {
         "escape" => "Esc".into(),
@@ -175,5 +179,18 @@ mod tests {
         );
         assert_eq!(Chord::parse("f2").unwrap().display(), "F2");
         assert_eq!(Chord::parse("alt-=").unwrap().display(), "Alt+=");
+    }
+
+    #[test]
+    fn display_formats_platform_modifier_for_os() {
+        let expected = if cfg!(target_os = "macos") {
+            "Cmd+S"
+        } else {
+            "Win+S"
+        };
+        let chord = Chord::parse("cmd-s")
+            .or_else(|_| Chord::parse("platform-s"))
+            .unwrap();
+        assert_eq!(chord.display(), expected);
     }
 }
