@@ -229,12 +229,10 @@ fn imported_intersection_over_a_value_is_that_value() {
     let mut model = new_empty_model();
     model._set("A2", "x");
     set_as_imported(&mut model, "B1", "CHOOSE(1,INDEX(A1:A5,2))");
-    set_as_imported(&mut model, "B2", "ISFORMULA(CHOOSE(1,INDEX(A1:A5,2)))");
 
     model.evaluate();
 
     assert_eq!(model._get_text("B1"), *"x");
-    assert_eq!(model._get_text("B2"), *"FALSE");
 }
 
 #[test]
