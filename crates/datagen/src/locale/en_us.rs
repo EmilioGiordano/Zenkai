@@ -205,6 +205,7 @@ pub(super) const DATA: LocaleData = LocaleData {
         "Castro",
         "Herrera",
         "Alvarez",
+        "Myers",
     ],
     cities: &[
         "New York",
