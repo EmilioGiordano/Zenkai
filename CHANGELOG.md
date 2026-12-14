@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Spreadsheet
 
+- The context menus gain Excel's entries: Format cells… (Ctrl+1) in the cell, row header
+  and column header menus, and Move or copy… in the sheet tab menu with a Move or Copy
+  dialog. The dialog moves the active sheet before a chosen sheet or to the end, or copies
+  it there in one undo step named like Duplicate, and grid menus scroll instead of running
+  past a short window
+  ([#144](https://github.com/EmilioGiordano/Zenkai/issues/144)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the

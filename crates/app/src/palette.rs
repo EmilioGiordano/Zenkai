@@ -451,6 +451,7 @@ pub fn table() -> Vec<Group> {
                 item(t!("palette.move_sheet_left"), MoveSheetLeft),
                 item(t!("palette.move_sheet_right"), MoveSheetRight),
                 item(t!("palette.duplicate_sheet"), DuplicateSheet),
+                item(t!("palette.move_or_copy_sheet"), MoveOrCopySheet),
                 item(t!("palette.tab_color"), TabColor),
                 item(t!("palette.hide_sheet"), HideSheet),
                 item(t!("palette.unhide_sheet"), UnhideSheet),

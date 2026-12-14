@@ -527,6 +527,21 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CancelUnhide, Some("UnhideDialog")),
         bind("tab", FocusNextControl, Some("UnhideDialog")),
         bind("shift-tab", FocusPreviousControl, Some("UnhideDialog")),
+        bind("up", MoveCopyUp, Some("MoveOrCopyList")),
+        bind("down", MoveCopyDown, Some("MoveOrCopyList")),
+        bind("home", MoveCopyFirst, Some("MoveOrCopyList")),
+        bind("end", MoveCopyLast, Some("MoveOrCopyList")),
+        bind("pageup", MoveCopyPageUp, Some("MoveOrCopyList")),
+        bind("pagedown", MoveCopyPageDown, Some("MoveOrCopyList")),
+        bind(
+            "enter",
+            ConfirmMoveOrCopy,
+            Some("MoveOrCopyDialog && !MoveOrCopyButton"),
+        ),
+        bind("space", ToggleMoveCopy, Some("MoveOrCopyCheck")),
+        bind("escape", CloseMoveOrCopy, Some("MoveOrCopyDialog")),
+        bind("tab", FocusNextControl, Some("MoveOrCopyDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("MoveOrCopyDialog")),
         bind("ctrl-g", GoTo, CONTEXT),
         bind("enter", ConfirmCsvImport, Some("CsvPreview && !CsvControl")),
         bind("escape", CancelCsvImport, Some("CsvPreview")),
@@ -1312,6 +1327,7 @@ mod tests {
             <FillDownToData as Action>::name_for_type(),
             <HideSheet as Action>::name_for_type(),
             <UnhideSheet as Action>::name_for_type(),
+            <MoveOrCopySheet as Action>::name_for_type(),
         ] {
             assert!(
                 !defaults()
@@ -1365,6 +1381,28 @@ mod tests {
         assert!(
             names(Some("UnhideDialog && !UnhideButton"))
                 .contains(&<ConfirmUnhide as Action>::name_for_type())
+        );
+        let list = names(Some("MoveOrCopyList"));
+        for action in [
+            <MoveCopyUp as Action>::name_for_type(),
+            <MoveCopyDown as Action>::name_for_type(),
+            <MoveCopyFirst as Action>::name_for_type(),
+            <MoveCopyLast as Action>::name_for_type(),
+            <MoveCopyPageUp as Action>::name_for_type(),
+            <MoveCopyPageDown as Action>::name_for_type(),
+        ] {
+            assert!(list.contains(&action), "the list lacks {action}");
+        }
+        assert!(
+            names(Some("MoveOrCopyCheck")).contains(&<ToggleMoveCopy as Action>::name_for_type())
+        );
+        let move_copy = names(Some("MoveOrCopyDialog"));
+        assert!(move_copy.contains(&<CloseMoveOrCopy as Action>::name_for_type()));
+        assert!(move_copy.contains(&<FocusNextControl as Action>::name_for_type()));
+        assert!(move_copy.contains(&<FocusPreviousControl as Action>::name_for_type()));
+        assert!(
+            names(Some("MoveOrCopyDialog && !MoveOrCopyButton"))
+                .contains(&<ConfirmMoveOrCopy as Action>::name_for_type())
         );
     }
 
