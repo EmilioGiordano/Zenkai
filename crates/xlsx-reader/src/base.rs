@@ -3,10 +3,12 @@ use std::io::{self, BufReader, Seek, Write};
 use std::ops::Range;
 use std::path::Path;
 
+use ironcalc::import::{PartEntries, relationship_part_name};
+
 use crate::ReadError;
 use crate::layout::{PartNames, StringScan, names_in_order, part_names_of};
 use crate::limits;
-use crate::package::{part_path, read_entry, read_package};
+use crate::package::{read_entry, read_package};
 use crate::shared_strings::{GuardRead, SHARED_STRINGS_PART, copy_appended};
 use crate::splice::{ReachingAnchor, RowSpan, splice_rows};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter, Counted};
@@ -25,6 +27,7 @@ pub struct BasePackage {
     archive: zip::ZipArchive<Counted<BufReader<File>>>,
     meter: CompressedMeter,
     budgets: Budgets,
+    entries: PartEntries,
 }
 
 pub struct BaseFacts {
@@ -230,7 +233,13 @@ impl BasePackage {
             archive,
             meter,
             budgets: Budgets::production(),
+            entries: PartEntries::default(),
         })
+    }
+
+    // The entry holding `part`, under whatever spelling the package keeps it.
+    pub fn entry_name(&mut self, part: &str) -> String {
+        self.entries.entry_name(&mut self.archive, part)
     }
 
     // In archive order, which a save keeps.
@@ -267,11 +276,18 @@ impl BasePackage {
         if chains.is_empty() {
             return Ok(None);
         }
+        // A chain whose target names no part leaves nothing to drop beyond its relationship.
         let parts: Vec<String> = chains
             .iter()
-            .filter_map(|node| node.attribute("Target"))
-            .map(part_path)
+            .filter_map(|node| {
+                relationship_part_name(
+                    WORKBOOK_PART,
+                    node.attribute("Target")?,
+                    node.attribute("TargetMode"),
+                )
+            })
             .collect();
+        let dropped: Vec<String> = parts.iter().map(|part| self.entry_name(part)).collect();
         let workbook_rels = without_ranges(&rels_text, chains.iter().map(|n| n.range()).collect());
         let types_text = self.read_text(CONTENT_TYPES_PART)?;
         let types = roxmltree::Document::parse(&types_text).map_err(unreadable)?;
@@ -279,10 +295,14 @@ impl BasePackage {
             .descendants()
             .filter(|node| {
                 node.has_tag_name("Override")
-                    && node.attribute("PartName").is_some_and(|name| {
-                        let name = name.trim_start_matches('/');
-                        parts.iter().any(|part| part.eq_ignore_ascii_case(name))
-                    })
+                    && node
+                        .attribute("PartName")
+                        .and_then(|name| {
+                            relationship_part_name("", name.trim_start_matches('/'), None)
+                        })
+                        .is_some_and(|name| {
+                            parts.iter().any(|part| part.eq_ignore_ascii_case(&name))
+                        })
             })
             .map(|node| node.range())
             .collect();
@@ -294,7 +314,7 @@ impl BasePackage {
                 ),
                 (WORKBOOK_RELS_PART.to_string(), workbook_rels),
             ],
-            dropped: parts,
+            dropped,
         }))
     }
 
@@ -432,6 +452,27 @@ mod tests {
         assert_eq!(
             base.part_names().unwrap(),
             [CONTENT_TYPES_PART, WORKBOOK_RELS_PART]
+        );
+    }
+
+    // The chain leaves under the entry name the package keeps, and its content type under
+    // whatever spelling names the same part.
+    #[test]
+    fn a_calc_chain_spelled_another_way_is_cut_with_its_content_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = package(
+            dir.path(),
+            &[
+                (CONTENT_TYPES_PART, TYPES.as_bytes()),
+                (WORKBOOK_RELS_PART, RELS.as_bytes()),
+                ("xl//calcChain.xml", b"<calcChain/>"),
+            ],
+        );
+        let chain = base.calc_chain().unwrap().unwrap();
+        assert_eq!(chain.dropped, ["xl//calcChain.xml"]);
+        assert_eq!(
+            String::from_utf8(chain.rewritten[0].1.clone()).unwrap(),
+            r#"<Types xmlns="t"><Default Extension="xml" ContentType="a"/><Override PartName="/xl/workbook.xml" ContentType="w"/></Types>"#
         );
     }
 

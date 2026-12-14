@@ -3,8 +3,10 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::num::NonZeroU64;
 
 use ironcalc::base::expressions::parser::DefinedNameS;
+use ironcalc::import::{PartEntries, relationship_part_name, relationships_part};
 
 use crate::ReadError;
+use crate::base::WORKBOOK_PART;
 use crate::limits::describe_bytes;
 use crate::shapes::SheetNames;
 use crate::skipped_part;
@@ -18,6 +20,18 @@ pub(crate) const PEEK_CAP_BYTES: u64 = 8 * 1024 * 1024;
 // Excel's limit, which it never writes past. Every error a formula caches holds its sheet's
 // name, so a longer one would multiply by the cells before the budget could charge them.
 const MAX_SHEET_NAME_CHARS: usize = 31;
+
+// The worksheets the importer loads, with how many sheets load each: by archive entry, which
+// the cells are charged by, and by the part each relationship resolves to, which the sheet's
+// own relationships follow from. Two spellings of one entry are one entry and two parts.
+// Beside them, the entries of every theme the workbook relationships name, any of which the
+// importer may take.
+#[derive(Default)]
+pub(crate) struct ImporterSheets {
+    pub(crate) by_entry: HashMap<String, NonZeroU64>,
+    pub(crate) by_part: HashMap<String, NonZeroU64>,
+    pub(crate) themes: Vec<String>,
+}
 
 pub(crate) struct WorksheetPart {
     pub(crate) name: String,
@@ -42,13 +56,6 @@ impl Package {
             sheets: &self.sheet_names,
             defined_names: &self.defined_names,
         }
-    }
-}
-
-pub(crate) fn part_path(target: &str) -> String {
-    match target.strip_prefix('/') {
-        Some(absolute) => absolute.to_string(),
-        None => format!("xl/{target}"),
     }
 }
 
@@ -96,7 +103,7 @@ pub(crate) fn read_package<R: Read + Seek>(
     meter: &CompressedMeter,
     budgets: &Budgets,
 ) -> Result<Package, ReadError> {
-    let workbook = read_text(archive, "xl/workbook.xml", meter, budgets)?;
+    let workbook = read_text(archive, WORKBOOK_PART, meter, budgets)?;
     let workbook = roxmltree::Document::parse(&workbook).map_err(unreadable)?;
     let mut sheets = Vec::new();
     for node in workbook.descendants().filter(|n| n.has_tag_name("sheet")) {
@@ -162,18 +169,32 @@ pub(crate) fn read_package<R: Read + Seek>(
             node.attribute(name)
                 .ok_or_else(|| unreadable("a relationship misses an attribute"))
         };
-        targets.insert(attribute("Id")?, (attribute("Type")?, attribute("Target")?));
+        // Resolved by the importer's own function, so both read the same part.
+        let part = relationship_part_name(
+            WORKBOOK_PART,
+            attribute("Target")?,
+            node.attribute("TargetMode"),
+        );
+        targets.insert(attribute("Id")?, (attribute("Type")?, part));
     }
+    let mut entries = PartEntries::default();
+    // Named by the entry the archive holds, as written, so the parts read, replaced and
+    // saved are the package's own.
+    let mut entry_of = |part: &Option<String>| {
+        part.as_deref()
+            .map(|part| entries.entry_name(archive, part))
+            .ok_or_else(|| unreadable("a relationship does not name a part of the package"))
+    };
     let mut worksheets: Vec<WorksheetPart> = Vec::new();
     let mut seen_paths = std::collections::HashSet::new();
     for sheet in &sheets {
-        let (kind, target) = targets
+        let (kind, part) = targets
             .get(sheet.rel_id.as_str())
             .ok_or_else(|| unreadable("a sheet has no relationship"))?;
         if !kind.ends_with("worksheet") {
             continue;
         }
-        let path = part_path(target);
+        let path = entry_of(part)?;
         if !seen_paths.insert(path.clone()) {
             return Err(ReadError::Unsupported("two sheets share one part".into()));
         }
@@ -189,7 +210,8 @@ pub(crate) fn read_package<R: Read + Seek>(
     let shared_strings = targets
         .values()
         .find(|(kind, _)| kind.ends_with("/sharedStrings"))
-        .map(|(_, target)| part_path(target));
+        .map(|(_, part)| entry_of(part))
+        .transpose()?;
     Ok(Package {
         hidden: sheets.iter().map(|s| s.hidden).collect(),
         sheet_names: sheets.into_iter().map(|s| s.name).collect(),
@@ -209,12 +231,13 @@ pub(crate) fn read_package<R: Read + Seek>(
 // that is missing or does not parse gives None, as the importer fails on it too.
 pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    entries: &mut PartEntries,
     meter: &CompressedMeter,
     budgets: &Budgets,
-) -> Result<Option<HashMap<String, NonZeroU64>>, ReadError> {
+) -> Result<Option<ImporterSheets>, ReadError> {
     // The workbook's DOM is gone before the rels' is built, so the two never coexist.
     let sheet_ids: Vec<String> = {
-        let Some(workbook) = peek_part(archive, "xl/workbook.xml", meter, budgets)? else {
+        let Some(workbook) = peek_part(archive, WORKBOOK_PART, meter, budgets)? else {
             return Ok(None);
         };
         let Ok(workbook) = roxmltree::Document::parse(&workbook) else {
@@ -250,22 +273,38 @@ pub(crate) fn importer_worksheet_paths<R: Read + Seek>(
             node.attribute("Type"),
             node.attribute("Target"),
         ) {
+            let part = relationship_part_name(WORKBOOK_PART, target, node.attribute("TargetMode"));
             // The importer keeps the last relationship of a repeated Id.
-            targets.insert(id, (kind, target));
+            targets.insert(id, (kind, part));
         }
     }
-    let mut paths: HashMap<String, NonZeroU64> = HashMap::new();
+    // A target naming no part fails the importer, so it loads nothing to count.
+    let mut sheets = ImporterSheets::default();
+    for (kind, part) in targets.values() {
+        if let Some(part) = part
+            && kind.ends_with("/theme")
+        {
+            sheets.themes.push(entries.entry_name(archive, part));
+        }
+    }
+    let one_more = |loads: &mut NonZeroU64| *loads = loads.saturating_add(1);
     for id in &sheet_ids {
-        if let Some((kind, target)) = targets.get(id.as_str())
+        if let Some((kind, Some(part))) = targets.get(id.as_str())
             && kind.ends_with("worksheet")
         {
-            paths
-                .entry(part_path(target))
-                .and_modify(|loads| *loads = loads.saturating_add(1))
+            sheets
+                .by_entry
+                .entry(entries.entry_name(archive, part))
+                .and_modify(one_more)
+                .or_insert(NonZeroU64::MIN);
+            sheets
+                .by_part
+                .entry(part.clone())
+                .and_modify(one_more)
                 .or_insert(NonZeroU64::MIN);
         }
     }
-    Ok(Some(paths))
+    Ok(Some(sheets))
 }
 
 fn peek_part<R: Read + Seek>(
@@ -291,26 +330,31 @@ fn peek_part<R: Read + Seek>(
     Ok(String::from_utf8(bytes).ok())
 }
 
-// The comments parts the importer loads, with how many times: once for every comments
-// relationship of every load of a sheet, each load keeping its own copy. Targets are
-// resolved the way the importer does, its first two characters replaced by the sheet's
-// base folder. A relationships part that is missing or does not parse is skipped, as the
-// importer fails on it too.
-pub(crate) fn importer_comment_loads<R: Read + Seek>(
+// The parts besides the worksheets the importer parses, with how many times: a sheet's
+// relationships part, and each comments and table part they name, once for every load of
+// the sheet, and each theme once. A relationship can name a part in a folder the walk would
+// skip, so these are found here and never skipped. Targets are resolved and found as the
+// importer finds them. A relationships part that is missing or does not parse, and a target
+// naming no part, are passed over, as the importer fails on them.
+pub(crate) fn importer_part_loads<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    entries: &mut PartEntries,
     meter: &CompressedMeter,
     budgets: &Budgets,
-    sheets: &HashMap<String, NonZeroU64>,
+    sheets: &ImporterSheets,
 ) -> Result<HashMap<String, NonZeroU64>, ReadError> {
     let mut loads: HashMap<String, u64> = HashMap::new();
-    for (sheet, sheet_loads) in sheets {
-        let Some((base, file)) = sheet.split_once("/worksheets/") else {
-            continue;
-        };
-        let rels_name = format!("{base}/worksheets/_rels/{file}.rels");
+    for theme in &sheets.themes {
+        let count = loads.entry(theme.clone()).or_default();
+        *count = count.saturating_add(1);
+    }
+    for (sheet, sheet_loads) in &sheets.by_part {
+        let rels_name = entries.entry_name(archive, &relationships_part(sheet));
         let Some(rels) = peek_part(archive, &rels_name, meter, budgets)? else {
             continue;
         };
+        let count = loads.entry(rels_name).or_default();
+        *count = count.saturating_add(sheet_loads.get());
         let Ok(rels) = roxmltree::Document::parse(&rels) else {
             continue;
         };
@@ -322,12 +366,14 @@ pub(crate) fn importer_comment_loads<R: Read + Seek>(
             else {
                 continue;
             };
-            if !kind.ends_with("comments") || !target.is_char_boundary(2) {
+            if !kind.ends_with("comments") && !kind.ends_with("table") {
                 continue;
             }
-            let mut target = target.to_string();
-            target.replace_range(..2, base);
-            let count = loads.entry(target).or_default();
+            let Some(part) = relationship_part_name(sheet, target, node.attribute("TargetMode"))
+            else {
+                continue;
+            };
+            let count = loads.entry(entries.entry_name(archive, &part)).or_default();
             *count = count.saturating_add(sheet_loads.get());
         }
     }

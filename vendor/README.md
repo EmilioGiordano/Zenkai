@@ -221,6 +221,31 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_array_formula_of_exactly_one_million_cells_is_accepted`,
   `test_array_formulas_claiming_more_than_four_million_cells_are_refused` and
   `test_backwards_array_formula_range_is_refused` in `tests/test.rs`.
+- The xlsx import resolves every relationship target it follows (worksheets, theme,
+  comments, tables) through one public function, `relationship_part_name`: an absolute
+  target such as `/xl/comments/comment1.xml`, which openpyxl writes, from the package root,
+  a relative one from the source part's folder with `.` and `..` applied. It replaces
+  overwriting the first two characters of a comments or table target with the sheet's
+  base folder, which turned an absolute target into `xll/comments/...` and failed the
+  file. An external, empty or overlong (`MAX_TARGET_BYTES`) target, or one climbing above
+  the package root, names no part and fails the import (`src/import/part_names.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Stands on its own. Tests: in
+  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`
+  and `comments_above_the_package_root_or_external_are_an_error` in
+  `src/import/worksheets.rs`.
+- Every resolved part is opened through `PartEntries`, which finds the entry the archive
+  holds: its exact name first, else the only entry spelling it with other ASCII case or
+  with empty, `.` or `..` segments (`xl//comments1.xml` for `..//comments1.xml`), which
+  the importer opened as written before targets were resolved. The spellings are indexed
+  once per archive, on the first miss; an entry name above the root or past
+  `MAX_TARGET_BYTES`, or a spelling two entries share, is never a fallback. The source
+  part's folder is normalised like the target. A sheet's relationships part, from the
+  public `relationships_part`, and its targets follow from the resolved sheet name, not
+  from the entry spelling it, and are then found the same way (`src/import/part_names.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Depends on the patch above. Tests: in
+  `src/import/part_names.rs`, and `comments_load_from_an_entry_spelled_another_way` and
+  `relationships_spelled_another_way_than_their_sheet_still_load` in
+  `src/import/worksheets.rs`.
 
 Zenkai-only, not for upstream:
 
