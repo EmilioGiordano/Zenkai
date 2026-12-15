@@ -219,11 +219,9 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
             let rotation = if value.is_empty() {
                 None
             } else {
-                Some(
-                    value
-                        .parse::<u16>()
-                        .map_err(|_| format!("Invalid value for text rotation: '{value}'."))?,
-                )
+                Some(value.parse::<u16>().map_err(|_| {
+                    format!("Invalid value for text rotation: '{value}'.")
+                })?)
             };
             match style.alignment {
                 Some(ref mut s) => s.text_rotation = rotation,

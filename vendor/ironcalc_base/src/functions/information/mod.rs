@@ -451,31 +451,34 @@ impl<'a> Model<'a> {
                 message: "info_type not implemented".to_string(),
             },
             "PREFIX" => {
-                let style = self
-                    .get_style_for_cell(reference.sheet, reference.row, reference.column)
-                    .unwrap_or_else(|_| {
-                        let mut style = crate::types::Style::default();
-                        style.alignment = Some(crate::types::Alignment {
-                            horizontal: crate::types::HorizontalAlignment::General,
-                            ..Default::default()
-                        });
-                        style
-                    });
-                let prefix = match style.alignment {
-                    Some(align) => match align.horizontal {
-                        crate::types::HorizontalAlignment::Left => "'",
-                        crate::types::HorizontalAlignment::Right => "\"",
-                        crate::types::HorizontalAlignment::Center => "^",
-                        crate::types::HorizontalAlignment::Fill => "\\",
-                        _ => {
-                            let cell_value = self.evaluate_cell(reference);
-                            match cell_value {
-                                CalcResult::String(_) => "'",
-                                _ => "",
-                            }
+                if !matches!(self.evaluate_cell(reference), CalcResult::String(_)) {
+                    return CalcResult::String(String::new());
+                }
+                let style = match self.get_style_for_cell(
+                    reference.sheet,
+                    reference.row,
+                    reference.column,
+                ) {
+                    Ok(style) => style,
+                    Err(message) => {
+                        return CalcResult::Error {
+                            error: Error::VALUE,
+                            origin: cell,
+                            message,
                         }
-                    },
-                    None => "",
+                    }
+                };
+                let horizontal = style
+                    .alignment
+                    .map(|a| a.horizontal)
+                    .unwrap_or(crate::types::HorizontalAlignment::General);
+                let prefix = match horizontal {
+                    crate::types::HorizontalAlignment::Left
+                    | crate::types::HorizontalAlignment::General => "'",
+                    crate::types::HorizontalAlignment::Right => "\"",
+                    crate::types::HorizontalAlignment::Center => "^",
+                    crate::types::HorizontalAlignment::Fill => "\\",
+                    _ => "",
                 };
                 CalcResult::String(prefix.to_string())
             }
