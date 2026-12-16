@@ -23,6 +23,7 @@ mod test_fn_poisson;
 mod test_fn_skew_skewp;
 mod test_fn_slope_intercept_rsq;
 mod test_fn_small_large;
+mod test_fn_standardize_maxa_mina;
 mod test_fn_stdev;
 mod test_fn_steyx_correl;
 mod test_fn_t_dist;
