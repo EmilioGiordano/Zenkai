@@ -670,17 +670,6 @@ fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
     }
 }
 
-// 1 or none scalars
-fn args_signature_sheet(arg_count: usize) -> Vec<Signature> {
-    if arg_count == 0 {
-        vec![]
-    } else if arg_count == 1 {
-        vec![Signature::Scalar]
-    } else {
-        vec![Signature::Error; arg_count]
-    }
-}
-
 fn args_signature_hlookup(arg_count: usize) -> Vec<Signature> {
     if arg_count == 3 {
         vec![Signature::Vector, Signature::Vector, Signature::Scalar]
@@ -1129,7 +1118,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Isref => args_signature_one_vector(arg_count),
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
         Function::Na => args_signature_no_args(arg_count),
-        Function::Sheet => args_signature_sheet(arg_count),
+        Function::Sheet => args_signature_row(arg_count),
         Function::Type => args_signature_one_vector(arg_count),
         Function::Address => args_signature_address(arg_count),
         Function::Areas => args_signature_one_vector(arg_count),
@@ -1433,7 +1422,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
             }
         }
         Function::N => args_signature_scalars(arg_count, 1, 0),
-        Function::Sheets => args_signature_scalars(arg_count, 0, 1),
+        Function::Sheets => args_signature_row(arg_count),
         Function::Cell => args_signature_scalars(arg_count, 1, 1),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
         Function::Daverage => vec![Signature::Vector, Signature::Scalar, Signature::Vector],
@@ -2069,7 +2058,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
         Function::N => scalar_arguments(args),
-        Function::Sheets => scalar_arguments(args),
+        Function::Sheets => StaticResult::Scalar,
         Function::Cell => StaticResult::Unknown,
         Function::Info => StaticResult::Unknown,
         Function::Dget => not_implemented(args),

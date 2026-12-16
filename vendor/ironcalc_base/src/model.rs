@@ -375,17 +375,12 @@ impl<'a> Model<'a> {
                     },
                 }
             }
+            // `@` over something that is not a reference gives that value, as in a value
+            // context; an import adds `@` to any argument that may be one.
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => match self.evaluate_node_with_reference(child, cell) {
-                CalcResult::Range { left, right } => CalcResult::Range { left, right },
-                _ => CalcResult::new_error(
-                    Error::ERROR,
-                    cell,
-                    format!("Error with Implicit Intersection in cell {cell:?}"),
-                ),
-            },
+            } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
     }

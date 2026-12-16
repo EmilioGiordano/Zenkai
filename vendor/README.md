@@ -1038,6 +1038,27 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
   `copy_within_stops_at_the_given_last_row_and_column` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- `SHEET(reference)` reads the sheet of the reference instead of the value of the cell it
+  points at, and `SHEETS(reference)` counts the sheets the reference spans (1 for the
+  single-sheet references, ranges, defined names and tables this engine resolves) instead
+  of returning `#N/IMPL!`; a defined name resolves to its cell or range directly, as
+  `SHEET` already did, because evaluating a one-cell name gives the cell's value.
+  `SHEETS` with a non-reference argument (a number, text or a boolean) returns `#REF!`,
+  as Microsoft documents, instead of `#VALUE!` (`src/functions/information/mod.rs`).
+  Stands on its own. Tests: `arguments`, `sheet`, `sheets_reference`,
+  `sheets_defined_name_and_table` and `hidden_sheets_are_counted` in
+  `src/test/test_cell_info_n_sheets.rs`.
+- `SHEET` and `SHEETS` take their argument as a reference (Vector signature, scalar
+  result), so an xlsx import no longer adds `@` to it, both read through a typed
+  `@`, and both take the reference an `INDEX` argument gives instead of its
+  value (`fn_index` is split into `index_reference`). Depends on the entry above. Tests: `imported_reference_arguments`,
+  `explicit_intersection_argument`, `sheets_over_a_range_is_not_a_dynamic_array` and
+  `sheets_counts_every_sheet_a_span_covers`, `reference_functions_as_argument` and
+  `imported_intersection_over_a_value_is_that_value` in `src/test/test_cell_info_n_sheets.rs`,
+  `sheet_functions_take_a_reference` in `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+  Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
+  (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
+  as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
 
 Zenkai-only, not for upstream:
 
