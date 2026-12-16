@@ -12,6 +12,7 @@ mod test_fn_f_test;
 mod test_fn_fisher;
 mod test_fn_gamma;
 mod test_fn_gauss;
+mod test_fn_harmean_kurt;
 mod test_fn_hyp_geom_dist;
 mod test_fn_log_norm;
 mod test_fn_median;
