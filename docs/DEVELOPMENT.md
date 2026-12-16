@@ -30,18 +30,21 @@ powershell -File packaging\windows\fetch-pdfium.ps1 -Destination target\release
 
 ## Build and run on Linux and macOS
 
-Requirements: rustup. On Linux, install the GPUI system packages:
+Requirements: rustup. The toolchain version is pinned in `rust-toolchain.toml` and installs
+itself on the first build. On Ubuntu/Debian, install a C toolchain and the GPUI system
+packages first:
 
 ```sh
-sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev \
-  libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig1-dev \
-  libfreetype-dev libvulkan1
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+  libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+  libfontconfig1-dev libfreetype-dev libvulkan1
 ```
 
 On macOS, install Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`
 if `xcrun -sdk macosx metal --version` fails).
 
-Then, on any platform:
+Then build and run the release binary:
 
 ```sh
 cargo build --release -p zenkai -p zenkai-mcp -p zenkai-pdf-host -p zenkai-values-host -j 4
@@ -50,17 +53,19 @@ cargo build --release -p zenkai -p zenkai-mcp -p zenkai-pdf-host -p zenkai-value
 ```
 
 `-j 4` keeps the first build (GPUI is large) from saturating the machine; drop it on a
-dedicated build box. The release binary is `target/release/zenkai`. Run from there, it is
-not in the install layout (see Packaging), so the updater stays off and Check for Updates opens
-the Releases page.
+dedicated build box. The release binary is `target/release/zenkai`.
 
-PDFs are read by `zenkai-pdf-host`, a separate process, so a crash inside pdfium cannot take
-Zenkai down. It and the PDF library are loaded from the folder of `zenkai` only. Without either,
-everything else works and the PDF tab says the viewer is unavailable. To read PDFs from a
-development build, build the host and put the library next to the exe.
+Platform differences from Windows:
 
-PDFs do not open (see #269). There is no updater, no tray behavior, and Check for Updates
-opens the Releases page.
+- **PDF viewing:** PDFs do not open yet on Linux or macOS (see #269). `crates/pdf-host`
+  currently looks up `zenkai-pdf-host.exe` and `pdfium.dll`, so placing a native `libpdfium`
+  next to `zenkai` does not enable PDF viewing. Everything else works and the PDF tab reports
+  that the viewer is unavailable.
+- **Updates:** There is no launcher or auto-updater on Linux or macOS in any layout. Check for
+  Updates always opens the Releases page.
+- **Tray and single instance:** System tray integration (`tray`) is Windows-only, so there is
+  no tray icon or single-instance handoff. Closing the window quits Zenkai, and running
+  `zenkai` again starts a new process.
 
 ## Agents over MCP
 
