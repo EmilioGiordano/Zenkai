@@ -22,6 +22,7 @@ mod test_fn_poisson;
 mod test_fn_slope_intercept_rsq;
 mod test_fn_small_large;
 mod test_fn_stdev;
+mod test_fn_steyx_correl;
 mod test_fn_t_dist;
 mod test_fn_t_test;
 mod test_fn_var;
