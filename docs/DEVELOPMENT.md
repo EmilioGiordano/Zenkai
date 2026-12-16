@@ -41,8 +41,9 @@ sudo apt-get install -y --no-install-recommends build-essential pkg-config \
   libfontconfig1-dev libfreetype-dev libvulkan1
 ```
 
-On macOS, install Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`
-if `xcrun -sdk macosx metal --version` fails).
+On macOS (Apple Silicon; official macOS builds target `arm64`), install Xcode with the Metal
+toolchain (`xcodebuild -downloadComponent MetalToolchain` if
+`xcrun -sdk macosx metal --version` fails).
 
 Then build and run the release binary:
 
@@ -62,7 +63,8 @@ Platform differences from Windows:
   next to `zenkai` does not enable PDF viewing. Everything else works and the PDF tab reports
   that the viewer is unavailable.
 - **Updates:** There is no launcher or auto-updater on Linux or macOS in any layout. Check for
-  Updates always opens the Releases page.
+  Updates still checks GitHub and shows the update notice, and Update now opens the Releases
+  page.
 - **Tray and single instance:** System tray integration (`tray`) is Windows-only, so there is
   no tray icon or single-instance handoff. Closing the window quits Zenkai, and running
   `zenkai` again starts a new process.
