@@ -20,6 +20,7 @@ mod test_fn_norm_dist;
 mod test_fn_pearson;
 mod test_fn_phi;
 mod test_fn_poisson;
+mod test_fn_skew_skewp;
 mod test_fn_slope_intercept_rsq;
 mod test_fn_small_large;
 mod test_fn_stdev;
