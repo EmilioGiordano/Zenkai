@@ -492,12 +492,42 @@ impl<'a> Model<'a> {
                 CalcResult::String(address)
             }
             "COL" => CalcResult::Number(reference.column as f64),
-            "COLOR" | "FORMAT" | "PARENTHESES" | "PREFIX" | "PROTECT" | "WIDTH" => {
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "info_type not implemented".to_string(),
+            "COLOR" | "FORMAT" | "PARENTHESES" | "PROTECT" | "WIDTH" => CalcResult::Error {
+                error: Error::VALUE,
+                origin: cell,
+                message: "info_type not implemented".to_string(),
+            },
+            "PREFIX" => {
+                if !matches!(self.evaluate_cell(reference), CalcResult::String(_)) {
+                    return CalcResult::String(String::new());
                 }
+                let style = match self.get_style_for_cell(
+                    reference.sheet,
+                    reference.row,
+                    reference.column,
+                ) {
+                    Ok(style) => style,
+                    Err(message) => {
+                        return CalcResult::Error {
+                            error: Error::VALUE,
+                            origin: cell,
+                            message,
+                        }
+                    }
+                };
+                let horizontal = style
+                    .alignment
+                    .map(|a| a.horizontal)
+                    .unwrap_or(crate::types::HorizontalAlignment::General);
+                let prefix = match horizontal {
+                    crate::types::HorizontalAlignment::Left
+                    | crate::types::HorizontalAlignment::General => "'",
+                    crate::types::HorizontalAlignment::Right => "\"",
+                    crate::types::HorizontalAlignment::Center => "^",
+                    crate::types::HorizontalAlignment::Fill => "\\",
+                    _ => "",
+                };
+                CalcResult::String(prefix.to_string())
             }
             "CONTENTS" => self.evaluate_cell(reference),
             "FILENAME" => {

@@ -5,7 +5,7 @@ use crate::expressions::parser::static_analysis::add_implicit_intersection;
 use crate::expressions::parser::stringify::to_english_string;
 use crate::expressions::types::{CellReferenceIndex, CellReferenceRC};
 use crate::model::ParsedDefinedName;
-use crate::types::{SheetState, Table, TableStyleInfo};
+use crate::types::{Alignment, HorizontalAlignment, SheetState, Table, TableStyleInfo};
 use crate::{test::util::new_empty_model, Model};
 
 // Stores `formula` the way both xlsx importers do: parsed, then given the automatic
@@ -20,6 +20,111 @@ fn set_as_imported(model: &mut Model<'_>, cell: &str, formula: &str) {
     let mut node = model.parser.parse(formula, &context);
     add_implicit_intersection(&mut node, true);
     model._set(cell, &format!("={}", to_english_string(&node, &context)));
+}
+
+fn setup_model_with_prefix(row: i32, text: &str, halign: HorizontalAlignment) -> Model<'_> {
+    let mut model = new_empty_model();
+    model.set_user_input(0, row, 1, text.to_string()).unwrap();
+    let style_base = model.get_style_for_cell(0, row, 1).unwrap();
+    let mut style = style_base;
+    style.alignment = Some(Alignment {
+        horizontal: halign,
+        ..Default::default()
+    });
+    model.set_cell_style(0, row, 1, &style).unwrap();
+    // Use a different cell for the CELL formula to preserve the original cell value
+    model._set(&format!("B{}", row), &format!("=CELL(\"prefix\", A{row})"));
+    model.evaluate();
+    model
+}
+
+#[test]
+fn cell_prefix_left_alignment() {
+    let model = setup_model_with_prefix(1, "Hello", HorizontalAlignment::Left);
+    assert_eq!(model._get_text("B1"), *"'");
+}
+
+#[test]
+fn cell_prefix_right_alignment() {
+    let model = setup_model_with_prefix(1, "Hello", HorizontalAlignment::Right);
+    assert_eq!(model._get_text("B1"), *"\"");
+}
+
+#[test]
+fn cell_prefix_center_alignment() {
+    let model = setup_model_with_prefix(1, "Hello", HorizontalAlignment::Center);
+    assert_eq!(model._get_text("B1"), *"^");
+}
+
+#[test]
+fn cell_prefix_fill_alignment() {
+    let model = setup_model_with_prefix(1, "Hello", HorizontalAlignment::Fill);
+    assert_eq!(model._get_text("B1"), *"\\");
+}
+
+#[test]
+fn cell_prefix_general_with_text() {
+    let model = setup_model_with_prefix(1, "Hello", HorizontalAlignment::General);
+    assert_eq!(model._get_text("B1"), *"'");
+}
+
+#[test]
+fn cell_prefix_general_with_number() {
+    let model = setup_model_with_prefix(1, "42", HorizontalAlignment::General);
+    assert_eq!(model._get_text("B1"), *"");
+}
+
+#[test]
+fn cell_prefix_empty_cell() {
+    let mut model = new_empty_model();
+    model._set("B1", "=CELL(\"prefix\", A1)");
+    model.evaluate();
+    assert_eq!(model._get_text("B1"), *"");
+}
+
+#[test]
+fn cell_prefix_unstyled_text() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "Hello".to_string()).unwrap();
+    model._set("B1", "=CELL(\"prefix\", A1)");
+    model.evaluate();
+    assert_eq!(model._get_text("B1"), *"'");
+}
+
+#[test]
+fn cell_prefix_number_with_explicit_alignment() {
+    let model_right = setup_model_with_prefix(1, "42", HorizontalAlignment::Right);
+    assert_eq!(model_right._get_text("B1"), *"");
+
+    let model_left = setup_model_with_prefix(1, "42", HorizontalAlignment::Left);
+    assert_eq!(model_left._get_text("B1"), *"");
+}
+
+#[test]
+fn cell_prefix_empty_cell_with_explicit_alignment() {
+    let mut model = new_empty_model();
+    let mut style = model.get_style_for_cell(0, 1, 1).unwrap();
+    style.alignment = Some(Alignment {
+        horizontal: HorizontalAlignment::Left,
+        ..Default::default()
+    });
+    model.set_cell_style(0, 1, 1, &style).unwrap();
+    model._set("B1", "=CELL(\"prefix\", A1)");
+    model.evaluate();
+    assert_eq!(model._get_text("B1"), *"");
+}
+
+#[test]
+fn cell_prefix_other_alignments_with_text() {
+    let justify = setup_model_with_prefix(1, "Hello", HorizontalAlignment::Justify);
+    assert_eq!(justify._get_text("B1"), *"");
+
+    let distributed = setup_model_with_prefix(1, "Hello", HorizontalAlignment::Distributed);
+    assert_eq!(distributed._get_text("B1"), *"");
+
+    let center_cont =
+        setup_model_with_prefix(1, "Hello", HorizontalAlignment::CenterContinuous);
+    assert_eq!(center_cont._get_text("B1"), *"");
 }
 
 #[test]
