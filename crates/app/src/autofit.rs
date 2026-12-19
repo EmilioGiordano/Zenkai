@@ -164,10 +164,47 @@ pub fn fit_columns(
     wb.set_column_widths(sheet, &runs)
 }
 
-// Cells sorted by row meet the merged areas sorted by first row: the areas that cover the
-// current row are the only ones kept, as column spans looked up by binary search, and they
-// are rebuilt only when that set changes. Memory follows the cells and the areas. None when
-// the rebuilds pass `budget`, so a file of many staggered merges changes no row.
+// How many merged areas cover each column of the current row, kept as a Fenwick tree of
+// differences so that adding or removing an area costs a logarithm of the column count.
+struct Coverage {
+    tree: Vec<i32>,
+}
+
+impl Coverage {
+    fn new() -> Coverage {
+        Coverage {
+            tree: vec![0; usize::from(u16::MAX) + 2],
+        }
+    }
+
+    fn add_at(&mut self, col: usize, delta: i32) {
+        let mut index = col + 1;
+        while index < self.tree.len() {
+            self.tree[index] += delta;
+            index += index.isolate_lowest_one();
+        }
+    }
+
+    fn add(&mut self, first: ColIdx, last: ColIdx, delta: i32) {
+        self.add_at(usize::from(first.get()), delta);
+        self.add_at(usize::from(last.get()) + 1, -delta);
+    }
+
+    fn covers(&self, col: ColIdx) -> bool {
+        let mut index = usize::from(col.get()) + 1;
+        let mut count = 0;
+        while index > 0 {
+            count += self.tree[index];
+            index -= index.isolate_lowest_one();
+        }
+        count > 0
+    }
+}
+
+// Cells sorted by row meet the merged areas sorted by first row: each area is added to the
+// column coverage when its first row is reached and removed after its last, so the work is
+// one step per area added or removed plus a lookup per cell. None when those steps pass
+// `budget`, which only a file with an absurd number of merged areas does.
 fn outside_merged_within(
     mut cells: Vec<CellPos>,
     mut merged: Vec<Range>,
@@ -179,49 +216,36 @@ fn outside_merged_within(
     merged.sort_by_key(|area| area.start.row);
     cells.sort_unstable_by_key(|pos| (pos.row, pos.col));
     let mut next = 0;
-    let mut active: Vec<Range> = Vec::new();
-    let mut ends: BinaryHeap<Reverse<RowIdx>> = BinaryHeap::new();
-    let mut spans: Vec<(ColIdx, ColIdx)> = Vec::new();
-    let mut reach: Vec<ColIdx> = Vec::new();
+    let mut ends: BinaryHeap<Reverse<(RowIdx, ColIdx, ColIdx)>> = BinaryHeap::new();
+    let mut coverage = Coverage::new();
     let mut work = 0;
     let mut row = None;
     let mut kept = Vec::with_capacity(cells.len());
     for pos in cells {
         if row != Some(pos.row) {
             row = Some(pos.row);
-            let mut changed = false;
-            while ends.peek().is_some_and(|Reverse(end)| *end < pos.row) {
+            while let Some(Reverse((end, first, last))) = ends.peek().copied() {
+                if end >= pos.row {
+                    break;
+                }
                 ends.pop();
-                changed = true;
+                coverage.add(first, last, -1);
+                work += 1;
             }
             while next < merged.len() && merged[next].start.row <= pos.row {
-                if merged[next].end.row >= pos.row {
-                    active.push(merged[next]);
-                    ends.push(Reverse(merged[next].end.row));
-                    changed = true;
+                let area = merged[next];
+                if area.end.row >= pos.row {
+                    coverage.add(area.start.col, area.end.col, 1);
+                    ends.push(Reverse((area.end.row, area.start.col, area.end.col)));
+                    work += 1;
                 }
                 next += 1;
             }
-            if changed {
-                active.retain(|area| area.end.row >= pos.row);
-                work += active.len();
-                if work > budget {
-                    return None;
-                }
-                spans = active
-                    .iter()
-                    .map(|area| (area.start.col, area.end.col))
-                    .collect();
-                spans.sort_unstable();
-                reach.clear();
-                for (_, last) in &spans {
-                    let furthest = reach.last().map_or(*last, |far| (*far).max(*last));
-                    reach.push(furthest);
-                }
+            if work > budget {
+                return None;
             }
         }
-        let before = spans.partition_point(|(first, _)| *first <= pos.col);
-        if !reach[..before].last().is_some_and(|last| pos.col <= *last) {
+        if !coverage.covers(pos.col) {
             kept.push(pos);
         }
     }
@@ -326,8 +350,8 @@ mod tests {
     };
 
     use super::{
-        AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, grow_rows, height_of_lines,
-        MAX_MERGED_WORK, outside_merged_within, rotated_height, wrapped_lines,
+        AUTOFIT_CHAR_WIDTH, MAX_MERGED_WORK, column_width_of, fit_columns, fit_rows, grow_rows,
+        height_of_lines, outside_merged_within, rotated_height, wrapped_lines,
     };
     use crate::line_size::Lines;
 
@@ -683,13 +707,13 @@ mod tests {
     }
 
     #[test]
-    fn merges_that_keep_changing_the_covering_set_pass_the_budget_and_give_none() {
+    fn more_area_steps_than_the_budget_give_none() {
         let merged: Vec<Range> = (0..500)
             .map(|row| merged_area((row, row), (row + 500, row)))
             .collect();
-        let cells: Vec<CellPos> = (0..500).map(|row| cell_at(row, 900)).collect();
-        assert!(outside_merged_within(cells.clone(), merged.clone(), 10_000).is_none());
-        assert!(outside_merged_within(cells, merged, 500 * 500).is_some());
+        let cells: Vec<CellPos> = (0..1_001).map(|row| cell_at(row, 900)).collect();
+        assert!(outside_merged_within(cells.clone(), merged.clone(), 999).is_none());
+        assert!(outside_merged_within(cells, merged, 1_000).is_some());
     }
 
     #[test]
