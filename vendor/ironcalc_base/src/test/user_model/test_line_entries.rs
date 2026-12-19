@@ -589,6 +589,7 @@ fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others(
     let styled = Row {
         r: 3,
         height: 12.0,
+        has_height: true,
         custom_format: true,
         custom_height: false,
         s: 1,
@@ -597,6 +598,7 @@ fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others(
     let hidden = Row {
         r: 2,
         height: 12.0,
+        has_height: true,
         custom_format: false,
         custom_height: false,
         s: 0,
@@ -624,6 +626,7 @@ fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others(
         Row {
             r: 4,
             height: 62.5 / 1.5625,
+            has_height: true,
             custom_format: false,
             custom_height: false,
             s: 0,
