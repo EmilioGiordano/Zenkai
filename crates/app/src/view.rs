@@ -16,8 +16,9 @@ use zenkai_engine::{
     Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, save_xlsx,
 };
 use zenkai_grid::{
-    CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
-    MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SheetView,
+    CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
+    InsertLineBreak, Layout, MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SelectAll, SelectColumn,
+    SelectRow, SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -82,6 +83,7 @@ mod format_painter;
 mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
+mod grid_forward;
 mod messages;
 #[cfg(test)]
 mod multi_area_paths;
@@ -4793,7 +4795,22 @@ impl Render for Workspace {
             }))
             // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
             .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {
-                this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
+                this.forward_to_grid(cx, |grid, cx| grid.scroll_to_active(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.select_all(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectColumn, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.select_column(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectRow, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.select_row(cx));
+            }))
+            .on_action(cx.listener(|this, _: &EditCell, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.edit_cell(cx));
+            }))
+            .on_action(cx.listener(|this, _: &InsertLineBreak, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.insert_line_break(cx));
             }))
             .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
                 this.select_visible_cells(cx);
@@ -4957,6 +4974,11 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenRecent5, window, cx| this.open_recent(4, window, cx)),
             )
             .on_action(cx.listener(|this, _: &CycleReference, window, cx| {
+                let mut cycled = false;
+                this.forward_to_grid(cx, |grid, cx| cycled = grid.cycle_reference(cx));
+                if cycled {
+                    return;
+                }
                 if let Some(change) = this.last_style.clone() {
                     this.style(change, window, cx);
                 }
