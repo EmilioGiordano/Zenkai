@@ -1,7 +1,7 @@
 use gpui_kit::{AppContext, Bounds, Entity, TestAppContext, point, px, size};
 use zenkai_types::{CellPos, ColIdx, RowIdx};
 
-use super::{Grid, SheetView};
+use super::{EditMode, Grid, SheetView};
 use crate::layout::Layout;
 use crate::scrollbar::{Axis, Page, Scroll};
 
@@ -156,4 +156,42 @@ fn a_position_past_the_last_line_leaves_the_view_where_it_was(cx: &mut TestAppCo
     scroll_to(&grid, cx, Axis::Vertical, 4);
     scroll_to(&grid, cx, Axis::Vertical, u32::MAX);
     assert_eq!(top(&grid, cx), row(4 * EVERY));
+}
+
+fn plain_view() -> SheetView {
+    SheetView {
+        used_end: CellPos::new(row(999), col(9)),
+        ..SheetView::default()
+    }
+}
+
+#[gpui_kit::test]
+fn scroll_to_active_brings_the_active_cell_back_without_moving_it(cx: &mut TestAppContext) {
+    let grid = open(cx, plain_view());
+    let active = CellPos::new(row(500), col(2));
+    grid.update(cx, |grid, cx| grid.select(active, active, cx));
+    scroll_to(&grid, cx, Axis::Vertical, 0);
+    assert_eq!(top(&grid, cx), row(0));
+    grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
+    let shown = top(&grid, cx);
+    assert!(shown > row(0) && shown <= row(500), "top is {shown:?}");
+    grid.update(cx, |grid, _| {
+        assert_eq!(
+            (grid.selection.active, grid.selection.corner),
+            (active, active)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn scroll_to_active_does_nothing_while_a_cell_is_edited(cx: &mut TestAppContext) {
+    let grid = open(cx, plain_view());
+    let active = CellPos::new(row(500), col(2));
+    grid.update(cx, |grid, cx| grid.select(active, active, cx));
+    scroll_to(&grid, cx, Axis::Vertical, 0);
+    grid.update(cx, |grid, cx| {
+        grid.begin_edit(active, String::new(), 0, EditMode::Edit, cx);
+        grid.scroll_to_active(cx);
+    });
+    assert_eq!(top(&grid, cx), row(0));
 }
