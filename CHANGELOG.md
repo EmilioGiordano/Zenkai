@@ -19,6 +19,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   how many it could not, and Esc or Cancel stops a long search or replace with nothing written.
   Enter in Replace with: now finds the next match instead of replacing everything
   ([#146](https://github.com/EmilioGiordano/Zenkai/issues/146)).
+- Find All lists every match under the find bar with its book, sheet, defined name, cell, value
+  and formula, up to 100,000 cells. Up, Down, Page Up, Page Down, Home and End or a click select
+  a match in the grid, Enter or a double click also moves to the grid, and Find Next moves the
+  list with it. The list closes when the workbook or an option changes
+  ([#146](https://github.com/EmilioGiordano/Zenkai/issues/146)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
