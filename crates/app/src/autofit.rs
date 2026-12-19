@@ -327,7 +327,7 @@ mod tests {
 
     use super::{
         AUTOFIT_CHAR_WIDTH, column_width_of, fit_columns, fit_rows, grow_rows, height_of_lines,
-        outside_merged_within, rotated_height, wrapped_lines,
+        MAX_MERGED_WORK, outside_merged_within, rotated_height, wrapped_lines,
     };
     use crate::line_size::Lines;
 
@@ -665,6 +665,21 @@ mod tests {
         let budget = merged.len();
         let kept = outside_merged_within(cells.clone(), merged, budget).unwrap();
         assert_eq!(kept.len(), cells.len());
+    }
+
+    #[test]
+    fn a_merge_on_every_row_beside_a_few_tall_ones_fits_the_budget() {
+        let rows = 100_000;
+        let mut merged: Vec<Range> = (0..rows)
+            .map(|row| merged_area((row, 1), (row, 2)))
+            .collect();
+        merged.extend((0..10).map(|tall| merged_area((0, 10 + tall), (rows - 1, 10 + tall))));
+        let cells: Vec<CellPos> = (0..rows)
+            .flat_map(|row| [cell_at(row, 0), cell_at(row, 1)])
+            .collect();
+        let kept = outside_merged_within(cells, merged, MAX_MERGED_WORK).unwrap();
+        assert_eq!(kept.len(), rows as usize);
+        assert!(kept.iter().all(|pos| pos.col == ColIdx::clamped(0)));
     }
 
     #[test]
