@@ -329,3 +329,21 @@ fn fast_reader_saves_a_reference_to_missing_totals_as_written() {
         assert_eq!(reopened.cell(SHEET, at(cell)).text, "#REF!", "{cell}");
     }
 }
+
+// A save that drops the table leaves nothing for the text of a reference to missing totals
+// to name, so it is written as the error it evaluates to.
+#[test]
+fn a_patch_save_that_drops_the_table_writes_ref_for_missing_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("F1"), "=SUM(Tbl1[#Totals])")
+        .unwrap();
+    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let element = cell_element(&saved, "F1");
+    assert!(element.contains("<f>SUM(#REF!)</f>"), "{element}");
+}
