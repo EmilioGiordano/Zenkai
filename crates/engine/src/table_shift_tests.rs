@@ -1013,3 +1013,31 @@ fn a_transposed_this_row_reference_reads_the_table_where_a_move_left_it() {
     let plain = transposed(&mut book, "=$D3*2");
     assert_eq!(named, plain);
 }
+
+// A row inserted above the totals row grows the table, and a formula naming its column
+// reads the new row, as in Excel. The edit and its undo each evaluate the workbook once:
+// the table that moved only sends the formulas naming it back to evaluation.
+#[test]
+fn a_row_edit_that_grows_a_table_evaluates_the_workbook_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grow.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    book.set_input(sheet, pos("A1"), "=SUM(Sales[Price])")
+        .unwrap();
+    let full_evaluations = |book: &Workbook| book.model.get_model().full_evaluations();
+
+    let before = full_evaluations(&book);
+    book.insert_rows(sheet, RowIdx::new(5).unwrap(), 1).unwrap();
+    assert_eq!(full_evaluations(&book), before + 1);
+    assert_eq!(book.input(sheet, pos("A1")), "=SUM(Sales[Price])");
+    book.set_input(sheet, pos("C6"), "5").unwrap();
+    assert_eq!(book.cell(sheet, pos("A1")).number, Some(65.0));
+
+    book.undo().unwrap();
+    let before = full_evaluations(&book);
+    book.undo().unwrap();
+    assert_eq!(full_evaluations(&book), before + 1);
+    assert_eq!(book.cell(sheet, pos("A1")).number, Some(60.0));
+}
