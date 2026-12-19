@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issue #144: Move or Copy states (Dark, English)</title>
+<style>
+:root{--ui:system-ui,"Segoe UI",-apple-system,BlinkMacSystemFont,sans-serif;--mono:"Cascadia Mono","Consolas",ui-monospace,Menlo,monospace}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;padding:28px 32px 56px;font:13px/1.45 var(--ui);background:#050505;color:#a3a3a3;-webkit-font-smoothing:antialiased}
+h1{font-size:18px;font-weight:600;color:#f2f2f4;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:14px;font-weight:600;color:#f2f2f4;margin:32px 0 12px}
+p.lead{margin:0 0 20px;max-width:1120px;font-size:12.5px;line-height:1.6}
+code{font-family:var(--mono);font-size:11.5px;color:#d4d4d8}
+kbd{font-family:var(--mono);font-size:11px;padding:1px 5px;border:1px solid #26262a;border-radius:4px;color:#f2f2f4}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#a3a3a3;max-width:360px}
+figcaption.wide{max-width:520px}
+figcaption b{color:#f2f2f4;font-weight:600}
+.stage{background:#08080a;border:1px solid #26262a;border-radius:12px;padding:20px 20px 20px 58px;display:flex;flex-direction:column;align-items:flex-start;gap:14px}
+.stage.plain{padding:20px}
+table.t{border-collapse:collapse;font-size:12px;max-width:980px}
+table.t th,table.t td{border:1px solid #26262a;padding:6px 10px;text-align:left;vertical-align:top}
+table.t th{color:#f2f2f4;font-weight:600}
+/* Stock gpui-component 0.7.1 PopupMenu */
+.menu{display:inline-flex;flex-direction:column;gap:2px;padding:4px;min-width:128px;background:#0a0a0a;color:#fafafa;border-radius:6px;box-shadow:0 0 0 1px #262626,0 12px 28px -8px rgba(0,0,0,.78);position:relative}
+.mi{height:26px;padding:0 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:20px;white-space:nowrap;position:relative}
+.mi.sel{background:#262626;color:#fafafa}
+.mi.dis{color:#a3a3a3}
+.mi .hk{font-size:12px;line-height:1;color:#a3a3a3;flex:none}
+.sep{height:0;margin:2px -4px;border-bottom:2px solid #262626}
+.mi.new::before{content:"NEW";position:absolute;left:-50px;top:50%;transform:translateY(-50%);font:600 10px/1 var(--ui);letter-spacing:.04em;color:#f2f2f4;border:1px solid #f2f2f4;border-radius:3px;padding:2px 4px}
+/* Calm dialog */
+.dlg{width:400px;background:#0a0a0a;color:#fafafa;border:1px solid #353535;border-radius:10px;box-shadow:0 18px 40px -12px rgba(0,0,0,.72);padding:20px;display:flex;flex-direction:column;gap:16px}
+.dlg .ti{font-size:18px;font-weight:600;line-height:24px;color:#fafafa}
+.dlg .lbl{font-size:14px;line-height:20px;color:#a3a3a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list{position:relative;background:#141414;border:1px solid #656565;border-radius:6px;overflow:hidden}
+.list.kf{border-color:#a3a3a3;box-shadow:0 0 0 1px #a3a3a3,0 0 0 4px rgba(163,163,163,.22)}
+.lr{height:28px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:14px;color:#fafafa}
+.lr.sel{background:#222222}
+.lr.kr{box-shadow:inset 0 0 0 2px #a3a3a3}
+.lr .ck{width:16px;height:16px;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.lr .nm{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.thumb{position:absolute;right:2px;width:6px;border-radius:3px;background:#a3a3a3}
+.opt{display:flex;align-items:center;gap:10px;min-height:28px;padding:0 8px;margin:0 -8px;border-radius:6px;font-size:14px}
+.opt.kw{background:#181818}
+.cb{width:16px;height:16px;border-radius:4px;flex:none;border:1px solid #656565;background:#141414;display:inline-flex;align-items:center;justify-content:center}
+.cb.on{background:#f3f3f3;border-color:#f3f3f3;color:#0a0a0a}
+.cb.kf{box-shadow:0 0 0 1px #181818,0 0 0 3px #a3a3a3,0 0 0 5px rgba(163,163,163,.22)}
+.foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:14px;border-top:1px solid #222222}
+.btn{min-width:80px;height:30px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;white-space:nowrap;background:#0a0a0a;color:#fafafa;border:1px solid #656565}
+.btn.pri{background:#f3f3f3;border-color:#f3f3f3;color:#0a0a0a;font-weight:600}
+.btn.kf{border-color:#a3a3a3;box-shadow:0 0 0 1px #a3a3a3,0 0 0 4px rgba(163,163,163,.22)}
+.btn.pri.kf{box-shadow:0 0 0 1px #0a0a0a,0 0 0 3px #a3a3a3,0 0 0 5px rgba(163,163,163,.22)}
+.pin{position:absolute;left:-26px;top:50%;transform:translateY(-50%);width:20px;height:20px;border-radius:50%;background:#f2f2f4;color:#050505;font:600 11px/20px var(--ui);text-align:center}
+.sw{position:relative}
+/* Tab strip */
+.strip{width:420px;background:#0a0a0a;border:1px solid #353535;border-radius:8px;overflow:hidden}
+.mini{height:54px;display:grid;grid-template-columns:36px 1fr 1fr 1fr;font-size:12px;color:#fafafa}
+.mini div{border-right:1px solid #222222;border-bottom:1px solid #222222;padding:3px 6px;display:flex;align-items:center}
+.mini .gh{justify-content:center;color:#a3a3a3}
+.tabbar{height:32px;background:#141414;border-top:1px solid #222222;display:flex;align-items:stretch;padding:0 6px;gap:2px}
+.tab{position:relative;display:inline-flex;align-items:center;padding:0 12px;font-size:12.5px;color:#a3a3a3;white-space:nowrap}
+.tab.act{background:#0a0a0a;color:#fafafa;font-weight:500}
+.tab .cbar{position:absolute;left:0;right:0;bottom:0;height:5px;border-top:1px solid #a3a3a3}
+.tabplus{display:inline-flex;align-items:center;padding:0 10px;color:#a3a3a3;font-size:14px}
+.status{height:26px;display:flex;align-items:center;gap:12px;padding:0 12px;background:#141414;border-top:1px solid #222222;font-size:12px;color:#a3a3a3}
+.card{width:420px;background:#0a0a0a;color:#fafafa;border:1px solid #262626;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 12px 28px -8px rgba(0,0,0,.78)}
+.card .hd{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px}
+.card .hd .sp{flex:1}
+.card .gh{display:inline-flex;align-items:center;gap:4px;font-weight:500;font-size:12px;color:#fafafa;padding:2px 6px}
+.card .tx{font-size:14px;line-height:20px}
+.card .ic.w{color:#fbbf24}
+.card .ic.e{color:#f87171}
+.rule{max-width:520px;font-size:12px;line-height:1.55;color:#a3a3a3}
+.rule b{color:#f2f2f4}
+</style>
+</head>
+<body>
+<h1>Issue #144: Move or Copy states (Dark, English)</h1>
+<p class="lead">Resting list frame is <code>control_border</code> (3.16:1 on <code>field_bg</code>), not the hairline Unhide uses today.</p>
+<h2>1. Dialog states</h2><div class="row"><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sales Q1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list kf" role="listbox" aria-label="Before sheet"><div class="lr sel kr" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Summary</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Sales Q1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Expenses</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Notes</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt" role="checkbox" aria-checked="false"><span class="cb"></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide"><b>Move before another sheet.</b> <i>Summary</i> selected: <i>Sales Q1</i> moves before it. Confirming on the active sheet's own slot (<i>Sales Q1</i>), or the slot right after it (<i>Expenses</i>), changes nothing: the dialog closes, no edit, no undo step, workbook not dirty.</figcaption></figure><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sales Q1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list" role="listbox" aria-label="Before sheet"><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Summary</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Sales Q1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Expenses</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Notes</span></div><div class="lr sel" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt kw" role="checkbox" aria-checked="true"><span class="cb on kf"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 6.5l2.5 2.5 5.5-6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide"><b>Create a copy at the end.</b> The copy takes the name <code>Duplicate</code> gives it (below), lands at the chosen slot in one undo step, and becomes the active sheet.</figcaption></figure><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Quarterly revenue by region FY1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list kf" role="listbox" aria-label="Before sheet"><div class="lr" style="padding-right:20px" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Headcount</span></div><div class="lr" style="padding-right:20px" role="option" aria-selected="false"><span class="ck"></span><span class="nm">Budget</span></div><div class="lr sel kr" style="padding-right:20px" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Quarterly revenue by region FY1</span></div><div class="thumb" style="top:49px;height:24px"></div></div>
+  </div>
+  <div class="opt" role="checkbox" aria-checked="false"><span class="cb"></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide"><b>Short window or many sheets.</b> At most 7 rows show, down to 3 when the window is short, with the overlay scrollbar and a 12 px right gutter, as in Unhide. Long names are cut with an ellipsis in the row and in the subtitle. Here 3 of 12 rows show.</figcaption></figure><figure><div class="stage plain"><div class="dlg" role="dialog" aria-label="Move or Copy">
+  <div class="ti">Move or Copy</div>
+  <div class="lbl">Move selected sheet: Sheet1</div>
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <div class="lbl">Before sheet:</div>
+    <div class="list kf" role="listbox" aria-label="Before sheet"><div class="lr sel kr" role="option" aria-selected="true"><span class="ck"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nm">Sheet1</span></div><div class="lr" role="option" aria-selected="false"><span class="ck"></span><span class="nm">(move to end)</span></div></div>
+  </div>
+  <div class="opt" role="checkbox" aria-checked="false"><span class="cb"></span><span>Create a copy</span></div>
+  <div class="foot"><span class="btn">Cancel</span><span class="btn pri">OK</span></div>
+</div></div><figcaption class="wide"><b>One sheet.</b> The list is the sheet and <code>(move to end)</code>. Nothing is greyed: a move changes nothing, a copy works.</figcaption></figure></div><h2>2. Copy naming (the same as the Duplicate command)</h2><table class="t"><thead><tr><th>Source sheet</th><th>Sheets already there</th><th>Copy is named</th></tr></thead><tbody>
+<tr><td>Sales Q1</td><td>none of its copies</td><td>Sales Q1 (1)</td></tr>
+<tr><td>Sales Q1</td><td>Sales Q1 (1)</td><td>Sales Q1 (2)</td></tr>
+<tr><td>Sales Q1</td><td>Sales Q1 (2) only</td><td>Sales Q1 (1): the smallest free number</td></tr>
+<tr><td>Sales Q1</td><td>sales q1 (1)</td><td>Sales Q1 (2): names compare without case</td></tr>
+<tr><td>Quarterly revenue by region FY1 (31 characters)</td><td>none of its copies</td><td>Quarterly revenue by region (1): the source name is cut to leave room for the suffix, so the name stays within 31 characters</td></tr>
+</tbody></table>
+<p class="rule">The naming is the engine's <code>duplicate_sheet</code> (<code>new_empty.rs</code>), reused unchanged. The dialog does not ask for a name or preview it.</p><h2>3. Closing, refusing and failing</h2><div class="row"><div class="rule"><table class="t"><thead><tr><th>Situation</th><th>Rule</th></tr></thead><tbody>
+<tr><td>Sheet switch while the dialog is open (<kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd>, search, an agent)</td><td>The dialog closes with no change, like Tab color and Unhide (<code>switch_sheet</code> clears it).</td></tr>
+<tr><td>The sheet list changes while it is open (insert, delete, rename, hide, unhide, move, undo)</td><td>Closes with no change and focus returns to the grid (<code>close_sheet_dialogs_gone_stale</code>).</td></tr>
+<tr><td><code>editing_blocked()</code> is true (a removal, conversion, goal seek, paste special, text split, rotation or fill series is running)</td><td>The command opens nothing and does nothing, as <code>edit()</code> and the sort menu do today; no new notice. If the block starts while the dialog is open, OK does nothing and the dialog closes.</td></tr>
+<tr><td>Fill Series is open or a conditional-format job holds the sheet</td><td>Same early return as Tab color and Unhide.</td></tr>
+<tr><td>A cell is being edited when the tab is right-clicked</td><td>The edit is committed first, as clicking another cell does, then the menu opens (as in Excel). If the commit is refused, the edit stays open and the menu does not open.</td></tr>
+<tr><td>Tab color or Unhide is open and Move or copy is chosen (palette), or the other way round</td><td>The one chosen last wins and the other closes, as Tab color and Unhide already do to each other (<code>unhide.rs</code> clears <code>tab_color</code>, <code>tab_color.rs</code> clears <code>unhide</code>); sheet dialogs never stack.</td></tr>
+<tr><td>Another modal dialog is open (Move or Copy itself, Format cells, Row height or Column width, Paste special) and Move or copy is chosen from the palette</td><td>Refused: nothing opens and the open dialog keeps its state, with a guard like the one Format cells and Row height use, covering every modal dialog (<code>format_cells.rs:92-94</code>, <code>size_dialog.rs:72-79</code>).</td></tr>
+<tr><td>A cell is being edited and Move or copy is chosen from the palette</td><td>The edit is committed first, as on the tab right-click. If the commit is refused, the edit stays open and the dialog does not open.</td></tr>
+<tr><td>The engine rejects the move or copy</td><td>Dialog already closed; the failure comes through <code>edit()</code> as the existing notice card (below). The workbook and the active sheet stay as they were.</td></tr>
+</tbody></table></div><figure><div class="stage plain"><div class="card" role="alert" aria-label="Error: {the engine's own message, unchanged}">
+  <div class="hd"><span class="ic e"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span><span>Error</span><span class="sp"></span><span class="gh"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 10.5V4a1 1 0 011-1h6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg> Copy</span><span class="gh" aria-label="Close"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span></div>
+  <div class="tx"><code>{the engine's own message, unchanged}</code></div>
+</div></div><figcaption class="wide">Error card from <code>notify_edit_error</code>. Severity Error, the circled X icon and the word Error, Copy and Close buttons. Nothing is added for this dialog.</figcaption></figure></div>
+</body>
+</html>
