@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_types::{
-    CellPos, CellView, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, LineSize, Range,
-    Rotation, RowIdx, SheetId, SheetSizes, ValueKind,
+    CellPos, CellView, ColIdx, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineAxis, LineSize, MAX_COLS,
+    Range, Rotation, RowIdx, SheetId, SheetSizes, ValueKind,
 };
 
 use crate::line_size::Lines;
@@ -173,7 +173,7 @@ struct Coverage {
 impl Coverage {
     fn new() -> Coverage {
         Coverage {
-            tree: vec![0; usize::from(u16::MAX) + 2],
+            tree: vec![0; usize::from(MAX_COLS) + 2],
         }
     }
 
@@ -203,8 +203,8 @@ impl Coverage {
 
 // Cells sorted by row meet the merged areas sorted by first row: each area is added to the
 // column coverage when its first row is reached and removed after its last, so the work is
-// one step per area added or removed plus a lookup per cell. None when those steps pass
-// `budget`, which only a file with an absurd number of merged areas does.
+// one step per area added plus a lookup per cell. None when the areas added pass
+// `budget`, so a file with more merged areas than that changes no row.
 fn outside_merged_within(
     mut cells: Vec<CellPos>,
     mut merged: Vec<Range>,
@@ -230,7 +230,6 @@ fn outside_merged_within(
                 }
                 ends.pop();
                 coverage.add(first, last, -1);
-                work += 1;
             }
             while next < merged.len() && merged[next].start.row <= pos.row {
                 let area = merged[next];
@@ -238,11 +237,11 @@ fn outside_merged_within(
                     coverage.add(area.start.col, area.end.col, 1);
                     ends.push(Reverse((area.end.row, area.start.col, area.end.col)));
                     work += 1;
+                    if work > budget {
+                        return None;
+                    }
                 }
                 next += 1;
-            }
-            if work > budget {
-                return None;
             }
         }
         if !coverage.covers(pos.col) {
@@ -718,13 +717,13 @@ mod tests {
     }
 
     #[test]
-    fn more_area_steps_than_the_budget_give_none() {
+    fn more_areas_than_the_budget_give_none() {
         let merged: Vec<Range> = (0..500)
             .map(|row| merged_area((row, row), (row + 500, row)))
             .collect();
-        let cells: Vec<CellPos> = (0..1_001).map(|row| cell_at(row, 900)).collect();
-        assert!(outside_merged_within(cells.clone(), merged.clone(), 999).is_none());
-        assert!(outside_merged_within(cells, merged, 1_000).is_some());
+        let cells: Vec<CellPos> = (0..500).map(|row| cell_at(row, 900)).collect();
+        assert!(outside_merged_within(cells.clone(), merged.clone(), 499).is_none());
+        assert!(outside_merged_within(cells, merged, 500).is_some());
     }
 
     #[test]
