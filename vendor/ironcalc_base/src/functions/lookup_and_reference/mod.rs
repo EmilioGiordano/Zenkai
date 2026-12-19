@@ -280,6 +280,19 @@ impl<'a> Model<'a> {
     // At the moment IronCalc does not support references with multiple areas,
     // so area_num = 1 (or missing).
     pub(crate) fn fn_index(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        match self.index_reference(args, cell) {
+            CalcResult::Range { left, right } if left == right => self.evaluate_cell(left),
+            result => result,
+        }
+    }
+
+    // INDEX on a range gives a reference, even to a single cell; `fn_index` reads that
+    // cell's value, while SHEET and SHEETS need the reference itself.
+    pub(crate) fn index_reference(
+        &mut self,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         if !(2..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
         }
@@ -362,25 +375,17 @@ impl<'a> Model<'a> {
                     let c = left.column + col_eff as i32 - 1;
                     (c, c)
                 };
-                if row_start == row_end && col_start == col_end {
-                    self.evaluate_cell(CellReferenceIndex {
+                CalcResult::Range {
+                    left: CellReferenceIndex {
                         sheet: left.sheet,
                         row: row_start,
                         column: col_start,
-                    })
-                } else {
-                    CalcResult::Range {
-                        left: CellReferenceIndex {
-                            sheet: left.sheet,
-                            row: row_start,
-                            column: col_start,
-                        },
-                        right: CellReferenceIndex {
-                            sheet: left.sheet,
-                            row: row_end,
-                            column: col_end,
-                        },
-                    }
+                    },
+                    right: CellReferenceIndex {
+                        sheet: left.sheet,
+                        row: row_end,
+                        column: col_end,
+                    },
                 }
             }
             CalcResult::Array(arr) => {
@@ -861,50 +866,152 @@ impl<'a> Model<'a> {
         }
     }
 
-    // INDIRECT(ref_tex)
-    // Returns the reference specified by 'ref_text'
+    // INDIRECT(ref_text, [a1])
+    // Returns the reference specified by 'ref_text'.
     pub(crate) fn fn_indirect(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
-        let value = self.get_string(&args[0], cell);
-        match value {
-            Ok(s) => {
-                if args.len() == 2 {
-                    return CalcResult::Error {
-                        error: Error::NIMPL,
-                        origin: cell,
-                        message: "Not implemented".to_string(),
-                    };
-                }
+        let s = match self.get_string(&args[0], cell) {
+            Ok(s) => s,
+            Err(err) => return err,
+        };
+        let a1 = if args.len() == 2 {
+            match self.get_boolean(&args[1], cell) {
+                Ok(b) => b,
+                Err(err) => return err,
+            }
+        } else {
+            true
+        };
 
-                let parsed_reference = ParsedReference::parse_reference_formula(
-                    Some(cell.sheet),
-                    &s,
-                    self.locale,
-                    |name| self.get_sheet_index_by_name(name),
-                );
+        let parsed_reference = if a1 {
+            ParsedReference::parse_reference_formula(Some(cell.sheet), &s, self.locale, |name| {
+                self.get_sheet_index_by_name(name)
+            })
+        } else {
+            self.parse_reference_r1c1(&s, cell)
+        };
 
-                let parsed_reference = match parsed_reference {
-                    Ok(reference) => reference,
-                    Err(message) => {
-                        return CalcResult::Error {
-                            error: Error::REF,
-                            origin: cell,
-                            message,
-                        };
-                    }
+        let parsed_reference = match parsed_reference {
+            Ok(reference) => reference,
+            Err(message) => {
+                return CalcResult::Error {
+                    error: Error::REF,
+                    origin: cell,
+                    message,
                 };
+            }
+        };
 
-                match parsed_reference {
-                    ParsedReference::CellReference(reference) => CalcResult::Range {
-                        left: reference,
-                        right: reference,
+        match parsed_reference {
+            ParsedReference::CellReference(reference) => CalcResult::Range {
+                left: reference,
+                right: reference,
+            },
+            ParsedReference::Range(left, right) => CalcResult::Range { left, right },
+        }
+    }
+
+    fn parse_reference_r1c1(
+        &self,
+        reference: &str,
+        cell: CellReferenceIndex,
+    ) -> Result<ParsedReference, String> {
+        let (sheet_name, ref_part) = split_r1c1_sheet_prefix(reference)?;
+        let sheet = match sheet_name {
+            Some(name) => self.get_sheet_index_by_name(&name).ok_or_else(|| {
+                format!("Invalid reference. Sheet \"{name}\" could not be found.")
+            })?,
+            None => cell.sheet,
+        };
+
+        if ref_part.is_empty() || ref_part.contains('!') {
+            return Err("Invalid R1C1 reference.".to_string());
+        }
+
+        let mut parts = ref_part.split(':');
+        let first_str = parts
+            .next()
+            .ok_or_else(|| "Invalid R1C1 reference.".to_string())?;
+        let second_opt = parts.next();
+        if parts.next().is_some() {
+            return Err("Invalid R1C1 reference: too many range separators.".to_string());
+        }
+
+        let first = parse_r1c1_part(first_str, cell)?;
+        match second_opt {
+            None => Ok(match first {
+                R1C1Part::Cell(row, column) => {
+                    ParsedReference::CellReference(CellReferenceIndex { sheet, row, column })
+                }
+                R1C1Part::Row(row) => ParsedReference::Range(
+                    CellReferenceIndex {
+                        sheet,
+                        row,
+                        column: 1,
                     },
-                    ParsedReference::Range(left, right) => CalcResult::Range { left, right },
+                    CellReferenceIndex {
+                        sheet,
+                        row,
+                        column: LAST_COLUMN,
+                    },
+                ),
+                R1C1Part::Column(column) => ParsedReference::Range(
+                    CellReferenceIndex {
+                        sheet,
+                        row: 1,
+                        column,
+                    },
+                    CellReferenceIndex {
+                        sheet,
+                        row: LAST_ROW,
+                        column,
+                    },
+                ),
+            }),
+            Some(second_str) => {
+                let second = parse_r1c1_part(second_str, cell)?;
+                match (first, second) {
+                    (R1C1Part::Cell(r1, c1), R1C1Part::Cell(r2, c2)) => Ok(ParsedReference::Range(
+                        CellReferenceIndex {
+                            sheet,
+                            row: r1.min(r2),
+                            column: c1.min(c2),
+                        },
+                        CellReferenceIndex {
+                            sheet,
+                            row: r1.max(r2),
+                            column: c1.max(c2),
+                        },
+                    )),
+                    (R1C1Part::Row(r1), R1C1Part::Row(r2)) => Ok(ParsedReference::Range(
+                        CellReferenceIndex {
+                            sheet,
+                            row: r1.min(r2),
+                            column: 1,
+                        },
+                        CellReferenceIndex {
+                            sheet,
+                            row: r1.max(r2),
+                            column: LAST_COLUMN,
+                        },
+                    )),
+                    (R1C1Part::Column(c1), R1C1Part::Column(c2)) => Ok(ParsedReference::Range(
+                        CellReferenceIndex {
+                            sheet,
+                            row: 1,
+                            column: c1.min(c2),
+                        },
+                        CellReferenceIndex {
+                            sheet,
+                            row: LAST_ROW,
+                            column: c1.max(c2),
+                        },
+                    )),
+                    _ => Err("Invalid R1C1 range: mismatched reference kinds.".to_string()),
                 }
             }
-            Err(v) => v,
         }
     }
 
@@ -1064,4 +1171,107 @@ impl<'a> Model<'a> {
             }
         }
     }
+}
+
+enum R1C1Part {
+    Cell(i32, i32),
+    Row(i32),
+    Column(i32),
+}
+
+fn split_r1c1_sheet_prefix(reference: &str) -> Result<(Option<String>, &str), String> {
+    if let Some(after_quote) = reference.strip_prefix('\'') {
+        let mut sheet_name = String::new();
+        let mut chars = after_quote.char_indices().peekable();
+        while let Some((_, ch)) = chars.next() {
+            if ch == '\'' {
+                if let Some(&(_, '\'')) = chars.peek() {
+                    chars.next();
+                    sheet_name.push('\'');
+                } else if let Some((bang_idx, '!')) = chars.next() {
+                    if sheet_name.is_empty() {
+                        return Err("Invalid R1C1 reference: empty sheet name.".to_string());
+                    }
+                    return Ok((Some(sheet_name), &after_quote[bang_idx + 1..]));
+                } else {
+                    return Err(
+                        "Invalid R1C1 reference: expected '!' after sheet name.".to_string()
+                    );
+                }
+            } else {
+                sheet_name.push(ch);
+            }
+        }
+        return Err("Invalid R1C1 reference: unterminated quoted sheet name.".to_string());
+    }
+
+    if let Some(bang_idx) = reference.find('!') {
+        let sheet_name = &reference[..bang_idx];
+        if sheet_name.is_empty() || sheet_name.contains('\'') {
+            return Err("Invalid R1C1 reference: invalid sheet name.".to_string());
+        }
+        return Ok((Some(sheet_name.to_string()), &reference[bang_idx + 1..]));
+    }
+
+    Ok((None, reference))
+}
+
+fn parse_r1c1_part(part: &str, cell: CellReferenceIndex) -> Result<R1C1Part, String> {
+    let bytes = part.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Err("Invalid R1C1 reference: empty part.".to_string());
+    };
+
+    if first == b'R' || first == b'r' {
+        let rest = &part[1..];
+        if let Some(c_pos) = rest.find(['C', 'c']) {
+            let row = parse_r1c1_coord(&rest[..c_pos], cell.row, LAST_ROW)?;
+            let column = parse_r1c1_coord(&rest[c_pos + 1..], cell.column, LAST_COLUMN)?;
+            return Ok(R1C1Part::Cell(row, column));
+        }
+        let row = parse_r1c1_coord(rest, cell.row, LAST_ROW)?;
+        return Ok(R1C1Part::Row(row));
+    }
+
+    if first == b'C' || first == b'c' {
+        let column = parse_r1c1_coord(&part[1..], cell.column, LAST_COLUMN)?;
+        return Ok(R1C1Part::Column(column));
+    }
+
+    Err(format!("Invalid R1C1 reference: {part}"))
+}
+
+fn parse_r1c1_coord(spec: &str, base: i32, max: i32) -> Result<i32, String> {
+    let resolved: i64 = if spec.is_empty() {
+        i64::from(base)
+    } else if let Some(inner) = spec.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if inner.is_empty() {
+            return Err("Invalid R1C1 relative offset: empty brackets.".to_string());
+        }
+        let digits = inner
+            .strip_prefix('+')
+            .or_else(|| inner.strip_prefix('-'))
+            .unwrap_or(inner);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Invalid R1C1 relative offset: {spec}"));
+        }
+        let offset = inner
+            .parse::<i64>()
+            .map_err(|_| format!("Invalid R1C1 relative offset: {spec}"))?;
+        i64::from(base)
+            .checked_add(offset)
+            .ok_or_else(|| "R1C1 coordinate overflow.".to_string())?
+    } else {
+        if !spec.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Invalid R1C1 absolute coordinate: {spec}"));
+        }
+        spec.parse::<i64>()
+            .map_err(|_| format!("Invalid R1C1 absolute coordinate: {spec}"))?
+    };
+
+    if !(1..=i64::from(max)).contains(&resolved) {
+        return Err(format!("R1C1 coordinate out of bounds: {resolved}"));
+    }
+
+    i32::try_from(resolved).map_err(|_| "R1C1 coordinate out of range.".to_string())
 }
