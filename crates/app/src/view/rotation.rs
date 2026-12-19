@@ -6,8 +6,9 @@ use zenkai_engine::{Engine, EngineError, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{MAX_COLS, MAX_ROWS, Range, Rotation, SheetId, StyleChange, WorkbookId};
 
-use super::areas::{Budget, in_every_area};
+use super::areas::{Budget, in_areas_step};
 use super::{Severity, Workspace};
+use crate::autofit::grow_rows;
 use crate::document::EditMark;
 use crate::filter::apply::{Ended, JobOutcome};
 use crate::job_pill::LongJob;
@@ -81,8 +82,11 @@ fn apply_rotation(
         return Ok(Ended::Skipped);
     }
     let depth = wb.undo_depth();
-    in_every_area(wb, areas, Budget::Styled, |wb, range| {
-        wb.apply_style(sheet, range, change.clone())
+    in_areas_step(wb, areas, Budget::Styled, |wb| {
+        for range in areas {
+            wb.apply_style(sheet, *range, change.clone())?;
+        }
+        grow_rows(wb, sheet, areas)
     })?;
     if !cancelled() {
         return Ok(Ended::Applied);
@@ -369,6 +373,43 @@ mod tests {
         book.undo().unwrap();
         assert_eq!(rotation_of_b2(&book), Rotation::Off);
         assert_eq!(book.input(SHEET, at("B2")), "text");
+    }
+
+    fn row_of_b2(book: &Workbook) -> zenkai_types::LineSize {
+        book.row_sizes(SHEET, &[at("B2").row])[0]
+    }
+
+    #[test]
+    fn a_large_selection_grows_the_rows_of_its_turned_text_and_undo_gives_them_back() {
+        let mut book = column_with_text();
+        apply_rotation(&mut book, SHEET, &[whole_column()], turn(), || false).unwrap();
+        let grown = row_of_b2(&book);
+        assert!(grown.pixels > zenkai_types::DEFAULT_ROW_HEIGHT, "{grown:?}");
+        assert!(!grown.own, "{grown:?}");
+        book.undo().unwrap();
+        assert_eq!(rotation_of_b2(&book), Rotation::Off);
+        assert!(book.sizes(SHEET).rows.is_empty());
+    }
+
+    #[test]
+    fn a_cancel_while_the_rotation_writes_takes_the_grown_rows_back_too() {
+        let mut book = column_with_text();
+        let before = book.sizes(SHEET);
+        let checks = Cell::new(0);
+        let cancelled_after_the_write = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 1
+        };
+        let ended = apply_rotation(
+            &mut book,
+            SHEET,
+            &[whole_column()],
+            turn(),
+            cancelled_after_the_write,
+        )
+        .unwrap();
+        assert_eq!(ended, Ended::Undone);
+        assert_eq!(book.sizes(SHEET), before);
     }
 
     #[test]
