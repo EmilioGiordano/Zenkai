@@ -1041,3 +1041,27 @@ fn a_row_edit_that_grows_a_table_evaluates_the_workbook_once() {
     assert_eq!(full_evaluations(&book), before + 1);
     assert_eq!(book.cell(sheet, pos("A1")).number, Some(60.0));
 }
+
+// Deliberate: as in Excel, a formula naming a table of a deleted sheet reads #REF!, and a
+// row edit after the delete writes it so; undoing both gives back the table's name.
+#[test]
+fn undoing_a_row_edit_and_a_sheet_delete_gives_back_a_formula_naming_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_then_insert.xlsx");
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let mut book = open_sales_on_second_sheet(&path);
+    book.set_input(s1, pos("A5"), "1").unwrap();
+    book.set_input(s1, pos("B1"), "=SUM(Sales[Price])+A5")
+        .unwrap();
+
+    book.delete_sheet(s2).unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(#REF!)+A5");
+    book.insert_rows(s1, RowIdx::new(3).unwrap(), 1).unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(#REF!)+A6");
+
+    book.undo().unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(#REF!)+A5");
+    book.undo().unwrap();
+    assert_eq!(book.input(s1, pos("B1")), "=SUM(Sales[Price])+A5");
+    assert_eq!(book.cell(s1, pos("B1")).number, Some(61.0));
+}
