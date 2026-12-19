@@ -54,9 +54,12 @@ fn heights(book: &Workbook) -> Vec<(u32, f32)> {
 
 // A row with an entry of its own that no size was set on, such as the file's automatic ones.
 fn give_an_automatic_entry(book: &mut Workbook, index: i64) {
-    let range = Range::single(CellPos::new(row(index), column(0)));
-    book.set_rows_hidden(SHEET, range, true).unwrap();
-    book.set_rows_hidden(SHEET, range, false).unwrap();
+    let range = Range::new(
+        CellPos::new(row(index), column(0)),
+        CellPos::new(row(index), ColIdx::LAST),
+    );
+    book.apply_style(SHEET, range, StyleChange::Bold(true))
+        .unwrap();
 }
 
 #[test]
