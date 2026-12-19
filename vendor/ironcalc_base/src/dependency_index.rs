@@ -766,6 +766,7 @@ mod tests {
             absolute_column,
             row,
             column,
+            structured: None,
         }
     }
 
@@ -790,6 +791,7 @@ mod tests {
             absolute_column2: absolute,
             row2,
             column2: row2,
+            structured: None,
         }
     }
 
@@ -815,6 +817,7 @@ mod tests {
             absolute_column: false,
             row: i32::MAX,
             column: i32::MAX,
+            structured: None,
         };
         let sumif = Node::FunctionKind {
             kind: Function::Sumif,
@@ -894,6 +897,7 @@ mod tests {
             absolute_column2: false,
             row2: 0,
             column2: 0,
+            structured: None,
         };
         assert!(precedents_by_offset(&swapping, (0, 1, 1)).is_none());
     }

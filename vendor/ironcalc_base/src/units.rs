@@ -114,6 +114,7 @@ impl<'a> Model<'a> {
         match node {
             Node::ReferenceKind {
                 sheet_name: _,
+                structured: _,
                 sheet_index,
                 absolute_row,
                 absolute_column,
@@ -136,6 +137,7 @@ impl<'a> Model<'a> {
             }
             Node::RangeKind {
                 sheet_name: _,
+                structured: _,
                 sheet_index,
                 absolute_row1,
                 absolute_column1,

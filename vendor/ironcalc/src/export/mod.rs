@@ -15,12 +15,16 @@ mod workbook_xml_rels;
 mod worksheets;
 mod xml_constants;
 
+use std::borrow::Cow;
 use std::io::BufWriter;
 use std::{
     fs,
     io::{Seek, Write},
 };
 
+use ironcalc_base::expressions::parser::{
+    static_analysis::StaticResult, structured_reference::forget_structured_references, Node,
+};
 use ironcalc_base::expressions::utils::number_to_column;
 use ironcalc_base::types::Workbook;
 use ironcalc_base::{get_milliseconds_since_epoch, Model};
@@ -134,6 +138,28 @@ pub fn get_package_parts(model: &Model) -> Result<Vec<(String, String)>, XlsxErr
     ])
 }
 
+// This package holds no table parts, so its formulas name no table: each is written as the
+// range it reads.
+fn formulas_without_tables<'m>(
+    model: &'m Model,
+    sheet_index: usize,
+) -> Cow<'m, [(Node, StaticResult)]> {
+    let formulas = &model.parsed_formulas[sheet_index];
+    if model.workbook.tables.is_empty() {
+        return Cow::Borrowed(formulas);
+    }
+    Cow::Owned(
+        formulas
+            .iter()
+            .map(|(node, result)| {
+                let mut node = node.clone();
+                forget_structured_references(&mut node, &|_| false);
+                (node, result.clone())
+            })
+            .collect(),
+    )
+}
+
 pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<W, XlsxError> {
     let workbook = &model.workbook;
     let selected_sheet = get_selected_sheet(workbook);
@@ -174,7 +200,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
         worksheets::write_worksheet_xml(
             &mut buffered,
             worksheet,
-            &model.parsed_formulas[sheet_index],
+            &formulas_without_tables(model, sheet_index),
             sheet_dimension_str,
             is_sheet_selected,
             // The metadata part this package holds is IronCalc's own.

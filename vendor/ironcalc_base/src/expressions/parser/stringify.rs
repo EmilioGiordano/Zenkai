@@ -1,8 +1,9 @@
+use super::structured_reference::StructuredReference;
 use super::{super::utils::quote_name, unknown_function_name, Node, Reference};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
-use crate::expressions::token::{OpSum, OpUnary};
+use crate::expressions::token::{OpSum, OpUnary, TableSpecifier};
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
@@ -208,6 +209,36 @@ fn prefix_bound_variables(node: &mut Node, bound: &mut Vec<String>) {
         | Node::ErrorKind(_)
         | Node::ParseErrorKind { .. }
         | Node::EmptyArgKind => {}
+    }
+}
+
+/// Writes a structured reference as it was read while a displacement leaves the cells it
+/// reads in place, and otherwise the range it moves to, as the tables do not move with it.
+fn structured_or_plain(
+    structured: &Option<Box<StructuredReference>>,
+    sheet_name: &Option<String>,
+    displace_data: &DisplaceData,
+    plain: impl Fn(&DisplaceData) -> String,
+) -> String {
+    let Some(structured) = structured else {
+        return plain(displace_data);
+    };
+    let this_row = structured.specifier == Some(TableSpecifier::ThisRow);
+    let kept = match displace_data {
+        DisplaceData::None => true,
+        // Rows that move on the sheet of the formula carry the formula with them, and
+        // [#This Row] reads its own row wherever that ends up.
+        DisplaceData::Row { .. } | DisplaceData::RowMove { .. } => this_row && sheet_name.is_none(),
+        _ => false,
+    };
+    if kept {
+        return structured.to_formula_text();
+    }
+    let displaced = plain(displace_data);
+    if displaced == plain(&DisplaceData::None) {
+        structured.to_formula_text()
+    } else {
+        displaced
     }
 }
 
@@ -548,20 +579,23 @@ fn stringify(
             row,
             absolute_row,
             absolute_column,
-        } => stringify_reference(
-            context,
-            displace_data,
-            &Reference {
-                sheet_name,
-                sheet_index: *sheet_index,
-                row: *row,
-                column: *column,
-                absolute_row: *absolute_row,
-                absolute_column: *absolute_column,
-            },
-            false,
-            false,
-        ),
+            structured,
+        } => structured_or_plain(structured, sheet_name, displace_data, |displace_data| {
+            stringify_reference(
+                context,
+                displace_data,
+                &Reference {
+                    sheet_name,
+                    sheet_index: *sheet_index,
+                    row: *row,
+                    column: *column,
+                    absolute_row: *absolute_row,
+                    absolute_column: *absolute_column,
+                },
+                false,
+                false,
+            )
+        }),
         RangeKind {
             sheet_name,
             sheet_index,
@@ -573,6 +607,7 @@ fn stringify(
             absolute_column2,
             row2,
             column2,
+            structured,
         } => {
             // Note that open ranges SUM(A:A) or SUM(1:1) will be treated as normal ranges in the R1C1 (internal) representation
             // A:A will be R1C[0]:R1048576C[0]
@@ -582,35 +617,37 @@ fn stringify(
                 && *absolute_column2
                 && (*column1 == 1)
                 && (*column2 == LAST_COLUMN);
-            let s1 = stringify_reference(
-                context,
-                displace_data,
-                &Reference {
-                    sheet_name,
-                    sheet_index: *sheet_index,
-                    row: *row1,
-                    column: *column1,
-                    absolute_row: *absolute_row1,
-                    absolute_column: *absolute_column1,
-                },
-                full_row,
-                full_column,
-            );
-            let s2 = stringify_reference(
-                context,
-                displace_data,
-                &Reference {
-                    sheet_name: &None,
-                    sheet_index: *sheet_index,
-                    row: *row2,
-                    column: *column2,
-                    absolute_row: *absolute_row2,
-                    absolute_column: *absolute_column2,
-                },
-                full_row,
-                full_column,
-            );
-            format!("{s1}:{s2}")
+            structured_or_plain(structured, sheet_name, displace_data, |displace_data| {
+                let s1 = stringify_reference(
+                    context,
+                    displace_data,
+                    &Reference {
+                        sheet_name,
+                        sheet_index: *sheet_index,
+                        row: *row1,
+                        column: *column1,
+                        absolute_row: *absolute_row1,
+                        absolute_column: *absolute_column1,
+                    },
+                    full_row,
+                    full_column,
+                );
+                let s2 = stringify_reference(
+                    context,
+                    displace_data,
+                    &Reference {
+                        sheet_name: &None,
+                        sheet_index: *sheet_index,
+                        row: *row2,
+                        column: *column2,
+                        absolute_row: *absolute_row2,
+                        absolute_column: *absolute_column2,
+                    },
+                    full_row,
+                    full_column,
+                );
+                format!("{s1}:{s2}")
+            })
         }
         WrongRangeKind {
             sheet_name,

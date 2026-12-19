@@ -31,7 +31,10 @@
 
 use std::collections::HashMap;
 
-use ironcalc_base::expressions::parser::{new_parser_english, stringify::to_excel_string};
+use ironcalc_base::expressions::parser::{
+    new_parser_english, stringify::to_excel_string,
+    structured_reference::forget_structured_references,
+};
 use ironcalc_base::expressions::types::CellReferenceRC;
 use ironcalc_base::types::{DateSystem, SheetState, Workbook};
 
@@ -112,7 +115,9 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
             .formula
             .strip_prefix('=')
             .unwrap_or(&defined_name.formula);
-        let node = parser.parse(formula_body, &parse_context);
+        let mut node = parser.parse(formula_body, &parse_context);
+        // This part goes with no table parts, so a name reads the range a table gave it.
+        forget_structured_references(&mut node, &|_| false);
         let formula = to_excel_string(&node, &parse_context);
         let formula = escape_xml(&formula);
         defined_names_str.push(format!(

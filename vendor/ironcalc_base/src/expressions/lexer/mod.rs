@@ -93,6 +93,19 @@ fn is_valid_r1c1_identifier(name: &str, next_char: Option<char>) -> bool {
     utils::is_valid_identifier(name) || next_char != Some('[')
 }
 
+/// Whether `name` followed by '[' starts an R1C1 reference, such as `R[1]C1`, `R2C[1]` or
+/// `C[1]`, rather than a structured reference to a table.
+fn starts_r1c1_reference(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    match upper.strip_prefix('R') {
+        Some(rest) => matches!(
+            rest.trim_start_matches(|c: char| c.is_ascii_digit()),
+            "" | "C"
+        ),
+        None => upper == "C",
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum LexerMode {
     A1,
@@ -429,6 +442,16 @@ impl<'a> Lexer<'a> {
                                     );
                                 }
                             } else {
+                                // Formulas are stored in R1C1 with their structured references.
+                                if peek_char == Some('[') && !starts_r1c1_reference(&name) {
+                                    if let Ok(token @ TokenType::StructuredReference { .. }) =
+                                        self.consume_structured_reference(&name)
+                                    {
+                                        return token;
+                                    }
+                                    self.position = position_indent;
+                                    self.next_token_position = None;
+                                }
                                 let pos = self.position;
                                 self.position = position - 1;
                                 match self.consume_range_r1c1() {

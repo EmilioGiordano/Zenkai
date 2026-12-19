@@ -1,10 +1,11 @@
 use super::{
     stringify::{stringify_reference, DisplaceData},
+    structured_reference::StructuredReference,
     unknown_function_name, ArrayNode, Node, Reference,
 };
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
-    expressions::token::OpUnary,
+    expressions::token::{OpUnary, TableSpecifier},
     language::Language,
     locale::Locale,
 };
@@ -34,6 +35,21 @@ pub(crate) struct MoveContext<'a> {
     pub target_sheet_name: &'a str,
     pub row_delta: i32,
     pub column_delta: i32,
+}
+
+/// The text of a structured reference whose cells stay where they are. [#This Row] also
+/// needs the formula to stay, as it reads the row of the cell that holds it.
+fn unmoved_structured_text(
+    structured: &Option<Box<StructuredReference>>,
+    move_context: &MoveContext,
+) -> Option<String> {
+    let structured = structured.as_ref()?;
+    let area = move_context.area;
+    let formula_moves = ref_is_in_area(area.sheet, move_context.row, move_context.column, area);
+    if structured.specifier == Some(TableSpecifier::ThisRow) && formula_moves {
+        return None;
+    }
+    Some(structured.to_formula_text())
 }
 
 /// This implements Excel's cut && paste
@@ -121,6 +137,7 @@ fn to_string_moved(
             absolute_column,
             row,
             column,
+            structured,
         } => {
             let reference_row = if *absolute_row {
                 *row
@@ -147,6 +164,8 @@ fn to_string_moved(
                 // if the reference is in the area we are moving we want to displace the reference
                 new_row = row + move_context.row_delta;
                 new_column = column + move_context.column_delta;
+            } else if let Some(text) = unmoved_structured_text(structured, move_context) {
+                return text;
             } else {
                 // If the reference is not in the area we are moving the reference remains unchanged
                 new_row = *row;
@@ -188,6 +207,7 @@ fn to_string_moved(
             absolute_column2,
             row2,
             column2,
+            structured,
         } => {
             let full_row = *absolute_row1 && *absolute_row2 && (*row1 == 1) && (*row2 == LAST_ROW);
             let full_column = *absolute_column1
@@ -239,6 +259,8 @@ fn to_string_moved(
                 new_column1 = column1 + move_context.column_delta;
                 new_row2 = row2 + move_context.row_delta;
                 new_column2 = column2 + move_context.column_delta;
+            } else if let Some(text) = unmoved_structured_text(structured, move_context) {
+                return text;
             } else {
                 // If the reference is not in the area we are moving the context remains unchanged
                 new_row1 = *row1;

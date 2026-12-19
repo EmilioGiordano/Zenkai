@@ -5,8 +5,10 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
-use zenkai_engine::{Engine, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_engine::{
+    Blanks, Engine, Orientation, PasteContent, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx,
+};
+use zenkai_types::{CellPos, Range, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -70,6 +72,20 @@ fn cell_element(path: &Path, cell: &str) -> String {
     xml[start..start + xml[start..].find("</c>").unwrap()].to_string()
 }
 
+fn has_part(path: &Path, name: &str) -> bool {
+    let archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    archive.file_names().any(|part| part == name)
+}
+
+// Only the fast reader keeps the file's parts to copy from. A book the IronCalc reader opened
+// is saved whole, which drops the table, so a formula that named it is written as its range.
+fn saved_sum(reader: XlsxReader, table_name: &str) -> String {
+    match reader {
+        XlsxReader::IronCalc => "SUM($B$2:$B$4)".to_string(),
+        _ => format!("SUM({table_name}[Qty])"),
+    }
+}
+
 fn sum_survives_open_edit_and_save(reader: XlsxReader, table_name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
@@ -85,6 +101,14 @@ fn sum_survives_open_edit_and_save(reader: XlsxReader, table_name: &str) {
     let element = cell_element(&saved, "D1");
     assert!(element.contains("<v>36</v>"), "{element}");
     assert!(!element.contains("t=\"e\""), "{element}");
+    assert!(
+        element.contains(&format!("<f>{}</f>", saved_sum(reader, table_name))),
+        "{element}"
+    );
+    assert_eq!(
+        has_part(&saved, "xl/tables/table1.xml"),
+        reader != XlsxReader::IronCalc
+    );
 
     book.set_input(SHEET, at("E1"), &format!("=SUM({table_name}[Qty])"))
         .unwrap();
@@ -131,4 +155,133 @@ fn unreadable_references_to_a_table_named_like_a_cell_keep_their_text() {
         book.set_input(SHEET, at("G1"), formula).unwrap();
         assert_eq!(book.input(SHEET, at("G1")), formula);
     }
+}
+
+// Every form typed next to the table, and the file's own formula in a row written again,
+// is saved as written while the file keeps the table, which only the fast reader copies.
+#[test]
+fn fast_reader_saves_typed_structured_references_as_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    let typed = [
+        ("F1", "SUM(Tbl1[Qty])", "36"),
+        ("F2", "SUM(Tbl1[[#Data],[Qty]])", "36"),
+        ("F3", "SUM(Tbl1[#Data])", "36"),
+        ("F4", "SUM(Tbl1[#All])", "36"),
+        ("F5", "COUNTA(Tbl1[#Headers])", "2"),
+        ("F6", "COUNTA(Tbl1[[#Headers],[Qty]])", "1"),
+        ("F7", "SUM(Tbl1[[Item]:[Qty]])", "36"),
+        ("F8", "SUM(Tbl1[[#All],[Qty]])", "36"),
+        ("G3", "Tbl1[[#This Row],[Qty]]*2", "24"),
+        ("H3", "SUM(Tbl1[#This Row])", "12"),
+    ];
+    for (cell, formula, _) in typed {
+        book.set_input(SHEET, at(cell), &format!("={formula}"))
+            .unwrap();
+    }
+    for (cell, formula, value) in typed {
+        assert_eq!(book.cell(SHEET, at(cell)).text, value, "{cell}");
+        assert_eq!(book.input(SHEET, at(cell)), format!("={formula}"), "{cell}");
+    }
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    assert!(has_part(&saved, "xl/tables/table1.xml"));
+    for (cell, formula, value) in typed.into_iter().chain([("D1", "SUM(Tbl1[Qty])", "36")]) {
+        let element = cell_element(&saved, cell);
+        assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
+        assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
+    }
+}
+
+// A save that writes every part drops the table, so a formula that named it is written as
+// the range it reads: Excel would drop a formula naming a table the file lacks.
+fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    book.set_input(SHEET, at("F1"), "=SUM(Tbl1[[#Data],[Qty]])")
+        .unwrap();
+    book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
+        .unwrap();
+    book.rename_sheet(SHEET, "Data").unwrap();
+    assert_eq!(book.input(SHEET, at("D1")), "=SUM(Tbl1[Qty])");
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    assert!(!has_part(&saved, "xl/tables/table1.xml"));
+    for (cell, formula, value) in [
+        ("D1", "SUM($B$2:$B$4)", "36"),
+        ("F1", "SUM($B$2:$B$4)", "36"),
+        ("G3", "$B3*2", "24"),
+    ] {
+        let element = cell_element(&saved, cell);
+        assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
+        assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
+    }
+}
+
+#[test]
+fn fast_reader_saves_ranges_once_the_table_is_dropped() {
+    a_save_without_the_table_writes_ranges(XlsxReader::Fast);
+}
+
+#[test]
+fn ironcalc_reader_saves_ranges_once_the_table_is_dropped() {
+    a_save_without_the_table_writes_ranges(XlsxReader::IronCalc);
+}
+
+// Deliberate: as in Excel, a transposed column of the table still names the table, while
+// [#This Row] moves with the transposed cell and is pasted as the range it reads.
+#[test]
+fn a_transposed_paste_keeps_only_references_that_stay_put() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
+        .unwrap();
+    for (from, to) in [("D1", "D8"), ("G3", "G8")] {
+        let copied = book.copy(SHEET, Range::single(at(from))).unwrap();
+        book.paste_special(
+            SHEET,
+            Range::single(at(to)),
+            &copied,
+            PasteContent::All,
+            Orientation::Transposed,
+            Blanks::Paste,
+        )
+        .unwrap();
+    }
+    assert_eq!(book.input(SHEET, at("D8")), "=SUM(Tbl1[Qty])");
+    let this_row = book.input(SHEET, at("G8"));
+    assert!(!this_row.contains("Tbl1["), "{this_row}");
+}
+
+// A header edit makes a save that copies from the file drop the sheet's link to its table,
+// so the sheet written again names no table: its formulas are written as ranges.
+#[test]
+fn a_patch_save_that_drops_the_table_writes_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let element = cell_element(&saved, "D1");
+    assert!(element.contains("<f>SUM($B$2:$B$4)</f>"), "{element}");
+    assert!(element.contains("<v>36</v>"), "{element}");
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(&saved).unwrap())).unwrap();
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    assert!(!sheet.contains("tableParts"), "{sheet}");
 }

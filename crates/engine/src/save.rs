@@ -28,6 +28,7 @@ use crate::sheet_copy::copied_sheet;
 use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, tab_colored};
 use crate::style_growth::StylesBase;
+use crate::table_references::forget_dropped_tables;
 
 // IronCalc's rows are written in many small pieces; the settings writer and the deflate
 // stream take them in chunks this large.
@@ -197,14 +198,17 @@ fn full_sheets(data: ModelData<'_>, carried: &Carried) -> Result<Vec<SheetJob>, 
     (0..data.book.worksheets.len())
         .map(|index| {
             let part = full_part(index);
-            sheet_job(
+            let mut job = sheet_job(
                 data,
                 carried,
                 index,
                 part,
                 index == selected,
                 Remains::Nothing,
-            )
+            )?;
+            // A save that writes every part writes no table part.
+            forget_dropped_tables(&mut job.formulas, data.book, &BTreeSet::new());
+            Ok(job)
         })
         .collect()
 }

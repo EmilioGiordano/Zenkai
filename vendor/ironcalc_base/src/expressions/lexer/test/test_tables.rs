@@ -146,11 +146,46 @@ fn last_cell_alone_stays_a_cell() {
     assert_eq!(lx.next_token(), EOF);
 }
 
+// Stored formulas are R1C1 and keep their structured references, while R[1]C[1] and R2C[1]
+// still start references.
 #[test]
-fn r1c1_mode_reads_no_table_named_like_a_cell() {
-    let mut lx = new_lexer("Tbl1[Qty]");
+fn r1c1_mode_reads_tables_but_not_relative_references() {
+    for table_name in ["Tbl1", "Sales", "Rate"] {
+        let formula = format!("{table_name}[Qty]");
+        let mut lx = new_lexer(&formula);
+        lx.set_lexer_mode(LexerMode::R1C1);
+        assert_eq!(
+            lx.next_token(),
+            StructuredReference {
+                table_name: table_name.to_string(),
+                specifier: None,
+                table_reference: Some(TableReference::ColumnReference("Qty".to_string()))
+            },
+            "{formula}"
+        );
+        assert_eq!(lx.next_token(), EOF, "{formula}");
+    }
+
+    let mut lx = new_lexer("Tbl1[[#Data],[Qty]]+Tbl1[#Totals]");
     lx.set_lexer_mode(LexerMode::R1C1);
-    assert!(!matches!(lx.next_token(), StructuredReference { .. }));
+    assert_eq!(
+        lx.next_token(),
+        StructuredReference {
+            table_name: "Tbl1".to_string(),
+            specifier: Some(TableSpecifier::Data),
+            table_reference: Some(TableReference::ColumnReference("Qty".to_string()))
+        }
+    );
+    assert!(matches!(lx.next_token(), Addition(_)));
+    assert_eq!(
+        lx.next_token(),
+        StructuredReference {
+            table_name: "Tbl1".to_string(),
+            specifier: Some(TableSpecifier::Totals),
+            table_reference: None
+        }
+    );
+    assert_eq!(lx.next_token(), EOF);
 
     let mut lx = new_lexer("R[1]C[1]");
     lx.set_lexer_mode(LexerMode::R1C1);
@@ -162,6 +197,20 @@ fn r1c1_mode_reads_no_table_named_like_a_cell() {
             column: 1,
             absolute_column: false,
             absolute_row: false,
+        }
+    );
+    assert_eq!(lx.next_token(), EOF);
+
+    let mut lx = new_lexer("R2C[1]");
+    lx.set_lexer_mode(LexerMode::R1C1);
+    assert_eq!(
+        lx.next_token(),
+        Reference {
+            sheet: None,
+            row: 2,
+            column: 1,
+            absolute_column: false,
+            absolute_row: true,
         }
     );
     assert_eq!(lx.next_token(), EOF);
