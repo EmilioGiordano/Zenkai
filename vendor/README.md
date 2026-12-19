@@ -285,6 +285,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   duplicated sheet reads its own cells instead of the table it copied
   (`src/new_empty.rs`). Conditional formats keep storing ranges, as Excel refuses a
   table in them (`src/model.rs`).
+  Undoing a row or column edit writes back the formulas that held a structured reference
+  before it, kept in a `Diff::RestoreFormulas` step (`src/user_model/`).
   `forget_structured_references` lets a caller write ranges for tables a file drops.
   Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
   `src/expressions/parser/tests/test_tables.rs` and
