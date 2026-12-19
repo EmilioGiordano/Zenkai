@@ -7,8 +7,8 @@ use zenkai_types::Range;
 use super::Workspace;
 use super::paste_special_run::{CancelPaste, PasteKind, Pasting};
 use super::remove_duplicates::Origin;
-use crate::internal_clip::InternalClip;
-use crate::internal_clip::special::{Merges, is_whole_line};
+use crate::internal_clip::special::Merges;
+use crate::internal_clip::{InternalClip, is_whole_line};
 use crate::paste_special::State;
 
 impl Workspace {

@@ -102,7 +102,7 @@ impl Workspace {
             self.forget_review_range(sheet, source, cx);
         }
         self.grid.update(cx, |grid, cx| {
-            grid.set_marquee(None, cx);
+            grid.set_marquee(&[], cx);
             grid.select(target.start, target.end, cx);
         });
         self.paste_run = Some(PasteRun {
