@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+
+use bitcode::{Decode, Encode};
+
 use super::Node;
 use crate::expressions::token::{Error, TableReference, TableSpecifier};
 
@@ -40,6 +44,30 @@ impl StructuredReference {
                 }
             }
         }
+    }
+}
+
+/// The tables a row or column edit carries along, each to the range it covers after the
+/// edit. Structured references to them keep their text through the edit, as in Excel.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct TableMoves {
+    // By table name in lowercase, as table names are matched without case.
+    references: HashMap<String, String>,
+}
+
+impl TableMoves {
+    /// Records that the edit carries the table `name` to `reference`, such as `B2:D9`.
+    pub fn insert(&mut self, name: &str, reference: String) {
+        self.references.insert(name.to_lowercase(), reference);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.references.is_empty()
+    }
+
+    /// The range the table `name` covers after the edit, if the edit carries it.
+    pub fn reference(&self, name: &str) -> Option<&String> {
+        self.references.get(&name.to_lowercase())
     }
 }
 
