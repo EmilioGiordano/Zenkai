@@ -152,7 +152,7 @@ pub enum SharedFormula {
 // text and the range, the rest only point at it.
 fn shared_formula_of(
     worksheet: &Worksheet,
-    parsed_formulas: &[(Node, StaticResult)],
+    names_a_table: &[bool],
     row: i32,
     column: i32,
     cell: &Cell,
@@ -163,10 +163,7 @@ fn shared_formula_of(
         return SharedFormula::No;
     };
     // A formula that names a table is written whole in each cell, as Excel writes it.
-    if parsed_formulas
-        .get(*f as usize)
-        .is_some_and(|(node, _)| has_structured_reference(node))
-    {
+    if names_a_table.get(*f as usize).is_some_and(|names| *names) {
         return SharedFormula::No;
     }
     let formulas = &worksheet.shared_formulas;
@@ -368,6 +365,10 @@ pub fn write_worksheet_xml<W: Write>(
     let sheet_name = worksheet.get_name();
     let mut shared_runs = HashMap::new();
     let mut next_si = 0;
+    let names_a_table: Vec<bool> = parsed_formulas
+        .iter()
+        .map(|(node, _)| has_structured_reference(node))
+        .collect();
     for row_index in &worksheet.sheet_data.rows_sorted() {
         write_row(
             writer,
@@ -380,7 +381,7 @@ pub fn write_worksheet_xml<W: Write>(
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
-                    parsed_formulas,
+                    &names_a_table,
                     *row_index,
                     column_index,
                     cell,
