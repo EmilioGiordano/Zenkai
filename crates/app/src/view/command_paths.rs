@@ -419,3 +419,20 @@ fn scroll_to_the_active_cell_from_the_palette_reaches_the_grid(cx: &mut TestAppC
     app.dispatch(zenkai_grid::ScrollToActive);
     assert!(top(&mut app) > RowIdx::default());
 }
+
+#[gpui_kit::test]
+fn a_line_break_typed_into_the_editor_paints_and_commits_a_wrapped_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&[""]));
+    app.select("A1");
+    app.press("f2");
+    app.type_text("one");
+    app.dispatch(zenkai_grid::InsertLineBreak);
+    app.type_text("two");
+    app.press("alt-enter");
+    app.type_text("three");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "one\ntwo\nthree");
+    assert!(
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, CellPos::default()).style.wrap)
+    );
+}
