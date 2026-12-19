@@ -397,3 +397,40 @@ fn undo_and_redo_of_row_and_column_edits_restore_structured_references() {
         assert_eq!(formulas(&model), written, "{step}: undone again");
     }
 }
+
+#[test]
+fn names_typed_in_any_case_evaluate_and_are_written_in_the_tables_case() {
+    let mut model = sales_model();
+    let typed = [
+        ("=SUM(sales[qty])", "=SUM(Sales[Qty])", "36"),
+        (
+            "=SUM(SALES[[#data],[QTY]])",
+            "=SUM(Sales[[#Data],[Qty]])",
+            "36",
+        ),
+        ("=sum(sales[#all])", "=SUM(Sales[#All])", "72"),
+        ("=ROWS(sales[#headers])", "=ROWS(Sales[#Headers])", "1"),
+    ];
+    for (row, (input, _, _)) in (20..).zip(typed) {
+        model.set_user_input(0, row, 3, input.to_string()).unwrap();
+    }
+    model.evaluate();
+    for (row, (_, written, value)) in (20..).zip(typed) {
+        assert_eq!(
+            model.get_cell_formula(0, row, 3).unwrap().as_deref(),
+            Some(written),
+            "row {row}"
+        );
+        assert_eq!(model._get_text_at(0, row, 3), value, "row {row}");
+    }
+    let mut stored = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+    stored.evaluate();
+    for (row, (_, written, value)) in (20..).zip(typed) {
+        assert_eq!(
+            stored.get_cell_formula(0, row, 3).unwrap().as_deref(),
+            Some(written),
+            "stored row {row}"
+        );
+        assert_eq!(stored._get_text_at(0, row, 3), value, "stored row {row}");
+    }
+}

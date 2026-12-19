@@ -82,12 +82,20 @@ pub(crate) fn parse_range(formula: &str) -> Result<(i32, i32, i32, i32), String>
 }
 
 fn get_table_column_by_name(table_column_name: &str, table: &Table) -> Option<i32> {
-    for (index, table_column) in table.columns.iter().enumerate() {
-        if table_column.name == table_column_name {
-            return Some(index as i32);
-        }
-    }
-    None
+    let exact = table
+        .columns
+        .iter()
+        .position(|column| column.name == table_column_name);
+    // Excel ignores the case of column names in a structured reference.
+    exact
+        .or_else(|| {
+            let lower = table_column_name.to_lowercase();
+            table
+                .columns
+                .iter()
+                .position(|column| column.name.to_lowercase() == lower)
+        })
+        .map(|index| index as i32)
 }
 
 // DefinedNameS is a tuple with the name of the defined name, the index of the sheet and the formula
@@ -1192,8 +1200,15 @@ impl<'a> Parser<'a> {
                     }
                 };
                 // table-name => table
-                let table = match self.tables.get(&table_name) {
-                    Some(t) => t,
+                // Excel ignores the case of table names; the reference keeps the table's own.
+                let found = self.tables.get_key_value(&table_name).or_else(|| {
+                    let lower = table_name.to_lowercase();
+                    self.tables
+                        .iter()
+                        .find(|(name, _)| name.to_lowercase() == lower)
+                });
+                let (table_name, table) = match found {
+                    Some((name, t)) => (name.clone(), t),
                     None => {
                         let message = format!(
                             "Table not found: '{table_name}' at '{}!{}{}'",
@@ -1232,6 +1247,19 @@ impl<'a> Parser<'a> {
                 row_end -= totals_row_count;
 
                 let absolute_row = specifier != Some(token::TableSpecifier::ThisRow);
+                let own_case = |typed: &str| {
+                    get_table_column_by_name(typed, table)
+                        .and_then(|index| table.columns.get(index as usize))
+                        .map_or_else(|| typed.to_string(), |column| column.name.clone())
+                };
+                let table_reference = table_reference.map(|reference| match reference {
+                    TableReference::ColumnReference(column) => {
+                        TableReference::ColumnReference(own_case(&column))
+                    }
+                    TableReference::RangeReference((first, last)) => {
+                        TableReference::RangeReference((own_case(&first), own_case(&last)))
+                    }
+                });
                 let structured = Some(Box::new(StructuredReference {
                     table_name: table_name.clone(),
                     specifier: specifier.clone(),

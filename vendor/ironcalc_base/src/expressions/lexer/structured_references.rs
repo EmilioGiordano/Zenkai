@@ -22,20 +22,22 @@ impl<'a> Lexer<'a> {
             // It's a specifier
             // TODO(TD): There are better ways of doing this :)
             let rest_of_formula: String = self.chars[self.position..self.len].iter().collect();
-            let specifier = if rest_of_formula.starts_with("#This Row]") {
-                self.position += "#This Row]".len();
+            // Excel accepts the special items in any case.
+            let rest_of_formula = rest_of_formula.to_ascii_lowercase();
+            let specifier = if rest_of_formula.starts_with("#this row]") {
+                self.position += "#this row]".len();
                 TableSpecifier::ThisRow
-            } else if rest_of_formula.starts_with("#All]") {
-                self.position += "#All]".len();
+            } else if rest_of_formula.starts_with("#all]") {
+                self.position += "#all]".len();
                 TableSpecifier::All
-            } else if rest_of_formula.starts_with("#Data]") {
-                self.position += "#Data]".len();
+            } else if rest_of_formula.starts_with("#data]") {
+                self.position += "#data]".len();
                 TableSpecifier::Data
-            } else if rest_of_formula.starts_with("#Headers]") {
-                self.position += "#Headers]".len();
+            } else if rest_of_formula.starts_with("#headers]") {
+                self.position += "#headers]".len();
                 TableSpecifier::Headers
-            } else if rest_of_formula.starts_with("#Totals]") {
-                self.position += "#Totals]".len();
+            } else if rest_of_formula.starts_with("#totals]") {
+                self.position += "#totals]".len();
                 TableSpecifier::Totals
             } else {
                 return Err(LexerError {
