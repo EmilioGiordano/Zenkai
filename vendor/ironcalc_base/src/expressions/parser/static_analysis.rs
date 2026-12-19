@@ -509,11 +509,6 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     }
 }
 
-fn static_analysis_index(_args: &[Node]) -> StaticResult {
-    // INDEX has two forms, but they are indistinguishable at parse time.
-    StaticResult::Unknown
-}
-
 #[derive(PartialEq)]
 enum Span {
     One,
@@ -564,6 +559,54 @@ fn is_one_cell_or_constant(node: &Node) -> bool {
             | Node::ErrorKind(_)
             | Node::EmptyArgKind
     )
+}
+
+fn spans_of(node: &Node) -> Option<(Span, Span)> {
+    match node {
+        Node::ArrayKind(rows) => {
+            let span = |count: usize| if count == 1 { Span::One } else { Span::Many };
+            Some((
+                span(rows.len()),
+                span(rows.first().map_or(0, |row| row.len())),
+            ))
+        }
+        node if is_one_cell_or_constant(node) => Some((Span::One, Span::One)),
+        node => range_spans(node),
+    }
+}
+
+// An index INDEX is sure to read as a position from 1: a 0, or one left out, reads every row
+// or column. MATCH and XMATCH give a position from 1 or an error.
+fn is_position(node: &Node) -> bool {
+    match node {
+        Node::NumberKind(position) => *position >= 1.0,
+        Node::FunctionKind { kind, .. } => matches!(kind, Function::Match | Function::Xmatch),
+        _ => false,
+    }
+}
+
+/// INDEX gives the value of one cell unless an index picks a whole row or column of more than
+/// one cell. With only one index, a reference or array of one row takes it as the column.
+/// Anything whose shape the parser cannot know is Unknown.
+fn static_analysis_index(args: &[Node]) -> StaticResult {
+    let Some((rows, columns)) = args.first().and_then(spans_of) else {
+        return StaticResult::Unknown;
+    };
+    let one_cell = match args {
+        [_, position] => {
+            (rows == Span::One && columns == Span::One)
+                || (is_position(position) && (rows == Span::One || columns == Span::One))
+        }
+        [_, row, column, ..] => {
+            (rows == Span::One || is_position(row)) && (columns == Span::One || is_position(column))
+        }
+        _ => true,
+    };
+    if one_cell {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
 }
 
 /// XLOOKUP returns the row of return_array at the match for a lookup_array that is a column,
