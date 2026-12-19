@@ -3,9 +3,9 @@ use zenkai_grid::{
     Cancel, ConfirmDown, ConfirmInSelection, ConfirmLeft, ConfirmRight, ConfirmUp, CycleReference,
     DeleteBackward, DeleteForward, EditCell, InsertLineBreak, JumpDown, JumpLeft, JumpRight,
     JumpSelectDown, JumpSelectLeft, JumpSelectRight, JumpSelectUp, JumpUp, MoveDown, MoveLeft,
-    MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll, SelectColumn, SelectDown,
-    SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart, SelectSheetEnd,
-    SelectSheetStart, SelectUp, SheetEnd, SheetStart,
+    MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll, SelectColumn,
+    SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart,
+    SelectSheetEnd, SelectSheetStart, SelectUp, SheetEnd, SheetStart,
 };
 
 use super::chord::Chord;

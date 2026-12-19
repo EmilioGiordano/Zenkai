@@ -3,7 +3,9 @@ use gpui_kit::component::command::{CommandGroup, CommandItem};
 use gpui_kit::*;
 use zenkai_i18n::t;
 
-use zenkai_grid::{CycleReference, EditCell, InsertLineBreak, ScrollToActive, SelectAll, SelectColumn, SelectRow};
+use zenkai_grid::{
+    CycleReference, EditCell, InsertLineBreak, ScrollToActive, SelectAll, SelectColumn, SelectRow,
+};
 
 use crate::actions::*;
 
