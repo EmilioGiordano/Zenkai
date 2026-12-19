@@ -713,6 +713,12 @@ fn shaped_line(
     metrics: &TextMetrics,
     window: &mut Window,
 ) -> ShapedLine {
+    // A shaped line cannot hold a line break; unwrapped cells show it as nothing, as Excel does.
+    let text = if text.contains(['\n', '\r']) {
+        text.replace(['\n', '\r'], "").into()
+    } else {
+        text
+    };
     let run = text_run(frame, cell, text.len(), metrics.color);
     window
         .text_system()
