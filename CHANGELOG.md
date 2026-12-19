@@ -9,6 +9,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.3]
 
+- Ctrl+V of cells copied in Zenkai fills a selection as Excel does: one copied cell goes into
+  every selected cell, a block repeats across a selection that holds it a whole number of times
+  in both directions, and any other selection takes the block once. A cut and a whole row or
+  column are pasted once. The fill is one undo step
+  ([#522](https://github.com/EmilioGiordano/Zenkai/issues/522)).
 - Cell borders are drawn in the colour the file gives them, one per side, and the Red Border
   preset of conditional formatting draws a red border instead of one in the text colour; a
   border without a colour keeps following the theme

@@ -104,7 +104,7 @@ fn merge_losses(into: &mut Vec<Loss>, more: Vec<Loss>) {
     into.sort_by_key(|loss| loss.result == "0");
 }
 
-fn is_whole_line(selection: Range) -> bool {
+pub fn is_whole_line(selection: Range) -> bool {
     let whole_rows = selection.start.col == ColIdx::default() && selection.end.col == ColIdx::LAST;
     let whole_cols = selection.start.row == RowIdx::default() && selection.end.row == RowIdx::LAST;
     whole_rows || whole_cols
