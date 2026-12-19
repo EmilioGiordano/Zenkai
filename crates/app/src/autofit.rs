@@ -707,6 +707,17 @@ mod tests {
     }
 
     #[test]
+    fn three_merges_on_each_of_seventy_thousand_rows_fit_the_budget() {
+        let rows = 70_000;
+        let merged: Vec<Range> = (0..rows)
+            .flat_map(|row| (0..3).map(move |n| merged_area((row, 1 + 2 * n), (row, 2 + 2 * n))))
+            .collect();
+        let cells: Vec<CellPos> = (0..rows).map(|row| cell_at(row, 0)).collect();
+        let kept = outside_merged_within(cells, merged, MAX_MERGED_WORK).unwrap();
+        assert_eq!(kept.len(), rows as usize);
+    }
+
+    #[test]
     fn more_area_steps_than_the_budget_give_none() {
         let merged: Vec<Range> = (0..500)
             .map(|row| merged_area((row, row), (row + 500, row)))
