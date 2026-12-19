@@ -75,6 +75,15 @@ fn has_part(path: &Path, name: &str) -> bool {
     archive.file_names().any(|part| part == name)
 }
 
+// Only the fast reader keeps the file's parts to copy from. A book the IronCalc reader opened
+// is saved whole, which drops the table, so a formula that named it is written as its range.
+fn saved_sum(reader: XlsxReader, table_name: &str) -> String {
+    match reader {
+        XlsxReader::IronCalc => "SUM($B$2:$B$4)".to_string(),
+        _ => format!("SUM({table_name}[Qty])"),
+    }
+}
+
 fn sum_survives_open_edit_and_save(reader: XlsxReader, table_name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
@@ -91,8 +100,12 @@ fn sum_survives_open_edit_and_save(reader: XlsxReader, table_name: &str) {
     assert!(element.contains("<v>36</v>"), "{element}");
     assert!(!element.contains("t=\"e\""), "{element}");
     assert!(
-        element.contains(&format!("<f>SUM({table_name}[Qty])</f>")),
+        element.contains(&format!("<f>{}</f>", saved_sum(reader, table_name))),
         "{element}"
+    );
+    assert_eq!(
+        has_part(&saved, "xl/tables/table1.xml"),
+        reader != XlsxReader::IronCalc
     );
 
     book.set_input(SHEET, at("E1"), &format!("=SUM({table_name}[Qty])"))
@@ -143,12 +156,13 @@ fn unreadable_references_to_a_table_named_like_a_cell_keep_their_text() {
 }
 
 // Every form typed next to the table, and the file's own formula in a row written again,
-// is saved as written while the file keeps the table.
-fn typed_references_are_saved_as_typed(reader: XlsxReader) {
+// is saved as written while the file keeps the table, which only the fast reader copies.
+#[test]
+fn fast_reader_saves_typed_structured_references_as_typed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
     table_book(&path, "Tbl1");
-    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
     let typed = [
         ("F1", "SUM(Tbl1[Qty])", "36"),
         ("F2", "SUM(Tbl1[[#Data],[Qty]])", "36"),
@@ -178,16 +192,6 @@ fn typed_references_are_saved_as_typed(reader: XlsxReader) {
         assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
         assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
     }
-}
-
-#[test]
-fn fast_reader_saves_typed_structured_references_as_typed() {
-    typed_references_are_saved_as_typed(XlsxReader::Fast);
-}
-
-#[test]
-fn ironcalc_reader_saves_typed_structured_references_as_typed() {
-    typed_references_are_saved_as_typed(XlsxReader::IronCalc);
 }
 
 // A save that writes every part drops the table, so a formula that named it is written as
