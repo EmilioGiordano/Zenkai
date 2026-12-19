@@ -1,0 +1,231 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::model::Model;
+use crate::types::{Table, TableColumn, TableStyleInfo};
+
+// Each formula that names the table next to the range it reads, written out. They sit in
+// columns D and E of rows 1 to 9.
+const PAIRS: [(&str, &str); 9] = [
+    ("=SUM(Sales[Qty])", "=SUM($B$2:$B$4)"),
+    ("=SUM(Sales[[#Data],[Qty]])", "=SUM($B$2:$B$4)"),
+    ("=SUM(Sales[#Data])", "=SUM($A$2:$B$4)"),
+    ("=SUM(Sales[#All])", "=SUM($A$1:$B$5)"),
+    ("=COUNTA(Sales[#Headers])", "=COUNTA($A$1:$B$1)"),
+    ("=COUNTA(Sales[[#Headers],[Qty]])", "=COUNTA($B$1)"),
+    ("=SUM(Sales[#Totals])", "=SUM($A$5:$B$5)"),
+    ("=SUM(Sales[[#Totals],[Qty]])", "=SUM($B$5)"),
+    ("=SUM(Sales[[Item]:[Qty]])", "=SUM($A$2:$B$4)"),
+];
+
+// The same for the row of the formula, in row 3: F and G, H and I, J and K.
+const THIS_ROW_PAIRS: [(&str, &str); 3] = [
+    ("=Sales[[#This Row],[Qty]]*2", "=$B$3*2"),
+    ("=SUM(Sales[#This Row])", "=SUM($A$3:$B$3)"),
+    ("=SUM(Sales[[#This Row],[Item]:[Qty]])", "=SUM($A$3:$B$3)"),
+];
+
+// The table Sales over A1:B5 of Sheet1: a header row, three rows of data and a totals row.
+fn sales_model() -> Model<'static> {
+    let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
+    let rows = [
+        ("Item", "Qty"),
+        ("a", "10"),
+        ("b", "12"),
+        ("c", "14"),
+        ("Total", "36"),
+    ];
+    for (row, (item, qty)) in (1..).zip(rows) {
+        model.set_user_input(0, row, 1, item.to_string()).unwrap();
+        model.set_user_input(0, row, 2, qty.to_string()).unwrap();
+    }
+    let columns = ["Item", "Qty"]
+        .iter()
+        .zip(1..)
+        .map(|(name, id)| TableColumn {
+            id,
+            name: name.to_string(),
+            ..Default::default()
+        })
+        .collect();
+    let mut workbook = model.workbook;
+    workbook.tables.insert(
+        "Sales".to_string(),
+        Table {
+            name: "Sales".to_string(),
+            display_name: "Sales".to_string(),
+            sheet_name: "Sheet1".to_string(),
+            reference: "A1:B5".to_string(),
+            totals_row_count: 1,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns,
+            style_info: TableStyleInfo::default(),
+            has_filters: false,
+        },
+    );
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    for (row, (structured, plain)) in (1..).zip(PAIRS) {
+        model
+            .set_user_input(0, row, 4, structured.to_string())
+            .unwrap();
+        model.set_user_input(0, row, 5, plain.to_string()).unwrap();
+    }
+    for (column, (structured, plain)) in (6..).step_by(2).zip(THIS_ROW_PAIRS) {
+        model
+            .set_user_input(0, 3, column, structured.to_string())
+            .unwrap();
+        model
+            .set_user_input(0, 3, column + 1, plain.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    model
+}
+
+// Every formula that names the table reads what its pair reads, wherever an edit moved them:
+// the structured column is `shift` away from D, F, H and J.
+fn assert_pairs_agree(model: &Model, sheet: u32, shift: i32, step: &str) {
+    for column in [4, 6, 8, 10] {
+        let column = column + shift;
+        for row in 1..=12 {
+            assert_eq!(
+                model._get_text_at(sheet, row, column),
+                model._get_text_at(sheet, row, column + 1),
+                "{step}: row {row}, column {column}"
+            );
+        }
+    }
+}
+
+fn assert_written_as_read(model: &Model, sheet: u32, step: &str) {
+    for (row, (structured, _)) in (1..).zip(PAIRS) {
+        assert_eq!(
+            model.get_cell_formula(sheet, row, 4).unwrap().as_deref(),
+            Some(structured),
+            "{step}: row {row}"
+        );
+    }
+    for (column, (structured, _)) in (6..).step_by(2).zip(THIS_ROW_PAIRS) {
+        assert_eq!(
+            model.get_cell_formula(sheet, 3, column).unwrap().as_deref(),
+            Some(structured),
+            "{step}: column {column}"
+        );
+    }
+}
+
+#[test]
+fn structured_references_are_written_as_read_and_read_their_ranges() {
+    let model = sales_model();
+    assert_written_as_read(&model, 0, "typed");
+    assert_pairs_agree(&model, 0, 0, "typed");
+    let expected = ["36", "36", "36", "72", "2", "1", "36", "36", "36"];
+    for (row, value) in (1..).zip(expected) {
+        assert_eq!(model._get_text_at(0, row, 4), value, "row {row}");
+    }
+    assert_eq!(model._get_text("F3"), "24");
+    assert_eq!(model._get_text("H3"), "12");
+    assert_eq!(model._get_text("J3"), "12");
+}
+
+#[test]
+fn structured_references_are_stored_as_written() {
+    let model = sales_model();
+    let mut stored = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+    stored.evaluate();
+    assert_written_as_read(&stored, 0, "stored");
+    assert_pairs_agree(&stored, 0, 0, "stored");
+    assert_eq!(stored._get_text("D1"), "36");
+}
+
+#[test]
+fn an_edit_to_the_table_reaches_its_structured_references() {
+    let mut model = sales_model();
+    model.set_user_input(0, 3, 2, "20".to_string()).unwrap();
+    model.evaluate();
+    assert_written_as_read(&model, 0, "edited");
+    assert_pairs_agree(&model, 0, 0, "edited");
+    assert_eq!(model._get_text("D1"), "44");
+    assert_eq!(model._get_text("F3"), "40");
+}
+
+// The table does not grow or move with inserted or deleted rows and columns yet, so a formula
+// whose cells move is written as the range it read, which moves as any range does.
+#[test]
+fn inserted_and_deleted_rows_and_columns_move_structured_references_as_their_ranges() {
+    type Edit = fn(&mut Model) -> Result<(), String>;
+    let edits: [(&str, Edit, i32); 6] = [
+        ("insert a row in the data", |m| m.insert_rows(0, 3, 1), 0),
+        ("insert a row above", |m| m.insert_rows(0, 1, 1), 0),
+        ("delete a row of the data", |m| m.delete_rows(0, 3, 1), 0),
+        ("insert a column before", |m| m.insert_columns(0, 1, 1), 1),
+        ("delete the first column", |m| m.delete_columns(0, 1, 1), -1),
+        ("move a row down", |m| m.move_rows_action(0, 3, 1, 1), 0),
+    ];
+    for (step, edit, shift) in edits {
+        let mut model = sales_model();
+        edit(&mut model).unwrap();
+        model.evaluate();
+        assert_pairs_agree(&model, 0, shift, step);
+    }
+}
+
+#[test]
+fn rows_and_columns_away_from_the_table_keep_structured_references() {
+    type Edit = fn(&mut Model) -> Result<(), String>;
+    let edits: [(&str, Edit); 4] = [
+        ("insert a row below", |m| m.insert_rows(0, 20, 1)),
+        ("delete a row below", |m| m.delete_rows(0, 20, 1)),
+        ("insert a column after", |m| m.insert_columns(0, 20, 1)),
+        ("delete a column after", |m| m.delete_columns(0, 20, 1)),
+    ];
+    for (step, edit) in edits {
+        let mut model = sales_model();
+        edit(&mut model).unwrap();
+        model.evaluate();
+        assert_written_as_read(&model, 0, step);
+        assert_pairs_agree(&model, 0, 0, step);
+    }
+}
+
+#[test]
+fn renaming_the_sheet_of_the_table_keeps_structured_references() {
+    let mut model = sales_model();
+    model.rename_sheet("Sheet1", "Data").unwrap();
+    model.evaluate();
+    assert_written_as_read(&model, 0, "renamed");
+    assert_pairs_agree(&model, 0, 0, "renamed");
+    assert_eq!(model._get_text("D1"), "36");
+
+    let mut stored = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+    stored.evaluate();
+    assert_written_as_read(&stored, 0, "renamed and stored");
+    assert_pairs_agree(&stored, 0, 0, "renamed and stored");
+}
+
+#[test]
+fn a_structured_reference_into_a_deleted_sheet_is_a_ref_error() {
+    let mut model = sales_model();
+    model.add_sheet("Other").unwrap();
+    model
+        .set_user_input(1, 1, 1, "=SUM(Sales[Qty])".to_string())
+        .unwrap();
+    model.evaluate();
+    assert_eq!(model._get_text_at(1, 1, 1), "36");
+    model.delete_sheet(0).unwrap();
+    assert_eq!(model._get_text_at(0, 1, 1), "#REF!");
+}
+
+// Deliberate: as in Excel, [#This Row] is the row of the cell the formula is in, so a copy
+// to another row reads that row.
+#[test]
+fn a_this_row_formula_copied_down_reads_its_own_row() {
+    let mut model = sales_model();
+    let copied = model.extend_to(0, 3, 6, 4, 6).unwrap();
+    assert_eq!(copied, "=Sales[[#This Row],[Qty]]*2");
+    model.set_user_input(0, 4, 6, copied).unwrap();
+    model.evaluate();
+    assert_eq!(model._get_text("F4"), "28");
+}
