@@ -135,3 +135,12 @@ fn required_arg_missing_is_error() {
     model.evaluate();
     assert_eq!(model._get_text("A1"), *"#VALUE!");
 }
+
+#[test]
+fn defined_name_with_text_after_the_lambda_is_refused() {
+    let mut model = new_empty_model();
+    assert!(model
+        .new_defined_name("MyFn", None, "=LAMBDA(x, x * 2) 3")
+        .is_err());
+    assert!(model.workbook.defined_names.is_empty());
+}
