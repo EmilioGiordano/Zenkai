@@ -872,19 +872,19 @@ impl<'a> UserModel<'a> {
         let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
             .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
-            let old_row = self
+            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+            let changes = self
                 .model
                 .workbook
                 .worksheet(sheet)?
-                .row_entry(row)
-                .cloned();
-            diff_list.push(Diff::SetRowHeight {
-                sheet,
-                row,
-                new_value: cell_height,
-                old_value: old_row,
-            });
-            self.model.set_row_height(sheet, row, cell_height)?;
+                .plan_row_heights(&[(row, cell_height)], false);
+            if !changes.is_empty() {
+                self.model
+                    .workbook
+                    .worksheet_mut(sheet)?
+                    .apply_row_changes(&changes, false);
+                diff_list.push(Diff::SetRowEntries { sheet, changes });
+            }
         }
 
         self.push_diff_list(diff_list);
@@ -2473,6 +2473,21 @@ impl<'a> UserModel<'a> {
     /// [UserModel::set_rows_height], in one pass and one diff. The per-row setters scan the
     /// entries for every row.
     pub fn set_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, true)
+    }
+
+    /// Like [UserModel::set_row_heights] for the heights the content needs: the rows are not
+    /// marked as set by hand, and a row that is, or is hidden, keeps its height.
+    pub fn fit_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, false)
+    }
+
+    fn change_row_heights(
+        &mut self,
+        sheet: u32,
+        heights: &[(i32, f64)],
+        by_hand: bool,
+    ) -> Result<(), String> {
         if heights
             .iter()
             .any(|(_, height)| !height.is_finite() || *height < 0.0)
@@ -2483,7 +2498,7 @@ impl<'a> UserModel<'a> {
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_row_heights(heights);
+            .plan_row_heights(heights, by_hand);
         self.apply_row_changes(sheet, changes, None)
     }
 
