@@ -1178,3 +1178,67 @@ fn a_table_dropped_after_a_row_edit_leaves_the_range_it_grew_to() {
     assert_eq!(book.input(sheet, pos("F1")), "=SUM($C$3:$C$6)");
     assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
 }
+
+fn parser_reference(book: &Workbook, table: &str) -> Option<String> {
+    book.model
+        .get_model()
+        .parser_tables()
+        .values()
+        .find(|known| known.name == table)
+        .map(|known| known.reference.clone())
+}
+
+// An insert refused after it was handed the tables it would move leaves no move behind for
+// the next edit, which moves no table.
+#[test]
+fn a_refused_row_insert_leaves_the_tables_and_formulas_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refused.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let other = book.add_sheet().unwrap();
+    assert_eq!(other, s2);
+    book.set_input(s1, pos("F1"), "=SUM(Sales[Price])").unwrap();
+    book.set_input(s2, pos("A3"), "=SUM(Sales[Price])+A1")
+        .unwrap();
+    // A CSE array over H3:H5 that an insert at row 4 would split.
+    book.model
+        .set_user_array_formula(0, 3, 8, 1, 3, "=ROW()")
+        .unwrap();
+
+    assert!(book.insert_rows(s1, RowIdx::new(3).unwrap(), 1).is_err());
+    book.insert_rows(s2, RowIdx::new(1).unwrap(), 1).unwrap();
+    assert_eq!(book.input(s1, pos("F1")), "=SUM(Sales[Price])");
+    assert_eq!(book.cell(s1, pos("F1")).number, Some(60.0));
+    assert_eq!(book.input(s2, pos("A4")), "=SUM(Sales[Price])+A1");
+    assert_eq!(book.cell(s2, pos("A4")).number, Some(60.0));
+    assert_eq!(parser_reference(&book, "Sales").as_deref(), Some("B2:D6"));
+}
+
+// A formula on another sheet names the table the same way through the edit that moves it.
+#[test]
+fn a_formula_on_another_sheet_keeps_naming_a_table_a_row_edit_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other_sheet.xlsx");
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let mut book = open_sales_on_second_sheet(&path);
+    book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
+    let assert_reads = |book: &Workbook, value: f64, reference: &str| {
+        assert_eq!(book.input(s1, pos("A1")), "=SUM(Sales[Price])");
+        assert_eq!(book.cell(s1, pos("A1")).number, Some(value));
+        assert_eq!(parser_reference(book, "Sales").as_deref(), Some(reference));
+    };
+    assert_reads(&book, 60.0, "B2:D6");
+
+    // Row 3 is the first data row of Sales.
+    book.insert_rows(s2, RowIdx::new(2).unwrap(), 1).unwrap();
+    book.set_input(s2, pos("C3"), "5").unwrap();
+    assert_reads(&book, 65.0, "B2:D7");
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, 60.0, "B2:D6");
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, 65.0, "B2:D7");
+}
