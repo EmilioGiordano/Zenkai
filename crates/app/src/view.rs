@@ -6019,4 +6019,41 @@ mod tests {
         let height = row_height(&wb, a1().row).unwrap();
         assert!((height - (20.0 * 19.0 + 4.0)).abs() < 1.0, "{height}");
     }
+
+    #[test]
+    fn a_three_line_entry_grows_its_row_to_three_lines_and_saves_it_as_automatic() {
+        let mut wb = Workbook::new_empty().unwrap();
+        enter_text(&mut wb, SHEET, a1(), "uno\ndos\ntres").unwrap();
+        let height = row_height(&wb, a1().row).unwrap();
+        let three_lines = crate::autofit::height_of_lines(3.0);
+        assert!(
+            (height - three_lines).abs() <= 1.0,
+            "{height} vs {three_lines}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines.xlsx");
+        let snapshot = wb
+            .save_snapshot(&path, zenkai_engine::SaveTarget::Document)
+            .unwrap();
+        zenkai_engine::save_xlsx(snapshot).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(),
+            &mut xml,
+        )
+        .unwrap();
+        let start = xml.find("<row ").unwrap();
+        let row = &xml[start..xml[start..].find('>').unwrap() + start];
+        let points: f32 = row
+            .split("ht=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((points - three_lines * 0.75).abs() <= 1.0, "{row}");
+        assert!(!row.contains("customHeight=\"1\""), "{row}");
+    }
 }

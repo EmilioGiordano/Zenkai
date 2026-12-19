@@ -839,19 +839,19 @@ impl<'a> UserModel<'a> {
         let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
             .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
-            let old_row = self
+            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+            let changes = self
                 .model
                 .workbook
                 .worksheet(sheet)?
-                .row_entry(row)
-                .cloned();
-            diff_list.push(Diff::SetRowHeight {
-                sheet,
-                row,
-                new_value: cell_height,
-                old_value: old_row,
-            });
-            self.model.set_row_height(sheet, row, cell_height)?;
+                .plan_row_heights(&[(row, cell_height)], false);
+            if !changes.is_empty() {
+                self.model
+                    .workbook
+                    .worksheet_mut(sheet)?
+                    .apply_row_changes(&changes, false);
+                diff_list.push(Diff::SetRowEntries { sheet, changes });
+            }
         }
 
         self.push_diff_list(diff_list);
