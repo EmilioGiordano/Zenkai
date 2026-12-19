@@ -79,6 +79,12 @@ impl<'a> Lexer<'a> {
         }
         let chars: String = self.chars[self.position..position].iter().collect();
         if end_char == ']' {
+            if position == self.len {
+                return Err(LexerError {
+                    position: self.position,
+                    message: "Missing ']' after the column name".to_string(),
+                });
+            }
             position += 1;
         }
         self.position = position;
