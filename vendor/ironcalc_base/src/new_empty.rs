@@ -715,6 +715,7 @@ impl<'a> Model<'a> {
             lookup_indexes: LookupIndexes::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: None,
             result_text: ResultText::Unbounded,

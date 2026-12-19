@@ -1,4 +1,4 @@
-use gpui_kit::{TestAppContext, px};
+use gpui_kit::{Focusable, TestAppContext, px};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
 use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
@@ -418,4 +418,157 @@ fn scroll_to_the_active_cell_from_the_palette_reaches_the_grid(cx: &mut TestAppC
     assert!(app.update_in(|workspace, _, _| workspace.palette.is_some()));
     app.dispatch(zenkai_grid::ScrollToActive);
     assert!(top(&mut app) > RowIdx::default());
+}
+
+#[gpui_kit::test]
+fn a_line_break_typed_into_the_editor_paints_and_commits_a_wrapped_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&[""]));
+    app.select("A1");
+    app.press("f2");
+    app.type_text("one");
+    app.dispatch(zenkai_grid::InsertLineBreak);
+    app.type_text("two");
+    app.press("alt-enter");
+    app.type_text("three");
+    app.press("enter");
+    assert_eq!(app.input("A1"), "one\ntwo\nthree");
+    assert!(
+        app.with_workbook(|workbook, sheet| workbook.cell(sheet, CellPos::default()).style.wrap)
+    );
+}
+
+fn open_palette(app: &mut Harness<'_>) {
+    app.dispatch(actions::TogglePalette);
+    assert!(app.update_in(|workspace, _, _| workspace.palette.is_some()));
+}
+
+fn selected_range(app: &mut Harness<'_>) -> Range {
+    app.update_in(|workspace, _, cx| workspace.grid.read(cx).selection().range())
+}
+
+fn editor_text(app: &mut Harness<'_>) -> Option<String> {
+    app.update_in(|workspace, _, cx| {
+        workspace
+            .grid
+            .read(cx)
+            .editor()
+            .map(|editor| editor.text.clone())
+    })
+}
+
+#[gpui_kit::test]
+fn select_all_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::SelectAll);
+    assert_eq!(
+        selected_range(&mut app),
+        Range::new(CellPos::default(), CellPos::new(RowIdx::LAST, ColIdx::LAST))
+    );
+}
+
+#[gpui_kit::test]
+fn select_column_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.select("B2");
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::SelectColumn);
+    let col = ColIdx::new(1).unwrap();
+    assert_eq!(
+        selected_range(&mut app),
+        Range::new(
+            CellPos::new(RowIdx::default(), col),
+            CellPos::new(RowIdx::LAST, col)
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn select_row_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.select("B2");
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::SelectRow);
+    let row = RowIdx::new(1).unwrap();
+    assert_eq!(
+        selected_range(&mut app),
+        Range::new(
+            CellPos::new(row, ColIdx::default()),
+            CellPos::new(row, ColIdx::LAST)
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn edit_cell_from_the_palette_opens_the_editor_on_the_active_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["first", "second"]));
+    app.select("A2");
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::EditCell);
+    assert_eq!(editor_text(&mut app).as_deref(), Some("second"));
+}
+
+fn selection_stays_after_select_all_from_the_palette(app: &mut Harness<'_>) {
+    let before = selected_range(app);
+    open_palette(app);
+    app.dispatch(zenkai_grid::SelectAll);
+    assert_eq!(selected_range(app), before);
+}
+
+#[gpui_kit::test]
+fn select_all_from_the_palette_over_a_notes_tab_leaves_the_grid_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.dispatch(actions::ShowWhatsNew);
+    selection_stays_after_select_all_from_the_palette(&mut app);
+}
+
+#[gpui_kit::test]
+fn select_all_from_the_palette_with_the_formula_bar_open_leaves_the_grid_alone(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.update_in(|workspace, window, cx| workspace.open_formula_bar(window, cx));
+    assert!(app.update_in(|workspace, _, _| workspace.formula_bar.is_some()));
+    selection_stays_after_select_all_from_the_palette(&mut app);
+}
+
+#[gpui_kit::test]
+fn select_all_from_the_palette_over_a_dialog_leaves_the_grid_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.dispatch(actions::FormatCells);
+    assert!(app.update_in(|workspace, _, _| workspace.format_dialog.is_some()));
+    selection_stays_after_select_all_from_the_palette(&mut app);
+}
+
+#[gpui_kit::test]
+fn cycle_reference_from_the_palette_cycles_the_reference_being_edited(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a"]));
+    app.update_in(|workspace, _, cx| {
+        workspace.grid.update(cx, |grid, cx| {
+            grid.begin_edit(
+                CellPos::default(),
+                "=A1".to_string(),
+                3,
+                zenkai_grid::EditMode::Edit,
+                cx,
+            )
+        })
+    });
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::CycleReference);
+    assert_eq!(editor_text(&mut app).as_deref(), Some("=$A$1"));
+}
+
+#[gpui_kit::test]
+fn edit_cell_confirmed_in_the_palette_closes_it_and_types_into_the_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["first"]));
+    open_palette(&mut app);
+    app.type_text(t!("palette.edit_cell"));
+    app.press("enter");
+    assert!(app.update_in(|workspace, _, _| workspace.palette.is_none()));
+    let focus = app.update_in(|workspace, _, cx| workspace.grid.focus_handle(cx));
+    assert!(app.is_focused(&focus));
+    assert_eq!(editor_text(&mut app).as_deref(), Some("first"));
+    app.type_text("more");
+    assert_eq!(editor_text(&mut app).as_deref(), Some("firstmore"));
 }

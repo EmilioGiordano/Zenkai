@@ -11,14 +11,18 @@ use crate::auto_filter::worksheet;
 use crate::error::EngineError;
 use crate::filtered_clear::row_styles;
 use crate::range_set::RangeSet;
-use crate::text_convert::{TargetFormat, cell_input};
+use crate::rectangles::covering_rectangles;
+use crate::text_convert::{CellFormatting, CellInput, TargetFormat, cell_input};
 use crate::text_source::{SourceRows, offset_of, unless_cancelled};
 use crate::text_to_columns::{SplitPlan, TextToColumns, kept_pieces};
-use crate::workbook::{Engine, Workbook, col_i32, paste_run, row_i32};
+use crate::workbook::{Engine, Workbook, area, col_i32, paste_run, rejected, row_i32};
+use crate::yearless_date::DAY_MONTH_FORMAT;
 
 pub(crate) struct BlockWrite {
     origin: CellPos,
     rows: Vec<Vec<String>>,
+    // Cells that take Excel's d-mmm before their day and month is written.
+    day_months: Vec<Range>,
 }
 
 impl BlockWrite {
@@ -57,6 +61,7 @@ impl Workbook {
                 plan.block.start.row.offset(row_offset),
                 plan.block.start.col,
             );
+            let mut day_months = Vec::new();
             let inputs = row_run
                 .iter()
                 .enumerate()
@@ -68,9 +73,16 @@ impl Workbook {
                         .enumerate()
                         .filter_map(|(packed, piece)| {
                             let text = source_row.pieces.get(*piece).map_or("", String::as_str);
-                            let col = plan.block.start.col.offset(packed as i64);
-                            let target = targets.at(ws, CellPos::new(row, col));
-                            cell_input(text, job.format(*piece), job.marks, spaces, days, target)
+                            let pos = CellPos::new(row, plan.block.start.col.offset(packed as i64));
+                            let target = targets.at(ws, pos);
+                            let format = job.format(*piece);
+                            let CellInput { text, formatting } = cell_input(
+                                text, format, job.marks, job.dates, spaces, days, target,
+                            )?;
+                            if formatting == CellFormatting::DayMonth {
+                                day_months.push(pos);
+                            }
+                            Some(text)
                         })
                         .collect())
                 })
@@ -78,6 +90,7 @@ impl Workbook {
             writes.push(BlockWrite {
                 origin,
                 rows: inputs,
+                day_months: covering_rectangles(day_months),
             });
         }
         unless_cancelled(cancel)?;
@@ -105,6 +118,12 @@ impl Workbook {
                     if cancelled() {
                         return Err(EngineError::Cancelled);
                     }
+                    // The engine keeps a date format a cell already has when a date is written.
+                    write.day_months.iter().try_for_each(|cells| {
+                        model
+                            .update_range_style(&area(sheet, *cells), "num_fmt", DAY_MONTH_FORMAT)
+                            .map_err(rejected)
+                    })?;
                     paste_run(model, sheet, write.origin, &write.rows)
                 })?;
                 if cancelled() {
@@ -122,22 +141,22 @@ impl Workbook {
     }
 }
 
-// Which cells of the block are formatted as Text, read as `Worksheet::get_style` does but
+// The format of each cell of the block, read as `Worksheet::get_style` does but
 // with the row and column styles looked up once, not once per cell.
-struct TargetFormats {
-    text_styles: Vec<bool>,
+pub(crate) struct TargetFormats {
+    style_formats: Vec<TargetFormat>,
     row_styles: std::collections::HashMap<i32, Option<i32>>,
     first_col: i32,
     column_styles: Vec<i32>,
 }
 
 impl TargetFormats {
-    fn of(book: &Workbook, ws: &Worksheet, block: Range) -> TargetFormats {
+    pub(crate) fn of(book: &Workbook, ws: &Worksheet, block: Range) -> TargetFormats {
         let styles = &book.model.get_model().workbook.styles;
-        let text_styles = styles
+        let style_formats = styles
             .cell_xfs
             .iter()
-            .map(|xf| get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts) == "@")
+            .map(|xf| TargetFormat::of_code(get_num_fmt_str(xf.num_fmt_id, &styles.num_fmts)))
             .collect();
         let first_col = col_i32(block.start.col);
         let column_styles = (first_col..=col_i32(block.end.col))
@@ -150,14 +169,14 @@ impl TargetFormats {
             })
             .collect();
         TargetFormats {
-            text_styles,
+            style_formats,
             row_styles: row_styles(ws),
             first_col,
             column_styles,
         }
     }
 
-    fn at(&self, ws: &Worksheet, pos: CellPos) -> TargetFormat {
+    pub(crate) fn at(&self, ws: &Worksheet, pos: CellPos) -> TargetFormat {
         let (row, col) = (row_i32(pos.row), col_i32(pos.col));
         let style = match ws.sheet_data.get(row, col) {
             Some(cell) => cell.get_style(),
@@ -170,16 +189,11 @@ impl TargetFormats {
                     .unwrap_or(0),
             },
         };
-        let text = usize::try_from(style)
+        usize::try_from(style)
             .ok()
-            .and_then(|index| self.text_styles.get(index))
+            .and_then(|index| self.style_formats.get(index))
             .copied()
-            .unwrap_or(false);
-        if text {
-            TargetFormat::Text
-        } else {
-            TargetFormat::Other
-        }
+            .unwrap_or(TargetFormat::Other)
     }
 }
 
@@ -196,6 +210,7 @@ mod tests {
     use crate::sheet_settings::Carried;
     use crate::text_convert::{ColumnFormat, ImportDateOrder};
     use crate::workbook::evaluated_user_model;
+    use crate::yearless_date::ENGLISH_2026;
 
     const SHEET: SheetId = SheetId(0);
 
@@ -225,12 +240,20 @@ mod tests {
     }
 
     fn planned(book: &Workbook, source: &str) -> (Range, Vec<BlockWrite>) {
-        let job = TextToColumns::new(Range::parse_a1(source).unwrap());
+        let job = TextToColumns::new(Range::parse_a1(source).unwrap(), ENGLISH_2026);
         let cancel = AtomicBool::new(false);
         let rows = book
             .split_source(SHEET, &job, &cancel, &AtomicU32::new(0))
             .unwrap();
-        let plan = book.checked_plan(SHEET, &job, &rows, &cancel).unwrap();
+        let plan = book
+            .checked_plan(
+                SHEET,
+                &job,
+                &rows,
+                &cancel,
+                crate::workbook::MAX_STYLED_CELLS,
+            )
+            .unwrap();
         let writes = book
             .block_writes(SHEET, &job, &rows, &plan, &cancel)
             .unwrap();
@@ -260,7 +283,7 @@ mod tests {
         );
         book.set_input(SHEET, pos("A1"), "'31/12/1903\t2/1/1904")
             .unwrap();
-        let mut job = TextToColumns::new(Range::parse_a1("A1").unwrap());
+        let mut job = TextToColumns::new(Range::parse_a1("A1").unwrap(), ENGLISH_2026);
         job.formats = vec![ColumnFormat::Date(ImportDateOrder::Dmy); 2];
         let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
         let done = book
