@@ -333,7 +333,9 @@ fn reference_functions_as_argument() {
 fn imported_intersection_over_a_value_is_that_value() {
     let mut model = new_empty_model();
     model._set("A2", "x");
-    set_as_imported(&mut model, "B1", "CHOOSE(1,INDEX(A1:A5,2))");
+    model._set("C1", "2");
+    // An index read from a cell may be 0, a whole column, so the import adds `@` over INDEX.
+    set_as_imported(&mut model, "B1", "CHOOSE(1,INDEX(A1:A5,C1))");
 
     model.evaluate();
 
