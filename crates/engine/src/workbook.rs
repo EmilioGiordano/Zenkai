@@ -393,6 +393,17 @@ pub trait Engine: Send {
     ) -> Result<(), EngineError>;
 }
 
+// What becomes of the formulas naming a table that leaves the parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DroppedTables {
+    // Right after a row or column edit every formula still reads the cells it read, which a
+    // formula naming a table the edit dropped keeps as ranges.
+    KeepTheirReads,
+    // The parser may hold tables formulas no longer read, as right after a load, which
+    // knows every table of the file: a formula naming a dropped one stays unresolved.
+    Unresolved,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SheetChangeCause {
     #[default]
@@ -1834,11 +1845,11 @@ impl Workbook {
         if let Some(id) = self.sheet_key(sheet) {
             self.carried
                 .lines_moved(id, op, &self.model.get_model().workbook);
-            self.sync_parser_tables();
+            self.sync_parser_tables(DroppedTables::KeepTheirReads);
         }
     }
 
-    pub(crate) fn sync_parser_tables(&mut self) {
+    pub(crate) fn sync_parser_tables(&mut self, dropped: DroppedTables) {
         let book = &self.model.get_model().workbook;
         if book.tables.is_empty() {
             return;
@@ -1884,8 +1895,12 @@ impl Workbook {
                 parser_tables.insert(key.clone(), orig.clone());
             }
         }
-        self.model
-            .edit_keeping_cells(|model| model.set_parser_tables(parser_tables));
+        self.model.edit_keeping_cells(|model| match dropped {
+            DroppedTables::KeepTheirReads => {
+                model.set_parser_tables_keeping_dropped_reads(parser_tables)
+            }
+            DroppedTables::Unresolved => model.set_parser_tables(parser_tables),
+        });
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
@@ -1936,7 +1951,12 @@ impl Workbook {
             }
         };
         self.carried.history_replayed(sheet_ids);
-        self.sync_parser_tables();
+        // A replay that failed part way may have left formulas reading anything.
+        self.sync_parser_tables(if replayed {
+            DroppedTables::KeepTheirReads
+        } else {
+            DroppedTables::Unresolved
+        });
     }
 
     // Called after `lines_moved`, which takes the sheet's elements as they were.
@@ -3829,7 +3849,7 @@ impl Engine for Workbook {
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
         self.model.new_sheet().map_err(rejected)?;
         self.last_sheet_change = SheetChangeCause::Command;
-        self.sync_parser_tables();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         let count = self.model.get_worksheets_properties().len();
         Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
     }
@@ -3840,7 +3860,7 @@ impl Engine for Workbook {
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
-        self.sync_parser_tables();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         Ok(())
     }
 
@@ -3853,7 +3873,7 @@ impl Engine for Workbook {
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
         if changed {
             self.last_sheet_change = SheetChangeCause::Command;
-            self.sync_parser_tables();
+            self.sync_parser_tables(DroppedTables::Unresolved);
         }
         Ok(())
     }
@@ -3880,7 +3900,7 @@ impl Engine for Workbook {
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
-        self.sync_parser_tables();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         Ok(())
     }
 
