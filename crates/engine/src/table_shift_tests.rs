@@ -981,3 +981,35 @@ fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
     book.redo().unwrap();
     assert_reads(&book, dropped);
 }
+
+// A transposed [#This Row] is pasted as the range it reads, which is where the table is now.
+#[test]
+fn a_transposed_this_row_reference_reads_the_table_where_a_move_left_it() {
+    use crate::paste_special::{Blanks, Orientation, PasteContent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moved.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    // Sales moves to C2:E6, so the Price of row 3 is D3.
+    book.insert_columns(sheet, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    let transposed = |book: &mut Workbook, formula: &str| {
+        book.set_input(sheet, pos("G3"), formula).unwrap();
+        let copied = book.copy(sheet, Range::single(pos("G3"))).unwrap();
+        book.paste_special(
+            sheet,
+            Range::single(pos("G8")),
+            &copied,
+            PasteContent::All,
+            Orientation::Transposed,
+            Blanks::Paste,
+        )
+        .unwrap();
+        book.input(sheet, pos("G8"))
+    };
+    let named = transposed(&mut book, "=Sales[[#This Row],[Price]]*2");
+    let plain = transposed(&mut book, "=$D3*2");
+    assert_eq!(named, plain);
+}

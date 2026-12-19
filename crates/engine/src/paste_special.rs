@@ -428,8 +428,10 @@ fn width_of(span: i32) -> usize {
     usize::try_from(span).unwrap_or(0) + 1
 }
 
+// The parser's tables, not the file's: tables move with row and column edits.
 fn formula_parser(book: &Workbook) -> Parser<'static> {
-    let workbook = &book.model.get_model().workbook;
+    let model = book.model.get_model();
+    let workbook = &model.workbook;
     new_parser_english(
         workbook
             .worksheets
@@ -437,7 +439,7 @@ fn formula_parser(book: &Workbook) -> Parser<'static> {
             .map(|sheet| sheet.get_name())
             .collect(),
         workbook.get_defined_names_with_scope(),
-        workbook.tables.clone(),
+        model.parser_tables().clone(),
     )
 }
 
