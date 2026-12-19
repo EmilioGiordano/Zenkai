@@ -509,6 +509,16 @@ fn static_analysis_indirect(args: &[Node]) -> StaticResult {
     }
 }
 
+// INFO gives a single value; only this engine's "TIMEZONES", which Excel lacks, gives a list.
+fn static_analysis_info(args: &[Node]) -> StaticResult {
+    match args.first() {
+        Some(Node::StringKind(type_text)) if !type_text.eq_ignore_ascii_case("TIMEZONES") => {
+            StaticResult::Scalar
+        }
+        _ => StaticResult::Unknown,
+    }
+}
+
 #[derive(PartialEq)]
 enum Span {
     One,
@@ -2130,8 +2140,9 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Percentof => StaticResult::Scalar,
         Function::N => scalar_arguments(args),
         Function::Sheets => StaticResult::Scalar,
-        Function::Cell => StaticResult::Unknown,
-        Function::Info => StaticResult::Unknown,
+        // CELL reads only the first cell of a reference, so it gives a single value.
+        Function::Cell => StaticResult::Scalar,
+        Function::Info => static_analysis_info(args),
         Function::Dget => not_implemented(args),
         Function::Dmax => not_implemented(args),
         Function::Dmin => not_implemented(args),
