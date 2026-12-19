@@ -4967,6 +4967,22 @@ mod tests {
         assert_eq!(model.cells_with_formulas(&reparsed), vec![(0, 1, 1)]);
     }
 
+    // A defined name stores the range a table gives it, never the table's name, so a table
+    // leaving the parser leaves nothing in names to write as ranges.
+    #[test]
+    fn test_defined_names_hold_no_table_to_drop() {
+        let mut model = new_empty_model();
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model
+            .new_defined_name("Prices", None, "=Sales[Price]")
+            .expect("name");
+        let stored = model.workbook.defined_names[0].formula.clone();
+        assert!(!stored.contains("Sales"), "{stored}");
+
+        model.set_parser_tables_keeping_dropped_reads(std::collections::HashMap::new());
+        assert_eq!(model.workbook.defined_names[0].formula, stored);
+    }
+
     #[test]
     fn test_rename_sheet_keeps_the_parser_tables() {
         let mut model = new_empty_model();
