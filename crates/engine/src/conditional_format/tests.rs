@@ -248,6 +248,7 @@ fn a_rules_border_is_not_replaced_by_a_darker_neighbour_side() {
         &areas("A1"),
         &HighlightRule::GreaterThan(text("0")),
         Preset::RedBorder,
+        || false,
     )
     .unwrap();
     let shown = book.shown_style(SHEET, pos("A1")).unwrap();
