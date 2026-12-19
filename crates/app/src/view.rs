@@ -111,6 +111,11 @@ mod multi_area_paths;
 mod name_box_paths;
 mod notice_card;
 mod notices;
+mod pane_focus;
+#[cfg(test)]
+mod pane_focus_edges;
+#[cfg(test)]
+mod pane_focus_paths;
 #[cfg(test)]
 mod paste_fill_paths;
 mod paste_special_alert;
@@ -185,6 +190,7 @@ use crate::actions::*;
 use crate::agent_settings::{self, AgentConfig, HeldDecision};
 use crate::auto_sum;
 use crate::autofit::{AUTOFIT_CHAR_WIDTH, MAX_AUTOFIT_CELLS, grow_rows};
+use crate::calm::Calm;
 use crate::chart::{self, ChartKind};
 use crate::chart_panel::{self, ChartPanel};
 use crate::chat_layout::{ChatLayout, ChatLayoutState};
@@ -215,6 +221,7 @@ use crate::memory;
 use crate::move_copy_dialog::MoveCopyDialog;
 use crate::open_loads::OpenLoads;
 use crate::palette;
+use crate::pane_cycle;
 use crate::panel_width::{Panel, Resize};
 use crate::pending_save::{AfterJob, JobEnd};
 use crate::previews::TypedPreviews;
@@ -432,7 +439,7 @@ pub struct Workspace {
     colors: toolbar::ColorPickers,
     autosum_focus: toolbar::AutoSumFocus,
     focus: FocusHandle,
-    name_box_focus: FocusHandle,
+    panes: pane_focus::PaneFocus,
     session_lock: Option<recovery::SessionLock>,
     recovery_dir: Option<PathBuf>,
     rename: Option<(Entity<InputState>, Subscription)>,
@@ -577,6 +584,7 @@ enum Replacing {
 
 pub(crate) fn activates_button(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_str(), "enter" | "space")
+        && !event.keystroke.modifiers.modified()
 }
 
 impl Workspace {
@@ -727,7 +735,7 @@ impl Workspace {
             colors,
             autosum_focus: toolbar::AutoSumFocus::new(cx),
             focus: cx.focus_handle(),
-            name_box_focus: cx.focus_handle().tab_stop(true),
+            panes: pane_focus::PaneFocus::new(cx),
             session_lock: None,
             recovery_dir: None,
             rename: None,
@@ -3194,8 +3202,11 @@ impl Workspace {
     }
 
     // With the bar hidden this is only Go To's Name Box, in a row of its own.
-    fn render_formula_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_formula_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar_shown = display::formula_bar_shown(cx);
+        let calm = Calm::of(cx);
+        let name_ring = focus_ring::keyboard_focus(&self.panes.name_box, window, cx);
+        let input_ring = focus_ring::keyboard_focus(&self.panes.formula_input, window, cx);
         let theme = cx.theme();
         let grid = self.grid.read(cx);
         let selection = grid.selection();
@@ -3220,7 +3231,8 @@ impl Workspace {
                     .into_any_element(),
                 None => div()
                     .id("name-box")
-                    .track_focus(&self.name_box_focus)
+                    .key_context("PaneStop")
+                    .track_focus(&self.panes.name_box)
                     .role(Role::Button)
                     .aria_label(t!("grid.name_box_label", name = name))
                     .w(rem_px(96.0))
@@ -3233,6 +3245,12 @@ impl Workspace {
                     .rounded_sm()
                     .text_sm()
                     .cursor_text()
+                    .when(name_ring, |name_box| {
+                        name_box
+                            .bg(calm.field_bg)
+                            .border_color(calm.focus_border)
+                            .shadow(calm.flush_focus())
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.open_go_to(window, cx)))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if activates_button(event) {
@@ -3265,6 +3283,8 @@ impl Workspace {
                 row.child(
                     div()
                         .id("formula-content")
+                        .key_context("PaneStop")
+                        .track_focus(&self.panes.formula_input)
                         .role(Role::TextInput)
                         .aria_label(t!("grid.formula_bar_label"))
                         .aria_value(content.clone())
@@ -3279,6 +3299,15 @@ impl Workspace {
                         .text_sm()
                         .overflow_hidden()
                         .cursor_text()
+                        .when(input_ring, |input| {
+                            input
+                                .bg(calm.field_bg)
+                                .border_color(calm.focus_border)
+                                .shadow(calm.flush_focus())
+                        })
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            this.formula_stop_key(event, window, cx)
+                        }))
                         .on_click(cx.listener(|this, _, window, cx| {
                             // While the cell is being edited the bar shows that text; a click
                             // then keeps editing in the cell.
@@ -3294,7 +3323,10 @@ impl Workspace {
             })
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let calm = Calm::of(cx);
+        let strip_ring = focus_ring::keyboard_focus(&self.panes.sheet_tabs, window, cx);
+        let add_ring = focus_ring::keyboard_focus(&self.panes.add_sheet, window, cx);
         let theme = cx.theme();
         let entity = cx.entity().downgrade();
         let active = self.documents.active();
@@ -3324,7 +3356,11 @@ impl Workspace {
                 .when_some(shown.tooltip.clone(), |tab, tooltip| {
                     tab.italic()
                         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                });
+                })
+                .when(
+                    strip_ring && active.is_some_and(|document| document.sheet == id),
+                    |tab| tab.shadow(calm.inset_focus()),
+                );
             match shown.color {
                 Some(color) => tab.child(color_bar(color, bar_edge)),
                 None => tab,
@@ -3339,8 +3375,11 @@ impl Workspace {
             .child(
                 div()
                     .id("sheet-tabs")
+                    .key_context("PaneStop SheetTabs")
+                    .track_focus(&self.panes.sheet_tabs)
                     .child(
                         TabBar::new("sheets")
+                            .track_scroll(&self.panes.tabs_scroll)
                             .children(tabs)
                             .selected_index(
                                 active
@@ -3397,16 +3436,19 @@ impl Workspace {
                     .id("add-sheet")
                     .role(Role::Button)
                     .aria_label(t!("sheet.add"))
-                    .tab_index(0)
+                    .key_context("PaneStop")
+                    .track_focus(&self.panes.add_sheet)
                     .px_3()
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
                     .text_color(theme.muted_foreground)
                     .cursor_pointer()
+                    .when(add_ring, |add| {
+                        add.bg(calm.field_bg)
+                            .border_color(calm.focus_border)
+                            .shadow(calm.flush_focus())
+                    })
                     .child("+")
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if activates_button(event) {
-                            this.add_sheet(window, cx);
-                        }
-                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.add_sheet(window, cx))),
             )
     }
@@ -3670,14 +3712,14 @@ impl Workspace {
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.active_sheet() == Some(sheet) {
             self.show_typed(Range::single(pos), &text, cx);
         }
         let dates = yearless_dates();
         self.edit(window, cx, move |wb| {
             enter_text(wb, sheet, pos, &text, dates)
-        });
+        })
     }
 
     // Editing in the formula bar: Enter or leaving the bar enters the text in the
@@ -4441,6 +4483,7 @@ impl Workspace {
                     painter,
                     side_panels_px: self
                         .toolbar_side_panels_px(crate::interface_scale::shown(cx).factor(), window),
+                    focus: &self.panes.toolbar,
                 },
                 &self.colors,
                 toolbar::format_painter_button(
@@ -4456,7 +4499,7 @@ impl Workspace {
             ))
             .children(
                 (display::formula_bar_shown(cx) || self.go_to.is_some())
-                    .then(|| self.render_formula_bar(cx)),
+                    .then(|| self.render_formula_bar(window, cx)),
             )
             .children(self.render_agent_review(cx))
             .children(self.render_held_settings(cx))
@@ -4505,7 +4548,7 @@ impl Workspace {
                     ),
             )
             .children(self.render_rename(cx))
-            .child(self.render_tabs(cx))
+            .child(self.render_tabs(window, cx))
             .child(self.render_status(busy, cx))
     }
 
@@ -5230,9 +5273,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DenyChatPermission, _, cx| {
                 this.answer_chat_permission(false, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &FocusSidebar, window, cx| this.focus_sidebar(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+                this.step_pane(pane_cycle::Step::Next, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousPane, window, cx| {
+                this.step_pane(pane_cycle::Step::Previous, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &LeavePane, window, cx| this.leave_pane(window, cx)))
+            .on_action(cx.listener(|this, _: &NextPaneControl, window, cx| {
+                this.step_pane_control(pane_cycle::Step::Next, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousPaneControl, window, cx| {
+                this.step_pane_control(pane_cycle::Step::Previous, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &WidenSidebar, window, cx| {
                 this.step_panel(Panel::Sidebar, Resize::Wider, window, cx)
             }))

@@ -127,6 +127,18 @@ fn parse_entry(command: &str, value: &Value) -> Parsed {
     })
 }
 
+// A command that was folded into another one: a settings.json written for the old name
+// still loads and now rebinds the command that took its place.
+const RETIRED: [(&str, &str); 1] = [("zenkai::FocusSidebar", "zenkai::FocusNextPane")];
+
+fn current_name<'a>(name: &'a str, raw: &BTreeMap<String, Value>) -> Option<&'a str> {
+    match RETIRED.iter().find(|(retired, _)| *retired == name) {
+        Some((_, current)) if raw.contains_key(*current) => None,
+        Some((_, current)) => Some(*current),
+        None => Some(name),
+    }
+}
+
 // Whatever cannot be honoured is reported and left out; the command keeps its default.
 pub fn validate(
     model: &Model,
@@ -137,8 +149,11 @@ pub fn validate(
     let mut overrides = Overrides::default();
     let mut problems: Vec<Problem> = Vec::new();
     for (name, value) in raw {
+        let Some(name) = current_name(name, raw) else {
+            continue;
+        };
         let Some(command) = model.command(name) else {
-            problems.push(Problem::UnknownCommand(name.clone()));
+            problems.push(Problem::UnknownCommand(name.to_string()));
             continue;
         };
         if command.home().is_none() {
@@ -254,6 +269,75 @@ mod tests {
             problems,
             [Problem::UnknownCommand("zenkai::Nonsense".into())]
         );
+    }
+
+    #[test]
+    fn a_file_naming_the_retired_sidebar_command_rebinds_the_pane_command() {
+        let model = Model::build();
+        let (overrides, problems) = validate(
+            &model,
+            &raw(&[("zenkai::FocusSidebar", keys(&["ctrl-alt-q"]))]),
+            &[],
+            &Overrides::default(),
+        );
+        assert_eq!(problems, []);
+        assert_eq!(
+            overrides.get("zenkai::FocusNextPane"),
+            Some(&Override::Keys(chords(&["ctrl-alt-q"])))
+        );
+        assert_eq!(overrides.len(), 1);
+    }
+
+    #[test]
+    fn a_removed_retired_command_frees_the_key_of_the_pane_command() {
+        let model = Model::build();
+        let (overrides, problems) = validate(
+            &model,
+            &raw(&[("zenkai::FocusSidebar", Value::Null)]),
+            &[],
+            &Overrides::default(),
+        );
+        assert_eq!(problems, []);
+        assert_eq!(
+            overrides.get("zenkai::FocusNextPane"),
+            Some(&Override::Removed)
+        );
+    }
+
+    #[test]
+    fn the_pane_command_named_in_the_file_wins_over_the_retired_one() {
+        let model = Model::build();
+        let (overrides, problems) = validate(
+            &model,
+            &raw(&[
+                ("zenkai::FocusSidebar", keys(&["ctrl-alt-q"])),
+                ("zenkai::FocusNextPane", keys(&["ctrl-alt-9"])),
+            ]),
+            &[],
+            &Overrides::default(),
+        );
+        assert_eq!(problems, []);
+        assert_eq!(
+            overrides.get("zenkai::FocusNextPane"),
+            Some(&Override::Keys(chords(&["ctrl-alt-9"])))
+        );
+        assert_eq!(overrides.len(), 1);
+    }
+
+    #[test]
+    fn the_rest_of_the_file_still_loads_beside_the_retired_command() {
+        let model = Model::build();
+        let (overrides, problems) = validate(
+            &model,
+            &raw(&[
+                ("zenkai::FocusSidebar", keys(&["ctrl-alt-q"])),
+                (BOLD, keys(&["ctrl-shift-b"])),
+            ]),
+            &[],
+            &Overrides::default(),
+        );
+        assert_eq!(problems, []);
+        assert_eq!(overrides.len(), 2);
     }
 
     #[test]
