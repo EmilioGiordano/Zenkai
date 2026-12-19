@@ -3,6 +3,7 @@
 use crate::expressions::types::{Area, CellReferenceIndex};
 use crate::model::Model;
 use crate::types::{Table, TableColumn, TableStyleInfo};
+use crate::UserModel;
 
 // Each formula that names the table next to the range it reads, written out. They sit in
 // columns D and E of rows 1 to 9.
@@ -351,4 +352,48 @@ fn a_conditional_format_stores_the_range_of_the_table() {
         .conditional_formatting_formula_to_internal(0, "=SUM(Sales[Qty])>30")
         .unwrap();
     assert_eq!(stored, "=SUM($B$2:$B$4)>30");
+}
+
+// Every formula of the first sheet, by its cell.
+fn formulas(model: &UserModel) -> Vec<(i32, i32, String)> {
+    let model = model.get_model();
+    let mut formulas: Vec<_> = model.workbook.worksheets[0]
+        .sheet_data
+        .iter()
+        .filter_map(|(row, column, _)| {
+            let formula = model.get_cell_formula(0, row, column).unwrap()?;
+            Some((row, column, formula))
+        })
+        .collect();
+    formulas.sort();
+    formulas
+}
+
+// Deliberate: as in Excel, undoing a row or column edit gives each formula back as it was
+// written, and redoing it writes what the edit wrote the first time.
+#[test]
+fn undo_and_redo_of_row_and_column_edits_restore_structured_references() {
+    type Edit = fn(&mut UserModel) -> Result<(), String>;
+    let edits: [(&str, Edit); 5] = [
+        ("insert a row in the data", |m| m.insert_rows(0, 3, 1)),
+        ("delete a row of the data", |m| m.delete_rows(0, 3, 1)),
+        ("insert a row above", |m| m.insert_rows(0, 1, 1)),
+        ("insert a column in the table", |m| {
+            m.insert_columns(0, 2, 1)
+        }),
+        ("move a row down", |m| m.move_rows_action(0, 3, 1, 1)),
+    ];
+    for (step, edit) in edits {
+        let mut model = UserModel::from_model(sales_model());
+        let written = formulas(&model);
+        edit(&mut model).unwrap();
+        let edited = formulas(&model);
+        assert_ne!(edited, written, "{step}: the edit rewrites formulas");
+        model.undo().unwrap();
+        assert_eq!(formulas(&model), written, "{step}: undone");
+        model.redo().unwrap();
+        assert_eq!(formulas(&model), edited, "{step}: redone");
+        model.undo().unwrap();
+        assert_eq!(formulas(&model), written, "{step}: undone again");
+    }
 }
