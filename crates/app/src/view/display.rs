@@ -120,7 +120,7 @@ impl Workspace {
     // Name Box that is about to stop being drawn, unless Go To has put its input there.
     fn leave_formula_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_formula_bar(true, window, cx);
-        if self.go_to.is_none() && self.name_box_focus.is_focused(window) {
+        if self.go_to.is_none() && self.panes.in_formula_bar(window) {
             let grid = self.grid.focus_handle(cx);
             window.focus(&grid, cx);
         }
