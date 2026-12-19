@@ -548,6 +548,7 @@ fn stringify(
             row,
             absolute_row,
             absolute_column,
+            structured: _,
         } => stringify_reference(
             context,
             displace_data,
@@ -573,6 +574,7 @@ fn stringify(
             absolute_column2,
             row2,
             column2,
+            structured: _,
         } => {
             // Note that open ranges SUM(A:A) or SUM(1:1) will be treated as normal ranges in the R1C1 (internal) representation
             // A:A will be R1C[0]:R1048576C[0]

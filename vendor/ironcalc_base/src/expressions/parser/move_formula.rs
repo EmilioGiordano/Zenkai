@@ -121,6 +121,7 @@ fn to_string_moved(
             absolute_column,
             row,
             column,
+            structured: _,
         } => {
             let reference_row = if *absolute_row {
                 *row
@@ -188,6 +189,7 @@ fn to_string_moved(
             absolute_column2,
             row2,
             column2,
+            structured: _,
         } => {
             let full_row = *absolute_row1 && *absolute_row2 && (*row1 == 1) && (*row2 == LAST_ROW);
             let full_column = *absolute_column1

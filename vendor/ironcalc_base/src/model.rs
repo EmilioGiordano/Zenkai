@@ -306,6 +306,7 @@ impl<'a> Model<'a> {
         match node {
             Node::ReferenceKind {
                 sheet_name: _,
+                structured: _,
                 sheet_index,
                 absolute_row,
                 absolute_column,
@@ -335,6 +336,7 @@ impl<'a> Model<'a> {
             }
             Node::RangeKind {
                 sheet_name: _,
+                structured: _,
                 sheet_index,
                 absolute_row1,
                 absolute_column1,
@@ -624,6 +626,7 @@ impl<'a> Model<'a> {
             BooleanKind(value) => CalcResult::Boolean(*value),
             ReferenceKind {
                 sheet_name: _,
+                structured: _,
                 sheet_index,
                 absolute_row,
                 absolute_column,
@@ -663,6 +666,7 @@ impl<'a> Model<'a> {
                 absolute_row1,
                 absolute_column2,
                 sheet_name: _,
+                structured: _,
             } => {
                 let r1 = if *absolute_row1 {
                     *row1

@@ -48,12 +48,14 @@ use super::token::TokenType;
 use super::types::*;
 use super::utils::number_to_column;
 
+use structured_reference::StructuredReference;
 use token::OpCompare;
 
 mod lambda;
 pub mod move_formula;
 pub mod static_analysis;
 pub mod stringify;
+pub mod structured_reference;
 
 #[cfg(test)]
 mod tests;
@@ -152,6 +154,8 @@ pub enum Node {
         absolute_column: bool,
         row: i32,
         column: i32,
+        // The structured reference it was read from, if any.
+        structured: Option<Box<StructuredReference>>,
     },
     RangeKind {
         sheet_name: Option<String>,
@@ -164,6 +168,8 @@ pub enum Node {
         absolute_column2: bool,
         row2: i32,
         column2: i32,
+        // The structured reference it was read from, if any.
+        structured: Option<Box<StructuredReference>>,
     },
     WrongReferenceKind {
         sheet_name: Option<String>,
@@ -823,6 +829,7 @@ impl<'a> Parser<'a> {
                         column,
                         absolute_row,
                         absolute_column,
+                        structured: None,
                     },
                     None => Node::WrongReferenceKind {
                         sheet_name: sheet,
@@ -887,6 +894,7 @@ impl<'a> Parser<'a> {
                         absolute_column2,
                         absolute_row1,
                         absolute_row2,
+                        structured: None,
                     },
                     None => Node::WrongRangeKind {
                         sheet_name: sheet,
@@ -1220,6 +1228,11 @@ impl<'a> Parser<'a> {
                 row_end -= totals_row_count;
 
                 let absolute_row = specifier != Some(token::TableSpecifier::ThisRow);
+                let structured = Some(Box::new(StructuredReference {
+                    table_name: table_name.clone(),
+                    specifier: specifier.clone(),
+                    table_reference: table_reference.clone(),
+                }));
                 match specifier {
                     // The row of the formula's own cell, kept relative so one stored formula
                     // reads its own row in every cell that holds it.
@@ -1264,6 +1277,7 @@ impl<'a> Parser<'a> {
                         absolute_column2: true,
                         row2: row_end,
                         column2: column_end,
+                        structured,
                     },
                     Some(TableReference::ColumnReference(s)) => {
                         let column_index = match get_table_column_by_name(&s, table) {
@@ -1285,6 +1299,7 @@ impl<'a> Parser<'a> {
                                 absolute_column: true,
                                 row: row_start,
                                 column: column_index,
+                                structured,
                             };
                         }
                         Node::RangeKind {
@@ -1298,6 +1313,7 @@ impl<'a> Parser<'a> {
                             absolute_column2: true,
                             row2: row_end,
                             column2: column_index,
+                            structured,
                         }
                     }
                     Some(TableReference::RangeReference((left, right))) => {
@@ -1339,6 +1355,7 @@ impl<'a> Parser<'a> {
                             absolute_column2: true,
                             row2: row_end,
                             column2: right_column_index,
+                            structured,
                         }
                     }
                 }
