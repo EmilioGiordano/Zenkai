@@ -14,6 +14,7 @@ use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
 use crate::center_runs::{RunRows, RunsWindow, StartedRun};
+use crate::editor_lines;
 use crate::fill_handle::{self, FillFeedback, FillGesture};
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
@@ -899,7 +900,10 @@ impl Grid {
                 match direction {
                     Direction::Left => editor.caret = prev_boundary(&editor.text, editor.caret),
                     Direction::Right => editor.caret = next_boundary(&editor.text, editor.caret),
-                    Direction::Up | Direction::Down => {}
+                    Direction::Up | Direction::Down => {
+                        editor.caret =
+                            editor_lines::move_vertically(&editor.text, editor.caret, direction);
+                    }
                 }
                 cx.notify();
                 return;
