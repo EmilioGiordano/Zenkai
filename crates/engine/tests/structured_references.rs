@@ -70,6 +70,11 @@ fn cell_element(path: &Path, cell: &str) -> String {
     xml[start..start + xml[start..].find("</c>").unwrap()].to_string()
 }
 
+fn has_part(path: &Path, name: &str) -> bool {
+    let archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    archive.file_names().any(|part| part == name)
+}
+
 fn sum_survives_open_edit_and_save(reader: XlsxReader, table_name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("table.xlsx");
@@ -85,6 +90,10 @@ fn sum_survives_open_edit_and_save(reader: XlsxReader, table_name: &str) {
     let element = cell_element(&saved, "D1");
     assert!(element.contains("<v>36</v>"), "{element}");
     assert!(!element.contains("t=\"e\""), "{element}");
+    assert!(
+        element.contains(&format!("<f>SUM({table_name}[Qty])</f>")),
+        "{element}"
+    );
 
     book.set_input(SHEET, at("E1"), &format!("=SUM({table_name}[Qty])"))
         .unwrap();
@@ -131,4 +140,90 @@ fn unreadable_references_to_a_table_named_like_a_cell_keep_their_text() {
         book.set_input(SHEET, at("G1"), formula).unwrap();
         assert_eq!(book.input(SHEET, at("G1")), formula);
     }
+}
+
+// Every form typed next to the table, and the file's own formula in a row written again,
+// is saved as written while the file keeps the table.
+fn typed_references_are_saved_as_typed(reader: XlsxReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    let typed = [
+        ("F1", "SUM(Tbl1[Qty])", "36"),
+        ("F2", "SUM(Tbl1[[#Data],[Qty]])", "36"),
+        ("F3", "SUM(Tbl1[#Data])", "36"),
+        ("F4", "SUM(Tbl1[#All])", "36"),
+        ("F5", "COUNTA(Tbl1[#Headers])", "2"),
+        ("F6", "COUNTA(Tbl1[[#Headers],[Qty]])", "1"),
+        ("F7", "SUM(Tbl1[[Item]:[Qty]])", "36"),
+        ("F8", "SUM(Tbl1[[#All],[Qty]])", "36"),
+        ("G3", "Tbl1[[#This Row],[Qty]]*2", "24"),
+        ("H3", "SUM(Tbl1[#This Row])", "12"),
+    ];
+    for (cell, formula, _) in typed {
+        book.set_input(SHEET, at(cell), &format!("={formula}"))
+            .unwrap();
+    }
+    for (cell, formula, value) in typed {
+        assert_eq!(book.cell(SHEET, at(cell)).text, value, "{cell}");
+        assert_eq!(book.input(SHEET, at(cell)), format!("={formula}"), "{cell}");
+    }
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    assert!(has_part(&saved, "xl/tables/table1.xml"));
+    for (cell, formula, value) in typed.into_iter().chain([("D1", "SUM(Tbl1[Qty])", "36")]) {
+        let element = cell_element(&saved, cell);
+        assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
+        assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
+    }
+}
+
+#[test]
+fn fast_reader_saves_typed_structured_references_as_typed() {
+    typed_references_are_saved_as_typed(XlsxReader::Fast);
+}
+
+#[test]
+fn ironcalc_reader_saves_typed_structured_references_as_typed() {
+    typed_references_are_saved_as_typed(XlsxReader::IronCalc);
+}
+
+// A save that writes every part drops the table, so a formula that named it is written as
+// the range it reads: Excel would drop a formula naming a table the file lacks.
+fn a_save_without_the_table_writes_ranges(reader: XlsxReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+    book.set_input(SHEET, at("F1"), "=SUM(Tbl1[[#Data],[Qty]])")
+        .unwrap();
+    book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
+        .unwrap();
+    book.rename_sheet(SHEET, "Data").unwrap();
+    assert_eq!(book.input(SHEET, at("D1")), "=SUM(Tbl1[Qty])");
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    assert!(!has_part(&saved, "xl/tables/table1.xml"));
+    for (cell, formula, value) in [
+        ("D1", "SUM($B$2:$B$4)", "36"),
+        ("F1", "SUM($B$2:$B$4)", "36"),
+        ("G3", "$B3*2", "24"),
+    ] {
+        let element = cell_element(&saved, cell);
+        assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
+        assert!(element.contains(&format!("<v>{value}</v>")), "{element}");
+    }
+}
+
+#[test]
+fn fast_reader_saves_ranges_once_the_table_is_dropped() {
+    a_save_without_the_table_writes_ranges(XlsxReader::Fast);
+}
+
+#[test]
+fn ironcalc_reader_saves_ranges_once_the_table_is_dropped() {
+    a_save_without_the_table_writes_ranges(XlsxReader::IronCalc);
 }
