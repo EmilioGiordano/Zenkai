@@ -622,6 +622,40 @@ fn formulas_that_do_not_parse_save_their_cached_values_unchanged() {
 }
 
 #[test]
+fn formulas_that_do_not_parse_are_never_saved_as_a_shared_formula() {
+    let sheet = SheetId(0);
+    let cells = [
+        r#"<c r="B2"><f>A1+Missing[Qty]</f><v>7</v></c>"#,
+        r#"<c r="B3"><f>A1+Missing[Qty]</f><v>8</v></c>"#,
+    ];
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B80"/><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2">{}</row><row r="3">{}</row>{FAR_ROWS}</sheetData></worksheet>"#,
+        cells[0], cells[1]
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unparsed_run.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        // Every block changed, so the sheet is written whole and its formulas are grouped afresh.
+        edit_every_block(&mut book, "5");
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        for expected in cells {
+            assert!(saved.contains(expected), "{expected} in {saved}");
+        }
+        assert!(!saved.contains(r#"t="shared""#), "{saved}");
+
+        let book = open_xlsx_with(&path, reader).unwrap().workbook;
+        for (cell, number) in [("B2", 7.0), ("B3", 8.0)] {
+            assert_eq!(book.input(sheet, pos(cell)), "=A1+Missing[Qty]", "{cell}");
+            assert_eq!(book.cell(sheet, pos(cell)).number, Some(number), "{cell}");
+        }
+    }
+}
+
+#[test]
 fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_index() {
     let sheet = SheetId(0);
     let calc = r#"<c r="B1" t="e" vm="1"><f>BDQ(A1)</f><v>#VALUE!</v></c>"#;
