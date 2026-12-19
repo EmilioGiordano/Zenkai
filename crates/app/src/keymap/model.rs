@@ -302,10 +302,15 @@ mod tests {
         let model = Model::build();
         let effective = model.effective(&Overrides::default());
         assert_eq!(effective.len(), model.defaults.len());
-        assert_eq!(
-            bound(&effective, "zenkai::ToggleBold"),
-            [("ctrl-b".to_string(), WORKSPACE)]
-        );
+        let expected_bold = if cfg!(target_os = "macos") {
+            vec![
+                ("cmd-b".to_string(), WORKSPACE),
+                ("ctrl-b".to_string(), WORKSPACE),
+            ]
+        } else {
+            vec![("ctrl-b".to_string(), WORKSPACE)]
+        };
+        assert_eq!(bound(&effective, "zenkai::ToggleBold"), expected_bold);
     }
 
     #[test]
@@ -350,7 +355,10 @@ mod tests {
             [("ctrl-shift-b".to_string(), WORKSPACE)]
         );
         assert_eq!(bound(&effective, "zenkai::ToggleItalic"), []);
-        assert_eq!(bound(&effective, "zenkai::ToggleUnderline").len(), 1);
+        assert_eq!(
+            bound(&effective, "zenkai::ToggleUnderline").len(),
+            if cfg!(target_os = "macos") { 2 } else { 1 }
+        );
     }
 
     #[test]
