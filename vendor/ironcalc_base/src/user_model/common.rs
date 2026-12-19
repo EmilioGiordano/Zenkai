@@ -3151,6 +3151,15 @@ impl<'a> UserModel<'a> {
         self.model.set_parser_tables(tables);
     }
 
+    /// As [UserModel::set_parser_tables], first writing the formulas that name a table
+    /// `tables` drops as the ranges they read.
+    ///
+    /// See also:
+    /// * [Model::set_parser_tables_keeping_dropped_reads]
+    pub fn set_parser_tables_keeping_dropped_reads(&mut self, tables: HashMap<String, Table>) {
+        self.model.set_parser_tables_keeping_dropped_reads(tables);
+    }
+
     /// Sets the locale for the model
     pub fn set_locale(&mut self, locale: &str) -> Result<(), String> {
         let diff_list = vec![Diff::SetLocale {
