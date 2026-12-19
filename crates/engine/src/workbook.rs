@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use ironcalc::base::cf_types::CfRule;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
-    Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
+    SpillValue, Style, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -45,14 +46,14 @@ use crate::sort_header::sort_has_header;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
-    MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
-    SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
+    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp,
+    LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo,
+    SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
-pub(crate) const MAX_FILL_CELLS: u64 = 1_000_000;
+pub const MAX_FILL_CELLS: u64 = 1_000_000;
 // IronCalc's undo history keeps about 1.5 KB per styled cell (measured: 2.8M cells cost
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;
@@ -1824,9 +1825,9 @@ impl Workbook {
         self.model.sheet_key(sheet.0)
     }
 
-    fn rows_moved(&mut self, sheet: SheetId, from: RowIdx) {
+    fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
-            self.carried.rows_moved(id, from.get() + 1);
+            self.carried.lines_moved(id, op);
         }
     }
 
@@ -1878,14 +1879,7 @@ impl Workbook {
         self.carried.history_replayed(sheet_ids);
     }
 
-    fn columns_moved(&mut self, sheet: SheetId, from: ColIdx) {
-        if let Some(id) = self.sheet_key(sheet) {
-            self.carried.columns_moved(id, u32::from(from.get()) + 1);
-        }
-    }
-
-    // Called after `rows_moved` or `columns_moved`, which take the sheet's elements as they
-    // were.
+    // Called after `lines_moved`, which takes the sheet's elements as they were.
     fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet)
             && Arc::make_mut(&mut self.ignored).lines_moved(id, op, self.model.undo_depth())
@@ -2117,6 +2111,10 @@ impl Workbook {
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
+    fn border_color(&self, side: &Option<BorderItem>) -> Option<Rgb> {
+        side.as_ref().and_then(|item| self.resolve(&item.color))
+    }
+
     pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
         let valign = v_align_of(style.alignment.as_ref());
@@ -2140,6 +2138,12 @@ impl Workbook {
             border_left: style.border.left.is_some(),
             border_bottom: style.border.bottom.is_some(),
             border_right: style.border.right.is_some(),
+            border_colors: BorderColors {
+                top: self.border_color(&style.border.top),
+                left: self.border_color(&style.border.left),
+                bottom: self.border_color(&style.border.bottom),
+                right: self.border_color(&style.border.right),
+            },
             num_fmt: style.num_fmt.clone(),
         }
     }
@@ -2565,6 +2569,8 @@ impl Engine for Workbook {
         let source_sheet: u32 = serde_json::from_value(field("sheet")?).map_err(parse)?;
         let source_range: (i32, i32, i32, i32) =
             serde_json::from_value(field("range")?).map_err(parse)?;
+        let conditional_formats: Vec<(String, CfRule)> =
+            serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
         let (height, width) = (
             i64::from(last_row) - i64::from(first_row),
@@ -2591,7 +2597,13 @@ impl Engine for Workbook {
         }
         let pasted = self
             .model
-            .paste_from_clipboard(source_sheet, source_range, &data, cut)
+            .paste_from_clipboard_with_conditional_formats(
+                source_sheet,
+                source_range,
+                &data,
+                &conditional_formats,
+                cut,
+            )
             .map_err(rejected)
             .inspect(|()| {
                 if copied.styled {
@@ -3419,7 +3431,7 @@ impl Engine for Workbook {
             count: count.unsigned_abs(),
         };
         self.log_lines(sheet, op);
-        self.rows_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
@@ -3436,7 +3448,7 @@ impl Engine for Workbook {
             count: count.unsigned_abs(),
         };
         self.log_lines(sheet, op);
-        self.rows_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
@@ -3457,7 +3469,7 @@ impl Engine for Workbook {
             count: u32::from(count),
         };
         self.log_lines(sheet, op);
-        self.columns_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
@@ -3488,7 +3500,7 @@ impl Engine for Workbook {
             count: u32::from(count),
         };
         self.log_lines(sheet, op);
-        self.columns_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }

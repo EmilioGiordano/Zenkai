@@ -65,6 +65,15 @@ impl<'a> Harness<'a> {
         harness
     }
 
+    // The window gets `height` and two frames: layout measures, then what depends on it redraws.
+    pub(super) fn resize_height(&mut self, height: f32) {
+        let area = window_area();
+        VisualTestContext::from_window(self.window, self.cx)
+            .simulate_resize(size(area.size.width, px(height)));
+        self.settle();
+        self.settle();
+    }
+
     pub(super) fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx
@@ -78,6 +87,16 @@ impl<'a> Harness<'a> {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.dispatch_action(Box::new(action), cx)
+            })
+            .expect("the test window is open");
+        self.settle();
+    }
+
+    pub(super) fn dispatch_boxed(&mut self, action: Box<dyn Action>) {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_action(action, cx)
             })
             .expect("the test window is open");
         self.settle();
