@@ -18,6 +18,8 @@ Functionality outside the current spec, proposed here instead of implemented.
   colour"; Excel itself has no default colour shortcut).
 - Format Painter follow-ups: copy data validation and merged ranges, copy column widths and
   row heights for whole-line sources, and paint across workbooks with style mapping.
+- Open the grid and tab menus from the keyboard (Shift+F10 or the menu key). The command
+  palette covers every command but Clear contents, which has the Delete key.
 
 ## Agents inside Zenkai (beyond Phase 6)
 

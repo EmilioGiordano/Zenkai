@@ -56,6 +56,7 @@ impl Workspace {
             scroll: UniformListScrollHandle::new(),
         };
         self.tab_color = None;
+        self.move_copy = None;
         window.focus(&dialog.list_focus, cx);
         self.unhide = Some(dialog);
         cx.notify();

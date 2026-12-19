@@ -9,6 +9,75 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.3]
 
+- The context menus gain Excel's entries: Format cells… (Ctrl+1) in the cell, row header
+  and column header menus, and Move or copy… in the sheet tab menu with a Move or Copy
+  dialog. The dialog moves the active sheet before a chosen sheet or to the end, or copies
+  it there in one undo step named like Duplicate, and grid menus scroll instead of running
+  past a short window
+  ([#144](https://github.com/EmilioGiordano/Zenkai/issues/144)).
+- The CSV Open dialog no longer cuts or overlaps its texts: no block that holds wrapping text
+  has a fixed height any more, so a long label, hint, note or warning grows its block instead
+  of spilling over the next one, and the warning that tells you to choose Text is never clipped.
+  The dialog can be resized with its left, right and bottom edges and both bottom corners (a
+  grip marks the bottom-right one) between 760 x 640 and the window, and the preview shows
+  more rows and columns as it grows, up to 40 rows. The size is kept while the dialog is open
+  and Esc during a drag puts it back
+  ([#490](https://github.com/EmilioGiordano/Zenkai/issues/490)).
+- With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
+  All, every formatting command (font, fill, borders, number format, alignment, rotation),
+  Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
+  commands Excel refuses on multiple selections (Cut, Copy, Paste, Fill Down and Right, Fill
+  Series, Sort, Filter, Remove Duplicates, Text to Columns, Insert and Delete, Paste Special,
+  Row Height and Column Width, conditional formatting and a few more) say "This action won't
+  work on multiple selections." instead of acting on the first area alone. A right click
+  inside any selected area keeps the selection
+  ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
+- Select Current Region (Ctrl+*), Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
+  region of a table of more than a million rows instead of stopping at 2,000,000 cells. A large
+  sheet is read in the background with a "Finding the data" pill; when the data is too scattered
+  for its edges to be found, the command says so and does nothing instead of acting on part of
+  the table ([#464](https://github.com/EmilioGiordano/Zenkai/issues/464)). Sorting more than
+  1,000,000 cells at once is still refused by the engine, with the real count.
+- The Text to Columns wizard is laid out as designed: a one-line header with the step on the
+  right and a 520 px width, one primary button per step (Next, then Finish) with Back and Next
+  dimmed and out of the Tab order when they do nothing, descriptions that wrap inside a group
+  box, delimiters in two columns with Other: shown once, the text qualifier and the date order
+  as comboboxes (Alt+Down or Down opens, Esc closes only the list), previews as tables with
+  real columns, the result columns as one Tab stop (Left, Right, Home and End pick a column, Up
+  and Down scroll) with a "Column n of m" line under them, and Advanced at the left of the
+  footer. Step 3 now tabs through the data format first, then the result columns
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
+- The focus ring in dialogs and the toolbar is a thin line, a 1 px gap and a 1 px line in the
+  theme's ring colour, and it shows only after a key press, not after a click. A text field
+  turns its border to the ring colour while it has focus, 2 px in High Contrast
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466)).
+- Dialogs have a calmer look: neutral hairline borders on fields, comboboxes and buttons, a
+  soft halo instead of a saturated outline on focus, a neutral primary button and neutral
+  checked marks, muted secondary text, and sections that sit straight on the dialog with a
+  hairline between them, in Text to Columns, Series, Goal Seek, Paste Special, Remove Duplicates
+  (the other dialogs get the new buttons for now). The keyboard focus ring on a radio or a checkbox
+  is a ring set off by a gap over a washed row, and it still shows only after a key press. The
+  keyboard-highlighted row of a list has a bar at its left edge. High Contrast keeps white lines,
+  yellow focus and boxed sections
+  ([#473](https://github.com/EmilioGiordano/Zenkai/issues/473)).
+- Choosing the checked Orientation option again (Angle Counterclockwise, Angle Clockwise,
+  Vertical Text, Rotate Text Up, Rotate Text Down), from the More menu or the command palette,
+  turns the text back to 0 degrees in one undo step, as Excel does
+  ([#457](https://github.com/EmilioGiordano/Zenkai/issues/457)).
+- Quick Sort moves each cell's formatting (number and date formats, fills, borders, fonts and
+  alignment) with its row and restores both values and formats in one undo step, and leaves
+  a detected header row in place as Excel's "My data has headers" guess does
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424)).
+- `Ctrl+[` selects the active cell's direct precedents and `Ctrl+]` selects its direct
+  dependents on the active sheet, switching sheets when the first precedent lives on another
+  sheet; both commands appear in the Edit group of the command palette. The dependents are
+  looked up in the background, and a notice says so when the search stopped at its limit
+  ([#423](https://github.com/EmilioGiordano/Zenkai/issues/423)).
+- The toolbar moves the controls that do not fit into a More menu, so nothing is clipped
+  with the sidebar open at 1280 px or at a larger interface scale
+  ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)).
+- Cells show the format their conditional formatting rules give them, with Excel's dark
+  red text lifted on a dark sheet
 ### Large files
 
 - Filtering a table of a million rows takes under a second instead of about 7, and the grid

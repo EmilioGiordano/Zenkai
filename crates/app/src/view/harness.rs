@@ -83,6 +83,16 @@ impl<'a> Harness<'a> {
         self.settle();
     }
 
+    pub(super) fn dispatch_boxed(&mut self, action: Box<dyn Action>) {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_action(action, cx)
+            })
+            .expect("the test window is open");
+        self.settle();
+    }
+
     pub(super) fn dispatch_unsettled(&mut self, action: impl Action) {
         self.cx
             .update_window(self.window, |_, window, cx| {
