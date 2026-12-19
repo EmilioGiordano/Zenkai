@@ -4,6 +4,7 @@ mod test_fn_expand;
 mod test_fn_hlookup;
 mod test_fn_hstack_vstack;
 mod test_fn_index;
+mod test_fn_indirect;
 mod test_fn_lookup;
 mod test_fn_match;
 mod test_fn_trimrange;

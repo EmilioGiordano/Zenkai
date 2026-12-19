@@ -1,6 +1,6 @@
 use crate::{
     constants::{LAST_COLUMN, LAST_ROW},
-    expressions::{parser::static_analysis::StaticResult, parser::Node, types::Area},
+    expressions::{parser::Node, types::Area},
     model::{Model, UnitsStyles},
     types::Cell,
     user_model::history::Diff,
@@ -94,7 +94,7 @@ impl Model<'_> {
             return None;
         };
         let (node, static_result) = self.parsed_formulas.get(sheet as usize)?.get(*f as usize)?;
-        if *static_result != StaticResult::Scalar {
+        if static_result.may_spill() {
             return None;
         }
         let last_row = target.row + target.height - 1;
