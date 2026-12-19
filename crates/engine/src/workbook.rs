@@ -1810,6 +1810,8 @@ impl Workbook {
     // count; a failed replay may have stopped anywhere, so it counts every sheet.
     fn history_replayed(&mut self, moved: Option<Vec<u32>>, replayed: bool, step: HistoryStep) {
         let depth = self.model.undo_depth();
+        // Before the ignored errors, which write into the settings a delete's undo restores.
+        self.carried.deletes_replayed(step, depth, replayed);
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if replayed {
                 self.carried.move_replayed(step);
@@ -3736,10 +3738,11 @@ impl Engine for Workbook {
         let id = self.sheet_key(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
-        if let Some(id) = id
-            && Arc::make_mut(&mut self.ignored).delete_sheet(id, depth)
-        {
-            self.write_ignored_xml(id);
+        if let Some(id) = id {
+            if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
+                self.write_ignored_xml(id);
+            }
+            self.carried.sheet_deleted(id, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
