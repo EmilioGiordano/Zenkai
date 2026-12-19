@@ -59,6 +59,7 @@ gpui-kit = { version = "=0.7.1", features = ["test-support"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rust_xlsxwriter = "0.103"
 tempfile = "3"
+zip = { version = "=9.3.0", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true
