@@ -8,6 +8,7 @@ use crate::{
         types::CellReferenceIndex,
         utils::number_to_column,
     },
+    functions::Function,
     get_all_timezones,
     model::{Model, ParsedDefinedName},
 };
@@ -258,6 +259,17 @@ impl<'a> Model<'a> {
             },
         }
     }
+
+    fn sheet_function_reference(&mut self, node: &Node, cell: CellReferenceIndex) -> CalcResult {
+        match node {
+            Node::FunctionKind {
+                kind: Function::Index,
+                args,
+            } => self.index_reference(args, cell),
+            node => self.evaluate_node_with_reference(node, cell),
+        }
+    }
+
     pub(crate) fn fn_sheet(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count > 1 {
@@ -268,8 +280,7 @@ impl<'a> Model<'a> {
             return CalcResult::Number(cell.sheet as f64 + 1.0);
         }
         // The arg could be a defined name or a table
-        // let  = &args[0];
-        match &args[0] {
+        match without_implicit_intersection(&args[0]) {
             Node::DefinedNameKind((name, scope, _)) => {
                 // Let's see if it is a defined name
                 if let Some(defined_name) = self
@@ -320,16 +331,20 @@ impl<'a> Model<'a> {
                     message: format!("Name not found: {name}"),
                 }
             }
-            arg => {
-                // Now it should be the name of a sheet
-                let sheet_name = match self.get_string(arg, cell) {
-                    Ok(s) => s,
-                    Err(e) => return e,
-                };
-                if let Some(sheet_index) = self.get_sheet_index_by_name(&sheet_name) {
-                    return CalcResult::Number(sheet_index as f64 + 1.0);
+            arg => match self.sheet_function_reference(arg, cell) {
+                CalcResult::Range { left, .. } => {
+                    return CalcResult::Number(left.sheet as f64 + 1.0);
                 }
-            }
+                value => {
+                    let sheet_name = match self.cast_to_string(value, cell) {
+                        Ok(s) => s,
+                        Err(e) => return e,
+                    };
+                    if let Some(sheet_index) = self.get_sheet_index_by_name(&sheet_name) {
+                        return CalcResult::Number(sheet_index as f64 + 1.0);
+                    }
+                }
+            },
         }
         CalcResult::Error {
             error: Error::NA,
@@ -379,15 +394,47 @@ impl<'a> Model<'a> {
         if arg_count > 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        if arg_count == 1 {
-            return CalcResult::Error {
-                error: Error::NIMPL,
-                origin: cell,
-                message: "Sheets function with an argument is not implemented".to_string(),
-            };
+        if arg_count == 0 {
+            let sheet_count = self.workbook.worksheets.len() as f64;
+            return CalcResult::Number(sheet_count);
         }
-        let sheet_count = self.workbook.worksheets.len() as f64;
-        CalcResult::Number(sheet_count)
+        let reference = without_implicit_intersection(&args[0]);
+        match reference {
+            Node::DefinedNameKind((name, scope, _)) => {
+                if let Some(parsed) = self
+                    .parsed_defined_names
+                    .get(&(*scope, name.to_lowercase()))
+                {
+                    return match parsed {
+                        ParsedDefinedName::CellReference(_) => CalcResult::Number(1.0),
+                        ParsedDefinedName::RangeReference(range) => CalcResult::Number(
+                            range.left.sheet.abs_diff(range.right.sheet) as f64 + 1.0,
+                        ),
+                        ParsedDefinedName::InvalidDefinedNameFormula
+                        | ParsedDefinedName::LambdaDefinition(..) => CalcResult::Error {
+                            error: Error::REF,
+                            origin: cell,
+                            message: "Invalid reference".to_string(),
+                        },
+                    };
+                }
+            }
+            Node::TableNameKind(name) if self.workbook.tables.contains_key(name) => {
+                return CalcResult::Number(1.0);
+            }
+            _ => {}
+        }
+        match self.sheet_function_reference(reference, cell) {
+            CalcResult::Range { left, right } => {
+                CalcResult::Number(left.sheet.abs_diff(right.sheet) as f64 + 1.0)
+            }
+            error @ CalcResult::Error { .. } => error,
+            _ => CalcResult::Error {
+                error: Error::REF,
+                origin: cell,
+                message: "Invalid reference".to_string(),
+            },
+        }
     }
 
     /// CELL(info_type, [reference])
@@ -445,12 +492,42 @@ impl<'a> Model<'a> {
                 CalcResult::String(address)
             }
             "COL" => CalcResult::Number(reference.column as f64),
-            "COLOR" | "FORMAT" | "PARENTHESES" | "PREFIX" | "PROTECT" | "WIDTH" => {
-                CalcResult::Error {
-                    error: Error::VALUE,
-                    origin: cell,
-                    message: "info_type not implemented".to_string(),
+            "COLOR" | "FORMAT" | "PARENTHESES" | "PROTECT" | "WIDTH" => CalcResult::Error {
+                error: Error::VALUE,
+                origin: cell,
+                message: "info_type not implemented".to_string(),
+            },
+            "PREFIX" => {
+                if !matches!(self.evaluate_cell(reference), CalcResult::String(_)) {
+                    return CalcResult::String(String::new());
                 }
+                let style = match self.get_style_for_cell(
+                    reference.sheet,
+                    reference.row,
+                    reference.column,
+                ) {
+                    Ok(style) => style,
+                    Err(message) => {
+                        return CalcResult::Error {
+                            error: Error::VALUE,
+                            origin: cell,
+                            message,
+                        }
+                    }
+                };
+                let horizontal = style
+                    .alignment
+                    .map(|a| a.horizontal)
+                    .unwrap_or(crate::types::HorizontalAlignment::General);
+                let prefix = match horizontal {
+                    crate::types::HorizontalAlignment::Left
+                    | crate::types::HorizontalAlignment::General => "'",
+                    crate::types::HorizontalAlignment::Right => "\"",
+                    crate::types::HorizontalAlignment::Center => "^",
+                    crate::types::HorizontalAlignment::Fill => "\\",
+                    _ => "",
+                };
+                CalcResult::String(prefix.to_string())
             }
             "CONTENTS" => self.evaluate_cell(reference),
             "FILENAME" => {
@@ -532,5 +609,14 @@ impl<'a> Model<'a> {
                 message: "Invalid type_text".to_string(),
             },
         }
+    }
+}
+
+// SHEET and SHEETS resolve a name, a table or INDEX by the node itself, so a typed `@`
+// must not hide which one it is.
+fn without_implicit_intersection(node: &Node) -> &Node {
+    match node {
+        Node::ImplicitIntersection { child, .. } => child.as_ref(),
+        node => node,
     }
 }

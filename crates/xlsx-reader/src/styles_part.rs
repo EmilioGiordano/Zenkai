@@ -42,13 +42,15 @@ pub struct StyleAppendix {
     pub cell_xfs: String,
 }
 
+// `name` is the entry holding `STYLES_PART`, under whatever spelling the archive keeps it.
 pub(crate) fn style_counts<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    name: &str,
     meter: &CompressedMeter,
     budgets: &Budgets,
 ) -> Result<StyleCounts, ReadError> {
     let unreadable = |e: &dyn std::fmt::Display| ReadError::Unreadable(e.to_string());
-    let entry = archive.by_name(STYLES_PART).map_err(|e| unreadable(&e))?;
+    let entry = archive.by_name(name).map_err(|e| unreadable(&e))?;
     let bytes = read_entry(entry, meter, budgets)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| unreadable(&e))?;
     counts_of(text)

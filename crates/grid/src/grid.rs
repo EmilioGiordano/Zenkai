@@ -14,6 +14,7 @@ use crate::actions::*;
 use crate::autocomplete;
 use crate::cell_cache;
 use crate::center_runs::{RunRows, RunsWindow, StartedRun};
+use crate::editor_lines;
 use crate::fill_handle::{self, FillFeedback, FillGesture};
 use crate::filter_button::{self, FilterBar, Rect as ButtonRect};
 use crate::formula_refs;
@@ -899,7 +900,10 @@ impl Grid {
                 match direction {
                     Direction::Left => editor.caret = prev_boundary(&editor.text, editor.caret),
                     Direction::Right => editor.caret = next_boundary(&editor.text, editor.caret),
-                    Direction::Up | Direction::Down => {}
+                    Direction::Up | Direction::Down => {
+                        editor.caret =
+                            editor_lines::move_vertically(&editor.text, editor.caret, direction);
+                    }
                 }
                 cx.notify();
                 return;
@@ -1953,7 +1957,7 @@ impl Grid {
         self.merges.iter().find(|m| m.contains(pos)).copied()
     }
 
-    fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selection = Selection {
             active: CellPos::new(RowIdx::default(), ColIdx::default()),
             corner: CellPos::new(RowIdx::LAST, ColIdx::LAST),
@@ -1961,6 +1965,66 @@ impl Grid {
         self.clear_extra_ranges();
         cx.emit(GridEvent::SelectionChanged);
         cx.notify();
+    }
+
+    pub fn select_column(&mut self, cx: &mut Context<Self>) {
+        let col = self.selection.active.col;
+        self.selection = Selection {
+            active: CellPos::new(RowIdx::default(), col),
+            corner: CellPos::new(RowIdx::LAST, self.selection.corner.col),
+        };
+        self.clear_extra_ranges();
+        cx.emit(GridEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    pub fn select_row(&mut self, cx: &mut Context<Self>) {
+        let row = self.selection.active.row;
+        self.selection = Selection {
+            active: CellPos::new(row, ColIdx::default()),
+            corner: CellPos::new(self.selection.corner.row, ColIdx::LAST),
+        };
+        self.clear_extra_ranges();
+        cx.emit(GridEvent::SelectionChanged);
+        cx.notify();
+    }
+
+    pub fn insert_line_break(&mut self, cx: &mut Context<Self>) {
+        // Alt+Enter starts a new line inside the cell being edited.
+        if let Some(editor) = &mut self.editor {
+            editor.text.insert(editor.caret, '\n');
+            editor.caret += 1;
+            editor.point = None;
+            cx.emit(GridEvent::EditChanged);
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_reference(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        if let Some((text, caret)) = formula_refs::cycle_reference(&editor.text, editor.caret) {
+            editor.text = text;
+            editor.caret = caret;
+            editor.point = None;
+            cx.emit(GridEvent::EditChanged);
+            cx.notify();
+        }
+        true
+    }
+
+    pub fn edit_cell(&mut self, cx: &mut Context<Self>) {
+        match &mut self.editor {
+            Some(editor) => {
+                editor.mode = match editor.mode {
+                    EditMode::Enter => EditMode::Edit,
+                    EditMode::Edit => EditMode::Enter,
+                };
+                cx.notify();
+            }
+            None => cx.emit(GridEvent::EditRequested(self.selection.active)),
+        }
     }
 
     fn after_commit_move(&mut self, direction: Direction, cx: &mut Context<Self>) {
@@ -2224,6 +2288,7 @@ impl Render for Grid {
             )
             .on_action(cx.listener(|g, _: &RowStart, _, cx| g.row_start(false, cx)))
             .on_action(cx.listener(|g, _: &SelectRowStart, _, cx| g.row_start(true, cx)))
+            .on_action(cx.listener(|g, _: &ScrollToActive, _, cx| g.scroll_to_active(cx)))
             .on_action(cx.listener(|g, _: &SheetStart, _, cx| g.sheet_start(false, cx)))
             .on_action(cx.listener(|g, _: &SelectSheetStart, _, cx| g.sheet_start(true, cx)))
             .on_action(cx.listener(|g, _: &SheetEnd, _, cx| g.sheet_end(false, cx)))
@@ -2233,26 +2298,8 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &SelectPageDown, _, cx| g.page(true, true, cx)))
             .on_action(cx.listener(|g, _: &SelectPageUp, _, cx| g.page(false, true, cx)))
             .on_action(cx.listener(|g, _: &SelectAll, _, cx| g.select_all(cx)))
-            .on_action(cx.listener(|g, _: &SelectColumn, _, cx| {
-                let col = g.selection.active.col;
-                g.selection = Selection {
-                    active: CellPos::new(RowIdx::default(), col),
-                    corner: CellPos::new(RowIdx::LAST, g.selection.corner.col),
-                };
-                g.clear_extra_ranges();
-                cx.emit(GridEvent::SelectionChanged);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|g, _: &SelectRow, _, cx| {
-                let row = g.selection.active.row;
-                g.selection = Selection {
-                    active: CellPos::new(row, ColIdx::default()),
-                    corner: CellPos::new(g.selection.corner.row, ColIdx::LAST),
-                };
-                g.clear_extra_ranges();
-                cx.emit(GridEvent::SelectionChanged);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|g, _: &SelectColumn, _, cx| g.select_column(cx)))
+            .on_action(cx.listener(|g, _: &SelectRow, _, cx| g.select_row(cx)))
             .on_action(cx.listener(|g, _: &ConfirmInSelection, _, cx| {
                 // Excel's Ctrl+Enter: the entry goes into every selected cell and the
                 // selection stays.
@@ -2269,42 +2316,14 @@ impl Render for Grid {
                 cx.emit(GridEvent::EditChanged);
                 cx.notify();
             }))
-            .on_action(cx.listener(|g, _: &InsertLineBreak, _, cx| {
-                // Alt+Enter starts a new line inside the cell being edited.
-                if let Some(editor) = &mut g.editor {
-                    editor.text.insert(editor.caret, '\n');
-                    editor.caret += 1;
-                    editor.point = None;
-                    cx.emit(GridEvent::EditChanged);
-                    cx.notify();
-                }
-            }))
+            .on_action(cx.listener(|g, _: &InsertLineBreak, _, cx| g.insert_line_break(cx)))
             .on_action(cx.listener(|g, _: &CycleReference, _, cx| {
                 // Outside the editor F4 is Excel's "repeat", which the app handles.
-                let Some(editor) = &mut g.editor else {
+                if !g.cycle_reference(cx) {
                     cx.propagate();
-                    return;
-                };
-                if let Some((text, caret)) =
-                    formula_refs::cycle_reference(&editor.text, editor.caret)
-                {
-                    editor.text = text;
-                    editor.caret = caret;
-                    editor.point = None;
-                    cx.emit(GridEvent::EditChanged);
-                    cx.notify();
                 }
             }))
-            .on_action(cx.listener(|g, _: &EditCell, _, cx| match &mut g.editor {
-                Some(editor) => {
-                    editor.mode = match editor.mode {
-                        EditMode::Enter => EditMode::Edit,
-                        EditMode::Edit => EditMode::Enter,
-                    };
-                    cx.notify();
-                }
-                None => cx.emit(GridEvent::EditRequested(g.selection.active)),
-            }))
+            .on_action(cx.listener(|g, _: &EditCell, _, cx| g.edit_cell(cx)))
             .on_action(cx.listener(|g, _: &ConfirmDown, _, cx| g.confirm(Direction::Down, cx)))
             .on_action(cx.listener(|g, _: &ConfirmUp, _, cx| g.confirm(Direction::Up, cx)))
             .on_action(cx.listener(|g, _: &ConfirmRight, _, cx| g.confirm(Direction::Right, cx)))
@@ -2500,6 +2519,13 @@ impl Grid {
         let target = CellPos::new(moving.row, ColIdx::default());
         let selection = moved_selection(self.selection, extend, target);
         self.select(selection.active, selection.corner, cx);
+    }
+
+    pub fn scroll_to_active(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.scroll_into_view(self.selection.active, cx);
     }
 
     fn sheet_start(&mut self, extend: bool, cx: &mut Context<Self>) {
