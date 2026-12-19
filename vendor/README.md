@@ -1135,6 +1135,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
   (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
   as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+- A typed formula that gives one value through `INDIRECT`, `INDEX`, `CELL` or `INFO` is
+  stored, and saved to xlsx, as a plain formula, as Excel saves it, instead of a one-cell
+  dynamic array (`cm="1"`, `t="array"`). `INDIRECT` of a bare A1 address such as `"B2"`
+  gets the new `StaticResult::SingleCell`: it never spills, but a scalar argument still
+  takes it through an implicit intersection, so the xlsx import adds the same `@` as
+  before. `INDEX` is `Scalar` when no index can pick a whole row or column of more than
+  one cell (a number from 1, `MATCH` or `XMATCH`, or a side of one cell), `CELL` always,
+  and `INFO` for a literal other than IronCalc's `"TIMEZONES"`; the import no longer adds
+  `@` to those. `StaticResult::may_spill` makes the choice in `store_formula`,
+  `store_formula_known` and `fill_formula` (`src/expressions/parser/static_analysis.rs`,
+  `src/model.rs`, `src/user_model/fill_formula.rs`). Applies on top of the XLOOKUP patch,
+  whose span helpers it uses, and the `fill_formula` patch; its tests use
+  `Cell::dynamic_range` from the `CellStore` patch. Tests: `src/test/test_typed_formula_kind.rs`,
+  `one_cell_reference_and_information_functions` in
+  `src/expressions/parser/tests/test_add_implicit_intersection.rs`, `cell_is_a_plain_formula`
+  in `src/test/test_cell.rs`, and in `ironcalc`
+  `typed_formulas_that_give_one_value_are_written_as_plain_formulas` in
+  `src/export/test/test_export.rs`. `imported_intersection_over_a_value_is_that_value` now
+  reads its row from a cell, since the import no longer adds `@` over `INDEX(A1:A5,2)`.
 - Implicit intersection (`@`, which an xlsx import adds to `INDIRECT` and other scalar
   arguments) over a reference on another sheet takes the cell of that sheet at the
   formula's row or column, as Excel does, instead of `#VALUE!`; a single cell is that

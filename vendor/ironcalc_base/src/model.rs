@@ -2905,7 +2905,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = static_result.may_spill();
         let found = self
             .workbook
             .worksheet(sheet)?
@@ -2933,7 +2933,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = static_result.may_spill();
         let found = {
             let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
             if usize::try_from(hint)
