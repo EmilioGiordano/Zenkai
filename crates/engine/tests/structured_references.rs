@@ -151,10 +151,22 @@ fn unreadable_references_to_a_table_named_like_a_cell_keep_their_text() {
     let path = dir.path().join("table.xlsx");
     table_book(&path, "Tbl1");
     let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
-    for formula in ["=SUM(Tbl1[])", "=SUM(A1[])", "=SUM(tbl1[qty])"] {
+    for formula in ["=SUM(Tbl1[])", "=SUM(A1[])", "=SUM(Tbl1[Missing])"] {
         book.set_input(SHEET, at("G1"), formula).unwrap();
         assert_eq!(book.input(SHEET, at("G1")), formula);
     }
+}
+
+// Excel ignores case in a table and column name and writes the table's own back.
+#[test]
+fn names_typed_in_any_case_are_saved_in_the_tables_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("G1"), "=sum(tbl1[qty])").unwrap();
+    assert_eq!(book.input(SHEET, at("G1")), "=SUM(Tbl1[Qty])");
+    assert_eq!(book.cell(SHEET, at("G1")).text, "36");
 }
 
 // Every form typed next to the table, and the file's own formula in a row written again,
