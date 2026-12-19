@@ -370,11 +370,10 @@ impl<'a> Parser<'a> {
         self.expecting_here = vec![ExpectedTokens::Range, ExpectedTokens::Other];
         self.trailing_name = None;
         let node = self.parse_expr();
-        // R1C1 text is a stored formula, written whole. Text left after the expression means
-        // it was kept as the file wrote it because it did not parse (`Table[Column]`, say),
-        // and reading only its start would give another formula.
-        if self.lexer.is_a1_mode()
-            || matches!(node, Node::ParseErrorKind { .. })
+        // Text left after the expression makes the whole formula a parse error: reading only
+        // its start would store or evaluate another formula, like `A1` for a typed `A1;B1`
+        // or `Missing` for a stored `Missing[Qty]`.
+        if matches!(node, Node::ParseErrorKind { .. })
             || matches!(self.lexer.peek_token(), TokenType::EOF)
         {
             return node;
