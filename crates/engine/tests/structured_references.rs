@@ -297,3 +297,35 @@ fn a_patch_save_that_drops_the_table_writes_ranges() {
         .unwrap();
     assert!(!sheet.contains("tableParts"), "{sheet}");
 }
+
+// Excel saves a formula over a table without a totals row as it was written, #REF! included.
+#[test]
+fn fast_reader_saves_a_reference_to_missing_totals_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    let typed = [
+        ("F1", "SUM(Tbl1[#Totals])"),
+        ("F2", "SUM(Tbl1[[#Totals],[Qty]])"),
+    ];
+    for (cell, formula) in typed {
+        book.set_input(SHEET, at(cell), &format!("={formula}"))
+            .unwrap();
+        assert_eq!(book.cell(SHEET, at(cell)).text, "#REF!", "{cell}");
+    }
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    for (cell, formula) in typed {
+        let element = cell_element(&saved, cell);
+        assert!(element.contains(&format!("<f>{formula}</f>")), "{element}");
+        assert!(element.contains("#REF!"), "{element}");
+    }
+
+    let mut reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
+    for (cell, formula) in typed {
+        assert_eq!(reopened.input(SHEET, at(cell)), format!("={formula}"));
+        assert_eq!(reopened.cell(SHEET, at(cell)).text, "#REF!", "{cell}");
+    }
+}
