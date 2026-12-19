@@ -195,6 +195,10 @@ fn write_table_book(path: &Path) {
         vec!["=COUNTA(Grid[Item])".to_string()],
         vec!["=SUM(Grid[Qty])".to_string()],
         vec!["=SUM(Grid[[#Totals],[Qty]])".to_string()],
+        vec!["=COUNTA(Grid[#All])".to_string()],
+        vec!["=COUNTA(Grid[#Data])".to_string()],
+        vec!["=SUM(Grid[#Totals])".to_string()],
+        vec!["=SUM(Grid[Amt])".to_string()],
     ];
     book.set_inputs(sheet, CellPos::parse_a1("A1").unwrap(), &named)
         .unwrap();
@@ -347,6 +351,20 @@ fn verify_cells_read_as_after_a_load(book: &Workbook, dir: &Path) -> Result<(), 
             let at = CellPos::new(RowIdx::new(row).unwrap(), ColIdx::new(col).unwrap());
             prop_assert_eq!(book.input(sheet, at), loaded.input(sheet, at), "{:?}", at);
             prop_assert_eq!(book.cell(sheet, at), loaded.cell(sheet, at), "{:?}", at);
+        }
+    }
+    Ok(())
+}
+
+// While the table survives every edit, the formulas naming it keep their structured text, as
+// in Excel: none reads it as a range written out, which is always absolute.
+fn verify_formulas_keep_naming_the_table(book: &Workbook) -> Result<(), TestCaseError> {
+    let sheet = SheetId(0);
+    for row in 0..40 {
+        for col in 0..16 {
+            let at = CellPos::new(RowIdx::new(row).unwrap(), ColIdx::new(col).unwrap());
+            let input = book.input(sheet, at);
+            prop_assert!(!input.contains('$'), "{:?} holds {}", at, input);
         }
     }
     Ok(())
@@ -526,6 +544,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
                 }
 
                 verify_cells_read_as_after_a_load(&book, dir.path())?;
+                verify_formulas_keep_naming_the_table(&book)?;
                 verify_saved_matches_model(&book, &path, SaveTarget::Document, history.last())
             },
         )
