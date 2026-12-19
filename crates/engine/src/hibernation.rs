@@ -25,7 +25,7 @@ use crate::workbook::{LANGUAGE, Workbook, evaluated_user_model};
 // a dump is no bigger than the memory it frees. The sum rounded up leaves a margin.
 pub const MAX_DUMP_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x01";
+const MAGIC: [u8; 8] = *b"ZKHIB\0\0\x02";
 const LENGTH_BYTES: usize = 8;
 const CHECKSUM_BYTES: usize = 4;
 const HEADER_BYTES: usize = MAGIC.len() + LENGTH_BYTES + CHECKSUM_BYTES;
@@ -318,6 +318,20 @@ mod tests {
         assert!(matches!(error, EngineError::TooLarge(_)), "{error}");
         assert!(!refused.exists());
         assert!(matches!(read_dump(&path, 63), Err(EngineError::BadDump(_))));
+    }
+
+    #[test]
+    fn a_dump_of_the_layout_before_rows_knew_their_height_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dump_in(dir.path(), b"some cells");
+        let mut bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes[MAGIC.len() - 1], 2);
+        bytes[MAGIC.len() - 1] = 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            read_dump(&path, MAX_DUMP_BYTES),
+            Err(EngineError::BadDump(_))
+        ));
     }
 
     #[test]
