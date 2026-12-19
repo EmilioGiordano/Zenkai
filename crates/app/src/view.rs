@@ -32,6 +32,8 @@ mod agent_chip;
 mod agent_files;
 mod agent_review;
 #[cfg(test)]
+mod alignment_paths;
+#[cfg(test)]
 mod announced_paths;
 mod areas;
 mod chat_dock;
