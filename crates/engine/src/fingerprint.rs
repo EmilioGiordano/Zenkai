@@ -14,6 +14,7 @@ use ironcalc::base::types::{
 
 use crate::error::EngineError;
 use crate::row_split::{Formulas, over_formulas, over_rows};
+use crate::sheet_notes::Notes;
 use crate::sheet_settings::SheetSettings;
 
 // Rows are compared in blocks this tall, so a save can tell which rows changed.
@@ -34,6 +35,9 @@ pub(crate) struct SheetPrint {
     dynamic_arrays: DynamicArrays,
     // Kept out of the hash: an insert undone before a save leaves the part as it was.
     moves: u64,
+    // Where the sheet's notes stand (`Notes::print`), so a save writes their parts again
+    // only when the file holds them elsewhere.
+    notes: Option<u64>,
 }
 
 // What IronCalc's `Worksheet::dimension` reports, found in the pass that hashes the rows
@@ -116,6 +120,10 @@ impl SheetPrint {
     // holds beyond the model (validations, hyperlinks, drawings) and a copy would keep.
     pub(crate) fn moved_since(&self, saved: &SheetPrint) -> bool {
         self.moves != saved.moves
+    }
+
+    pub(crate) fn notes_moved_since(&self, saved: &SheetPrint) -> bool {
+        self.notes != saved.notes
     }
 
     pub(crate) fn row_blocks(&self) -> Option<&[u64]> {
@@ -422,6 +430,9 @@ pub(crate) fn sheet_print(
         bounds: used_bounds(row_reach, column_reach),
         dynamic_arrays,
         moves,
+        notes: settings
+            .and_then(|settings| settings.elements.notes())
+            .map(Notes::print),
     })
 }
 

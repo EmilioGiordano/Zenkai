@@ -283,6 +283,44 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Opening a CSV, columns can be set to Text, and columns with leading zeros or more than 15
   digits are set to Text by themselves, so IDs stay exactly as written
   ([#333](https://github.com/EmilioGiordano/Zenkai/issues/333)).
+- AutoFilter: Ctrl+Shift+L (Cmd+Shift+F on macOS) and Data > Filter in the command palette turn
+  filter buttons on the header row of the current region or the selection. Each button opens a
+  list of the column's values with search, Select All, Sort A to Z and Z to A, and Clear filter;
+  filtered rows hide, row numbers turn blue and the status bar says "N of M records found".
+  Typing, Delete, Fill, Copy, Cut, single-value Paste and the status bar totals touch the
+  visible rows only, and pasting several rows into hidden ones is refused. A filter made in
+  Excel opens filtered and is kept when the file is saved
+  ([#340](https://github.com/EmilioGiordano/Zenkai/issues/340)).
+- Ctrl+Shift+L now filters while the grid has the focus, so the agent chat also answers to
+  the new Ctrl+Alt+J in every context; Ctrl+Shift+L still focuses the chat anywhere outside
+  the grid ([#340](https://github.com/EmilioGiordano/Zenkai/issues/340)).
+- Remove duplicates… (command palette, cell and header menus) deletes the rows of a table
+  that repeat the checked columns, as Excel's Data > Remove Duplicates does: the first row
+  is kept, the rows below move up, and the comparison is by the values shown, ignoring case.
+  A dialog picks the columns and whether the first row is a header, data next to a
+  selection asks first, and it is one undo step that says how many rows went and how many
+  remain ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362)).
+- Running Row height… or Column width… (and every other dialog-opening command) from the
+  command palette closes the palette as the dialog opens, so the dialog keeps the
+  focus and Esc or the next click no longer lands on a stale palette
+  ([#370](https://github.com/EmilioGiordano/Zenkai/issues/370),
+  [#387](https://github.com/EmilioGiordano/Zenkai/issues/387)).
+- Every edit's undo step is kept in memory once instead of twice, so a large Format Painter
+  paint or Remove Duplicates no longer holds a second copy of its changes for as long as the
+  workbook is open ([#376](https://github.com/EmilioGiordano/Zenkai/issues/376)).
+- Align top, Align middle and Align bottom join the toolbar next to the horizontal ones,
+  and Shrink to fit scales the text down to the cell width instead of overflowing into the
+  neighbour or showing `####`. Both save to the file, undo in one step and repeat with F4;
+  Wrap and Shrink exclude each other, and vertical Justify and Distributed from a file keep
+  working with no button pressed
+  ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382)).
+- Inserting or deleting rows or columns on a sheet whose relationships hold only notes keeps
+  them: each note, with its threaded comment and replies, moves with its cell as in Excel
+  instead of being dropped on the next save. A note whose cell is deleted goes with it, with
+  no warning, and Undo brings it back. A moved note shows at Excel's default size and
+  position. Notes beside pictures, charts, tables or links, or in parts Zenkai cannot read with
+  certainty, are still dropped and reported
+  ([#247](https://github.com/EmilioGiordano/Zenkai/issues/247)).
 - Formula AutoComplete offers every function Zenkai calculates, such as `TEXTBEFORE` and
   `REGEXEXTRACT` ([#336](https://github.com/EmilioGiordano/Zenkai/issues/336)).
 - The toolbar moves what does not fit into a More menu instead of cutting it off

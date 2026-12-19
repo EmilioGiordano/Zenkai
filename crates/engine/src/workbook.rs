@@ -1825,9 +1825,9 @@ impl Workbook {
         self.model.sheet_key(sheet.0)
     }
 
-    fn rows_moved(&mut self, sheet: SheetId, from: RowIdx) {
+    fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
-            self.carried.rows_moved(id, from.get() + 1);
+            self.carried.lines_moved(id, op);
         }
     }
 
@@ -1879,14 +1879,7 @@ impl Workbook {
         self.carried.history_replayed(sheet_ids);
     }
 
-    fn columns_moved(&mut self, sheet: SheetId, from: ColIdx) {
-        if let Some(id) = self.sheet_key(sheet) {
-            self.carried.columns_moved(id, u32::from(from.get()) + 1);
-        }
-    }
-
-    // Called after `rows_moved` or `columns_moved`, which take the sheet's elements as they
-    // were.
+    // Called after `lines_moved`, which takes the sheet's elements as they were.
     fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet)
             && Arc::make_mut(&mut self.ignored).lines_moved(id, op, self.model.undo_depth())
@@ -3438,7 +3431,7 @@ impl Engine for Workbook {
             count: count.unsigned_abs(),
         };
         self.log_lines(sheet, op);
-        self.rows_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
@@ -3455,7 +3448,7 @@ impl Engine for Workbook {
             count: count.unsigned_abs(),
         };
         self.log_lines(sheet, op);
-        self.rows_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
@@ -3476,7 +3469,7 @@ impl Engine for Workbook {
             count: u32::from(count),
         };
         self.log_lines(sheet, op);
-        self.columns_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
@@ -3507,7 +3500,7 @@ impl Engine for Workbook {
             count: u32::from(count),
         };
         self.log_lines(sheet, op);
-        self.columns_moved(sheet, at);
+        self.lines_moved(sheet, op);
         self.shift_ignores(sheet, op);
         Ok(())
     }
