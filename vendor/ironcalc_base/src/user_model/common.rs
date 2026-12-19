@@ -11,7 +11,10 @@ use crate::{
         LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
     },
     expressions::{
-        parser::{structured_reference::has_structured_reference, CompletionContext},
+        parser::{
+            structured_reference::{names_table, TableMoves},
+            CompletionContext,
+        },
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
@@ -19,8 +22,8 @@ use crate::{
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
-        VerticalAlignment, Workbook,
+        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Table,
+        Theme, VerticalAlignment, Workbook,
     },
 };
 
@@ -280,6 +283,10 @@ pub struct UserModel<'a> {
 struct EditGroup {
     diffs: DiffList,
     was_paused: bool,
+    // Set by [UserModel::evaluate] while the group is open.
+    evaluated: bool,
+    // What was left to evaluate when the group began; empty unless evaluation was paused.
+    pending_at_begin: PendingRecalculation,
 }
 
 /// Given the index of the currently selected sheet, returns the index that same
@@ -656,13 +663,16 @@ impl<'a> UserModel<'a> {
         self.edit_group = Some(EditGroup {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
+            evaluated: false,
+            pending_at_begin: self.pending_recalculation.clone(),
         });
         self.pause_evaluation = true;
         Ok(())
     }
 
     /// Ends the group started by [UserModel::begin_edit_group]. What was edited before an
-    /// error is kept, as one undo step.
+    /// error is kept, as one undo step. A group evaluated with [UserModel::evaluate] after
+    /// its last edit is not evaluated again.
     pub fn end_edit_group(&mut self) -> Result<(), String> {
         let Some(group) = self.edit_group.take() else {
             return Err("No edit group is open".to_string());
@@ -672,8 +682,31 @@ impl<'a> UserModel<'a> {
             self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
-        self.evaluate_if_not_paused();
+        if !(group.evaluated && self.pending_recalculation.is_nothing()) {
+            self.evaluate_if_not_paused();
+        }
         Ok(())
+    }
+
+    /// Ends the group started by [UserModel::begin_edit_group] by taking back what was edited
+    /// in it. Nothing is recorded, so the undo and redo lists are left as they were.
+    pub fn abandon_edit_group(&mut self) -> Result<(), String> {
+        let Some(group) = self.edit_group.take() else {
+            return Err("No edit group is open".to_string());
+        };
+        self.pause_evaluation = true;
+        let undone = self.apply_undo_diff_list(&group.diffs);
+        self.pause_evaluation = group.was_paused;
+        // Nothing was evaluated and no cell changed, so every result, those of the rules
+        // included, is still the one for the restored model.
+        if !group.evaluated && self.pending_recalculation.changes_no_cell() {
+            self.pending_recalculation = group.pending_at_begin;
+            if self.pending_recalculation.is_nothing() {
+                return undone;
+            }
+        }
+        self.evaluate_if_not_paused();
+        undone
     }
 
     /// Pauses automatic evaluation.
@@ -707,6 +740,9 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        if let Some(group) = &mut self.edit_group {
+            group.evaluated = true;
+        }
         match std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
@@ -839,19 +875,19 @@ impl<'a> UserModel<'a> {
         let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
             .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
-            let old_row = self
+            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+            let changes = self
                 .model
                 .workbook
                 .worksheet(sheet)?
-                .row_entry(row)
-                .cloned();
-            diff_list.push(Diff::SetRowHeight {
-                sheet,
-                row,
-                new_value: cell_height,
-                old_value: old_row,
-            });
-            self.model.set_row_height(sheet, row, cell_height)?;
+                .plan_row_heights(&[(row, cell_height)], false);
+            if !changes.is_empty() {
+                self.model
+                    .workbook
+                    .worksheet_mut(sheet)?
+                    .apply_row_changes(&changes, false);
+                diff_list.push(Diff::SetRowEntries { sheet, changes });
+            }
         }
 
         self.push_diff_list(diff_list);
@@ -958,11 +994,23 @@ impl<'a> UserModel<'a> {
     /// * [Model::delete_sheet]
     pub fn delete_sheet(&mut self, sheet: u32) -> Result<(), String> {
         let worksheet = self.model.workbook.worksheet(sheet)?;
-
-        self.push_diff_list(vec![Diff::DeleteSheet {
+        // Formulas naming a table of the sheet read #REF! once it is gone, and a row or
+        // column edit then writes them so; undo gives them back as they were.
+        let tables = self.model.parser_tables();
+        let restored = self.formulas_naming_tables(
+            &|name| {
+                tables
+                    .get(name)
+                    .is_some_and(|table| table.sheet_name == worksheet.name)
+            },
+            None,
+        );
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteSheet {
             sheet,
             old_data: Box::new(worksheet.clone()),
-        }]);
+        });
+        self.push_diff_list(diff_list);
 
         let sheet_count = self.model.workbook.worksheets.len() as u32;
         // If we are deleting the last sheet we need to change the selected sheet
@@ -1092,14 +1140,24 @@ impl<'a> UserModel<'a> {
     // The step that gives back, on undo, every formula holding a structured reference as it
     // is now, before a row or column edit rewrites some of them as ranges.
     fn structured_formulas(&self) -> Result<Option<Diff>, String> {
+        Ok(self.formulas_naming_tables(&|_| true, self.model.table_moves.clone()))
+    }
+
+    // As `structured_formulas`, for the formulas naming a table `names` accepts. Redo hands
+    // `table_moves` to the edit the step precedes.
+    fn formulas_naming_tables(
+        &self,
+        names: &dyn Fn(&str) -> bool,
+        table_moves: Option<TableMoves>,
+    ) -> Option<Diff> {
         if self.model.workbook.tables.is_empty() {
-            return Ok(None);
+            return None;
         }
         let mut formulas = Vec::new();
         for (index, worksheet) in self.model.workbook.worksheets.iter().enumerate() {
             let structured: Vec<bool> = self.model.parsed_formulas[index]
                 .iter()
-                .map(|(node, _)| has_structured_reference(node))
+                .map(|(node, _)| names_table(node, names))
                 .collect();
             if !structured.contains(&true) {
                 continue;
@@ -1113,26 +1171,33 @@ impl<'a> UserModel<'a> {
                 if !holds_one {
                     continue;
                 }
-                if let Some(formula) = self.model.get_cell_formula(sheet, row, column)? {
+                let stored = cell
+                    .get_formula()
+                    .and_then(|f| worksheet.shared_formulas.get(f as usize));
+                if let Some(formula) = stored {
                     formulas.push(KeptFormula {
                         sheet,
                         row,
                         column,
-                        formula,
+                        formula: formula.clone(),
                     });
                 }
             }
         }
-        Ok((!formulas.is_empty()).then_some(Diff::RestoreFormulas { formulas }))
+        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+            formulas,
+            table_moves,
+        })
     }
 
-    // Writes each kept formula back into its cell, which keeps its style and kind.
+    // Writes each kept formula back into its cell, which keeps its style and kind. It is
+    // stored as it was, not read again: a table the edit dropped may only come back to the
+    // parser once the whole step is undone.
     pub(crate) fn restore_formulas(&mut self, formulas: &[KeptFormula]) -> Result<(), String> {
         for kept in formulas {
-            let body = kept.formula.strip_prefix('=').unwrap_or(&kept.formula);
-            let (index, _) = self
+            let index = self
                 .model
-                .store_formula(kept.sheet, kept.row, kept.column, body)?;
+                .store_internal_formula(kept.sheet, &kept.formula)?;
             if let Some(cell) = self
                 .model
                 .workbook
@@ -2510,6 +2575,21 @@ impl<'a> UserModel<'a> {
     /// [UserModel::set_rows_height], in one pass and one diff. The per-row setters scan the
     /// entries for every row.
     pub fn set_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, true)
+    }
+
+    /// Like [UserModel::set_row_heights] for the heights the content needs: the rows are not
+    /// marked as set by hand, and a row that is, or is hidden, keeps its height.
+    pub fn fit_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, false)
+    }
+
+    fn change_row_heights(
+        &mut self,
+        sheet: u32,
+        heights: &[(i32, f64)],
+        by_hand: bool,
+    ) -> Result<(), String> {
         if heights
             .iter()
             .any(|(_, height)| !height.is_finite() || *height < 0.0)
@@ -2520,7 +2600,7 @@ impl<'a> UserModel<'a> {
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_row_heights(heights);
+            .plan_row_heights(heights, by_hand);
         self.apply_row_changes(sheet, changes, None)
     }
 
@@ -2769,7 +2849,7 @@ impl<'a> UserModel<'a> {
         let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
         let mut flipped = Vec::new();
         let mut created = Vec::new();
-        for (row, hidden) in wanted {
+        for (&row, &hidden) in &wanted {
             match current.get(&row) {
                 Some(now) if *now != hidden => flipped.push(row),
                 None if hidden => {
@@ -2787,10 +2867,13 @@ impl<'a> UserModel<'a> {
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         worksheet.add_default_rows(&created);
         worksheet.flip_rows_hidden(&flipped);
+        let shown: Vec<i32> = flipped.iter().copied().filter(|row| !wanted[row]).collect();
+        let dropped = worksheet.drop_bare_rows(&shown);
         self.push_diff_list(vec![Diff::FlipRowsHidden {
             sheet,
             rows: flipped,
             created,
+            dropped,
         }]);
         // SUBTOTAL skips hidden rows, as Excel's does.
         self.evaluate_if_not_paused();
@@ -2839,10 +2922,12 @@ impl<'a> UserModel<'a> {
             .collect();
         if !rows.is_empty() {
             worksheet.flip_rows_hidden(&rows);
+            let dropped = worksheet.drop_bare_rows(&rows);
             diff_list.push(Diff::FlipRowsHidden {
                 sheet,
                 rows,
                 created: Vec::new(),
+                dropped,
             });
         }
         Ok(())
@@ -3086,6 +3171,49 @@ impl<'a> UserModel<'a> {
         }];
         self.push_diff_list(diff_list);
         self.model.set_timezone(timezone)
+    }
+
+    /// Hands the next row or column insert or delete the tables it carries along. Redo of that
+    /// edit carries them again.
+    ///
+    /// See also:
+    /// * [Model::carry_tables]
+    pub fn carry_tables(&mut self, table_moves: TableMoves) {
+        self.model.carry_tables(table_moves);
+    }
+
+    /// Replaces the table definitions the formula parser resolves structured references against
+    /// without changing `workbook.tables`, parses again the formulas that may read them
+    /// otherwise, and evaluates what depends on those, unless evaluation is paused.
+    ///
+    /// See also:
+    /// * [Model::set_parser_tables]
+    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        let reparsed = self.model.set_parser_tables(tables);
+        self.evaluate_reparsed(&reparsed);
+    }
+
+    /// As [UserModel::set_parser_tables], first writing the formulas that name a table
+    /// `tables` drops as the ranges they read.
+    ///
+    /// See also:
+    /// * [Model::set_parser_tables_keeping_dropped_reads]
+    pub fn set_parser_tables_keeping_dropped_reads(&mut self, tables: HashMap<String, Table>) {
+        let reparsed = self.model.set_parser_tables_keeping_dropped_reads(tables);
+        self.evaluate_reparsed(&reparsed);
+    }
+
+    // Only the cells holding the formulas parsed again changed; a pending evaluation of the
+    // whole workbook covers them already.
+    fn evaluate_reparsed(&mut self, reparsed: &[(u32, Vec<i32>)]) {
+        if reparsed.is_empty() {
+            return;
+        }
+        if !matches!(self.pending_recalculation, PendingRecalculation::Workbook) {
+            let cells = self.model.cells_with_formulas(reparsed);
+            self.pending_recalculation.add_cells(cells);
+        }
+        self.evaluate_if_not_paused();
     }
 
     /// Sets the locale for the model

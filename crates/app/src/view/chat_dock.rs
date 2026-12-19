@@ -55,7 +55,8 @@ impl Workspace {
             root, cx;
             Open, NewWorkbook, NextDocument, PreviousDocument, ReopenClosedDocument,
             NextSheet, PreviousSheet, NewSheet, DuplicateSheet, DeleteSheet, RenameSheet,
-            MoveSheetLeft, MoveSheetRight, TabColor, HideSheet, UnhideSheet, Find, Replace, GoTo,
+            MoveSheetLeft, MoveSheetRight, MoveOrCopySheet, TabColor, HideSheet, UnhideSheet, Find,
+            Replace, GoTo,
             SelectPrecedents, SelectDependents,
             GenerateData, InsertChart, RemoveDuplicates,
             ToggleFormulas, ToggleGridlines, ToggleHeadings, ToggleFormulaBar, ZoomIn, ZoomOut,
@@ -140,7 +141,11 @@ impl Workspace {
         }
     }
 
-    fn chat_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChatPanel> {
+    pub(super) fn chat_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChatPanel> {
         if let Some(panel) = &self.chat.panel {
             return panel.clone();
         }

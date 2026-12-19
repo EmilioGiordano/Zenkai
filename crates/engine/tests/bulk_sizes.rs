@@ -54,9 +54,12 @@ fn heights(book: &Workbook) -> Vec<(u32, f32)> {
 
 // A row with an entry of its own that no size was set on, such as the file's automatic ones.
 fn give_an_automatic_entry(book: &mut Workbook, index: i64) {
-    let range = Range::single(CellPos::new(row(index), column(0)));
-    book.set_rows_hidden(SHEET, range, true).unwrap();
-    book.set_rows_hidden(SHEET, range, false).unwrap();
+    let range = Range::new(
+        CellPos::new(row(index), column(0)),
+        CellPos::new(row(index), ColIdx::LAST),
+    );
+    book.apply_style(SHEET, range, StyleChange::Bold(true))
+        .unwrap();
 }
 
 #[test]
@@ -224,6 +227,47 @@ fn an_empty_list_of_sizes_changes_nothing_and_does_not_count_as_formatting() {
     assert_eq!(book.format_edits(), before);
     book.set_row_heights(SHEET, &[(row(1), 30.0)]).unwrap();
     assert_ne!(book.format_edits(), before);
+}
+
+#[test]
+fn a_fitted_row_shows_its_height_without_being_set_by_hand() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.fit_row_heights(SHEET, &[(row(1), 60.0)]).unwrap();
+    assert_eq!(book.sizes(SHEET).rows, [(row(1), 60.0)]);
+    let size = book.row_sizes(SHEET, &[row(1)])[0];
+    assert_eq!((size.pixels, size.own), (60.0, false));
+    book.fit_row_heights(SHEET, &[(row(1), 80.0)]).unwrap();
+    assert_eq!(book.sizes(SHEET).rows, [(row(1), 80.0)]);
+    book.undo().unwrap();
+    assert_eq!(book.sizes(SHEET).rows, [(row(1), 60.0)]);
+    book.undo().unwrap();
+    assert!(book.sizes(SHEET).rows.is_empty());
+}
+
+#[test]
+fn a_fitted_height_never_changes_a_row_set_by_hand_or_hidden() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_row_height(SHEET, row(0), 30.0).unwrap();
+    let hidden = Range::parse_a1("A3:A3").unwrap();
+    book.set_rows_hidden(SHEET, hidden, true).unwrap();
+    let before = book.sizes(SHEET);
+    book.fit_row_heights(SHEET, &[(row(0), 90.0), (row(2), 90.0)])
+        .unwrap();
+    assert_eq!(book.sizes(SHEET), before);
+    assert!(book.row_sizes(SHEET, &[row(0)])[0].own);
+}
+
+#[test]
+fn a_fitted_row_is_saved_without_the_custom_height_flag_and_read_back_fitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fitted.xlsx");
+    let mut book = Workbook::new_empty().unwrap();
+    book.fit_row_heights(SHEET, &[(row(1), 60.0)]).unwrap();
+    let xml = sheet_xml(&book, &path);
+    assert!(xml.contains(r#"customHeight="0""#), "{xml}");
+    let reopened = zenkai_engine::open_xlsx(&path).unwrap().workbook;
+    let size = reopened.row_sizes(SHEET, &[row(1)])[0];
+    assert_eq!((size.pixels, size.own), (60.0, false));
 }
 
 #[test]

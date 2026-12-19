@@ -379,6 +379,10 @@ impl<'a> Parser<'a> {
         self.defined_names = defined_names;
     }
 
+    pub fn tables(&self) -> &HashMap<String, Table> {
+        &self.tables
+    }
+
     pub fn set_tables(&mut self, tables: HashMap<String, Table>) {
         self.tables = tables;
     }
@@ -389,7 +393,21 @@ impl<'a> Parser<'a> {
         // At the top level a formula may start with an expression or a range.
         self.expecting_here = vec![ExpectedTokens::Range, ExpectedTokens::Other];
         self.trailing_name = None;
-        self.parse_expr()
+        let node = self.parse_expr();
+        // Text left after the expression makes the whole formula a parse error: reading only
+        // its start would store or evaluate another formula, like `A1` for a typed `A1;B1`
+        // or `Missing` for a stored `Missing[Qty]`.
+        if matches!(node, Node::ParseErrorKind { .. })
+            || matches!(self.lexer.peek_token(), TokenType::EOF)
+        {
+            return node;
+        }
+        Node::ParseErrorKind {
+            formula: self.lexer.get_formula(),
+            expecting: vec![ExpectedTokens::Other],
+            position: self.lexer.get_position() as usize,
+            message: "Unexpected text after the formula".to_string(),
+        }
     }
 
     /// Parses `formula` up to `cursor` (a char offset) and reports what the

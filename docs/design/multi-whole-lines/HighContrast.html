@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Several whole columns and rows (Zenkai High Contrast)</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px 24px 32px;background:#0c0c0d;color:#d6d6d8;font:13px 'IBM Plex Sans',system-ui,'Segoe UI',sans-serif}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:13px;font-weight:600;margin:24px 0 8px;color:#e4e4e6}
+p.sub{margin:0 0 14px;color:#a3a5ab;font-size:12px;max-width:1040px;line-height:1.5}
+code{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.t-hc{--bg:#000000;--bar:#000000;--on:#ffffff;--text:#ffffff;--muted:#ffffff;--hdrt:#ffffff;--line:#ffffff;--grid:#999999;--accent:#ffff00;--fill:rgba(255,255,0,.3);--ring:#ffff00;--ctl:#ffffff;--hair:#ffffff;--field:#000000;--prim:#ffff00;--onprim:#000000;--shadow:none}
+.win{box-sizing:content-box;display:flex;flex-direction:column;position:relative;background:var(--bg);color:var(--text);border:1px solid #3a3b3f;font-size:12px;overflow:hidden}
+.fb{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--line)}
+.nm{min-width:48px;height:20px;padding:0 8px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center}
+.fx{color:var(--muted);font-style:italic}
+.ct{font-family:'IBM Plex Mono',ui-monospace,Consolas,monospace;font-size:11.5px}
+.g{position:relative;display:grid;grid-auto-rows:20px;flex:none;overflow:hidden}
+.g>b,.g>i{display:flex;align-items:center;font-style:normal;overflow:hidden;white-space:nowrap;border-right:1px solid var(--grid);border-bottom:1px solid var(--grid)}
+.g>b{justify-content:center;font-weight:400;background:var(--bar);color:var(--hdrt)}
+.g>b.on{background:var(--on);color:var(--accent)}
+.g>i{padding:0 6px}
+.g>i.r{justify-content:flex-end}
+.ov{position:absolute;pointer-events:none}
+.sel{background:var(--fill);border:2px solid var(--accent)}
+.act{border:2px solid var(--accent)}
+.mq1{border:2px solid var(--bg)}
+.mq2{border:2px dashed var(--text)}
+.sb{height:24px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 8px;border-top:1px solid var(--line);background:var(--bar);color:var(--muted)}
+.num{position:absolute;width:18px;height:18px;border-radius:9px;background:#e6b450;color:#111;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;z-index:6}
+.n{display:inline-flex;width:16px;height:16px;border-radius:8px;background:#e6b450;color:#111;font-size:10.5px;font-weight:600;align-items:center;justify-content:center;vertical-align:1px}
+.tip{position:absolute;z-index:5;white-space:nowrap;padding:3px 8px;border:1px solid var(--ctl);border-radius:4px;background:var(--bg);color:var(--text);font-size:12px;pointer-events:none}
+.cur{position:absolute;z-index:5;color:var(--text);pointer-events:none}
+.row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figcaption{font-size:12px;line-height:1.5;color:#b5b5b5;max-width:540px}
+figcaption b{font-weight:600;color:#e4e4e6}
+.dlg{width:380px;padding:20px;border-radius:10px;border:1px solid var(--hair);background:var(--bg);color:var(--text);display:flex;flex-direction:column;gap:16px;font-size:13px}
+.dlg h2{margin:0;font-size:16px;font-weight:600;line-height:22px;letter-spacing:-.01em;color:var(--text)}
+.dlg .sc{margin:6px 0 0;font-size:13px;line-height:19px;color:var(--muted)}
+.dlg .lb{font-size:13px;color:var(--muted);margin-bottom:6px}
+.dlg .fl{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--ring);border-radius:6px;background:var(--field);box-shadow:0 0 0 1px #000,0 0 0 3px #ffff00}
+.dlg .fl .v{flex:1;font-size:13px}
+.dlg .fl .v::after{content:"";display:inline-block;width:2px;height:15px;background:#ffff00;vertical-align:-3px;margin-left:1px}
+.dlg .fl .u{font-size:12px;color:var(--muted)}
+.dlg .sl{height:36px;margin-top:6px;overflow:hidden;font-size:12px;line-height:17px;color:var(--muted)}
+.dlg .bt{display:flex;justify-content:flex-end;gap:8px;padding:4px 5px 0 0}
+.dlg .b{height:30px;min-width:80px;padding:0 14px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--ctl);background:var(--bg);color:var(--text);font-weight:500}
+.dlg .b.p{background:var(--prim);border-color:var(--prim);color:var(--onprim);font-weight:600}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="rz" viewBox="0 0 24 16"><path d="M2 8h20M6 4 2 8l4 4M18 4l4 4-4 4" fill="none" stroke="var(--bg)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8h20M6 4 2 8l4 4M18 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</defs></svg>
+<h1>Several whole columns and rows (Zenkai High Contrast)</h1>
+<p class="sub">High Contrast uses the sheet's yellow selection (<code>#ffff00</code> border, 30% fill) and white on black everywhere else. Selected-header painting is unchanged in #272: it uses the existing High Contrast header tokens (<code>theme.border</code> white fill with yellow text; fixing that contrast defect is out of scope for #272 and tracked separately). Tip, dialog and focus rings follow the calm style High Contrast tokens: white 1 px borders, yellow 2 px focus ring with a 1 px black gap, no shadows.</p>
+<div class="row">
+
+<figure><div class="win t-hc" style="width:482px;height:192px"><div class="fb"><div class="nm">F1</div><span class="fx">fx</span><span class="ct">Total</span></div>
+<div class="g" style="grid-template-columns:34px repeat(7,64px)">
+<b></b><b>A</b><b class=on>B</b><b class=on>C</b><b>D</b><b>E</b><b class=on>F</b><b>G</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i><i>Note</i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i><i>ok</i>
+<b>3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i><i></i>
+<b>4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i><i></i>
+<b>5</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<b>6</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:128px;height:120px"></div>
+<div class="ov sel" style="left:354px;top:20px;width:64px;height:120px"></div>
+<div class="ov act" style="left:354px;top:20px;width:64px;height:20px"></div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 30.78 &nbsp; Count: 12 &nbsp; Sum: 277</span></div></div>
+<figcaption><b>Ctrl+click: B:C plus F.</b> Yellow frames and 30% tint on both areas; selected headers reuse existing High Contrast header painting (unchanged in #272).</figcaption></figure>
+
+<figure><div class="win t-hc" style="width:418px;height:212px"><div class="fb"><div class="nm">A3</div><span class="fx">fx</span><span class="ct">Rice</span></div>
+<div class="g" style="grid-template-columns:34px repeat(6,64px)">
+<b></b><b>A</b><b>B</b><b>C</b><b>D</b><b>E</b><b>F</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i>
+<b class="on rw">3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i>
+<b class="on rw">4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i>
+<b class="on rw">5</b><i>Oil</i><i class=r>18</i><i class=r>22</i><i class=r>19</i><i class=r>21</i><i class=r>80</i>
+<b>6</b><i>Flour</i><i class=r>40</i><i class=r>38</i><i class=r>41</i><i class=r>39</i><i class=r>158</i>
+<b>7</b><i>Sugar</i><i class=r>22</i><i class=r>20</i><i class=r>24</i><i class=r>23</i><i class=r>89</i>
+<div class="ov sel" style="left:34px;top:60px;width:384px;height:60px"></div>
+<div class="ov act" style="left:34px;top:60px;width:64px;height:20px"></div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 28.8 &nbsp; Count: 18 &nbsp; Sum: 432</span></div></div>
+<figcaption><b>Rows 3:5 by header drag.</b> Yellow frame and 30% tint across the selected rows; row headers reuse existing High Contrast header painting.</figcaption></figure>
+
+<figure><div class="win t-hc" style="width:514px;height:192px"><div class="fb"><div class="nm">F1</div><span class="fx">fx</span><span class="ct">Total</span></div>
+<div class="g" style="grid-template-columns:34px 64px 64px 96px 64px 64px 64px 64px">
+<b></b><b>A</b><b class=on>B</b><b class=on>C</b><b>D</b><b>E</b><b class=on>F</b><b>G</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i><i>Note</i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i><i>ok</i>
+<b>3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i><i></i>
+<b>4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i><i></i>
+<b>5</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<b>6</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:160px;height:120px"></div>
+<div class="ov sel" style="left:386px;top:20px;width:64px;height:120px"></div>
+<div class="ov act" style="left:386px;top:20px;width:64px;height:20px"></div>
+<svg class="cur" style="left:246px;top:2px" width="24" height="16"><use href="#rz"/></svg>
+<div class="tip" style="left:270px;top:24px">Width: 13.00 (96 pixels)</div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 30.78 &nbsp; Count: 12 &nbsp; Sum: 277</span></div></div>
+<figcaption><b>Resize drag on the border of C.</b> Only C widens live so its border stays under the pointer; B and F take 96 px on release. Tip: white text, white 1 px border, black fill, no shadow.</figcaption></figure>
+
+<figure><div class="win t-hc" style="width:482px;height:192px"><div class="fb"><div class="nm">F1</div><span class="fx">fx</span><span class="ct">Total</span></div>
+<div class="g" style="grid-template-columns:34px repeat(7,64px)">
+<b></b><b>A</b><b class=on>B</b><b class=on>C</b><b>D</b><b>E</b><b class=on>F</b><b>G</b>
+<b>1</b><i>Item</i><i>Jan</i><i>Feb</i><i>Mar</i><i>Apr</i><i>Total</i><i>Note</i>
+<b>2</b><i>Tea</i><i class=r>12</i><i class=r>15</i><i class=r>11</i><i class=r>9</i><i class=r>47</i><i>ok</i>
+<b>3</b><i>Rice</i><i class=r>30</i><i class=r>28</i><i class=r>31</i><i class=r>27</i><i class=r>116</i><i></i>
+<b>4</b><i>Salt</i><i class=r>5</i><i class=r>4</i><i class=r>6</i><i class=r>5</i><i class=r>20</i><i></i>
+<b>5</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<b>6</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+<div class="ov sel" style="left:98px;top:20px;width:128px;height:120px"></div>
+<div class="ov sel" style="left:354px;top:20px;width:64px;height:120px"></div>
+<div class="ov act" style="left:354px;top:20px;width:64px;height:20px"></div>
+<div class="ov mq1" style="left:98px;top:20px;width:128px;height:120px"></div>
+<div class="ov mq2" style="left:98px;top:20px;width:128px;height:120px"></div>
+<div class="ov mq1" style="left:354px;top:20px;width:64px;height:120px"></div>
+<div class="ov mq2" style="left:354px;top:20px;width:64px;height:120px"></div>
+</div>
+<div class="sb"><span>Ready</span><span>Average: 30.78 &nbsp; Count: 12 &nbsp; Sum: 277</span></div></div>
+<figcaption><b>Copy frames.</b> White dashes over a black line on top of the yellow selection frame: three bands, so the frame is not lost on the yellow.</figcaption></figure>
+
+<figure><div class="t-hc"><div class="dlg" role="dialog" aria-label="Column Width">
+<div><h2>Column Width</h2><p class="sc">Applies to columns B:C, F</p></div>
+<div><div class="lb">Column width</div><div class="fl"><span class="v">13</span><span class="u">characters</span></div><div class="sl">0 to 255. Enter 0 to hide.</div></div>
+<div class="bt"><span class="b">Cancel</span><span class="b p">OK</span></div></div></div>
+<figcaption><b>Column Width on B:C and F.</b> Yellow primary button with black text (19.56:1); field border yellow with the 2 px ring and a 2 px caret.</figcaption></figure>
+
+</div>
+</body></html>

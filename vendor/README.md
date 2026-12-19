@@ -28,6 +28,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`<f t="shared" ref=".." si="..">` once, then `<f t="shared" si=".."/>`), so the
   formula is stringified once per run and the part is smaller (`src/export/worksheets.rs`).
   Tests: `src/export/test/test_export.rs`.
+- A formula that did not parse is never part of a shared formula run: its raw text does not
+  shift with the row, so Excel would read the followers as other formulas
+  (`src/export/worksheets.rs`). Needs the shared formula runs above and `has_parse_error`
+  from the `ironcalc_base` patch. Test:
+  `formulas_that_do_not_parse_are_never_saved_as_a_shared_formula` in
+  `crates/engine/tests/unknown_functions.rs`.
 - The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
   instead of dropping it where a plain formula's import would add it again, which the import
   of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
@@ -228,6 +234,50 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   structured reference patches in `ironcalc_base`. Tests:
   `structured_references_are_kept_and_exported_as_their_ranges` and
   `a_formula_that_names_a_table_is_written_whole` in `src/export/test/test_export.rs`.
+- The xlsx import resolves every relationship target it follows (worksheets, theme,
+  comments, tables) through one public function, `relationship_part_name`: an absolute
+  target such as `/xl/comments/comment1.xml`, which openpyxl writes, from the package root,
+  a relative one from the source part's folder with `.` and `..` applied. It replaces
+  overwriting the first two characters of a comments or table target with the sheet's
+  base folder, which turned an absolute target into `xll/comments/...` and failed the
+  file. An external, empty or overlong (`MAX_TARGET_BYTES`) target, or one climbing above
+  the package root, names no part and fails the import (`src/import/part_names.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Stands on its own. Tests: in
+  `src/import/part_names.rs`, and `comments_load_from_a_relative_or_an_absolute_target`
+  and `comments_above_the_package_root_or_external_are_an_error` in
+  `src/import/worksheets.rs`.
+- Every resolved part is opened through `PartEntries`, which finds the entry the archive
+  holds: its exact name first, else the only entry spelling it with other ASCII case or
+  with empty, `.` or `..` segments (`xl//comments1.xml` for `..//comments1.xml`), which
+  the importer opened as written before targets were resolved. The spellings are indexed
+  once per archive, on the first miss; an entry name above the root or past
+  `MAX_TARGET_BYTES`, or a spelling two entries share, is never a fallback. The source
+  part's folder is normalised like the target. A sheet's relationships part, from the
+  public `relationships_part`, and its targets follow from the resolved sheet name, not
+  from the entry spelling it, and are then found the same way (`src/import/part_names.rs`,
+  `src/import/mod.rs`, `src/import/worksheets.rs`). Depends on the patch above. Tests: in
+  `src/import/part_names.rs`, and `comments_load_from_an_entry_spelled_another_way` and
+  `relationships_spelled_another_way_than_their_sheet_still_load` in
+  `src/import/worksheets.rs`.
+- The parts the importer reads by a fixed name, `xl/workbook.xml` with its relationships,
+  `xl/sharedStrings.xml`, `xl/styles.xml` and `docProps/core.xml` and `docProps/app.xml`,
+  are found through `PartEntries` too, so an entry such as `xl/SharedStrings.xml` or
+  `xl//workbook.xml` loads instead of reading as no shared strings, which emptied every text
+  cell without an error, or failing the file. A part the archive lacks under every spelling
+  is missing as before: the workbook, its relationships and the styles still fail the import
+  (`src/import/mod.rs`, `src/import/metadata.rs`, `src/import/shared_strings.rs`,
+  `src/import/styles.rs`, `src/import/workbook.rs`). Depends on the patch above. Tests:
+  `test_parts_read_by_name_load_under_another_spelling` and
+  `test_missing_workbook_parts_still_fail_the_import` in `tests/test.rs`.
+- `PartEntries::entry_name` returns `AmbiguousPart` when no entry has the part's exact name
+  and several spell it another way (`xl//sharedStrings.xml` and `XL/sharedStrings.xml`),
+  instead of the part's own name, which opened as missing: every text cell loaded empty
+  without an error. The importer fails such a file, whichever part it is
+  (`src/import/part_names.rs`, `src/import/mod.rs`, `src/import/metadata.rs`,
+  `src/import/worksheets.rs`). Depends on the two patches above. Tests:
+  `a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry` in
+  `src/import/part_names.rs` and `test_two_spellings_of_a_part_read_by_name_fail_the_import`
+  in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
@@ -275,7 +325,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The parser keeps a `StructuredReference` on the `ReferenceKind` or `RangeKind` it
   resolves to, which evaluation ignores (`src/expressions/parser/structured_reference.rs`,
   `src/expressions/parser/mod.rs`). Stringify writes it while a displacement leaves its
-  cells in place and the moved range otherwise, as tables do not grow or move yet;
+  cells in place and the moved range otherwise, unless the edit carries its table (see
+  `carry_tables` below);
   `[#This Row]` is kept while whole rows move with its formula (`stringify.rs`). Cut and
   paste keep it while its cells stay (`move_formula.rs`). The R1C1 lexer reads structured
   references, so the internal form stores them (`src/expressions/lexer/mod.rs`).
@@ -286,7 +337,10 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   (`src/new_empty.rs`). Conditional formats keep storing ranges, as Excel refuses a
   table in them (`src/model.rs`).
   Undoing a row or column edit writes back the formulas that held a structured reference
-  before it, kept in a `Diff::RestoreFormulas` step (`src/user_model/`).
+  before it, kept in a `Diff::RestoreFormulas` step (`src/user_model/`) in their stored
+  R1C1 form, which is stored again without being read, so it holds even while the parser
+  lacks the table (`Model::store_internal_formula`). Renaming a sheet renames the sheet of
+  the parser's own tables too, instead of replacing them with `workbook.tables`.
   `forget_structured_references` lets a caller write ranges for tables a file drops.
   Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
   `src/expressions/parser/tests/test_tables.rs` and
@@ -456,6 +510,20 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `UserModel::begin_edit_group` and `end_edit_group` join the edits between them into one
   undo step, evaluating once (`src/user_model/fill_formula.rs`, `common.rs`). Tests:
   `src/test/user_model/test_fill_formula.rs`.
+- `UserModel::abandon_edit_group` ends an edit group by taking back what was edited in it,
+  recording nothing, so a cancelled command leaves the undo and redo lists as they were.
+  A group that evaluated nothing and changed no cell leaves the results as they stand
+  instead of evaluating again: the group keeps a copy of what was pending when it began
+  (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs the edit group
+  patch above. Tests: `an_abandoned_group_takes_back_its_edits_and_keeps_both_lists` in
+  `src/test/user_model/test_fill_formula.rs`,
+  `abandoning_rule_changes_evaluates_only_what_the_group_evaluated` in
+  `src/test/test_recalculation_fallbacks.rs`.
+- `UserModel::end_edit_group` does not evaluate again a group that `evaluate` already
+  evaluated after its last edit, so a caller can evaluate before choosing to end or
+  abandon the group (`src/user_model/common.rs`, `src/user_model/recalculation.rs`). Needs
+  the edit group patch above. Test: `rule_changes_in_an_edit_group_evaluate_the_rules_once`
+  in `src/test/test_recalculation_fallbacks.rs`.
 - `UserModel::fill_formula` remembers, for the whole fill, the style a cell gets from a
   formula's units (by the cell's style and the units' number format), instead of finding
   it for every cell by scanning every cell format, which clones a full style per entry.
@@ -608,6 +676,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   recalculates what reads rows hidden or shown (`src/line_entries.rs`,
   `src/user_model/common.rs`, `history.rs`, `undo_redo.rs`, `recalculation.rs`). Tests:
   `src/test/user_model/test_line_entries.rs`.
+- `UserModel::fit_row_heights` gives rows the height their content needs without marking them
+  as set by hand (`plan_row_heights` takes a `by_hand` flag; `set_row_heights` passes true):
+  a row with a custom height or hidden keeps its entry, a row without one gets the height
+  with `custom_height` false and keeps its style, and undo restores or removes the entry. One
+  pass, one diff. Builds on the bulk row and column entry edits above (`src/line_entries.rs`,
+  `src/user_model/common.rs`). Test:
+  `a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others` in
+  `src/test/user_model/test_line_entries.rs`.
+  `UserModel::set_user_input` grows the row of a multi-line text through the same fit, so the
+  row is not marked as set by hand and a row with its own height keeps it. Test:
+  `entering_several_lines_grows_the_row_without_marking_it_set_by_hand`.
 - `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
@@ -872,6 +951,29 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the unknown function cached values patch. Test:
   `a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value` in
   `src/unknown_functions.rs`.
+- A formula from an opened file that IronCalc cannot parse, such as a reference to a missing
+  table or several table specifiers at once, keeps its cached value like an unknown function
+  instead of evaluating to `#ERROR!`, and dependents read the kept value; no name is reported
+  for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
+  the R1C1 parse patch below. Test:
+  `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- `has_parse_error` tells whether a parse error stands anywhere in a parsed formula, so the
+  export can write such a formula whole (`src/unknown_functions.rs`, exported from
+  `src/lib.rs`). Needs the patch above. Tested through the export patch that uses it.
+- Parsing R1C1 text, which is always a stored formula, is a parse error when text is left
+  after the expression. A formula that did not parse is stored as written, and reading it
+  back stopped at the first name, so `Missing[Qty]` became the name `Missing` (`#NAME?`),
+  and a sheet or name rename wrote that shorter text back (`parse` in
+  `src/expressions/parser/mod.rs`). Stands on its own. Test:
+  `table_references_that_do_not_parse_stay_parse_errors_in_r1c1` in
+  `src/expressions/parser/tests/test_tables.rs`.
+- Parsing A1 text is a parse error too when text is left after the expression, so a typed
+  `=A1;B1` or `=SUM(A1))` is kept as typed and evaluates to `#ERROR!` instead of being
+  stored as `=A1`, and a defined name or conditional format formula with text left over is
+  refused instead of cut short (`parse` in `src/expressions/parser/mod.rs`). Needs the R1C1
+  parse patch above. Tests: `a1_text_left_after_the_expression_is_a_parse_error` in
+  `src/expressions/parser/tests/test_general.rs` and
+  `defined_name_with_text_after_the_lambda_is_refused` in `src/test/test_fn_lambda.rs`.
 - A cell with a cached value moves as it is when rows or columns are inserted, deleted or
   moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
   one block: the anchor keeps its kind, range and value, and the cells of its range are
@@ -1042,6 +1144,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `conditional_formatting_rules` and
   `a_rule_change_evaluates_the_rules_without_the_formulas` in
   `src/test/test_recalculation_fallbacks.rs`.
+- `Model::conditional_formatting_evaluations` counts the passes over every conditional
+  formatting rule since the model was created, as `full_evaluations` counts full
+  evaluations, so a caller can check that a batch of rule edits evaluates the rules once
+  (`src/cf_runs.rs`, `src/incremental.rs`, `src/model.rs`, `src/new_empty.rs`). Needs
+  the conditional formatting runs patch, and its test the edit group one. Test:
+  `rule_changes_in_an_edit_group_evaluate_the_rules_once` in
+  `src/test/test_recalculation_fallbacks.rs`.
 - `conditional_formatting_matches` (on `Model` and `UserModel`) returns the cells inside a
   shown rectangle that a rule would format over a range, without storing the rule or
   touching the stored results, for a live preview: a rule that looks at one cell at a time
@@ -1092,6 +1201,149 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
   `copy_within_stops_at_the_given_last_row_and_column` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- `Model::set_parser_tables` and `UserModel::set_parser_tables` replace the table map the
+  formula parser resolves structured references against without changing `workbook.tables`,
+  and `internal_formula_to_display` reads `self.parser.tables()` so localized display
+  formulas use the same table definitions (`Parser::tables` and `Parser::set_tables` in
+  `src/expressions/parser/mod.rs`, `src/model.rs`, `src/user_model/common.rs`). Stands on
+  its own. Test: `test_set_parser_tables_updates_structured_references_and_display` in
+  `src/model.rs`.
+- A row entry records whether it holds a height of its own (`Row::has_height`). Hiding a
+  row that had no entry makes one without a height, and showing it again (Unhide or a
+  filter, with undo and redo through `FlipRowsHidden`'s `dropped`) takes back an entry
+  that holds nothing, so a save no longer writes `ht="16"` for every row a filter touched.
+  The import reads a `hidden="1"` row without `ht` as having no height, and the export
+  writes no `ht` for such an entry (`src/types.rs`, `src/line_entries.rs`,
+  `src/auto_filter.rs`, `src/worksheet.rs`, `src/user_model/`, `ironcalc/src/import/worksheets.rs`,
+  `ironcalc/src/export/worksheets.rs`).
+  Tests: `showing_rows_takes_back_the_entries_hiding_gave_and_undo_and_redo_give_them_again`
+  and `a_row_the_file_hides_without_a_height_has_no_entry_once_shown_and_one_with_a_height_keeps_it`
+  in `src/test/user_model/test_line_entries.rs`.
+- A copy keeps the conditional formats over the copied area (`Clipboard`'s
+  `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
+  pastes those instead of reading the source again, so pasting the copy several times
+  over its own source never copies a rule an earlier paste placed;
+  `paste_from_clipboard` reads the source's rules before writing anything. A rule pasted
+  onto the exact range where the same rule already is is not added again
+  (`src/user_model/clipboard.rs`, `src/cut_paste.rs`). Stands on its own. Tests:
+  `copy_keeps_the_part_of_each_rule_inside_the_copied_area`,
+  `paste_takes_the_rules_the_copy_took` and `paste_onto_its_own_place_adds_no_rule` in
+  `src/test/user_model/test_conditional_formatting.rs`.
+- `parse_formatted_number` keeps the minus of a `-<currency>` input with an exponent:
+  `-$1E3` entered 1000 instead of -1000. The `$-1E3` and `-1E3$` combinations already
+  kept theirs, and parenthesised inputs stay rejected (`src/formatter/format.rs`).
+  Stands on its own. Tests: `negative_currency_exponents_keep_their_sign` in
+  `src/formatter/test/test_parse_formatted_number.rs`, `test_negative_currency_exponent`
+  in `src/test/test_set_user_input.rs`.
+- `SHEET(reference)` reads the sheet of the reference instead of the value of the cell it
+  points at, and `SHEETS(reference)` counts the sheets the reference spans (1 for the
+  single-sheet references, ranges, defined names and tables this engine resolves) instead
+  of returning `#N/IMPL!`; a defined name resolves to its cell or range directly, as
+  `SHEET` already did, because evaluating a one-cell name gives the cell's value.
+  `SHEETS` with a non-reference argument (a number, text or a boolean) returns `#REF!`,
+  as Microsoft documents, instead of `#VALUE!` (`src/functions/information/mod.rs`).
+  Stands on its own. Tests: `arguments`, `sheet`, `sheets_reference`,
+  `sheets_defined_name_and_table` and `hidden_sheets_are_counted` in
+  `src/test/test_cell_info_n_sheets.rs`.
+- `SHEET` and `SHEETS` take their argument as a reference (Vector signature, scalar
+  result), so an xlsx import no longer adds `@` to it, both read through a typed
+  `@`, and both take the reference an `INDEX` argument gives instead of its
+  value (`fn_index` is split into `index_reference`). Depends on the entry above. Tests: `imported_reference_arguments`,
+  `explicit_intersection_argument`, `sheets_over_a_range_is_not_a_dynamic_array` and
+  `sheets_counts_every_sheet_a_span_covers`, `reference_functions_as_argument` and
+  `imported_intersection_over_a_value_is_that_value` in `src/test/test_cell_info_n_sheets.rs`,
+  `sheet_functions_take_a_reference` in `src/expressions/parser/tests/test_implicit_intersection_export.rs`.
+  Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
+  (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
+  as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+- A typed formula that gives one value through `INDIRECT`, `INDEX`, `CELL` or `INFO` is
+  stored, and saved to xlsx, as a plain formula, as Excel saves it, instead of a one-cell
+  dynamic array (`cm="1"`, `t="array"`). `INDIRECT` of a bare A1 address such as `"B2"`
+  gets the new `StaticResult::SingleCell`: it never spills, but a scalar argument still
+  takes it through an implicit intersection, so the xlsx import adds the same `@` as
+  before. `INDEX` is `Scalar` when no index can pick a whole row or column of more than
+  one cell (a number from 1, `MATCH` or `XMATCH`, or a side of one cell), `CELL` always,
+  and `INFO` for a literal other than IronCalc's `"TIMEZONES"`; the import no longer adds
+  `@` to those. `StaticResult::may_spill` makes the choice in `store_formula`,
+  `store_formula_known` and `fill_formula` (`src/expressions/parser/static_analysis.rs`,
+  `src/model.rs`, `src/user_model/fill_formula.rs`). Applies on top of the XLOOKUP patch,
+  whose span helpers it uses, and the `fill_formula` patch; its tests use
+  `Cell::dynamic_range` from the `CellStore` patch. Tests: `src/test/test_typed_formula_kind.rs`,
+  `one_cell_reference_and_information_functions` in
+  `src/expressions/parser/tests/test_add_implicit_intersection.rs`, `cell_is_a_plain_formula`
+  in `src/test/test_cell.rs`, and in `ironcalc`
+  `typed_formulas_that_give_one_value_are_written_as_plain_formulas` in
+  `src/export/test/test_export.rs`. `imported_intersection_over_a_value_is_that_value` now
+  reads its row from a cell, since the import no longer adds `@` over `INDEX(A1:A5,2)`.
+- Implicit intersection (`@`, which an xlsx import adds to `INDIRECT` and other scalar
+  arguments) over a reference on another sheet takes the cell of that sheet at the
+  formula's row or column, as Excel does, instead of `#VALUE!`; a single cell is that
+  cell, and a range spanning several sheets is still `#VALUE!`
+  (`src/implicit_intersection.rs`). Stands on its own. Tests: `cell_on_another_sheet`,
+  `range_on_another_sheet` and `range_on_the_same_sheet` in
+  `src/test/test_implicit_intersection.rs`.
+- `parse_formatted_number` keeps the minus of a `-<currency>` input with an exponent:
+  `-$1E3` entered 1000 instead of -1000. The `$-1E3` and `-1E3$` combinations already
+  kept theirs, and parenthesised inputs stay rejected (`src/formatter/format.rs`).
+  Stands on its own. Tests: `negative_currency_exponents_keep_their_sign` in
+  `src/formatter/test/test_parse_formatted_number.rs`, `test_negative_currency_exponent`
+  in `src/test/test_set_user_input.rs`.
+- A row entry records whether it holds a height of its own (`Row::has_height`). Hiding a
+  row that had no entry makes one without a height, and showing it again (Unhide or a
+  filter, with undo and redo through `FlipRowsHidden`'s `dropped`) takes back an entry
+  that holds nothing, so a save no longer writes `ht="16"` for every row a filter touched.
+  The import reads a `hidden="1"` row without `ht` as having no height, and the export
+  writes no `ht` for such an entry (`src/types.rs`, `src/line_entries.rs`,
+  `src/auto_filter.rs`, `src/worksheet.rs`, `src/user_model/`, `ironcalc/src/import/worksheets.rs`,
+  `ironcalc/src/export/worksheets.rs`).
+  Tests: `showing_rows_takes_back_the_entries_hiding_gave_and_undo_and_redo_give_them_again`
+  and `a_row_the_file_hides_without_a_height_has_no_entry_once_shown_and_one_with_a_height_keeps_it`
+  in `src/test/user_model/test_line_entries.rs`.
+- `Model::set_parser_tables` and `UserModel::set_parser_tables` replace the table map the
+  formula parser resolves structured references against without changing `workbook.tables`,
+  and `internal_formula_to_display` reads `self.parser.tables()` so localized display
+  formulas use the same table definitions (`Parser::tables` and `Parser::set_tables` in
+  `src/expressions/parser/mod.rs`, `src/model.rs`, `src/user_model/common.rs`).
+  `Model::parser_tables` reads that map. When the map changes, the shared formulas that may
+  read a table defined anew are parsed again, as formulas store a structured reference as
+  its text: those naming it, those that did not parse, and those reading `#REF!` when a
+  table's sheet is gone (`may_read_tables` in `structured_reference.rs`). The model returns
+  them and `UserModel` evaluates only their cells and what depends on them, unless the
+  whole workbook is pending anyway (`Model::cells_with_formulas`,
+  `PendingRecalculation::add_cells`). Deleting a sheet records a `Diff::RestoreFormulas`
+  step for the formulas naming its tables, which read `#REF!` and which a later row or
+  column edit writes so.
+  `set_parser_tables_keeping_dropped_reads` first points each cell whose formula names a
+  table the new map lacks at that formula written with the ranges it reads, leaving the
+  shared formula itself for the cells the undo history holds. Needs the structured
+  reference patch above. Tests: `test_set_parser_tables_updates_structured_references_and_display`,
+  `test_set_parser_tables_moves_stored_structured_references`,
+  `test_set_parser_tables_parses_again_only_formulas_naming_changed_tables`,
+  `test_defined_names_hold_no_table_to_drop`,
+  `test_rename_sheet_keeps_the_parser_tables`,
+  `test_dropped_parser_tables_leave_their_ranges_in_formulas` and
+  `test_undo_restores_structured_formulas_while_the_table_is_away` in `src/model.rs`.
+- `UserModel::carry_tables` (and `Model::carry_tables`) hands the next row or column insert
+  or delete the tables it carries along, each with the range it covers after the edit
+  (`TableMoves` in `structured_reference.rs`). The edit takes them first thing: stringify
+  keeps the structured references to those tables as written, as Excel does when a table
+  grows or moves, and the parser then reads the tables at their new ranges, parsing again
+  only the formulas naming them (`displace_cells` and `move_parser_tables` in
+  `src/actions.rs`, `Displacement` in `stringify.rs`). The edit's `Diff::RestoreFormulas`
+  keeps the moves, and redo hands them to the edit again, so redo writes what the edit
+  wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
+  patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
+  `test_row_edit_carrying_no_table_writes_the_moved_range` in `src/model.rs`.
+- A copy keeps the conditional formats over the copied area (`Clipboard`'s
+  `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
+  pastes those instead of reading the source again, so pasting the copy several times
+  over its own source never copies a rule an earlier paste placed;
+  `paste_from_clipboard` reads the source's rules before writing anything. A rule pasted
+  onto the exact range where the same rule already is is not added again
+  (`src/user_model/clipboard.rs`, `src/cut_paste.rs`). Stands on its own. Tests:
+  `copy_keeps_the_part_of_each_rule_inside_the_copied_area`,
+  `paste_takes_the_rules_the_copy_took` and `paste_onto_its_own_place_adds_no_rule` in
+  `src/test/user_model/test_conditional_formatting.rs`.
 
 Zenkai-only, not for upstream:
 

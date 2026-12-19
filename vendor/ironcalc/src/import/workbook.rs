@@ -12,8 +12,9 @@ use super::{
 
 pub(super) fn load_workbook<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    path: &str,
 ) -> Result<WorkbookXML, XlsxError> {
-    let mut file = archive.by_name("xl/workbook.xml")?;
+    let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let doc = roxmltree::Document::parse(&text)?;
@@ -120,9 +121,9 @@ mod tests {
     #[test]
     fn a_defined_name_scoped_past_the_last_sheet_is_an_error_not_a_panic() {
         let workbook = "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets><definedNames><definedName name=\"N\" localSheetId=\"1\">A!$A$1</definedName></definedNames></workbook>";
-        assert!(load_workbook(&mut archive_with_workbook(workbook)).is_err());
+        assert!(load_workbook(&mut archive_with_workbook(workbook), "xl/workbook.xml").is_err());
         let inside = workbook.replace("localSheetId=\"1\"", "localSheetId=\"0\"");
-        assert!(load_workbook(&mut archive_with_workbook(&inside)).is_ok());
+        assert!(load_workbook(&mut archive_with_workbook(&inside), "xl/workbook.xml").is_ok());
     }
 
     #[test]
@@ -131,8 +132,11 @@ mod tests {
             format!("<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{properties}<sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
         };
         let date_system = |properties: &str| {
-            load_workbook(&mut archive_with_workbook(&workbook(properties)))
-                .map(|read| read.date_system)
+            load_workbook(
+                &mut archive_with_workbook(&workbook(properties)),
+                "xl/workbook.xml",
+            )
+            .map(|read| read.date_system)
         };
         assert_eq!(date_system("").unwrap(), DateSystem::Date1900);
         assert_eq!(

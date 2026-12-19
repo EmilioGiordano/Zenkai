@@ -12,6 +12,7 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::StaticResult;
 use ironcalc::base::expressions::parser::stringify::to_excel_string;
 use ironcalc::base::expressions::types::CellReferenceRC;
+use ironcalc::base::has_parse_error;
 use ironcalc::base::types::{Cell, Row, Worksheet};
 use ironcalc::export::{SharedFormula, ValueMetadata, row_styles, write_rows_xml};
 use zenkai_xlsx_reader::{AnchorKind, BasePackage, ReachingAnchor, RowSpan, cannot_splice};
@@ -282,8 +283,10 @@ impl RowJob {
                 row,
                 column,
             };
-            let same =
-                formula.is_some_and(|(node, _)| to_excel_string(node, &context) == anchor.text);
+            // A raw-text formula does not shift with its row, so it cannot stay shared.
+            let same = formula.is_some_and(|(node, _)| {
+                !has_parse_error(node) && to_excel_string(node, &context) == anchor.text
+            });
             if !same {
                 return Err(cannot_splice(
                     "a shared formula that rows copied from the file take has changed",

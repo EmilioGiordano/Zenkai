@@ -30,8 +30,10 @@ impl Workspace {
         let Some(document) = self.documents.active() else {
             return;
         };
+        let from_strip = self.panes.sheet_tabs.is_focused(window);
         if let Some(next) = sheet_tabs::neighbour(document.strip_ids(), document.sheet, forward) {
             self.switch_sheet(next, window, cx);
+            self.settle_tab_strip(from_strip, window, cx);
         }
     }
 
@@ -69,13 +71,19 @@ impl Workspace {
         let unhide_stale = self.unhide.as_ref().is_some_and(|dialog| {
             dialog.generation == generation && dialog.sheets_version != version
         });
+        let move_copy_stale = self.move_copy.as_ref().is_some_and(|dialog| {
+            dialog.generation == generation && dialog.sheets_version != version
+        });
         if stale {
             self.tab_color = None;
         }
         if unhide_stale {
             self.unhide = None;
         }
-        self.refocus_grid |= stale || unhide_stale;
+        if move_copy_stale {
+            self.move_copy = None;
+        }
+        self.refocus_grid |= stale || unhide_stale || move_copy_stale;
     }
 
     // A sheet that would be the last visible one is never deleted, as in Excel.

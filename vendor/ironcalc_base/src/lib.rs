@@ -93,6 +93,7 @@ pub use model::get_milliseconds_since_epoch;
 pub use model::FmtSettings;
 pub use model::Model;
 pub use trace::Dependents;
+pub use unknown_functions::has_parse_error;
 pub use user_model::BorderArea;
 pub use user_model::ClipboardData;
 pub use user_model::PaintFormatError;
