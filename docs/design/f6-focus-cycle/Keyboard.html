@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>F6 focus cycle, keyboard map (Zenkai Dark)</title>
+<style>
+:root{--bg:#0a0a0a; --fg:#fafafa; --muted:#a3a3a3; --border:#262626; --wash:#181818; --cborder:#656565; --page:#050505; --page-text:#b5b5b5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--page-text);font:13px system-ui,'Segoe UI',sans-serif}
+.mono,code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+.wrap{padding:24px;max-width:940px}
+h1.board{margin:0 0 4px;font-size:15px;font-weight:600;color:#e5e5e5}
+p.note{margin:0 0 16px;font-size:12px;line-height:1.5;max-width:940px}
+h2{font-size:13px;color:#e5e5e5;margin:20px 0 8px}
+table{border-collapse:collapse;font-size:12px;color:#d4d4d4;width:100%;margin-bottom:8px}
+td,th{border:1px solid #333;padding:5px 10px;text-align:left;vertical-align:top}
+th{color:#e5e5e5;background:#111}
+td.k{white-space:nowrap}
+p.cap{font-size:12px;line-height:1.5;margin:4px 0 0}
+</style></head><body><div class="wrap">
+<h1 class="board">F6 focus cycle, focus order and every shortcut</h1>
+<p class="note">All rings below the keys are keyboard-only (<code>InputMode::Keyboard</code>); any mouse press switches to <code>InputMode::Pointer</code> and draws no ring. The cycle exists only while a workbook is the active document. <code>F6</code> and <code>Shift+F6</code> do nothing while focus is inside an in-window overlay or popup, a modal dialog, the palette or a menu.</p>
+<h2>Stop order (forward, workbook with everything open)</h2>
+<table><tr><th>F6 stop</th><th>Lands on</th><th>Keys inside the pane</th><th>Leaves via</th></tr>
+<tr><td><b>1. Grid</b></td><td>Active cell (today's selection border, unchanged)</td><td><code>Tab</code> next cell, arrows move, <code>Enter</code> edits (all unchanged)</td><td><code>F6</code> &#8594; toolbar</td></tr>
+<tr><td><b>2. Toolbar</b></td><td>First visible tool</td><td><code>Tab</code> / <code>Shift+Tab</code> walk tools incl. More menu, then wrap</td><td><code>F6</code> &#8594; formula bar, <code>Esc</code> &#8594; grid</td></tr>
+<tr><td><b>3. Formula bar</b></td><td>Name Box, then <code>Tab</code> &#8594; formula input (wraps)</td><td><code>Enter</code> opens Go To (Name Box) / starts editing (input, idle ring with no caret); read-only: no-op like clicking today</td><td><code>F6</code> &#8594; sheet tabs, <code>Esc</code> &#8594; grid (one press: it also cancels an edit in progress)</td></tr>
+<tr><td><b>4. Sheet tabs</b></td><td>Active tab</td><td><code>Left</code>/<code>Right</code> switch the active sheet directly, stopping at the first and last visible tab (no wrap; one visible sheet: no-op); strip scrolls into view, hidden skipped; <code>Tab</code> &#8594; <code>+</code> and wraps (<code>Enter</code>/<code>Space</code> adds a sheet)</td><td><code>F6</code> &#8594; sidebar or chat or grid, <code>Esc</code> &#8594; grid</td></tr>
+<tr><td><b>5. Sidebar</b> (skipped when closed)</td><td>Cursor row</td><td><code>Up</code>/<code>Down</code>/<code>Home</code>/<code>End</code> move, <code>Left</code>/<code>Right</code> collapse/expand, <code>Enter</code> opens, <code>F2</code> renames the space inline (existing <code>Sidebar</code> context; an overlay, <code>F6</code> does nothing while it is open); <code>Tab</code> wraps</td><td><code>F6</code> &#8594; chat or grid, <code>Esc</code> &#8594; grid</td></tr>
+<tr><td><b>6. Chat</b> (skipped when closed)</td><td>Composer</td><td><code>Tab</code> walks composer, tool calls, permission cards and wraps; chat keys unchanged</td><td><code>F6</code> wraps &#8594; grid (even while the agent works), <code>Esc</code> &#8594; grid, or stops the turn first while working</td></tr>
+</table>
+<h2>Pressing F6 while editing</h2>
+<table><tr><th>Editing in</th><th><code>F6</code> / <code>Shift+F6</code> does</th></tr>
+<tr><td>Grid cell edit</td><td>Commits like <code>Enter</code>, then moves to the next stop. A failed commit shows today's error and focus stays in the cell.</td></tr>
+<tr><td>Formula bar edit</td><td>Commits through today's blur path (<code>InputEvent::Blur</code> in <code>view.rs</code>), then moves to the next stop.</td></tr>
+<tr><td>Go To input</td><td>Nothing: Go To is an overlay. <code>Enter</code> confirms, <code>Esc</code> closes it to the grid.</td></tr>
+<tr><td>Rename input (sheet rename bar)</td><td>Nothing: rename is an overlay. <code>Enter</code> commits the rename, <code>Esc</code> cancels it to the grid.</td></tr>
+<tr><td>Sidebar space rename input (<code>F2</code>)</td><td>Nothing: the space rename is an overlay. <code>Enter</code> commits the new name, <code>Esc</code> cancels; both return focus to the sidebar.</td></tr>
+<tr><td>Chat composer (draft)</td><td>Leaves for the next stop and keeps the draft; nothing is sent.</td></tr>
+</table>
+<h2>Every shortcut</h2>
+<table><tr><th>Key</th><th>Context</th><th>Does</th></tr>
+<tr><td class="k"><code>F6</code> <b>(new)</b></td><td>Workbook active; nothing while focus is in an overlay or popup, a modal dialog, the palette or a menu</td><td>Move focus to the next pane (palette: Move focus to the next pane). Run from the palette it starts from the grid, because closing the palette returns focus to the grid.</td></tr>
+<tr><td class="k"><code>Shift+F6</code> <b>(new)</b></td><td>Workbook active; nothing while focus is in an overlay or popup, a modal dialog, the palette or a menu</td><td>Move focus to the previous pane (palette: Move focus to the previous pane)</td></tr>
+<tr><td class="k"><code>F6</code> / <code>Shift+F6</code></td><td>Markdown, PDF, notes, start view, CSV preview, or any non-workbook document</td><td>Unchanged: today's <code>FocusSidebar</code> behaviour (no new stop)</td></tr>
+<tr><td class="k"><code>F6</code> / <code>Shift+F6</code></td><td>Full-window chat</td><td>Nothing: nowhere to cycle to</td></tr>
+<tr><td class="k"><code>Esc</code></td><td>Toolbar, sheet tabs, sidebar, formula bar idle, chat (not working)</td><td>Return focus to the grid at once; nothing is changed</td></tr>
+<tr><td class="k"><code>Esc</code></td><td>Grid cell edit</td><td>Cancel the edit, stay in the cell (existing)</td></tr>
+<tr><td class="k"><code>Esc</code></td><td>Formula bar edit</td><td>Cancel the edit (existing); closing the bar already focuses the grid</td></tr>
+<tr><td class="k"><code>Esc</code></td><td>Chat while the agent is working</td><td>Existing <code>StopAgentTurn</code>: stops the turn, stays in the chat</td></tr>
+<tr><td class="k"><code>Esc</code></td><td>Overlay, dialog, palette or menu</td><td>Existing per-control meaning (usually close); <code>F6</code> does nothing there</td></tr>
+<tr><td class="k"><code>Tab</code> / <code>Shift+Tab</code></td><td>Inside any pane</td><td>Move between that pane's controls and wrap at the pane edge; only <code>F6</code> leaves a pane</td></tr>
+<tr><td class="k"><code>Tab</code></td><td>Grid</td><td>Unchanged: moves to the next cell (Excel), never leaves the grid</td></tr>
+<tr><td class="k"><code>Left</code>/<code>Right</code></td><td>Sheet tabs</td><td>Switch the active sheet directly; stop at the first and last visible tab, no wrap (Enter-to-rename removed)</td></tr>
+<tr><td class="k"><code>Up</code>/<code>Down</code>/<code>Home</code>/<code>End</code>, <code>Enter</code>, <code>F2</code></td><td>Sidebar</td><td>Unchanged sidebar keys</td></tr>
+<tr><td class="k"><code>Ctrl+Alt+B</code></td><td>Anywhere</td><td>Unchanged: show or hide the sidebar (hidden sidebar rejoins F6 when reopened; <code>F6</code> never opens it)</td></tr>
+<tr><td class="k">(retired)</td><td>Palette</td><td><code>FocusSidebar</code> is retired as a separate command: <code>F6</code> reaches the open sidebar and <code>Ctrl+Alt+B</code> opens it. No new key is bound. A user keymap naming the old action must keep loading (the implementer maps it); <code>F6</code> no longer reveals a closed sidebar.</td></tr>
+</table>
+<p class="cap">Mouse: clicking any pane focuses it and shows no ring. The cycle never opens a closed pane. The status bar is not a stop: from memory, Excel's status bar stop is the Zoom controls, which Zenkai lacks, so the agent chip stays out of the cycle (out of scope).</p>
+</div></body></html>

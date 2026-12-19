@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::Workbook as Source;
 use zenkai_engine::{Engine, SaveTarget, Workbook, open_xlsx, save_xlsx};
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, StyleChange};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -183,9 +183,12 @@ fn a_file_default_without_custom_height_is_the_applications() {
 #[test]
 fn rows_with_a_stored_automatic_height_take_the_new_default_and_give_it_back() {
     let mut book = Workbook::new_empty().unwrap();
-    let row = Range::parse_a1("A3:A3").unwrap();
-    book.set_rows_hidden(SHEET, row, true).unwrap();
-    book.set_rows_hidden(SHEET, row, false).unwrap();
+    let row = Range::new(
+        CellPos::new(RowIdx::clamped(2), ColIdx::clamped(0)),
+        CellPos::new(RowIdx::clamped(2), ColIdx::LAST),
+    );
+    book.apply_style(SHEET, row, StyleChange::Bold(true))
+        .unwrap();
     assert!(book.sizes(SHEET).rows.is_empty());
     book.as_one_undo_step(|book| book.set_default_row_height(SHEET, 27.0))
         .unwrap();
