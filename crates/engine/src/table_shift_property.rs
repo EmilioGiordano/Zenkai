@@ -1,6 +1,7 @@
 // Random row and column inserts, deletes, undos and redos around an Excel table must
 // keep the saved xl/tables/table1.xml ranges aligned with an independent reference model,
-// or fall back to dropping and reporting Unsupported::Tables in the exact fallback cases.
+// or fall back to dropping and reporting Unsupported::Tables in the exact fallback cases,
+// and leave formulas naming the table reading what a fresh load of the workbook reads.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Cursor, Read, Write};
@@ -189,6 +190,14 @@ fn write_table_book(path: &Path) {
     ];
     book.set_inputs(sheet, CellPos::parse_a1("C4").unwrap(), &rows)
         .unwrap();
+    // Formulas naming the table, typed before it exists so the file read gives them to it.
+    let named = vec![
+        vec!["=COUNTA(Grid[Item])".to_string()],
+        vec!["=SUM(Grid[Qty])".to_string()],
+        vec!["=SUM(Grid[[#Totals],[Qty]])".to_string()],
+    ];
+    book.set_inputs(sheet, CellPos::parse_a1("A1").unwrap(), &named)
+        .unwrap();
     let table_xml = format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -321,6 +330,23 @@ fn verify_saved_matches_model(
             save_xlsx(snap).unwrap();
             let sheet_xml = read_part(path, "xl/worksheets/sheet1.xml").unwrap();
             prop_assert!(!sheet_xml.contains("<tableParts"), "{sheet_xml}");
+        }
+    }
+    Ok(())
+}
+
+// Every cell as the edits left it against the same workbook loaded again from what it
+// stores, which parses each formula afresh against the tables where they are now.
+fn verify_cells_read_as_after_a_load(book: &Workbook, dir: &Path) -> Result<(), TestCaseError> {
+    let dump = dir.join("book.hib");
+    let kept = book.hibernate(&dump).unwrap();
+    let loaded = Workbook::wake(&dump, &kept).unwrap();
+    let sheet = SheetId(0);
+    for row in 0..40 {
+        for col in 0..16 {
+            let at = CellPos::new(RowIdx::new(row).unwrap(), ColIdx::new(col).unwrap());
+            prop_assert_eq!(book.input(sheet, at), loaded.input(sheet, at), "{:?}", at);
+            prop_assert_eq!(book.cell(sheet, at), loaded.cell(sheet, at), "{:?}", at);
         }
     }
     Ok(())
@@ -499,6 +525,7 @@ fn surviving_random_moves_around_a_table_keep_saved_table_xml_aligned() {
                     }
                 }
 
+                verify_cells_read_as_after_a_load(&book, dir.path())?;
                 verify_saved_matches_model(&book, &path, SaveTarget::Document, history.last())
             },
         )
@@ -579,6 +606,7 @@ fn unconstrained_random_moves_match_the_model_on_shift_and_fallback_drop() {
                 }
             }
 
+            verify_cells_read_as_after_a_load(&book, dir.path())?;
             let expected = history.last().unwrap().as_ref();
             if expected.is_some() {
                 shifted.fetch_add(1, Ordering::Relaxed);
