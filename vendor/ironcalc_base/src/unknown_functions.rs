@@ -24,10 +24,19 @@ enum Step<'n> {
 
 // What a formula or a LAMBDA name's body calls: the functions IronCalc does not know, and the
 // LAMBDA names, whose own bodies are walked once each instead of inside every caller.
+// `unparsed` marks a formula IronCalc could not parse: it would only ever give #ERROR!, so
+// the value the file holds is kept, but there is no function name to report.
 #[derive(Default)]
 struct Calls {
     unknown: Vec<String>,
     lambdas: Vec<NameKey>,
+    unparsed: bool,
+}
+
+impl Calls {
+    fn keeps_cached_value(&self) -> bool {
+        self.unparsed || !self.unknown.is_empty()
+    }
 }
 
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
@@ -163,6 +172,7 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                         calls.lambdas.push(key);
                     }
                 }
+                Node::ParseErrorKind { .. } => calls.unparsed = true,
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
                 | Node::StringKind(_)
@@ -174,7 +184,6 @@ fn calls_in(root: &Node, params: &[NamedVariable], sheet: u32, names: &ParsedNam
                 | Node::TableNameKind(_)
                 | Node::NamedVariableKind { .. }
                 | Node::ErrorKind(_)
-                | Node::ParseErrorKind { .. }
                 | Node::EmptyArgKind => {}
             },
         }
@@ -220,7 +229,7 @@ impl LambdaReach {
             }
             let mut pending: Vec<&NameKey> = calls
                 .iter()
-                .filter(|(_, found)| !found.unknown.is_empty())
+                .filter(|(_, found)| found.keeps_cached_value())
                 .map(|(key, _)| key)
                 .collect();
             while let Some(key) = pending.pop() {
@@ -232,8 +241,8 @@ impl LambdaReach {
         LambdaReach { calls, tainted }
     }
 
-    fn reaches_unknown(&self, calls: &Calls) -> bool {
-        !calls.unknown.is_empty() || calls.lambdas.iter().any(|key| self.tainted.contains(key))
+    fn keeps_value_of(&self, calls: &Calls) -> bool {
+        calls.keeps_cached_value() || calls.lambdas.iter().any(|key| self.tainted.contains(key))
     }
 
     fn unknown_reached_from<'k>(
@@ -275,7 +284,7 @@ impl Model<'_> {
                 .map(|(node, _)| calls_in(node, &[], sheet, names))
                 .collect();
             let reach = LambdaReach::of(per_formula.iter().flat_map(|c| &c.lambdas), sheet, names);
-            if !per_formula.iter().any(|calls| reach.reaches_unknown(calls)) {
+            if !per_formula.iter().any(|calls| reach.keeps_value_of(calls)) {
                 continue;
             }
             let mut kept_roots: HashSet<&NameKey> = HashSet::new();
@@ -289,7 +298,7 @@ impl Model<'_> {
                 else {
                     continue;
                 };
-                if !reach.reaches_unknown(calls) {
+                if !reach.keeps_value_of(calls) {
                     continue;
                 }
                 let kept = match open {
