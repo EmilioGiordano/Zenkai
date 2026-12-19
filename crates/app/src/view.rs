@@ -17,7 +17,7 @@ use zenkai_engine::{
 };
 use zenkai_grid::{
     CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
-    MAX_TYPED_PREVIEW_CELLS, SheetView,
+    MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -4790,6 +4790,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
                 this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
+            }))
+            // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
+            .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {
+                this.grid.update(cx, |grid, cx| grid.scroll_to_active(cx));
             }))
             .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
                 this.select_visible_cells(cx);

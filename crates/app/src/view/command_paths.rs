@@ -1,7 +1,7 @@
 use gpui_kit::{TestAppContext, px};
 use zenkai_engine::{Engine, Workbook};
 use zenkai_i18n::t;
-use zenkai_types::{CellPos, ColIdx, Range, SheetId};
+use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId};
 
 use super::harness::{Harness, window_area};
 use crate::actions;
@@ -386,4 +386,36 @@ fn a_lone_empty_cell_has_nothing_to_filter_and_says_so(cx: &mut TestAppContext) 
     app.dispatch(actions::ToggleAutoFilter);
     assert_eq!(filter_range(&mut app), None);
     assert!(notice_texts(&mut app).contains(&t!("filter.nothing_to_filter").to_string()));
+}
+
+#[gpui_kit::test]
+fn scroll_to_the_active_cell_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut book = Workbook::new_empty().unwrap();
+    let far = CellPos::parse_a1("C500").unwrap();
+    book.set_inputs(SHEET, far, &[vec!["far".to_string()]])
+        .unwrap();
+    let mut app = Harness::open(cx, book);
+    let grid = app.update_in(|workspace, _, _| workspace.grid.clone());
+    let top = |app: &mut Harness<'_>| app.update_in(|_, _, cx| grid.read(cx).view_state().top);
+    app.update_in(|_, _, cx| {
+        grid.update(cx, |grid, cx| {
+            let selection = zenkai_grid::Selection {
+                active: far,
+                corner: far,
+            };
+            grid.restore_view(
+                zenkai_grid::ViewState {
+                    selection,
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+    });
+    app.settle();
+    assert_eq!(top(&mut app), RowIdx::default());
+    app.dispatch(actions::TogglePalette);
+    assert!(app.update_in(|workspace, _, _| workspace.palette.is_some()));
+    app.dispatch(zenkai_grid::ScrollToActive);
+    assert!(top(&mut app) > RowIdx::default());
 }
