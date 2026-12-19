@@ -1,3 +1,4 @@
+use crate::expressions::utils::parse_reference_a1;
 use crate::functions::Function;
 
 use super::Node;
@@ -174,7 +175,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                 if matches!(signature[index], Signature::Scalar)
                     && matches!(
                         run_static_analysis_on_node(&args[index]),
-                        StaticResult::Range(_, _) | StaticResult::Unknown
+                        StaticResult::Range(_, _)
+                            | StaticResult::SingleCell
+                            | StaticResult::Unknown
                     )
                 {
                     add_implicit_intersection(&mut args[index], true);
@@ -188,7 +191,7 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                 && add
                 && matches!(
                     run_static_analysis_on_node(node),
-                    StaticResult::Range(_, _) | StaticResult::Unknown
+                    StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
                 )
             {
                 *node = Node::ImplicitIntersection {
@@ -292,24 +295,40 @@ pub enum StaticResult {
     Array(i32, i32),
     // The result of the evaluation is a range with dimensions (rows, columns)
     Range(i32, i32),
+    // The result of the evaluation is a reference to a single cell. It never spills, but an
+    // argument that expects a scalar still takes it through an implicit intersection.
+    SingleCell,
     // The result of the evaluation is unknown, we cannot guaranty it is a scalar, an array or a range
     Unknown,
     // TODO: What if one of the dimensions is known?
     // what if the dimensions are unknown but bounded?
 }
 
+impl StaticResult {
+    /// Whether a typed formula with this result is stored as a dynamic array, which may spill.
+    /// Any other formula is stored, and saved to xlsx, as a plain cell formula.
+    pub fn may_spill(&self) -> bool {
+        !matches!(self, StaticResult::Scalar | StaticResult::SingleCell)
+    }
+}
+
 fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
     let lhs = run_static_analysis_on_node(left);
     let rhs = run_static_analysis_on_node(right);
     match (lhs, rhs) {
-        (StaticResult::Scalar, StaticResult::Scalar) => StaticResult::Scalar,
-        (StaticResult::Scalar, StaticResult::Array(a, b) | StaticResult::Range(a, b)) => {
-            StaticResult::Array(a, b)
-        }
+        (
+            StaticResult::Scalar | StaticResult::SingleCell,
+            StaticResult::Scalar | StaticResult::SingleCell,
+        ) => StaticResult::Scalar,
+        (
+            StaticResult::Scalar | StaticResult::SingleCell,
+            StaticResult::Array(a, b) | StaticResult::Range(a, b),
+        ) => StaticResult::Array(a, b),
 
-        (StaticResult::Array(a, b) | StaticResult::Range(a, b), StaticResult::Scalar) => {
-            StaticResult::Array(a, b)
-        }
+        (
+            StaticResult::Array(a, b) | StaticResult::Range(a, b),
+            StaticResult::Scalar | StaticResult::SingleCell,
+        ) => StaticResult::Array(a, b),
         (
             StaticResult::Array(a1, b1) | StaticResult::Range(a1, b1),
             StaticResult::Array(a2, b2) | StaticResult::Range(a2, b2),
@@ -398,7 +417,7 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut m = 0;
     for arg in args {
         match run_static_analysis_on_node(arg) {
-            StaticResult::Scalar => {
+            StaticResult::Scalar | StaticResult::SingleCell => {
                 // noop
             }
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
@@ -427,7 +446,7 @@ fn sumif_static_result(args: &[Node]) -> StaticResult {
     match args.get(1) {
         Some(criteria) => match run_static_analysis_on_node(criteria) {
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => StaticResult::Array(a, b),
-            StaticResult::Scalar => StaticResult::Scalar,
+            StaticResult::Scalar | StaticResult::SingleCell => StaticResult::Scalar,
             StaticResult::Unknown => StaticResult::Unknown,
         },
         None => StaticResult::Scalar,
@@ -476,9 +495,18 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
 //     StaticResult::Unknown
 // }
 
-fn static_analysis_indirect(_args: &[Node]) -> StaticResult {
-    // We will always insert the @, but we don't need to do that in every scenario`
-    StaticResult::Unknown
+// A bare A1 address such as "B2" gives that cell, or #REF! past the sheet. Any other text,
+// a sheet-qualified one included, is left Unknown, as it may name a range.
+fn static_analysis_indirect(args: &[Node]) -> StaticResult {
+    let a1_style = matches!(args.get(1), None | Some(Node::BooleanKind(true)));
+    match args.first() {
+        Some(Node::StringKind(text))
+            if a1_style && parse_reference_a1(&text.to_ascii_uppercase()).is_some() =>
+        {
+            StaticResult::SingleCell
+        }
+        _ => StaticResult::Unknown,
+    }
 }
 
 fn static_analysis_index(_args: &[Node]) -> StaticResult {
