@@ -20,6 +20,7 @@ use crate::{
             stringify::{
                 rename_defined_name_in_node, to_english_string, to_localized_string, to_rc_format,
             },
+            structured_reference::forget_structured_references,
             ArrayNode, CompletionContext, NamedVariable, Node, Parser,
         },
         token::{get_error_by_name, Error, OpProduct, OpSum, OpUnary},
@@ -492,6 +493,8 @@ impl<'a> Model<'a> {
         if let Node::ParseErrorKind { .. } = node {
             return Err(format!("Invalid formula: '{formula}'"));
         }
+        // Names and conditional formats store ranges: Excel refuses a table in the latter.
+        forget_structured_references(&mut node, &|_| false);
         let english = to_english_string(&node, context);
         Ok(if had_equals {
             format!("={english}")

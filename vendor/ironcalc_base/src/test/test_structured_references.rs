@@ -341,3 +341,20 @@ fn a_moved_formula_keeps_its_structured_reference() {
         .unwrap();
     assert_eq!(moved, "=$B3*2");
 }
+
+// Names and conditional formats are stored through the same path, and Excel refuses a
+// table in a conditional format, so they store the range the table gave them.
+#[test]
+fn a_defined_name_stores_the_range_of_the_table() {
+    let mut model = sales_model();
+    model
+        .new_defined_name("Total", None, "=SUM(Sales[Qty])")
+        .unwrap();
+    let stored = &model.workbook.defined_names[0].formula;
+    assert!(!stored.contains("Sales"), "{stored}");
+    model
+        .set_user_input(0, 20, 1, "=Total".to_string())
+        .unwrap();
+    model.evaluate();
+    assert_eq!(model._get_text("A20"), "36");
+}
