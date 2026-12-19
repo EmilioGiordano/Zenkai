@@ -286,6 +286,7 @@ impl Model<'_> {
     /// processed last). What each rule gives to its cells is kept apart, in
     /// `cf_runs`, and merged in priority order by `get_extended_style_for_cell`.
     pub fn evaluate_conditional_formatting(&mut self) {
+        self.conditional_formatting_evaluations += 1;
         let today = self.cf_today();
         let sheet_count = self.workbook.worksheets.len();
         let mut sheets = Vec::with_capacity(sheet_count);

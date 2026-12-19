@@ -8,17 +8,25 @@ use proptest::prelude::*;
 use zenkai_engine::{
     Consecutive, DateUnit, Delimiter, Engine, FillMode, FilledDown, HeaderRow, HighlightRule,
     Preset, Qualifier, Repeats, RuleAdded, SeriesIn, SeriesRequest, SeriesType, Split,
-    TextToColumns, Workbook,
+    TextToColumns, Workbook, YearlessDates,
 };
-use zenkai_types::{CellPos, ColIdx, FontName, FontSize, Range, RowIdx, SheetId, StyleChange};
+use zenkai_types::{
+    CellPos, ColIdx, FontName, FontSize, Language, Range, RowIdx, SheetId, StyleChange,
+};
 
 const SIDE: i64 = 5;
 const SHEET: SheetId = SheetId(0);
+const IN_2026: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2026,
+};
 const FONT_NAMES: [&str; 3] = ["Arial", "Times New Roman", "A & <B>"];
 
 #[derive(Clone, Debug)]
 enum Op {
     Set(i64, i64, String),
+    // What typing into a cell writes, which reads a day and month as a date.
+    Type(i64, i64, String),
     Block(i64, i64, Vec<Vec<String>>),
     Clear(i64, i64, i64, i64),
     Fill(i64, i64, i64, i64, bool),
@@ -44,6 +52,8 @@ enum Op {
     TextToColumns(i64, i64, i64, bool),
     AddHighlightRule(i64, i64, i64, i64, usize, usize),
     ClearRules(i64, i64, i64, i64),
+    // Range corners and how many cancel checks pass before Esc arrives.
+    ClearRulesCancelled(i64, i64, i64, i64, usize),
 }
 
 fn pos(row: i64, col: i64) -> CellPos {
@@ -60,6 +70,8 @@ fn value() -> impl Strategy<Value = String> {
         (-50i32..50).prop_map(|n| n.to_string()),
         // Inputs that also set a number format on the cell.
         prop::sample::select(vec!["5%", "2024-01-15", "$5"]).prop_map(str::to_string),
+        // Days and months that typing and Text to Columns turn into dates.
+        prop::sample::select(vec!["1-2", "MAR1", "1-2,MAR1", "x,3/4"]).prop_map(str::to_string),
         "[a-z]{1,4}",
         (0..SIDE, 0..SIDE).prop_map(|(r, c)| format!("=A1+{}", cell_name(r, c))),
         Just("=SUM(A1:C3)".to_string()),
@@ -126,6 +138,7 @@ fn op() -> impl Strategy<Value = Op> {
     ];
     prop_oneof![
         (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Set(r, c, v)),
+        (at.clone(), at.clone(), value()).prop_map(|(r, c, v)| Op::Type(r, c, v)),
         (
             at.clone(),
             at.clone(),
@@ -180,6 +193,8 @@ fn op() -> impl Strategy<Value = Op> {
                 a, b, c, d, rule, preset
             )),
         (0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE).prop_map(|(a, b, c, d)| Op::ClearRules(a, b, c, d)),
+        ((0..SIDE, 0..SIDE, 0..SIDE, 0..SIDE), 0usize..12)
+            .prop_map(|((a, b, c, d), stop_at)| Op::ClearRulesCancelled(a, b, c, d, stop_at)),
     ]
 }
 
@@ -201,6 +216,7 @@ fn highlight_rule(kind: usize) -> HighlightRule {
 fn apply(book: &mut Workbook, op: &Op) -> bool {
     let result = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
+        Op::Type(r, c, v) => book.enter_typed(SHEET, pos(*r, *c), v, IN_2026),
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
         // A clear over cells without contents records no undo step, as in Excel. Counted by
         // depth: an emptied quote-prefixed cell still reads as `'` but holds no contents.
@@ -292,7 +308,7 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
         }
         // A refusal, such as a column with nothing to convert, changes nothing.
         Op::TextToColumns(c, a, b, beside) => {
-            let mut job = TextToColumns::new(range(*a, *c, *b, *c));
+            let mut job = TextToColumns::new(range(*a, *c, *b, *c), IN_2026);
             job.split = Split::Delimited {
                 delimiters: vec![Delimiter::Comma],
                 consecutive: Consecutive::EachSplits,
@@ -314,13 +330,25 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
                     &[range(*a, *b, *c, *d)],
                     &highlight_rule(*rule),
                     Preset::ALL[*preset],
+                    || false,
                 )
                 .is_ok_and(|added| added == RuleAdded::Added);
         }
         // Clearing where no rule reaches records no undo step.
         Op::ClearRules(a, b, c, d) => {
             return book
-                .clear_rules(SHEET, &[range(*a, *b, *c, *d)])
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)], || false)
+                .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
+        }
+        // A cancelled clear takes back what it changed and records no undo step.
+        Op::ClearRulesCancelled(a, b, c, d, stop_at) => {
+            let checks = std::cell::Cell::new(0);
+            let cancelled = || {
+                checks.set(checks.get() + 1);
+                checks.get() > *stop_at
+            };
+            return book
+                .clear_rules(SHEET, &[range(*a, *b, *c, *d)], cancelled)
                 .is_ok_and(|cleared| cleared.removed + cleared.trimmed > 0);
         }
     };
