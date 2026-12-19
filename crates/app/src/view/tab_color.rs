@@ -71,6 +71,7 @@ impl Workspace {
             },
         );
         self.unhide = None;
+        self.move_copy = None;
         if let Some(handle) = card.grid_handle() {
             window.focus(handle, cx);
         }

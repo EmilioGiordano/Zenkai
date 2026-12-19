@@ -85,6 +85,7 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|conversion| Some(conversion.document) == self.documents.active_id())
             || self.goal_seek_is_solving()
+            || self.goal_seek_previews_active()
             || self.paste_special_blocks_editing()
             || self.condfmt_blocks_editing()
             || self.text_columns_is_running()
@@ -94,6 +95,9 @@ impl Workspace {
                 .is_some_and(|splitting| Some(splitting.document) == self.documents.active_id())
             || self.rotation_is_running()
             || self.fill_series_blocks_editing()
+            || self
+                .find_bar()
+                .is_some_and(|bar| matches!(bar.job, crate::find::Job::Replacing(..)))
     }
 
     // Called when a batch of `id` ends: the removal reports once its own batch has.

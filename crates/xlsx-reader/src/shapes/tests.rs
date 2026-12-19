@@ -277,8 +277,8 @@ fn a_formula_filled_down_keeps_one_job() {
     }
 }
 
-// The parser stops at `\` and `?` and keeps the reference before them, so the same
-// text down a column reads a different cell in each row.
+// The parser stops at `\` and `?`, and the text left after the reference makes each cell
+// a parse error that keeps its own text; the scan must not share one reading between them.
 #[test]
 fn the_same_text_with_a_reference_cut_short_keeps_each_cells_reading() {
     let book = Book::new();
@@ -343,8 +343,8 @@ fn a_formula_filled_over_a_block_keeps_one_job() {
     }
 }
 
-// The lexer reads the reference `D5` from `D5D5` after a sheet, so the same text at two
-// cells reads a different cell in each.
+// The lexer reads the reference `D5` from `D5D5` after a sheet; the `D5+` left after it
+// makes the formula a parse error, so each cell keeps the text as written.
 #[test]
 fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading() {
     let book = Book::new();
@@ -360,8 +360,8 @@ fn the_same_text_after_another_sheet_with_a_glued_word_keeps_each_cells_reading(
             .keys()
             .map(|(row, column)| fresh_text(&book, &text, *row, *column, false))
             .collect();
-        assert_eq!(expected[0], "'Other Sheet'!R[0]C[-2]");
-        assert_eq!(expected[1], "'Other Sheet'!R[-1]C[-1]");
+        assert_eq!(text, "'Other Sheet'!D5D5+");
+        assert_eq!(expected, [text.clone(), text.clone()]);
         assert_eq!(converted_texts(&sheet, &book), expected, "{rows_per_piece}");
     }
 }

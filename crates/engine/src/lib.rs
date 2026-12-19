@@ -27,6 +27,8 @@ mod note_drawing;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;
+#[cfg(test)]
+mod paste_conditional_format_tests;
 mod paste_operation;
 #[cfg(test)]
 mod paste_operation_tests;
@@ -81,6 +83,7 @@ mod used_end_property;
 mod watch;
 mod workbook;
 mod xlsx_read;
+mod yearless_date;
 
 pub use conditional_format::{
     ClearedRules, HighlightRule, MAX_DUPLICATE_PREVIEW_CELLS, MAX_PREVIEW_CELLS, MAX_VALUE_CHARS,
@@ -118,10 +121,11 @@ pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use trace::DirectDependents;
 pub use workbook::{
-    Copied, Engine, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook, format_preview,
-    is_date_format, tiled_extent, tiled_range,
+    Copied, Engine, MAX_FILL_CELLS, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook,
+    format_preview, is_date_format, tiled_extent, tiled_range,
 };
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
     sheet_names_of,
 };
+pub use yearless_date::YearlessDates;

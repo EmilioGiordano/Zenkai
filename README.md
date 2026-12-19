@@ -39,6 +39,10 @@ Bug reports with a file that breaks Zenkai are the most useful thing you can sen
 from source or open a pull request, see [CONTRIBUTING.md](CONTRIBUTING.md). Zenkai is built
 with the help of AI coding agents, under the rules in [AGENTS.md](AGENTS.md).
 
+## Keyboard shortcuts
+
+See [docs/SHORTCUTS.md](docs/SHORTCUTS.md) for a full list of keyboard shortcuts.
+
 Formulas are calculated by [IronCalc](https://github.com/ironcalc/IronCalc) and the interface
 is built with [GPUI](https://www.gpui.rs).
 

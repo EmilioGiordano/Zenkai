@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Spreadsheet
+## [0.1.3]
 
 - Several whole columns or rows can be selected with the mouse, as in Excel: drag across the
   headers, Shift+click to extend from the active cell, Ctrl+click (Cmd+click on macOS) to add
@@ -24,6 +24,44 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Double-clicking the border, AutoFit, Column Width and Row Height act on every selected line,
   and the dialogs list the selected runs (`B:C, F, +3 more`)
   ([#272](https://github.com/EmilioGiordano/Zenkai/issues/272)).
+- The find bar (Ctrl+F, Ctrl+H) has Excel's Find and Replace options: Options >> shows Within
+  (Sheet or Workbook), Search (By Rows or By Columns), Look in (Formulas or Values), Match case
+  and Match entire cell contents, remembered until Zenkai closes. Look in: Formulas matches
+  what the formula bar shows and Values what the cell shows, skipping hidden and filtered rows.
+  Replace mode adds Replace All, Replace and Find Next buttons: Replace first selects a match,
+  then replaces it and moves on; Replace All works on the sheet, the selected cells or the
+  whole workbook (hidden sheets skipped) as one undo step, says how many cells it changed and
+  how many it could not, and Esc or Cancel stops a long search or replace with nothing written.
+  Enter in Replace with: now finds the next match instead of replacing everything
+  ([#146](https://github.com/EmilioGiordano/Zenkai/issues/146)).
+- Find All lists every match under the find bar with its book, sheet, defined name, cell, value
+  and formula, up to 100,000 cells. Up, Down, Page Up, Page Down, Home and End or a click select
+  a match in the grid, Enter or a double click also moves to the grid, and Find Next moves the
+  list with it. The list closes when the workbook or an option changes
+  ([#146](https://github.com/EmilioGiordano/Zenkai/issues/146)).
+- Ctrl+V of cells copied in Zenkai fills a selection as Excel does: one copied cell goes into
+  every selected cell, a block repeats across a selection that holds it a whole number of times
+  in both directions, and any other selection takes the block once. A cut and a whole row or
+  column are pasted once. The fill is one undo step
+  ([#522](https://github.com/EmilioGiordano/Zenkai/issues/522)).
+- Cell borders are drawn in the colour the file gives them, one per side, and the Red Border
+  preset of conditional formatting draws a red border instead of one in the text colour; a
+  border without a colour keeps following the theme
+  ([#443](https://github.com/EmilioGiordano/Zenkai/issues/443)).
+- The context menus gain Excel's entries: Format cells… (Ctrl+1) in the cell, row header
+  and column header menus, and Move or copy… in the sheet tab menu with a Move or Copy
+  dialog. The dialog moves the active sheet before a chosen sheet or to the end, or copies
+  it there in one undo step named like Duplicate, and grid menus scroll instead of running
+  past a short window
+  ([#144](https://github.com/EmilioGiordano/Zenkai/issues/144)).
+- The CSV Open dialog no longer cuts or overlaps its texts: no block that holds wrapping text
+  has a fixed height any more, so a long label, hint, note or warning grows its block instead
+  of spilling over the next one, and the warning that tells you to choose Text is never clipped.
+  The dialog can be resized with its left, right and bottom edges and both bottom corners (a
+  grip marks the bottom-right one) between 760 x 640 and the window, and the preview shows
+  more rows and columns as it grows, up to 40 rows. The size is kept while the dialog is open
+  and Esc during a drag puts it back
+  ([#490](https://github.com/EmilioGiordano/Zenkai/issues/490)).
 - With several areas selected (Ctrl+[ and Ctrl+]), Delete, Ctrl+Enter, Clear Formats, Clear
   All, every formatting command (font, fill, borders, number format, alignment, rotation),
   Format Cells, AutoFit and Hide or Unhide apply to every area in one undo step, and the
@@ -33,6 +71,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   work on multiple selections." instead of acting on the first area alone. A right click
   inside any selected area keeps the selection
   ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
+- The Name Box takes several areas separated by the list separator of the language (a
+  semicolon in Spanish) or a comma, such as `C3;E5:F6`, and selects all of them; a part that
+  is not a reference shows the usual notice instead of being dropped
+  ([#491](https://github.com/EmilioGiordano/Zenkai/issues/491)).
 - Select Current Region (Ctrl+*), Quick Sort from one cell, Remove Duplicates and Generate Data find the whole current
   region of a table of more than a million rows instead of stopping at 2,000,000 cells. A large
   sheet is read in the background with a "Finding the data" pill; when the data is too scattered
@@ -126,9 +168,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Goal Seek (palette, Data group) finds the value of one number that brings a formula to a
   target, as Excel's Data, What-If Analysis, Goal Seek does: Set cell, To value and By
   changing cell, then a status with the target and the current value. It tries up to 100
-  values with Excel's 0.001 tolerance without touching the workbook, so Cancel leaves it
-  as it was and OK writes the value as one undo step
-  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381)).
+  values with Excel's 0.001 tolerance on a copy, then the sheet shows the solution behind
+  the status, which is modal: edits, undo, redo, Save and Save As wait until OK keeps the
+  values as one undo step or Cancel puts the old ones back and leaves nothing in the history
+  ([#381](https://github.com/EmilioGiordano/Zenkai/issues/381),
+  [#491](https://github.com/EmilioGiordano/Zenkai/issues/491)).
 - Paste Special (Ctrl+Alt+V, also in the command palette and the cell menu) pastes the cells
   copied in Zenkai as All, Formulas, Values or Formats, optionally Transposed, as one undo
   step. Formulas keep the target's formats, Formats keep the target's contents, Values paste
@@ -204,12 +248,70 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selection that has an empty last row and an empty last column, the totals fill both and
   the corner too; a column of text gets no total, and a selection that would need more than
   20,000 totals changes nothing and says so
+### Large files
+
+- Filtering a table of a million rows takes under a second instead of about 7, and the grid
+  scrolls smoothly over the filtered rows: each wheel step costs about 2 ms instead of up to
+  3.7 s. The scrollbar counts the rows the filter shows, OK on a filter list you did not
+  change filters nothing, and only SUBTOTAL formulas recalculate when rows are shown or
+  hidden ([#460](https://github.com/EmilioGiordano/Zenkai/issues/460)).
+- Select Current Region (Ctrl+*), Quick Sort, Remove Duplicates and Generate Data find the
+  whole table when it has more than a million rows
+  ([#464](https://github.com/EmilioGiordano/Zenkai/issues/464)).
+
+### New in the spreadsheet
+
+- AutoFilter (Ctrl+Shift+L): filter buttons on the header row, each with a searchable list of
+  values, Select All, sorting and Clear filter. Editing, filling, copying and the status bar
+  totals act on the visible rows only, and a filter made in Excel is kept
+  ([#340](https://github.com/EmilioGiordano/Zenkai/issues/340)). The agent chat moves to
+  Ctrl+Alt+J while the grid has the focus.
+- Conditional formatting, Highlight Cells Rules: Greater Than, Less Than, Between, Equal To,
+  Text that Contains and Duplicate Values, with a live preview, and Clear Rules. Rules Zenkai
+  does not support are kept in the file
+  ([#421](https://github.com/EmilioGiordano/Zenkai/issues/421)).
+- Paste Special (Ctrl+Alt+V): All, Formulas, Values or Formats, Transpose, Skip blanks and
+  the Add, Subtract, Multiply and Divide operations
+  ([#383](https://github.com/EmilioGiordano/Zenkai/issues/383),
+  [#419](https://github.com/EmilioGiordano/Zenkai/issues/419)).
+- Text to Columns: Excel's three-step wizard, by delimiter or fixed width, with a format for
+  each column ([#413](https://github.com/EmilioGiordano/Zenkai/issues/413)).
+- Remove Duplicates, Goal Seek and Fill Series (Linear, Growth, Date and AutoFill)
+  ([#362](https://github.com/EmilioGiordano/Zenkai/issues/362),
+  [#381](https://github.com/EmilioGiordano/Zenkai/issues/381),
+  [#420](https://github.com/EmilioGiordano/Zenkai/issues/420)).
+- AutoSum split button (Alt+=) with Sum, Average, Count Numbers, Max and Min, filling the
+  totals of a whole selection at once
   ([#363](https://github.com/EmilioGiordano/Zenkai/issues/363)).
-- The CSV preview lets each column be set to Text (applying Excel's `@` Text format to the
-  column so values typed into it, including new and inserted rows, stay text and the choice
-  travels with column edits and undo), and sets by itself the columns with values that start
-  with 0 or have more than 15 digits, such as `00123` and long IDs, so they open and save
-  exactly as written. Keep everything as text opens every column that way
+- Format Painter, single or locked for several ranges
+  ([#364](https://github.com/EmilioGiordano/Zenkai/issues/364)).
+- Format Cells gains a Font tab (Ctrl+Shift+F) and an Alignment tab with text orientation,
+  from 90 degrees up to 90 down or vertical; the same orientations are in the toolbar
+  ([#384](https://github.com/EmilioGiordano/Zenkai/issues/384),
+  [#418](https://github.com/EmilioGiordano/Zenkai/issues/418)).
+- Align top, middle and bottom, Shrink to fit and Center Across Selection
+  ([#382](https://github.com/EmilioGiordano/Zenkai/issues/382),
+  [#385](https://github.com/EmilioGiordano/Zenkai/issues/385)).
+- Row Height, Column Width and AutoFit, also from the row and column header menus, which
+  gain Hide and Unhide ([#338](https://github.com/EmilioGiordano/Zenkai/issues/338)).
+- Sheet tabs: Tab color, Hide and Unhide
+  ([#337](https://github.com/EmilioGiordano/Zenkai/issues/337)).
+- Numbers stored as text show a green triangle with Convert to Number and Ignore Error
+  ([#422](https://github.com/EmilioGiordano/Zenkai/issues/422)).
+- Select Visible Cells Only (Alt+;), so a copy skips hidden rows and columns
+  ([#339](https://github.com/EmilioGiordano/Zenkai/issues/339)).
+- Ctrl+[ and Ctrl+] select a cell's direct precedents and dependents
+  ([#423](https://github.com/EmilioGiordano/Zenkai/issues/423)).
+- Double-clicking the fill handle fills down to the end of the neighbouring column, and Ctrl
+  while dragging it switches between copying and continuing a series
+  ([#386](https://github.com/EmilioGiordano/Zenkai/issues/386)).
+- Gridlines, Headings and the Formula Bar can be turned off, and a file saved with them off
+  opens that way ([#335](https://github.com/EmilioGiordano/Zenkai/issues/335)).
+- Commands work on every area of a multiple selection, and the ones Excel refuses say "This
+  action won't work on multiple selections."
+  ([#461](https://github.com/EmilioGiordano/Zenkai/issues/461)).
+- Opening a CSV, columns can be set to Text, and columns with leading zeros or more than 15
+  digits are set to Text by themselves, so IDs stay exactly as written
   ([#333](https://github.com/EmilioGiordano/Zenkai/issues/333)).
 - AutoFilter: Ctrl+Shift+L (Cmd+Shift+F on macOS) and Data > Filter in the command palette turn
   filter buttons on the header row of the current region or the selection. Each button opens a
@@ -249,47 +351,52 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   position. Notes beside pictures, charts, tables or links, or in parts Zenkai cannot read with
   certainty, are still dropped and reported
   ([#247](https://github.com/EmilioGiordano/Zenkai/issues/247)).
+- Formula AutoComplete offers every function Zenkai calculates, such as `TEXTBEFORE` and
+  `REGEXEXTRACT` ([#336](https://github.com/EmilioGiordano/Zenkai/issues/336)).
+- The toolbar moves what does not fit into a More menu instead of cutting it off
+  ([#431](https://github.com/EmilioGiordano/Zenkai/issues/431)), and dialogs have a calmer
+  look with a focus ring that shows only when you use the keyboard
+  ([#466](https://github.com/EmilioGiordano/Zenkai/issues/466),
+  [#473](https://github.com/EmilioGiordano/Zenkai/issues/473)).
+
+### Fixes
+
+- Workbooks in the 1904 date system (Excel for Mac) show their dates correctly instead of 4
+  years and 1 day early, and keep that system when saved
+  ([#379](https://github.com/EmilioGiordano/Zenkai/issues/379)).
+- Quick Sort moves each cell's formatting with its row and leaves a header row in place
+  ([#424](https://github.com/EmilioGiordano/Zenkai/issues/424)).
+- XLOOKUP returning several columns spills the matching row instead of `#VALUE!`
+  ([#334](https://github.com/EmilioGiordano/Zenkai/issues/334)), and a formula with `@`
+  keeps it when saved.
+- Column widths, and the sheet's default row height and column width, are read and saved as
+  Excel does.
+- A workbook whose protection locks nothing, as openpyxl writes in every file, saves in place
+  without a warning ([#368](https://github.com/EmilioGiordano/Zenkai/issues/368)).
+- A file whose sheets are all hidden opens on its first sheet, with a notice.
+- After Ctrl+S, a Zenkai that closes unexpectedly no longer reopens the file as unsaved work,
+  warns that it changed on disk, or offers an older recovery copy
+  ([#485](https://github.com/EmilioGiordano/Zenkai/issues/485),
+  [#486](https://github.com/EmilioGiordano/Zenkai/issues/486)).
+- Each undo step is kept in memory once instead of twice
+  ([#376](https://github.com/EmilioGiordano/Zenkai/issues/376)).
 
 ### Safety
 
-- A damaged `.xlsx` whose cell markup breaks XML rules, such as attributes run together
-  (`r="A1"t="s"`) or a mismatched `</sheetData>`, is treated like any other damaged file
-  instead of opening as if it were whole, which could drop a cell's type or style
-  ([#348](https://github.com/EmilioGiordano/Zenkai/issues/348)).
-- A column of formulas that starts with another sheet's reference glued to more text, such as
-  `'Other Sheet'!D5D5`, opens with each cell's own formula instead of sometimes giving two
-  cells the same one ([#372](https://github.com/EmilioGiordano/Zenkai/issues/372)).
-- A sheet tab colour or style colour with a multibyte character, such as `rgb="aéaaaaa"`,
-  opens with no colour instead of failing the open
-  ([#354](https://github.com/EmilioGiordano/Zenkai/issues/354)).
-- A damaged `.xlsx` with a row index outside the sheet (`<row r="0">`, `r="-3"` or past
-  row 1048576) that holds cells is refused instead of opening with cells outside the sheet,
-  and an empty row there is dropped. This covers the fallback reader; the fast reader already
-  did both ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)).
-- A row height a file makes up (`ht` of infinity, NaN, a negative number or past 409.5
-  points) opens bounded to Excel's tallest row instead of storing what Excel repairs (one
-  that is not finite or is negative opens at the default height, the rest at 0 to 409.5
-  points), typing a multi-line cell in a huge font grows its row to 409.5 points at most,
-  and a font size past 409 points is refused on every path
-  ([#407](https://github.com/EmilioGiordano/Zenkai/issues/407)).
-- An array formula over a huge range, such as the whole sheet, is refused by the fallback
-  reader instead of hanging while it fills one map entry per cell: like the streaming reader,
-  a formula past 1,000,000 cells and a sheet past 4,000,000 array cells are refused
-  ([#411](https://github.com/EmilioGiordano/Zenkai/issues/411)).
-- A save writes the session at once and removes the recovery copy it made obsolete, so a Zenkai
-  that is killed right after Ctrl+S no longer restores the tab as unsaved work, warns that the
-  file changed on disk when the only change was its own save, or offers that old copy as a
-  recovery. Edits made while a save runs get a fresh recovery copy at the next autosave
-  ([#485](https://github.com/EmilioGiordano/Zenkai/issues/485),
-  [#486](https://github.com/EmilioGiordano/Zenkai/issues/486)).
+- Damaged or hostile `.xlsx` files are refused or opened safely instead of opening wrong or
+  hanging: broken cell markup ([#348](https://github.com/EmilioGiordano/Zenkai/issues/348)),
+  formulas glued to another sheet's reference
+  ([#372](https://github.com/EmilioGiordano/Zenkai/issues/372)), colours with multibyte
+  characters ([#354](https://github.com/EmilioGiordano/Zenkai/issues/354)), rows outside the
+  sheet ([#374](https://github.com/EmilioGiordano/Zenkai/issues/374)), impossible row heights
+  and font sizes ([#407](https://github.com/EmilioGiordano/Zenkai/issues/407)) and array
+  formulas over huge ranges ([#411](https://github.com/EmilioGiordano/Zenkai/issues/411)).
 
 ### Settings
 
-- A setting in `settings.json` that this version does not know, such as one written by a
-  newer Zenkai or a mistyped name, no longer locks Settings. The known settings load and
-  can be changed, Settings shows a warning naming the unknown one, and it stays in the file
-  when Zenkai writes it. A real syntax error still keeps the last valid settings and leaves
-  the file untouched ([#415](https://github.com/EmilioGiordano/Zenkai/issues/415)).
+- A setting this version does not know, such as one written by a newer Zenkai, no longer
+  locks Settings: the rest load, a warning names it, and it stays in the file
+  ([#415](https://github.com/EmilioGiordano/Zenkai/issues/415)).
 
 ## [0.1.2]
 
