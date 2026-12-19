@@ -1996,6 +1996,20 @@ impl Grid {
         }
     }
 
+    pub fn cycle_reference(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        if let Some((text, caret)) = formula_refs::cycle_reference(&editor.text, editor.caret) {
+            editor.text = text;
+            editor.caret = caret;
+            editor.point = None;
+            cx.emit(GridEvent::EditChanged);
+            cx.notify();
+        }
+        true
+    }
+
     pub fn edit_cell(&mut self, cx: &mut Context<Self>) {
         match &mut self.editor {
             Some(editor) => {
@@ -2301,18 +2315,8 @@ impl Render for Grid {
             .on_action(cx.listener(|g, _: &InsertLineBreak, _, cx| g.insert_line_break(cx)))
             .on_action(cx.listener(|g, _: &CycleReference, _, cx| {
                 // Outside the editor F4 is Excel's "repeat", which the app handles.
-                let Some(editor) = &mut g.editor else {
+                if !g.cycle_reference(cx) {
                     cx.propagate();
-                    return;
-                };
-                if let Some((text, caret)) =
-                    formula_refs::cycle_reference(&editor.text, editor.caret)
-                {
-                    editor.text = text;
-                    editor.caret = caret;
-                    editor.point = None;
-                    cx.emit(GridEvent::EditChanged);
-                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|g, _: &EditCell, _, cx| g.edit_cell(cx)))
