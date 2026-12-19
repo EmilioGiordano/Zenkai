@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CSV Open dialog, large size with many columns (Dark)</title>
+<style>
+*{box-sizing:border-box}
+.t-dark{--bg:#0a0a0a;--ink:#fafafa;--muted:#a3a3a3;--hair:#222222;--hairs:#353535;--field:#141414;--head:#171717;--cb:#656565;--wash:#181818;--sel:#222222;--focus:#a3a3a3;--pri:#f3f3f3;--prifg:#0a0a0a;--danger:#f87171;--warn:#facc15;--shadow:0 18px 40px -12px rgba(0,0,0,.72);--scrim:#050505;--page:#050505;--pagefg:#b5b5b5;--pagehead:#e5e5e5;--stage:#1a1a1a;--mark:#f87171}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+figure{margin:0 0 30px}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:980px}
+figcaption b{color:var(--pagehead);font-weight:600}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+.stage{position:relative;background:var(--scrim);border:1px solid var(--stage);border-radius:8px;padding:24px 40px 28px;overflow:auto}
+.dlg{position:relative;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:var(--w);height:var(--h);padding:16px;background:var(--bg);color:var(--ink);border:1px solid var(--hairs);border-radius:10px;box-shadow:var(--shadow);font-size:14px;line-height:18px}
+.ti{flex:none;min-height:28px;font-size:18px;line-height:28px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.set{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-height:30px}
+.grp{display:flex;align-items:center;gap:8px;white-space:nowrap}.grp>span:first-child{color:var(--muted)}
+.chc{height:26px;padding:0 10px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;background:var(--bg)}
+.chc.on{background:var(--sel);font-weight:600}
+.sum{margin-left:auto;color:var(--muted);white-space:nowrap}
+.keep{flex:none;display:flex;gap:10px;align-items:flex-start;min-height:30px}
+.cbx{display:flex;gap:10px;align-items:center;height:30px;white-space:nowrap;flex:none}
+.box{width:16px;height:16px;border:1px solid var(--cb);border-radius:4px;background:var(--field)}
+.keep .hint{flex:1;min-width:0;color:var(--muted);padding-top:6px}
+.note{flex:none;min-height:54px;display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border:1px solid var(--hair);border-radius:8px;background:var(--field)}
+.note svg{flex:none;margin-top:1px;color:var(--muted)}
+.note .tx{flex:1;min-width:0}
+.note .en{display:flex;flex-wrap:wrap;gap:0 16px}
+.note .en b{font-weight:500;text-decoration:underline}
+.tbl{flex:none;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:6px;background:var(--field);overflow:hidden}
+.vp{flex:1;overflow:hidden}
+table.g{border-collapse:collapse;table-layout:fixed}
+.g th{height:48px;padding:8px 10px 0;text-align:left;vertical-align:top;background:var(--head);border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);font-weight:400;line-height:16px}
+.g th .l{display:flex;justify-content:space-between;align-items:center;height:16px;font-weight:600}
+.g th .f{display:flex;align-items:center;gap:4px;height:16px;font-size:12px;color:var(--muted)}
+.g th.on{background:var(--sel);box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 2px 0 var(--ink)}
+.g th.on .l{font-weight:700}.g th.on .f{color:var(--ink)}
+.g td{height:22px;line-height:22px;padding:0 8px;border-right:1px solid var(--hair);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g tbody tr:nth-child(even) td{background:var(--wash)}
+.g td.r{text-align:right}
+.g td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink)}
+.g tbody tr:last-child td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 -2px 0 var(--ink)}
+.pill{padding:0 5px;border:1px solid currentColor;border-radius:9px;font-size:12px;font-weight:400;line-height:14px}
+.sb{height:10px;flex:none;border-top:1px solid var(--hair);position:relative}
+.sb i{position:absolute;left:2px;width:var(--tw,60%);top:2px;bottom:2px;border-radius:3px;background:var(--cb)}
+.pnl{flex:none;display:flex;gap:16px;min-height:90px;padding:8px 12px;border:1px solid var(--hair);border-radius:6px;background:var(--field)}
+.pl{flex:none;width:240px}
+.pl .lbl{color:var(--muted);margin-bottom:0}
+.rad{display:flex;align-items:center;gap:10px;height:24px}
+.dot{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--cb);background:var(--field);display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--pri)}.dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--pri)}
+.pr{flex:1;min-width:0}
+.pr .tt{font-weight:600;overflow-wrap:anywhere}
+.pr .rs{display:flex;gap:6px;align-items:flex-start}
+.pr .rs p{margin:0;flex:1;min-width:0}
+.foot{flex:none;display:flex;align-items:center;gap:8px;min-height:34px}
+.foot .h{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--muted)}
+.btn{height:30px;min-width:80px;padding:0 14px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:500;background:var(--bg)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--prifg);font-weight:600}
+.grip{position:absolute;right:4px;bottom:4px;width:12px;height:12px;color:var(--cb)}
+.tag{position:absolute;z-index:4;width:20px;height:20px;border-radius:10px;border:1.5px solid var(--mark);background:var(--bg);color:var(--mark);font:600 11px/17px system-ui,sans-serif;text-align:center}
+</style></head><body class="t-dark">
+<h1>CSV Open dialog, large size with many columns (Dark, English)</h1>
+<p class="lead">The dialog enlarged to 1480 x 900 on a file with 26 columns and thousands of rows. The strip shows as many columns as fit (ten and part of an eleventh), 21 sample rows instead of 12, and the horizontal scrollbar tells there are more (thumb about 38% of the track). The selected column F is in General with no warning, so the panel shows the short Excel-style sentence and keeps its 90 px.</p>
+<figure><div class="stage"><div class="dlg" style="--w:1480px;--h:900px" role="dialog" aria-label="Open orders.csv">
+<div class="ti">Open orders.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separator</span><span class="chc on">&#10003; comma</span><span class="chc">semicolon</span><span class="chc">tab</span><span class="chc">pipe</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Dates</span><span class="chc on">&#10003; d/m/y</span><span class="chc">m/d/y</span></div>
+<div class="sum">UTF-8, 48,310 rows, 26 columns</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Keep everything as text</div><div class="hint">Every value opens exactly as written, like Do not detect data types in Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>These columns were set to Text so their values stay exactly as written:</div><div class="en"><b>A Order (starts with 0)</b><b>I Code (starts with 0)</b><b>+1 more</b></div></div></div>
+<div class="tbl" style="height:522px"><div class="vp"><table class="g">
+<colgroup><col style="width:96px"><col style="width:168px"><col style="width:120px"><col style="width:144px"><col style="width:112px"><col style="width:152px"><col style="width:128px"><col style="width:96px"><col style="width:168px"><col style="width:120px"><col style="width:216px"></colgroup>
+<thead><tr><th><div class="l">A <span class="pill">auto</span></div><div class="f">Text</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C</div><div class="f">General</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th><th class="on"><div class="l">F</div><div class="f">General</div></th><th><div class="l">G</div><div class="f">General</div></th><th><div class="l">H</div><div class="f">General</div></th><th><div class="l">I <span class="pill">auto</span></div><div class="f">Text</div></th><th><div class="l">J</div><div class="f">General</div></th><th><div class="l">K</div><div class="f">General</div></th></tr></thead>
+<tbody>
+<tr><td>Order</td><td>Customer</td><td>Region</td><td>Product</td><td>Qty</td><td class="on">Price</td><td>Discount</td><td>Total</td><td>Code</td><td>Date</td><td>Notes</td></tr>
+<tr><td>00501</td><td>Ana Ruiz</td><td>North</td><td>Pen</td><td class="r">12</td><td class="on r">1.50</td><td class="r">0.00</td><td class="r">18.00</td><td>0071</td><td class="r">2026-03-01</td><td>Paid in full on delivery</td></tr>
+<tr><td>00502</td><td>Luis Pons</td><td>South</td><td>Ink</td><td class="r">4</td><td class="on r">8.20</td><td class="r">0.05</td><td class="r">31.16</td><td>0072</td><td class="r">2026-03-01</td><td>Call before shipping</td></tr>
+<tr><td>00503</td><td>Marta Gil</td><td>East</td><td>Pad</td><td class="r">30</td><td class="on r">2.10</td><td class="r">0.10</td><td class="r">56.70</td><td>0073</td><td class="r">2026-03-02</td><td></td></tr>
+<tr><td>00504</td><td>Pedro Sanz</td><td>North</td><td>Pen</td><td class="r">100</td><td class="on r">1.40</td><td class="r">0.15</td><td class="r">119.00</td><td>0074</td><td class="r">2026-03-02</td><td>Bulk price agreed</td></tr>
+<tr><td>00505</td><td>Eva Rios</td><td>West</td><td>Ruler</td><td class="r">8</td><td class="on r">0.90</td><td class="r">0.00</td><td class="r">7.20</td><td>0075</td><td class="r">2026-03-03</td><td></td></tr>
+<tr><td>00506</td><td>Jon Etxe</td><td>East</td><td>Ink</td><td class="r">2</td><td class="on r">8.20</td><td class="r">0.00</td><td class="r">16.40</td><td>0076</td><td class="r">2026-03-03</td><td>Gift wrap</td></tr>
+<tr><td>00507</td><td>Sara Vidal</td><td>South</td><td>Pad</td><td class="r">15</td><td class="on r">2.10</td><td class="r">0.05</td><td class="r">29.93</td><td>0077</td><td class="r">2026-03-04</td><td></td></tr>
+<tr><td>00508</td><td>Hugo Mora</td><td>North</td><td>Pen</td><td class="r">60</td><td class="on r">1.45</td><td class="r">0.10</td><td class="r">78.30</td><td>0078</td><td class="r">2026-03-04</td><td>Invoice with the order</td></tr>
+<tr><td>00509</td><td>Nora Pena</td><td>West</td><td>Case</td><td class="r">3</td><td class="on r">14.90</td><td class="r">0.00</td><td class="r">44.70</td><td>0079</td><td class="r">2026-03-05</td><td></td></tr>
+<tr><td>00510</td><td>Ivan Soto</td><td>East</td><td>Pen</td><td class="r">24</td><td class="on r">1.50</td><td class="r">0.05</td><td class="r">34.20</td><td>0080</td><td class="r">2026-03-05</td><td></td></tr>
+<tr><td>00511</td><td>Lola Cano</td><td>South</td><td>Ink</td><td class="r">6</td><td class="on r">8.20</td><td class="r">0.10</td><td class="r">44.28</td><td>0081</td><td class="r">2026-03-06</td><td>Back order</td></tr>
+<tr><td>00512</td><td>Pablo Lara</td><td>North</td><td>Pad</td><td class="r">9</td><td class="on r">2.10</td><td class="r">0.00</td><td class="r">18.90</td><td>0082</td><td class="r">2026-03-06</td><td></td></tr>
+<tr><td>00513</td><td>Rosa Gil</td><td>West</td><td>Case</td><td class="r">1</td><td class="on r">14.90</td><td class="r">0.00</td><td class="r">14.90</td><td>0083</td><td class="r">2026-03-07</td><td>Replacement</td></tr>
+<tr><td>00514</td><td>Dani Ruiz</td><td>East</td><td>Ruler</td><td class="r">20</td><td class="on r">0.90</td><td class="r">0.05</td><td class="r">17.10</td><td>0084</td><td class="r">2026-03-07</td><td></td></tr>
+<tr><td>00515</td><td>Alma Cruz</td><td>South</td><td>Pen</td><td class="r">48</td><td class="on r">1.45</td><td class="r">0.10</td><td class="r">62.64</td><td>0085</td><td class="r">2026-03-08</td><td>Paid by transfer</td></tr>
+<tr><td>00516</td><td>Raul Ortiz</td><td>North</td><td>Ink</td><td class="r">10</td><td class="on r">8.00</td><td class="r">0.15</td><td class="r">68.00</td><td>0086</td><td class="r">2026-03-08</td><td></td></tr>
+<tr><td>00517</td><td>Irene Mas</td><td>West</td><td>Pad</td><td class="r">12</td><td class="on r">2.10</td><td class="r">0.00</td><td class="r">25.20</td><td>0087</td><td class="r">2026-03-09</td><td></td></tr>
+<tr><td>00518</td><td>Oscar Rey</td><td>East</td><td>Pen</td><td class="r">36</td><td class="on r">1.50</td><td class="r">0.05</td><td class="r">51.30</td><td>0088</td><td class="r">2026-03-09</td><td>Second delivery</td></tr>
+<tr><td>00519</td><td>Julia Paz</td><td>South</td><td>Case</td><td class="r">2</td><td class="on r">14.90</td><td class="r">0.10</td><td class="r">26.82</td><td>0089</td><td class="r">2026-03-10</td><td></td></tr>
+<tr><td>00520</td><td>Mario Gil</td><td>North</td><td>Ruler</td><td class="r">50</td><td class="on r">0.90</td><td class="r">0.00</td><td class="r">45.00</td><td>0090</td><td class="r">2026-03-10</td><td>Pick up at the store</td></tr>
+</tbody></table></div><div class="sb"><i style="--tw:38%"></i></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Column data format</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Text</div></div>
+<div class="pr"><div class="tt">Column F: Price</div><div class="rs"><p>Numbers, dates and percentages are converted when the file opens, as Excel does.</p></div></div></div>
+</div>
+<div class="foot"><div class="h">Left and Right: choose a column. Space: switch Text and General. Enter: Open. Esc: Cancel.</div><span class="btn">Cancel</span><span class="btn pri">Open</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+<span class="tag" style="left:-34px;top:50%">1</span>
+<span class="tag" style="right:-34px;top:336px;margin-top:0">2</span>
+</div></div>
+<figcaption><b>1</b>: the dialog is as wide as the user made it, up to the window minus a 24 px margin on each side; there is no other cap. <b>2</b>: the strip is a virtual list: only the columns in view are laid out, however wide the dialog and however many columns the file has; the 11th column is cut by the frame and its text ends in an ellipsis, as cells always do. 21 rows are laid out for this height: the measured free height is 528 px (780 for the middle part less 30 + 30 + 54 + 90 and four 12 px gaps) and <code>floor((528 - (58 x scale + 2)) / (22 x scale))</code> at scale 1 is 21, at least 4 and at most 40; the 6 px left over stay under the panel. Page Up and Page Down move by the number of columns that fit, which now follows the width.</figcaption></figure>
+</body></html>
