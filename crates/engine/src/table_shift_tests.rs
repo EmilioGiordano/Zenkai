@@ -848,16 +848,12 @@ fn calculated_column_formula_stays_anchored_at_first_data_row_and_drops_when_amb
     assert!(!sheet_xml.contains("<tableParts"), "{sheet_xml}");
 }
 
-#[test]
-fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_undo() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("delete_sheet.xlsx");
+// Sheet2 holds the table Sales over B2:D6, whose Price column sums to 60.
+fn open_sales_on_second_sheet(path: &Path) -> Workbook {
     let mut book = Workbook::new_empty().unwrap();
     book.add_sheet().unwrap();
-    let s1 = SheetId(0);
-    let s2 = SheetId(1);
     book.set_inputs(
-        s2,
+        SheetId(1),
         pos("B2"),
         &[
             vec!["Item".to_string(), "Price".to_string(), "Total".to_string()],
@@ -870,7 +866,7 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
     .unwrap();
     let table_xml = sample_table_xml(1, "Sales", "B2:D6", "B2:D5", "B3:D5", "C3:C5");
     write_book_with_tables(
-        &path,
+        path,
         &book,
         &[ExtraSheetParts {
             sheet_index: 1,
@@ -883,8 +879,16 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
             drawing_rel: None,
         }],
     );
+    open_xlsx(path).unwrap().workbook
+}
 
-    let mut book = open_xlsx(&path).unwrap().workbook;
+#[test]
+fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_sheet.xlsx");
+    let s1 = SheetId(0);
+    let s2 = SheetId(1);
+    let mut book = open_sales_on_second_sheet(&path);
     let orig_s2_id = book.sheet_key(s2).unwrap();
     book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
     assert_eq!(book.cell(s1, pos("A1")).number, Some(60.0));
@@ -916,4 +920,64 @@ fn deleting_sheet_clears_tables_prevents_id_reuse_inheritance_and_restores_on_un
     book.redo().unwrap();
     book.set_input(s1, pos("A5"), "=SUM(Sales[Price])").unwrap();
     assert_eq!(book.cell(s1, pos("A5")).kind, ValueKind::Error);
+}
+
+// Deliberate: as in Excel, deleting the sheet of a table turns the formulas naming it into
+// #REF!, also in the file; undo gives them back.
+#[test]
+fn deleting_the_sheet_of_a_table_makes_references_to_it_ref_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delete_sheet.xlsx");
+    let (s1, s2) = (SheetId(0), SheetId(1));
+    let mut book = open_sales_on_second_sheet(&path);
+    book.set_input(s1, pos("A1"), "=SUM(Sales[Price])").unwrap();
+
+    book.delete_sheet(s2).unwrap();
+    assert_eq!(book.input(s1, pos("A1")), "=SUM(#REF!)");
+    assert_eq!(book.cell(s1, pos("A1")).text, "#REF!");
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let sheet_xml = read_zip_text(&saved, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(sheet_xml.contains("<f>SUM(#REF!)</f>"), "{sheet_xml}");
+
+    book.undo().unwrap();
+    assert_eq!(book.input(s1, pos("A1")), "=SUM(Sales[Price])");
+    assert_eq!(book.cell(s1, pos("A1")).number, Some(60.0));
+}
+
+// A column inserted inside the table drops it. A formula that still named the table keeps
+// reading the same cells, written as their range, and undo gives back the structured text.
+#[test]
+fn formulas_naming_a_table_a_move_drops_keep_reading_its_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drop.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    let assert_reads = |book: &Workbook, expected: [(&str, &str, f64); 2]| {
+        for (cell, formula, value) in expected {
+            assert_eq!(book.input(sheet, pos(cell)), formula, "{cell}");
+            assert_eq!(book.cell(sheet, pos(cell)).number, Some(value), "{cell}");
+        }
+    };
+    let named = [
+        ("A1", "=COUNTA(Sales[Item])", 3.0),
+        ("A2", "=SUM(Sales[Price])", 60.0),
+    ];
+    let dropped = [
+        ("A1", "=COUNTA($B$3:$B$5)", 3.0),
+        ("A2", "=SUM($D$3:$D$5)", 60.0),
+    ];
+    for (cell, formula, _) in named {
+        book.set_input(sheet, pos(cell), formula).unwrap();
+    }
+    assert_reads(&book, named);
+
+    book.insert_columns(sheet, ColIdx::new(2).unwrap(), 1)
+        .unwrap();
+    assert_reads(&book, dropped);
+    book.undo().unwrap();
+    assert_reads(&book, named);
+    book.redo().unwrap();
+    assert_reads(&book, dropped);
 }
