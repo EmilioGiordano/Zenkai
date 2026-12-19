@@ -1,7 +1,8 @@
 use gpui_kit::*;
 use zenkai_engine::{EngineError, Workbook};
+use zenkai_grid::{spans_all_columns, spans_all_rows};
 use zenkai_i18n::t;
-use zenkai_types::{MAX_COLS, MAX_ROWS, Range};
+use zenkai_types::Range;
 
 use super::{Severity, Workspace};
 
@@ -34,7 +35,7 @@ pub(super) fn total_cells(areas: &[Range], budget: Budget) -> u64 {
 }
 
 fn whole_line(area: &Range) -> bool {
-    area.rows() == MAX_ROWS || area.cols() == MAX_COLS
+    spans_all_rows(area) || spans_all_columns(area)
 }
 
 // One area is left to the engine, which knows how much of it is worth writing; several

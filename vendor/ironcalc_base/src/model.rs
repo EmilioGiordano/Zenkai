@@ -253,6 +253,9 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many times every conditional formatting rule was evaluated, since the model was
+    /// created.
+    pub(crate) conditional_formatting_evaluations: u64,
     /// The clock NOW and TODAY read, taken once at the start of each evaluation as Excel does
     pub(crate) evaluation_milliseconds: i64,
     /// What the workbook was opened within, until its first evaluation.
@@ -378,17 +381,12 @@ impl<'a> Model<'a> {
                     },
                 }
             }
+            // `@` over something that is not a reference gives that value, as in a value
+            // context; an import adds `@` to any argument that may be one.
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => match self.evaluate_node_with_reference(child, cell) {
-                CalcResult::Range { left, right } => CalcResult::Range { left, right },
-                _ => CalcResult::new_error(
-                    Error::ERROR,
-                    cell,
-                    format!("Error with Implicit Intersection in cell {cell:?}"),
-                ),
-            },
+            } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
     }
@@ -555,7 +553,7 @@ impl<'a> Model<'a> {
             .collect();
         let defined_names = self.workbook.get_defined_names_with_scope();
         let mut parser =
-            new_parser_english(worksheet_names, defined_names, self.workbook.tables.clone());
+            new_parser_english(worksheet_names, defined_names, self.parser.tables().clone());
         let node = parser.parse(body, context);
         if let Node::ParseErrorKind { .. } = node {
             return formula.to_string();
@@ -1913,6 +1911,7 @@ impl<'a> Model<'a> {
             lookup_indexes: LookupIndexes::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
@@ -2913,7 +2912,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = static_result.may_spill();
         let found = self
             .workbook
             .worksheet(sheet)?
@@ -2941,7 +2940,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = static_result.may_spill();
         let found = {
             let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
             if usize::try_from(hint)
@@ -4420,6 +4419,12 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// Replaces the table definitions the formula parser resolves structured references against
+    /// without changing `self.workbook.tables`.
+    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        self.parser.set_tables(tables);
+    }
+
     /// Cycles the references touched by the cursor through the four
     /// absolute/relative states, Excel F4 style: A1 -> $A$1 -> A$1 -> $A1 -> A1.
     /// Returns the new text together with the new cursor start and end.
@@ -4537,5 +4542,95 @@ mod tests {
         model.evaluate();
         assert_eq!(update_result, Ok(()));
         assert_eq!(model._get_formula("A1"), *"=-A2*2");
+    }
+
+    #[test]
+    fn test_set_parser_tables_updates_structured_references_and_display() {
+        use std::collections::HashMap;
+
+        use crate::expressions::types::CellReferenceRC;
+        use crate::types::{FormulaValue, Table, TableColumn, TableStyleInfo};
+        use crate::UserModel;
+
+        let table = Table {
+            name: "Sales".to_string(),
+            display_name: "Sales".to_string(),
+            sheet_name: "Sheet1".to_string(),
+            reference: "B4:C6".to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns: vec![
+                TableColumn {
+                    id: 1,
+                    name: "Item".to_string(),
+                    totals_row_label: None,
+                    header_row_dxf_id: None,
+                    data_dxf_id: None,
+                    totals_row_dxf_id: None,
+                    totals_row_function: None,
+                },
+                TableColumn {
+                    id: 2,
+                    name: "Price".to_string(),
+                    totals_row_label: None,
+                    header_row_dxf_id: None,
+                    data_dxf_id: None,
+                    totals_row_dxf_id: None,
+                    totals_row_function: None,
+                },
+            ],
+            style_info: TableStyleInfo {
+                name: None,
+                show_first_column: false,
+                show_last_column: false,
+                show_row_stripes: true,
+                show_column_stripes: false,
+            },
+            has_filters: false,
+        };
+
+        let mut model = new_empty_model();
+        model._set("C5", "10");
+        model._set("C6", "20");
+
+        let mut tables = HashMap::new();
+        tables.insert("Sales".to_string(), table);
+        model.set_parser_tables(tables);
+        assert!(model.workbook.tables.is_empty());
+
+        model._set("A1", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "30");
+
+        let context = CellReferenceRC {
+            sheet: "Sheet1".to_string(),
+            row: 1,
+            column: 1,
+        };
+        assert_eq!(
+            model.internal_formula_to_display("=SUM(Sales[Price])", &context),
+            "=SUM($C$5:$C$6)"
+        );
+
+        let mut user = UserModel::from_model(model);
+        user.set_parser_tables(HashMap::new());
+        assert_eq!(
+            user.get_model()
+                .internal_formula_to_display("=SUM(Sales[Price])", &context),
+            "=SUM(Sales[Price])"
+        );
+        user.set_user_input(0, 1, 2, "=SUM(Sales[Price])")
+            .expect("set B1");
+        let cell = user
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .expect("sheet 0")
+            .cell(1, 2)
+            .expect("cell B1");
+        assert!(matches!(cell.formula_value(), Some(FormulaValue::Error(_))));
     }
 }

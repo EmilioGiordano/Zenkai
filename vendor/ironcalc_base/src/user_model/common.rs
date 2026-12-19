@@ -19,8 +19,8 @@ use crate::{
     model::{FmtSettings, Model},
     types::{
         Alignment, ArrayKind, AutoFilter, BorderItem, Cell, CellType, Col, Color, DefaultSizes,
-        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Theme,
-        VerticalAlignment, Workbook,
+        FontScheme, FontUnderline, HorizontalAlignment, SheetProperties, SheetState, Style, Table,
+        Theme, VerticalAlignment, Workbook,
     },
 };
 
@@ -280,6 +280,10 @@ pub struct UserModel<'a> {
 struct EditGroup {
     diffs: DiffList,
     was_paused: bool,
+    // Set by [UserModel::evaluate] while the group is open.
+    evaluated: bool,
+    // What was left to evaluate when the group began; empty unless evaluation was paused.
+    pending_at_begin: PendingRecalculation,
 }
 
 /// Given the index of the currently selected sheet, returns the index that same
@@ -656,13 +660,16 @@ impl<'a> UserModel<'a> {
         self.edit_group = Some(EditGroup {
             diffs: Vec::new(),
             was_paused: self.pause_evaluation,
+            evaluated: false,
+            pending_at_begin: self.pending_recalculation.clone(),
         });
         self.pause_evaluation = true;
         Ok(())
     }
 
     /// Ends the group started by [UserModel::begin_edit_group]. What was edited before an
-    /// error is kept, as one undo step.
+    /// error is kept, as one undo step. A group evaluated with [UserModel::evaluate] after
+    /// its last edit is not evaluated again.
     pub fn end_edit_group(&mut self) -> Result<(), String> {
         let Some(group) = self.edit_group.take() else {
             return Err("No edit group is open".to_string());
@@ -672,8 +679,31 @@ impl<'a> UserModel<'a> {
             self.queue_diff_list(DiffType::Redo, &group.diffs);
             self.history.push(group.diffs);
         }
-        self.evaluate_if_not_paused();
+        if !(group.evaluated && self.pending_recalculation.is_nothing()) {
+            self.evaluate_if_not_paused();
+        }
         Ok(())
+    }
+
+    /// Ends the group started by [UserModel::begin_edit_group] by taking back what was edited
+    /// in it. Nothing is recorded, so the undo and redo lists are left as they were.
+    pub fn abandon_edit_group(&mut self) -> Result<(), String> {
+        let Some(group) = self.edit_group.take() else {
+            return Err("No edit group is open".to_string());
+        };
+        self.pause_evaluation = true;
+        let undone = self.apply_undo_diff_list(&group.diffs);
+        self.pause_evaluation = group.was_paused;
+        // Nothing was evaluated and no cell changed, so every result, those of the rules
+        // included, is still the one for the restored model.
+        if !group.evaluated && self.pending_recalculation.changes_no_cell() {
+            self.pending_recalculation = group.pending_at_begin;
+            if self.pending_recalculation.is_nothing() {
+                return undone;
+            }
+        }
+        self.evaluate_if_not_paused();
+        undone
     }
 
     /// Pauses automatic evaluation.
@@ -707,6 +737,9 @@ impl<'a> UserModel<'a> {
     /// See also:
     /// * [UserModel::pause_evaluation]
     pub fn evaluate(&mut self) {
+        if let Some(group) = &mut self.edit_group {
+            group.evaluated = true;
+        }
         match std::mem::replace(
             &mut self.pending_recalculation,
             PendingRecalculation::nothing(),
@@ -839,19 +872,19 @@ impl<'a> UserModel<'a> {
         let cell_height = ((line_count - 1.0) * line_height + 8.0 + font_size)
             .min(MAX_ROW_HEIGHT * ROW_HEIGHT_FACTOR);
         if cell_height > row_height {
-            let old_row = self
+            // Entered text is a fit, not a height set by hand: a row with its own height keeps it.
+            let changes = self
                 .model
                 .workbook
                 .worksheet(sheet)?
-                .row_entry(row)
-                .cloned();
-            diff_list.push(Diff::SetRowHeight {
-                sheet,
-                row,
-                new_value: cell_height,
-                old_value: old_row,
-            });
-            self.model.set_row_height(sheet, row, cell_height)?;
+                .plan_row_heights(&[(row, cell_height)], false);
+            if !changes.is_empty() {
+                self.model
+                    .workbook
+                    .worksheet_mut(sheet)?
+                    .apply_row_changes(&changes, false);
+                diff_list.push(Diff::SetRowEntries { sheet, changes });
+            }
         }
 
         self.push_diff_list(diff_list);
@@ -2510,6 +2543,21 @@ impl<'a> UserModel<'a> {
     /// [UserModel::set_rows_height], in one pass and one diff. The per-row setters scan the
     /// entries for every row.
     pub fn set_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, true)
+    }
+
+    /// Like [UserModel::set_row_heights] for the heights the content needs: the rows are not
+    /// marked as set by hand, and a row that is, or is hidden, keeps its height.
+    pub fn fit_row_heights(&mut self, sheet: u32, heights: &[(i32, f64)]) -> Result<(), String> {
+        self.change_row_heights(sheet, heights, false)
+    }
+
+    fn change_row_heights(
+        &mut self,
+        sheet: u32,
+        heights: &[(i32, f64)],
+        by_hand: bool,
+    ) -> Result<(), String> {
         if heights
             .iter()
             .any(|(_, height)| !height.is_finite() || *height < 0.0)
@@ -2520,7 +2568,7 @@ impl<'a> UserModel<'a> {
             .model
             .workbook
             .worksheet(sheet)?
-            .plan_row_heights(heights);
+            .plan_row_heights(heights, by_hand);
         self.apply_row_changes(sheet, changes, None)
     }
 
@@ -2769,7 +2817,7 @@ impl<'a> UserModel<'a> {
         let current = self.model.workbook.worksheet(sheet)?.hidden_by_row();
         let mut flipped = Vec::new();
         let mut created = Vec::new();
-        for (row, hidden) in wanted {
+        for (&row, &hidden) in &wanted {
             match current.get(&row) {
                 Some(now) if *now != hidden => flipped.push(row),
                 None if hidden => {
@@ -2787,10 +2835,13 @@ impl<'a> UserModel<'a> {
         let worksheet = self.model.workbook.worksheet_mut(sheet)?;
         worksheet.add_default_rows(&created);
         worksheet.flip_rows_hidden(&flipped);
+        let shown: Vec<i32> = flipped.iter().copied().filter(|row| !wanted[row]).collect();
+        let dropped = worksheet.drop_bare_rows(&shown);
         self.push_diff_list(vec![Diff::FlipRowsHidden {
             sheet,
             rows: flipped,
             created,
+            dropped,
         }]);
         // SUBTOTAL skips hidden rows, as Excel's does.
         self.evaluate_if_not_paused();
@@ -2839,10 +2890,12 @@ impl<'a> UserModel<'a> {
             .collect();
         if !rows.is_empty() {
             worksheet.flip_rows_hidden(&rows);
+            let dropped = worksheet.drop_bare_rows(&rows);
             diff_list.push(Diff::FlipRowsHidden {
                 sheet,
                 rows,
                 created: Vec::new(),
+                dropped,
             });
         }
         Ok(())
@@ -3086,6 +3139,12 @@ impl<'a> UserModel<'a> {
         }];
         self.push_diff_list(diff_list);
         self.model.set_timezone(timezone)
+    }
+
+    /// Replaces the table definitions the formula parser resolves structured references against
+    /// without changing `workbook.tables`.
+    pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        self.model.set_parser_tables(tables);
     }
 
     /// Sets the locale for the model

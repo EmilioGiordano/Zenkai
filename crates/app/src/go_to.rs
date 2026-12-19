@@ -1,5 +1,5 @@
 use zenkai_types::{
-    DefinedName, GoToTarget, Range, SheetId, SheetInfo, SheetVisibility, parse_go_to,
+    DefinedName, GoToTarget, Language, Range, SheetId, SheetInfo, SheetVisibility, parse_go_to,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -9,8 +9,56 @@ pub enum GoToError {
     UnknownName(String),
 }
 
-pub fn needs_names(text: &str) -> bool {
-    matches!(parse_go_to(text), Some(GoToTarget::Name { .. }))
+pub fn list_separator(language: Language) -> char {
+    match language {
+        Language::English => ',',
+        Language::Spanish => ';',
+    }
+}
+
+// The areas of a Name Box entry. Excel takes the list separator of the locale; a comma is
+// also accepted so a typed `C3,E5` works under either language.
+fn split_areas(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (index, c) in text.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted && (c == separator || c == ',') {
+            parts.push(&text[start..index]);
+            start = index + c.len_utf8();
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+pub fn needs_names(text: &str, separator: char) -> bool {
+    split_areas(text, separator)
+        .into_iter()
+        .any(|part| matches!(parse_go_to(part), Some(GoToTarget::Name { .. })))
+}
+
+// Every area must lie on one sheet, the one the first names: a selection never spans sheets.
+pub fn resolve_areas(
+    text: &str,
+    separator: char,
+    current: SheetId,
+    sheets: &[SheetInfo],
+    names: &[DefinedName],
+) -> Result<(SheetId, Vec<Range>), GoToError> {
+    let mut resolved = Vec::new();
+    let mut sheet = None;
+    for part in split_areas(text, separator) {
+        let (part_sheet, range) = resolve(part, current, sheets, names)?;
+        if *sheet.get_or_insert(part_sheet) != part_sheet {
+            return Err(GoToError::NotAReference);
+        }
+        resolved.push(range);
+    }
+    sheet
+        .map(|sheet| (sheet, resolved))
+        .ok_or(GoToError::NotAReference)
 }
 
 pub fn resolve(
@@ -216,8 +264,75 @@ mod tests {
 
     #[test]
     fn only_names_need_the_workbook_names() {
-        assert!(needs_names("Total"));
-        assert!(!needs_names("A1"));
-        assert!(!needs_names("Sheet2!C:C"));
+        assert!(needs_names("Total", ','));
+        assert!(!needs_names("A1", ','));
+        assert!(!needs_names("Sheet2!C:C", ','));
+        assert!(needs_names("A1;Total", ';'));
+        assert!(needs_names("A1,Total", ';'));
+    }
+
+    fn areas(text: &str, separator: char) -> Result<(SheetId, Vec<String>), GoToError> {
+        resolve_areas(text, separator, SheetId(0), &sheets(), &[]).map(|(sheet, ranges)| {
+            (
+                sheet,
+                ranges.iter().map(|range| range.to_string()).collect(),
+            )
+        })
+    }
+
+    #[test]
+    fn the_list_separator_follows_the_language() {
+        assert_eq!(list_separator(Language::English), ',');
+        assert_eq!(list_separator(Language::Spanish), ';');
+    }
+
+    #[test]
+    fn areas_split_on_the_list_separator_and_on_a_comma() {
+        let both = Ok((SheetId(0), vec!["C3".to_string(), "E5:F6".to_string()]));
+        assert_eq!(areas("C3;E5:F6", ';'), both);
+        assert_eq!(areas("C3,E5:F6", ';'), both);
+        assert_eq!(areas("C3,E5:F6", ','), both);
+        assert_eq!(areas(" c3 ; e5:f6 ", ';'), both);
+    }
+
+    #[test]
+    fn the_semicolon_is_not_a_separator_where_the_list_separator_is_a_comma() {
+        assert_eq!(areas("C3;E5", ','), Err(GoToError::NotAReference));
+    }
+
+    #[test]
+    fn a_separator_inside_a_quoted_sheet_name_does_not_split() {
+        let sheets = [
+            sheet(0, "Sheet1", SheetVisibility::Visible),
+            sheet(1, "a;b", SheetVisibility::Visible),
+        ];
+        assert_eq!(
+            resolve_areas("'a;b'!A1;'a;b'!C3", ';', SheetId(0), &sheets, &[])
+                .map(|(sheet, ranges)| (sheet, ranges.len())),
+            Ok((SheetId(1), 2))
+        );
+    }
+
+    #[test]
+    fn a_part_that_is_not_an_area_refuses_the_whole_entry() {
+        for text in ["C3;", ";E5", "C3;1abc", "C3;;E5"] {
+            assert_eq!(areas(text, ';'), Err(GoToError::NotAReference), "{text:?}");
+        }
+        assert_eq!(
+            areas("C3;Nope!A1", ';'),
+            Err(GoToError::UnknownSheet("Nope".to_string()))
+        );
+    }
+
+    #[test]
+    fn areas_on_different_sheets_are_refused() {
+        assert_eq!(
+            areas("A1;'My sheet'!B2", ';'),
+            Err(GoToError::NotAReference)
+        );
+        assert_eq!(
+            areas("'My sheet'!A1;'My sheet'!B2", ';'),
+            Ok((SheetId(1), vec!["A1".to_string(), "B2".to_string()]))
+        );
     }
 }

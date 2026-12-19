@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ironcalc::base::types::Workbook as Book;
-use zenkai_xlsx_reader::{ReadError, list_sheets, workbook_differences};
+use zenkai_xlsx_reader::{ReadError, SheetTablePart, list_sheets, workbook_differences};
 
 pub use zenkai_xlsx_reader::ListedSheet;
 
@@ -63,6 +63,7 @@ impl ReadBook {
 pub(crate) struct FileRead {
     pub(crate) read: ReadBook,
     pub(crate) settings: Vec<SheetSettings>,
+    pub(crate) tables: Vec<Option<Vec<SheetTablePart>>>,
     // Where the file's parts are and what they hold, when a save can copy from it.
     pub(crate) parts: Option<OpenedParts>,
 }
@@ -118,6 +119,7 @@ pub(crate) fn read_xlsx_file(
     let finish = |read: ReadBook, settings| FileRead {
         read,
         settings,
+        tables: Vec::new(),
         parts: None,
     };
     match reader {
@@ -252,12 +254,16 @@ fn read_streaming(
         .sheet_configs
         .iter()
         .zip(&opened.layout.sheet_links)
-        .map(|(config, links)| {
+        .zip(&opened.notes)
+        .map(|((config, links), notes)| {
             if config.is_empty() {
                 return SheetSettings::default();
             }
             let mut settings = sheet_settings::read(config, &mut budget);
             settings.elements.links_read(links);
+            if let Some(notes) = notes {
+                settings.elements.notes_read(notes);
+            }
             settings
         })
         .collect();
@@ -268,6 +274,7 @@ fn read_streaming(
             fallback: None,
         },
         settings,
+        tables: opened.sheet_tables,
         parts: Some(OpenedParts {
             layout: opened.layout,
             held,

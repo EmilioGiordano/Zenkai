@@ -1,0 +1,74 @@
+use gpui_kit::TestAppContext;
+use zenkai_engine::{Engine, Workbook};
+use zenkai_grid::Selection;
+use zenkai_types::{CellPos, Range, SheetId};
+
+use super::harness::Harness;
+use crate::actions;
+
+const SHEET: SheetId = SheetId(0);
+
+fn at(a1: &str) -> CellPos {
+    CellPos::parse_a1(a1).unwrap()
+}
+
+fn range(text: &str) -> Range {
+    Range::parse_a1(text).unwrap()
+}
+
+fn columns(first: &str, last: &str) -> String {
+    format!("{first}1:{last}1048576")
+}
+
+fn lettered() -> Workbook {
+    let mut book = Workbook::new_empty().unwrap();
+    for column in "ABCDEF".chars() {
+        let address = format!("{column}1");
+        book.set_input(SHEET, at(&address), &address.to_lowercase())
+            .unwrap();
+    }
+    book
+}
+
+fn undo_depth(app: &mut Harness<'_>) -> usize {
+    app.with_workbook(|workbook, _| workbook.undo_depth())
+}
+
+fn areas(app: &mut Harness<'_>) -> Vec<Range> {
+    app.update(|workspace, cx| workspace.selected_areas(cx))
+}
+
+#[gpui_kit::test]
+fn two_inserts_in_flight_leave_the_selection_where_it_was(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    let depth = undo_depth(&mut app);
+    let selected = [range(&columns("B", "C")), range(&columns("F", "F"))];
+    app.select_areas(&[&columns("B", "C"), &columns("F", "F")]);
+    app.dispatch_unsettled(actions::InsertColumns);
+    app.dispatch_unsettled(actions::InsertColumns);
+    app.settle();
+    assert_eq!(undo_depth(&mut app), depth + 2);
+    assert_eq!(areas(&mut app), selected);
+}
+
+#[gpui_kit::test]
+fn an_insert_keeps_the_active_cell_of_a_backwards_drag(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, lettered());
+    let drag = Selection {
+        active: at("F1"),
+        corner: at("D1048576"),
+    };
+    app.update_in(|workspace, _, cx| {
+        workspace.grid.update(cx, |grid, cx| {
+            grid.select_ranges_from(drag, &[range(&columns("B", "B"))], cx)
+        })
+    });
+    app.dispatch(actions::InsertColumns);
+    let selection = app.update(|workspace, cx| workspace.grid.read(cx).selection());
+    assert_eq!(selection.active, at("G1"));
+    assert_eq!(selection.corner, at("E1048576"));
+    assert_eq!(
+        areas(&mut app),
+        vec![range(&columns("E", "G")), range(&columns("B", "B"))]
+    );
+}

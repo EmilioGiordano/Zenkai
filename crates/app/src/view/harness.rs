@@ -1,6 +1,6 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
+    Action, AnyWindowHandle, App, AppContext, Bounds, Entity, FocusHandle, Modifiers, MouseButton,
     Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window,
     WindowBounds, WindowOptions, point, px, size,
 };
@@ -65,6 +65,15 @@ impl<'a> Harness<'a> {
         harness
     }
 
+    // The window gets `height` and two frames: layout measures, then what depends on it redraws.
+    pub(super) fn resize_height(&mut self, height: f32) {
+        let area = window_area();
+        VisualTestContext::from_window(self.window, self.cx)
+            .simulate_resize(size(area.size.width, px(height)));
+        self.settle();
+        self.settle();
+    }
+
     pub(super) fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx
@@ -78,6 +87,16 @@ impl<'a> Harness<'a> {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.dispatch_action(Box::new(action), cx)
+            })
+            .expect("the test window is open");
+        self.settle();
+    }
+
+    pub(super) fn dispatch_boxed(&mut self, action: Box<dyn Action>) {
+        self.settle();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_action(action, cx)
             })
             .expect("the test window is open");
         self.settle();
@@ -305,5 +324,9 @@ impl<'a> Harness<'a> {
         change: impl FnOnce(&mut Workspace, &mut gpui_kit::Context<Workspace>) -> R,
     ) -> R {
         self.workspace.update(self.cx, change)
+    }
+
+    pub(super) fn update_app<R>(&mut self, change: impl FnOnce(&mut App) -> R) -> R {
+        self.cx.update(change)
     }
 }

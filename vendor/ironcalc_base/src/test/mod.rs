@@ -154,6 +154,7 @@ mod test_spill_functions;
 mod test_structured_references;
 mod test_today;
 mod test_trigonometric_reciprocals;
+mod test_typed_formula_kind;
 mod test_types;
 mod text_functions;
 mod user_model;
