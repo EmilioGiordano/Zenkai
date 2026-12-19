@@ -110,7 +110,7 @@ fn map_cf_range_part_to_target(
 
 /// Maps every part of a space-separated sqref string to the target location,
 /// dropping parts that fall entirely outside the copy source.
-fn map_cf_sqref_to_target(
+pub(crate) fn map_cf_sqref_to_target(
     sqref: &str,
     src_r1: i32,
     src_c1: i32,

@@ -1151,6 +1151,16 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   own. Tests: `copy_within_the_dimension_matches_copy_to_clipboard` and
   `copy_within_stops_at_the_given_last_row_and_column` in
   `src/test/user_model/test_cut_n_paste.rs`.
+- A copy keeps the conditional formats over the copied area (`Clipboard`'s
+  `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
+  pastes those instead of reading the source again, so pasting the copy several times
+  over its own source never copies a rule an earlier paste placed;
+  `paste_from_clipboard` reads the source's rules before writing anything. A rule pasted
+  onto the exact range where the same rule already is is not added again
+  (`src/user_model/clipboard.rs`, `src/cut_paste.rs`). Stands on its own. Tests:
+  `copy_keeps_the_part_of_each_rule_inside_the_copied_area`,
+  `paste_takes_the_rules_the_copy_took` and `paste_onto_its_own_place_adds_no_rule` in
+  `src/test/user_model/test_conditional_formatting.rs`.
 - `parse_formatted_number` keeps the minus of a `-<currency>` input with an exponent:
   `-$1E3` entered 1000 instead of -1000. The `$-1E3` and `-1E3$` combinations already
   kept theirs, and parenthesised inputs stay rejected (`src/formatter/format.rs`).

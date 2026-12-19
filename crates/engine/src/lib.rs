@@ -26,6 +26,8 @@ mod model;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;
+#[cfg(test)]
+mod paste_conditional_format_tests;
 mod paste_operation;
 #[cfg(test)]
 mod paste_operation_tests;
