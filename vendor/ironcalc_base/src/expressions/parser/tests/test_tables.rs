@@ -135,3 +135,55 @@ fn table_references_that_do_not_parse_stay_parse_errors_in_r1c1() {
         assert_eq!(to_rc_format(&r1c1), formula);
     }
 }
+
+#[test]
+fn table_named_like_a_cell() {
+    let worksheets = vec!["Sheet One".to_string()];
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 1,
+        column: 5,
+    };
+
+    let t = parser.parse("SUM(Tbl1[Qty])+Tbl1", &cell_reference);
+    assert_eq!(
+        to_english_localized_string(&t, &cell_reference),
+        "SUM($B$2:$B$4)+TBL1"
+    );
+    let t = parser.parse("SUM(Tbl1[[#Data],[Qty]])", &cell_reference);
+    assert_eq!(
+        to_english_localized_string(&t, &cell_reference),
+        "SUM($B$2:$B$4)"
+    );
+}
+
+#[test]
+fn text_a_table_named_like_a_cell_cannot_read_is_kept() {
+    let worksheets = vec!["Sheet One".to_string()];
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 1,
+        column: 5,
+    };
+    for formula in ["SUM(Tbl1[])", "SUM(A1[])", "SUM(tbl1[qty])", "XFD1048576"] {
+        let t = parser.parse(formula, &cell_reference);
+        assert_eq!(
+            to_english_localized_string(&t, &cell_reference),
+            formula,
+            "{formula}"
+        );
+    }
+    // A trailing '[' after a cell was already dropped before tables named like cells.
+    let t = parser.parse("A1[", &cell_reference);
+    assert_eq!(to_english_localized_string(&t, &cell_reference), "A1");
+
+    parser.set_lexer_mode(LexerMode::R1C1);
+    for formula in ["SUM(Tbl1[Qty])", "R[1]C[1]"] {
+        let t = parser.parse(formula, &cell_reference);
+        assert_eq!(to_rc_format(&t), formula, "{formula}");
+    }
+}
