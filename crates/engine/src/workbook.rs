@@ -3613,11 +3613,11 @@ impl Engine for Workbook {
             count: u32::from(count),
         };
         if self.deletes_criteria(sheet, at, count)? {
-            self.edit_lines(sheet, op, |book| {
-                book.as_one_undo_step(|book| {
-                    delete(book)?;
-                    book.reapply_filter(sheet)
-                })
+            // The filter is applied again only once the tables kept outside the model moved
+            // with the delete, so its failure cannot leave them apart from the parser's.
+            self.as_one_undo_step(|book| {
+                book.edit_lines(sheet, op, delete)?;
+                book.reapply_filter(sheet)
             })
         } else {
             self.edit_lines(sheet, op, delete)
