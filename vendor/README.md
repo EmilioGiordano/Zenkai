@@ -562,6 +562,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/user_model/common.rs`). Test:
   `a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others` in
   `src/test/user_model/test_line_entries.rs`.
+  `UserModel::set_user_input` grows the row of a multi-line text through the same fit, so the
+  row is not marked as set by hand and a row with its own height keeps it. Test:
+  `entering_several_lines_grows_the_row_without_marking_it_set_by_hand`.
 - `UserModel::clear_column_styles` and `UserModel::clear_row_styles` take the style off many
   columns or rows in one pass and one diff and leave every cell alone, so a caller can clear
   the formats of whole columns in time that follows the sheet's entries and cells, where
