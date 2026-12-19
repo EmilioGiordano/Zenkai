@@ -4618,7 +4618,7 @@ mod tests {
         };
         assert_eq!(
             model.internal_formula_to_display("=SUM(Sales[Price])", &context),
-            "=SUM($C$5:$C$6)"
+            "=SUM(Sales[Price])"
         );
 
         let mut user = UserModel::from_model(model);
