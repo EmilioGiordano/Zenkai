@@ -1065,3 +1065,116 @@ fn undoing_a_row_edit_and_a_sheet_delete_gives_back_a_formula_naming_the_table()
     assert_eq!(book.input(s1, pos("B1")), "=SUM(Sales[Price])+A5");
     assert_eq!(book.cell(s1, pos("B1")).number, Some(61.0));
 }
+
+// Excel keeps a structured reference as written when a row edit grows the table, also from a
+// row inserted at its first data row, which a range written out instead would leave out.
+#[test]
+fn a_row_inserted_at_the_first_data_row_keeps_the_references_to_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first_row.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    let named = [
+        ("F1", "=SUM(Sales[Price])"),
+        ("H1", "=COUNTA(Sales[#All])"),
+        ("I1", "=COUNTA(Sales[#Data])"),
+        ("J1", "=SUM(Sales[#Totals])"),
+    ];
+    for (cell, formula) in named {
+        book.set_input(sheet, pos(cell), formula).unwrap();
+    }
+    let assert_reads = |book: &Workbook, values: [f64; 4]| {
+        for ((cell, formula), value) in named.into_iter().zip(values) {
+            assert_eq!(book.input(sheet, pos(cell)), formula, "{cell}");
+            assert_eq!(book.cell(sheet, pos(cell)).number, Some(value), "{cell}");
+        }
+    };
+    let before = [60.0, 15.0, 9.0, 180.0];
+    // The totals row holds `=SUM(C3:C5)`, a plain range that does not grow.
+    let filled = [65.0, 16.0, 10.0, 180.0];
+    assert_reads(&book, before);
+    let full_evaluations = |book: &Workbook| book.model.get_model().full_evaluations();
+
+    let evaluated = full_evaluations(&book);
+    book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    assert_eq!(full_evaluations(&book), evaluated + 1);
+    assert_reads(&book, before);
+    book.set_input(sheet, pos("C3"), "5").unwrap();
+    assert_reads(&book, filled);
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let sheet_xml = read_zip_text(&saved, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(
+        sheet_xml.contains("<f>SUM(Sales[Price])</f>"),
+        "{sheet_xml}"
+    );
+    let table_xml = read_zip_text(&saved, "xl/tables/table1.xml").unwrap();
+    assert!(table_xml.contains(r#"ref="B2:D7""#), "{table_xml}");
+
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, before);
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, filled);
+}
+
+#[test]
+fn row_and_column_edits_that_move_a_table_keep_the_references_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moves.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])+G1")
+        .unwrap();
+    let assert_reads = |book: &Workbook, cell: &str, formula: &str, value: f64| {
+        assert_eq!(book.input(sheet, pos(cell)), formula, "{cell}");
+        assert_eq!(book.cell(sheet, pos(cell)).number, Some(value), "{cell}");
+    };
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 62.0);
+
+    // Row 4, the middle data row with Price 20, goes.
+    book.delete_rows(sheet, RowIdx::new(3).unwrap(), 1).unwrap();
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 42.0);
+    book.insert_columns(sheet, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    assert_reads(&book, "G1", "=SUM(Sales[Price])+H1", 42.0);
+    book.delete_columns(sheet, ColIdx::new(0).unwrap(), 1)
+        .unwrap();
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 42.0);
+
+    book.undo().unwrap();
+    assert_reads(&book, "G1", "=SUM(Sales[Price])+H1", 42.0);
+    book.undo().unwrap();
+    book.undo().unwrap();
+    assert_reads(&book, "F1", "=SUM(Sales[Price])+G1", 62.0);
+    book.redo().unwrap();
+    book.redo().unwrap();
+    assert_reads(&book, "G1", "=SUM(Sales[Price])+H1", 42.0);
+}
+
+// A table the edit moves but a check after it drops, here for a header that no longer
+// matches, leaves its formulas the range it covered where the edit took it.
+#[test]
+fn a_table_dropped_after_a_row_edit_leaves_the_range_it_grew_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dropped_after.xlsx");
+    build_sample_book(&path, false);
+    let mut book = open_xlsx(&path).unwrap().workbook;
+    let sheet = SheetId(0);
+    book.set_input(sheet, pos("B2"), "Renamed").unwrap();
+    book.set_input(sheet, pos("F1"), "=SUM(Sales[Price])")
+        .unwrap();
+
+    book.insert_rows(sheet, RowIdx::new(2).unwrap(), 1).unwrap();
+    assert_eq!(book.input(sheet, pos("F1")), "=SUM($C$3:$C$6)");
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
+    book.undo().unwrap();
+    assert_eq!(book.input(sheet, pos("F1")), "=SUM(Sales[Price])");
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
+    book.redo().unwrap();
+    assert_eq!(book.input(sheet, pos("F1")), "=SUM($C$3:$C$6)");
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(60.0));
+}
