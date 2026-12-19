@@ -29,6 +29,7 @@ use ironcalc_base::{
         parser::{
             static_analysis::StaticResult,
             stringify::{to_excel_array_string, to_excel_string},
+            structured_reference::has_structured_reference,
             Node,
         },
         token::Error,
@@ -151,6 +152,7 @@ pub enum SharedFormula {
 // text and the range, the rest only point at it.
 fn shared_formula_of(
     worksheet: &Worksheet,
+    parsed_formulas: &[(Node, StaticResult)],
     row: i32,
     column: i32,
     cell: &Cell,
@@ -160,6 +162,13 @@ fn shared_formula_of(
     let Cell::CellFormula { f, .. } = cell else {
         return SharedFormula::No;
     };
+    // A formula that names a table is written whole in each cell, as Excel writes it.
+    if parsed_formulas
+        .get(*f as usize)
+        .is_some_and(|(node, _)| has_structured_reference(node))
+    {
+        return SharedFormula::No;
+    }
     let formulas = &worksheet.shared_formulas;
     let same_formula = |row: i32| {
         matches!(
@@ -371,6 +380,7 @@ pub fn write_worksheet_xml<W: Write>(
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
+                    parsed_formulas,
                     *row_index,
                     column_index,
                     cell,
