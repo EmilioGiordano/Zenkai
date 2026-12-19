@@ -1241,3 +1241,103 @@ fn text_rotation_round_trip() {
         );
     }
 }
+
+// The `<c>` element of `cell` in a worksheet part.
+fn cell_xml<'a>(part: &'a str, cell: &str) -> &'a str {
+    let start = part.find(&format!("<c r=\"{cell}\"")).unwrap();
+    let end = start + part[start..].find("</c>").unwrap();
+    &part[start..end]
+}
+
+// Excel writes a typed formula that gives one value as a plain formula, and only one that may
+// spill with cm="1" and t="array".
+#[test]
+fn typed_formulas_that_give_one_value_are_written_as_plain_formulas() {
+    let mut model = new_empty_model();
+    for (row, value) in [(1, "1"), (2, "7"), (3, "x")] {
+        model.set_user_input(0, row, 3, value.to_string()).unwrap();
+    }
+    let plain = [
+        "=INDIRECT(\"C2\")",
+        "=CELL(\"type\",C2)",
+        "=INFO(\"recalc\")",
+        "=INDEX(C1:C3,2)",
+        "=INDEX(C1:C3,MATCH(\"x\",C1:C3,0))",
+        "=CHOOSE(1,INDIRECT(\"C2\"),C1)",
+        "=INDIRECT(\"C2\")+1",
+        "=OFFSET(C1,1,0)",
+        "=ADDRESS(2,3)",
+    ];
+    for (row, formula) in (1..).zip(plain) {
+        model
+            .set_user_input(0, row, 1, formula.to_string())
+            .unwrap();
+    }
+    let spilling = [
+        "=SEQUENCE(1)",
+        "=SEQUENCE(2)",
+        "=INDIRECT(\"C1:C2\")",
+        "=INDEX(C1:C3,0)",
+    ];
+    let spilling_columns = [5, 7, 9, 11];
+    for (column, formula) in spilling_columns.into_iter().zip(spilling) {
+        model
+            .set_user_input(0, 1, column, formula.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+
+    let mut written = Vec::new();
+    crate::export::write_worksheet_xml(
+        &mut written,
+        &model.workbook.worksheets[0],
+        &model.parsed_formulas[0],
+        "A1:K9",
+        true,
+        crate::export::ValueMetadata::Dropped,
+    )
+    .unwrap();
+    let part = String::from_utf8(written).unwrap();
+    for (row, formula) in (1..).zip(plain) {
+        let cell = cell_xml(&part, &format!("A{row}"));
+        assert!(cell.contains("<f>"), "{formula}: {cell}");
+        assert!(!cell.contains("cm="), "{formula}: {cell}");
+        assert!(!cell.contains("t=\"array\""), "{formula}: {cell}");
+    }
+    for (column, formula) in ["E", "G", "I", "K"].into_iter().zip(spilling) {
+        let cell = cell_xml(&part, &format!("{column}1"));
+        assert!(cell.contains(" cm=\"1\""), "{formula}: {cell}");
+        assert!(cell.contains("<f t=\"array\""), "{formula}: {cell}");
+    }
+
+    let temp_file_name = "temp_file_test_typed_formulas_that_give_one_value.xlsx";
+    save_to_xlsx(&model, temp_file_name).unwrap();
+    let mut reopened = load_from_xlsx(temp_file_name, "en", "UTC", "en").unwrap();
+    fs::remove_file(temp_file_name).unwrap();
+    reopened.evaluate();
+    let sheet = &reopened.workbook.worksheets[0];
+    for (row, formula) in (1..).zip(plain) {
+        assert!(
+            sheet.cell(row, 1).unwrap().dynamic_range().is_none(),
+            "{formula}"
+        );
+        assert_eq!(
+            reopened.get_formatted_cell_value(0, row, 1).unwrap(),
+            model.get_formatted_cell_value(0, row, 1).unwrap(),
+            "{formula}"
+        );
+    }
+    for (column, formula) in spilling_columns.into_iter().zip(spilling) {
+        assert!(
+            sheet.cell(1, column).unwrap().dynamic_range().is_some(),
+            "{formula}"
+        );
+        for row in 1..=3 {
+            assert_eq!(
+                reopened.get_formatted_cell_value(0, row, column).unwrap(),
+                model.get_formatted_cell_value(0, row, column).unwrap(),
+                "{formula} at row {row}"
+            );
+        }
+    }
+}
