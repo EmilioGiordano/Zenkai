@@ -212,12 +212,10 @@ impl PdfView {
         })
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
         match self.phase {
-            Phase::Password { .. } => self
-                .password_input
-                .update(cx, |input, cx| input.focus(window, cx)),
-            _ => window.focus(&self.focus, cx),
+            Phase::Password { .. } => self.password_input.focus_handle(cx),
+            _ => self.focus.clone(),
         }
     }
 

@@ -273,6 +273,7 @@ fn find_buttons(bar: &FindBar, facts: Facts, window: &Window, cx: &App) -> Div {
                   action: fn() -> Box<dyn Action>| {
         if enabled {
             dialog_button(id, label, focus, look, (window, cx), action)
+                .debug_selector(|| id.to_string())
         } else {
             disabled_dialog_button(id, label, look, cx)
         }
@@ -295,6 +296,7 @@ fn find_buttons(bar: &FindBar, facts: Facts, window: &Window, cx: &App) -> Div {
             (window, cx),
             || Box::new(CloseFind),
         )
+        .debug_selector(|| "find-close".to_string())
     };
     h_flex()
         .ml_auto()

@@ -4,7 +4,6 @@ use zenkai_i18n::t;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use zenkai_agent::bridge::{Bridge, ENDPOINT_FILE};
@@ -15,11 +14,13 @@ use zenkai_agent::tools::{
 };
 
 use super::agent_review::AgentWrite;
+use super::dialog_button::{ButtonLook, bar_button};
 use super::{Severity, Workspace};
 use crate::actions::{AllowAgentChange, DenyAgentChange, ShowAgentChange};
 use crate::agent_review::{CellChange, changes_since, inputs_in};
 use crate::agent_routing;
 use crate::agent_settings::{AgentConfig, BridgeStatus};
+use crate::calm::{Calm, Rule};
 use crate::chat::approval::AgentChange;
 use crate::document::{self, Document};
 
@@ -577,12 +578,15 @@ impl Workspace {
         cx.defer(move |cx| panel.update(cx, |panel, cx| panel.set_agent_change(change, cx)));
     }
 
-    pub(super) fn render_agent_approval(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_agent_approval(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let pending = self.agent.pending.as_ref()?;
         if pending.call.origin == CallOrigin::Chat && self.chat_shows_agent_change(cx) {
             return None;
         }
-        let theme = cx.theme();
         let PendingText {
             title,
             detail,
@@ -590,14 +594,43 @@ impl Workspace {
             on_screen,
             ..
         } = self.pending_text(pending);
+        let calm = Calm::of(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let show = (!on_screen).then(|| {
+            bar_button(
+                "agent-show",
+                t!("approval.show"),
+                ButtonLook::Compact,
+                window,
+                cx,
+                || Box::new(ShowAgentChange),
+            )
+        });
+        let deny = bar_button(
+            "agent-deny",
+            t!("approval.deny"),
+            ButtonLook::CompactPrimary,
+            window,
+            cx,
+            || Box::new(DenyAgentChange),
+        );
+        let allow = bar_button(
+            "agent-allow",
+            t!("approval.allow"),
+            ButtonLook::Compact,
+            window,
+            cx,
+            || Box::new(AllowAgentChange),
+        );
+        let ring = pending.focus.is_focused(window);
         Some(
-            v_flex()
+            calm.band(v_flex(), Rule::Bottom)
                 .key_context("AgentApproval")
                 .track_focus(&pending.focus)
                 .px_3()
                 .py_2()
                 .gap_1()
-                .bg(theme.secondary)
+                .when(ring, |strip| strip.shadow(calm.inset_focus()))
                 .child(
                     h_flex()
                         .gap_3()
@@ -609,42 +642,16 @@ impl Workspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
-                        .when(!on_screen, |row| {
-                            row.child(
-                                Button::new("agent-show")
-                                    .label(t!("approval.show"))
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(ShowAgentChange), cx)
-                                    }),
-                            )
-                        })
-                        .child(
-                            Button::new("agent-deny")
-                                .primary()
-                                .label(t!("approval.deny"))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(DenyAgentChange), cx)
-                                }),
-                        )
-                        .child(
-                            Button::new("agent-allow")
-                                .label(t!("approval.allow"))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(AllowAgentChange), cx)
-                                }),
-                        ),
+                        .children(show)
+                        .child(deny)
+                        .child(allow),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(detail),
-                )
+                .child(div().text_sm().text_color(calm.muted_text).child(detail))
                 .children(sample.map(|sample| {
                     div()
                         .text_sm()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
+                        .font_family(mono)
+                        .text_color(calm.muted_text)
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
@@ -734,7 +741,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if !bar.is_focused(window) {
+        if !bar.contains_focused(window, cx) {
             return;
         }
         let target = previous.unwrap_or_else(|| self.grid.focus_handle(cx));

@@ -362,7 +362,7 @@ mod tests {
         let bound = bound(&effective, "zenkai::DenyAgentChange");
         assert!(bound.contains(&("ctrl-alt-q".to_string(), WORKSPACE)));
         assert!(!bound.contains(&("alt-n".to_string(), WORKSPACE)));
-        assert!(bound.contains(&("enter".to_string(), Some("AgentApproval"))));
+        assert!(bound.contains(&("enter".to_string(), Some("AgentApproval && !BarButton"))));
         assert!(bound.contains(&("escape".to_string(), Some("AgentApproval"))));
     }
 
