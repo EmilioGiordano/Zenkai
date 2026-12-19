@@ -59,6 +59,10 @@ real-time collaboration, a web version, full Excel parity). Features outside the
 are unlikely to be merged. Open an issue before a large PR so we can agree on the approach
 first; small fixes can go straight to a PR.
 
+## Keyboard shortcuts
+
+See [docs/SHORTCUTS.md](docs/SHORTCUTS.md) for a full list of keyboard shortcuts.
+
 ## Code rules
 
 The rules for code, tests, comments and commits are in [AGENTS.md](AGENTS.md). Key points:

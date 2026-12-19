@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::expressions::{
-    lexer::{Lexer, LexerMode},
+    lexer::{Lexer, LexerError, LexerMode},
     token::{TableReference, TableSpecifier, TokenType::*},
 };
 use crate::language::get_language;
@@ -68,6 +68,114 @@ fn table_totals_no_reference() {
             specifier: Some(TableSpecifier::Totals),
             table_reference: None
         }
+    );
+    assert_eq!(lx.next_token(), EOF);
+}
+
+#[test]
+fn table_named_like_a_cell() {
+    let mut lx = new_lexer("Tbl1[[#Data],[Qty]]+Tbl1");
+    assert_eq!(
+        lx.next_token(),
+        StructuredReference {
+            table_name: "Tbl1".to_string(),
+            specifier: Some(TableSpecifier::Data),
+            table_reference: Some(TableReference::ColumnReference("Qty".to_string()))
+        }
+    );
+    assert!(matches!(lx.next_token(), Addition(_)));
+    assert!(matches!(lx.next_token(), Reference { .. }));
+    assert_eq!(lx.next_token(), EOF);
+}
+
+#[test]
+fn cell_before_empty_brackets_stays_a_cell() {
+    for formula in ["Tbl1[]", "A1[]"] {
+        let mut lx = new_lexer(formula);
+        assert!(matches!(lx.next_token(), Reference { .. }), "{formula}");
+        assert_eq!(lx.next_token(), LeftBracket, "{formula}");
+        assert_eq!(lx.next_token(), RightBracket, "{formula}");
+        assert_eq!(lx.next_token(), EOF, "{formula}");
+    }
+}
+
+#[test]
+fn cell_before_an_open_bracket_stays_a_cell() {
+    let mut lx = new_lexer("A1[");
+    assert_eq!(
+        lx.next_token(),
+        Reference {
+            sheet: None,
+            row: 1,
+            column: 1,
+            absolute_column: false,
+            absolute_row: false,
+        }
+    );
+    assert_eq!(lx.next_token(), LeftBracket);
+    assert_eq!(lx.next_token(), EOF);
+}
+
+#[test]
+fn lowercase_table_named_like_a_cell() {
+    let mut lx = new_lexer("tbl1[qty]");
+    assert_eq!(
+        lx.next_token(),
+        StructuredReference {
+            table_name: "tbl1".to_string(),
+            specifier: None,
+            table_reference: Some(TableReference::ColumnReference("qty".to_string()))
+        }
+    );
+    assert_eq!(lx.next_token(), EOF);
+}
+
+#[test]
+fn last_cell_alone_stays_a_cell() {
+    let mut lx = new_lexer("XFD1048576");
+    assert_eq!(
+        lx.next_token(),
+        Reference {
+            sheet: None,
+            row: 1048576,
+            column: 16384,
+            absolute_column: false,
+            absolute_row: false,
+        }
+    );
+    assert_eq!(lx.next_token(), EOF);
+}
+
+#[test]
+fn r1c1_mode_reads_no_table_named_like_a_cell() {
+    let mut lx = new_lexer("Tbl1[Qty]");
+    lx.set_lexer_mode(LexerMode::R1C1);
+    assert!(!matches!(lx.next_token(), StructuredReference { .. }));
+
+    let mut lx = new_lexer("R[1]C[1]");
+    lx.set_lexer_mode(LexerMode::R1C1);
+    assert_eq!(
+        lx.next_token(),
+        Reference {
+            sheet: None,
+            row: 1,
+            column: 1,
+            absolute_column: false,
+            absolute_row: false,
+        }
+    );
+    assert_eq!(lx.next_token(), EOF);
+}
+
+#[test]
+fn table_reference_without_its_closing_bracket_is_illegal() {
+    let mut lx = new_lexer("tbInfo[Qty");
+    assert_eq!(
+        lx.next_token(),
+        Illegal(LexerError {
+            position: 7,
+            message: "Invalid structured reference".to_string(),
+        })
     );
     assert_eq!(lx.next_token(), EOF);
 }
