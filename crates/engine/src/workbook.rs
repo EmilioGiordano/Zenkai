@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironcalc::base::cf_types::CfRule;
+use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
     Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
@@ -44,7 +45,7 @@ use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
-use crate::table_shift::{SheetTables, build_sheet_tables};
+use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
 use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
@@ -1841,6 +1842,36 @@ impl Workbook {
         self.model.sheet_key(sheet.0)
     }
 
+    // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
+    // it carries along, then shifts the tables, settings and ignored errors kept outside the
+    // model.
+    fn edit_lines(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let moves = self
+            .sheet_key(sheet)
+            .and_then(|id| self.carried.sheet_tables(id))
+            .map(|tables| table_moves(tables, op))
+            .filter(|moves| !moves.is_empty());
+        if let Some(moves) = moves {
+            self.model
+                .edit_keeping_cells(|model| model.carry_tables(moves));
+        }
+        if let Err(error) = edit(self) {
+            // An edit that stopped before taking the moves must not leave them to the next.
+            self.model
+                .edit_keeping_cells(|model| model.carry_tables(TableMoves::default()));
+            return Err(error);
+        }
+        self.log_lines(sheet, op);
+        self.lines_moved(sheet, op);
+        self.shift_ignores(sheet, op);
+        Ok(())
+    }
+
     fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
         if let Some(id) = self.sheet_key(sheet) {
             self.carried
@@ -3516,37 +3547,33 @@ impl Engine for Workbook {
     }
 
     fn insert_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let count = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .insert_rows(sheet.0, row_i32(at), count)
-            .map_err(rejected)?;
+        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Insert,
             at: at.get(),
-            count: count.unsigned_abs(),
+            count,
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .insert_rows(sheet.0, row_i32(at), rows)
+                .map_err(rejected)
+        })
     }
 
     fn delete_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let count = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .delete_rows(sheet.0, row_i32(at), count)
-            .map_err(rejected)?;
+        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Delete,
             at: at.get(),
-            count: count.unsigned_abs(),
+            count,
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .delete_rows(sheet.0, row_i32(at), rows)
+                .map_err(rejected)
+        })
     }
 
     fn insert_columns(
@@ -3555,19 +3582,17 @@ impl Engine for Workbook {
         at: ColIdx,
         count: u16,
     ) -> Result<(), EngineError> {
-        self.model
-            .insert_columns(sheet.0, col_i32(at), i32::from(count))
-            .map_err(rejected)?;
         let op = LineOp {
             axis: LineAxis::Column,
             change: LineChange::Insert,
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .insert_columns(sheet.0, col_i32(at), i32::from(count))
+                .map_err(rejected)
+        })
     }
 
     fn delete_columns(
@@ -3581,24 +3606,22 @@ impl Engine for Workbook {
                 .delete_columns(sheet.0, col_i32(at), i32::from(count))
                 .map_err(rejected)
         };
-        if self.deletes_criteria(sheet, at, count)? {
-            self.as_one_undo_step(|book| {
-                delete(book)?;
-                book.reapply_filter(sheet)
-            })?;
-        } else {
-            delete(self)?;
-        }
         let op = LineOp {
             axis: LineAxis::Column,
             change: LineChange::Delete,
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.log_lines(sheet, op);
-        self.lines_moved(sheet, op);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        if self.deletes_criteria(sheet, at, count)? {
+            self.edit_lines(sheet, op, |book| {
+                book.as_one_undo_step(|book| {
+                    delete(book)?;
+                    book.reapply_filter(sheet)
+                })
+            })
+        } else {
+            self.edit_lines(sheet, op, delete)
+        }
     }
 
     fn merged(&self, sheet: SheetId) -> Vec<Range> {
