@@ -90,7 +90,15 @@ fn replace_all_over_many_cells_is_one_undo_and_one_redo(cx: &mut TestAppContext)
     book.set_input(SHEET, CellPos::parse_a1("A7").unwrap(), "north north")
         .unwrap();
     let mut app = Harness::open(cx, book);
-    let before = ["north", "x", "north 1", "=\"north\"", "north", "south", "north north"];
+    let before = [
+        "north",
+        "x",
+        "north 1",
+        "=\"north\"",
+        "north",
+        "south",
+        "north north",
+    ];
     let after = ["Up", "x", "Up 1", "=\"Up\"", "Up", "south", "Up Up"];
     let inputs = |app: &mut Harness<'_>| -> Vec<String> {
         (1..=7).map(|row| app.input(&format!("A{row}"))).collect()
