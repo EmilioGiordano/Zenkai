@@ -61,7 +61,7 @@ pub(crate) struct RowJob {
     pub(crate) part: String,
     // Only the rows in `spans`, with their formulas renumbered into `formulas`.
     sheet: Worksheet,
-    formulas: Vec<(Node, StaticResult)>,
+    pub(crate) formulas: Vec<(Node, StaticResult)>,
     // Every row written in `spans`, in order.
     rows: Vec<i32>,
     spans: Vec<RowSpan>,

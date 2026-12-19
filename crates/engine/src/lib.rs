@@ -54,6 +54,7 @@ mod sort_header;
 mod streamed_write;
 mod style_growth;
 mod table_headers;
+mod table_references;
 mod text_convert;
 mod text_losses;
 mod text_numbers;
