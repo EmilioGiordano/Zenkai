@@ -78,3 +78,34 @@ fn simple_test() {
         assert_eq!(excel_formula, formula);
     }
 }
+
+// A plain formula's import still intersects INDIRECT of one cell, which gives a reference, but
+// not INDEX or CELL of one cell, which give the cell's value.
+#[test]
+fn one_cell_reference_and_information_functions() {
+    let worksheets = vec!["Sheet1".to_string()];
+    let mut parser = new_parser(worksheets, vec![], HashMap::new());
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet1".to_string(),
+        row: 1,
+        column: 1,
+    };
+    let cases = vec![
+        ("INDIRECT(\"B2\")", "@INDIRECT(\"B2\")"),
+        ("SIN(INDIRECT(\"B2\"))", "SIN(@INDIRECT(\"B2\"))"),
+        ("INDIRECT(\"B2\")+1", "@INDIRECT(\"B2\")+1"),
+        ("CELL(\"type\",B2)", "CELL(\"type\",B2)"),
+        ("INDEX(A1:A10,2)", "INDEX(A1:A10,2)"),
+        ("SIN(INDEX(A1:A10,2))", "SIN(INDEX(A1:A10,2))"),
+        ("INDEX(A1:C10,2)", "@INDEX(A1:C10,2)"),
+        ("INDEX(A1:A10,B1)", "@INDEX(A1:A10,B1)"),
+    ];
+    for (formula, expected) in cases {
+        let mut t = parser.parse(formula, &cell_reference);
+        add_implicit_intersection(&mut t, true);
+        let r = to_english_localized_string(&t, &cell_reference);
+        assert_eq!(r, expected);
+        let excel_formula = to_excel_string(&t, &cell_reference);
+        assert_eq!(excel_formula, formula);
+    }
+}
