@@ -277,7 +277,7 @@ impl Workspace {
     ) -> Result<PlannedWrite, ToolError> {
         let document = agent_routing::target(&self.documents, id)?;
         agent_routing::access(document, Self::permission(cx)).check_write()?;
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.goal_seek_previews(id) {
             return Err(ToolError::DialogOpen);
         }
         // An agent write landing under the user's typing would mix the two edits.
@@ -392,7 +392,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompts.blocks_input() {
+        if self.prompts.blocks_input() || self.goal_seek_previews(id) {
             call.respond(Err(ToolError::DialogOpen));
             return;
         }

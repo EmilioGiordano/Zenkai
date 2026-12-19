@@ -13,11 +13,15 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
 use zenkai_engine::{
     Breaks, ColumnFormat, Consecutive, Delimiter, Engine, EngineError, ImportDateOrder, Qualifier,
-    Split, SplitRefusal, TextToColumns, Workbook,
+    Split, SplitRefusal, TextToColumns, Workbook, YearlessDates,
 };
-use zenkai_types::{CellPos, ColIdx, Range, RowIdx, SheetId, ShownValues, ValueKind};
+use zenkai_types::{CellPos, ColIdx, Language, Range, RowIdx, SheetId, ShownValues, ValueKind};
 
 const SHEET: SheetId = SheetId(0);
+const IN_2026: YearlessDates = YearlessDates {
+    language: Language::English,
+    this_year: 2026,
+};
 const ROWS: i64 = 6;
 const COLS: i64 = 6;
 
@@ -254,7 +258,7 @@ fn check_split(
     let before = every_cell(&book);
     let before_inputs = inputs(&book);
     let source = Range::new(pos(0, 0), pos(ROWS - 1, 0));
-    let mut job = TextToColumns::new(source);
+    let mut job = TextToColumns::new(source, IN_2026);
     job.split = split;
     job.formats = formats;
     if let Some((row, col)) = destination {
@@ -379,13 +383,18 @@ proptest! {
             "[0-9]{1,2}/[0-9]{1,2}/[-+]?[0-9]{1,3}",
             "[0-9]{1,2}-[0-9]{1,2}",
             "[A-Z][a-z]{2} [0-9]{1,2}",
+            "(ENE|abr|Dic|Mar|may|June|Sep|marzo)[-/ ]?[0-9]{1,3}",
+            "[0-9]{1,3}[-/ ](ene|Mar|DIC|Apr|agosto)",
         ], " {0,2}")
             .prop_map(|(before, date, after)| format!("{before}{date}{after}")),
+        spanish in any::<bool>(),
     ) {
         let mut book = Workbook::new_empty().unwrap();
         let source = pos(0, 0);
         book.set_input(SHEET, source, &format!("'{written}")).unwrap();
-        let job = TextToColumns::new(Range::single(source));
+        let language = if spanish { Language::Spanish } else { Language::English };
+        let dates = YearlessDates { language, ..IN_2026 };
+        let job = TextToColumns::new(Range::single(source), dates);
         let (cancel, rows_read) = (AtomicBool::new(false), AtomicU32::new(0));
         let done = book.text_to_columns(SHEET, &job, &cancel, &rows_read).unwrap();
         let is_date = book.cell(SHEET, source).kind == ValueKind::Number;
@@ -404,7 +413,7 @@ proptest! {
         }
         book.set_input(SHEET, source, &format!("'{written}")).unwrap();
         prop_assume!(book.cell(SHEET, source).text == written);
-        let mut job = TextToColumns::new(Range::single(source));
+        let mut job = TextToColumns::new(Range::single(source), IN_2026);
         job.split = Split::Delimited {
             delimiters: Vec::new(),
             consecutive: Consecutive::EachSplits,

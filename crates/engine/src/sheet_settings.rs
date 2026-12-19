@@ -444,12 +444,24 @@ fn properties_with_tab_color(properties: &str, color: &Color) -> String {
     format!("<sheetPr>{element}{others}</sheetPr>")
 }
 
+// A deleted sheet's settings, set aside because IronCalc gives its id to the next sheet
+// added. `from` is the model's undo depth before the delete, so undoing down to it brings
+// them back; each undo or redo exchanges `held` with what the id holds then.
+#[derive(Clone, Debug)]
+struct DeletedSheet {
+    id: u32,
+    from: usize,
+    held: Option<SheetSettings>,
+}
+
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
-// that is renamed or moved.
+// that is renamed or moved. Only live sheets have them; a deleted one's are set aside.
 #[derive(Clone, Debug, Default)]
 pub struct Carried {
     sheets: HashMap<u32, SheetSettings>,
     tables: HashMap<u32, SheetTables>,
+    deleted: Vec<DeletedSheet>,
+    undeleted: Vec<DeletedSheet>,
     taken: Moves,
     deleted_tables_done: Vec<DeletedSheetTables>,
     deleted_tables_undone: Vec<DeletedSheetTables>,
@@ -474,6 +486,8 @@ impl Carried {
         Carried {
             sheets,
             tables,
+            deleted: Vec::new(),
+            undeleted: Vec::new(),
             taken: Moves::default(),
             deleted_tables_done: Vec::new(),
             deleted_tables_undone: Vec::new(),
@@ -836,10 +850,52 @@ impl Carried {
         lost
     }
 
-    // The model's history has nothing to redo, so the moves kept for redoing are stale.
+    // The model's history has nothing to redo, so the moves and deletes kept for redoing
+    // are stale.
     pub(crate) fn redo_emptied(&mut self) {
         self.taken.redo_emptied();
         self.deleted_tables_undone.clear();
+        self.undeleted.clear();
+    }
+
+    // The step after `model_depth` deleted the sheet `id`.
+    pub(crate) fn sheet_deleted(&mut self, id: u32, model_depth: usize) {
+        self.undeleted.clear();
+        self.deleted.push(DeletedSheet {
+            id,
+            from: model_depth,
+            held: self.sheets.remove(&id),
+        });
+    }
+
+    // The model replayed a step, or failed to, and is now at `model_depth`. A failed
+    // replay drops the deletes it passed, as the ignored errors do.
+    pub(crate) fn deletes_replayed(
+        &mut self,
+        step: HistoryStep,
+        model_depth: usize,
+        replayed: bool,
+    ) {
+        loop {
+            let next = match step {
+                HistoryStep::Undo => self.deleted.pop_if(|sheet| sheet.from >= model_depth),
+                HistoryStep::Redo => self.undeleted.pop_if(|sheet| sheet.from < model_depth),
+            };
+            let Some(mut sheet) = next else {
+                return;
+            };
+            if !replayed {
+                continue;
+            }
+            sheet.held = match sheet.held.take() {
+                Some(settings) => self.sheets.insert(sheet.id, settings),
+                None => self.sheets.remove(&sheet.id),
+            };
+            match step {
+                HistoryStep::Undo => self.undeleted.push(sheet),
+                HistoryStep::Redo => self.deleted.push(sheet),
+            }
+        }
     }
 
     #[cfg(test)]

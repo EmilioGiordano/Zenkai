@@ -17,6 +17,12 @@ pub enum Aggregate {
     Min,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterState {
+    Unfiltered,
+    Filtered,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Proposal {
     pub text: String,
@@ -35,26 +41,42 @@ impl Aggregate {
         }
     }
 
-    pub fn formula(self, source: Range) -> String {
-        format!("={}({source})", self.function())
+    pub fn subtotal_code(self) -> u8 {
+        match self {
+            Aggregate::Sum => 109,
+            Aggregate::Average => 101,
+            Aggregate::CountNumbers => 102,
+            Aggregate::Max => 104,
+            Aggregate::Min => 105,
+        }
     }
 
-    pub fn empty_formula(self) -> String {
-        format!("={}()", self.function())
+    pub fn formula(self, source: Range, filter: FilterState) -> String {
+        match filter {
+            FilterState::Unfiltered => format!("={}({source})", self.function()),
+            FilterState::Filtered => format!("=SUBTOTAL({},{source})", self.subtotal_code()),
+        }
     }
 
-    // Without a range the caret waits between the parentheses, as in Excel.
-    pub fn proposal(self, source: Option<Range>) -> Proposal {
+    pub fn empty_formula(self, filter: FilterState) -> String {
+        match filter {
+            FilterState::Unfiltered => format!("={}()", self.function()),
+            FilterState::Filtered => format!("=SUBTOTAL({},)", self.subtotal_code()),
+        }
+    }
+
+    // Without a range the caret waits before the closing parenthesis, as in Excel.
+    pub fn proposal(self, source: Option<Range>, filter: FilterState) -> Proposal {
         match source {
             Some(range) => {
-                let text = self.formula(range);
+                let text = self.formula(range, filter);
                 Proposal {
                     caret: text.len(),
                     text,
                 }
             }
             None => {
-                let text = self.empty_formula();
+                let text = self.empty_formula(filter);
                 Proposal {
                     caret: text.len() - ")".len(),
                     text,
@@ -417,11 +439,16 @@ pub fn write_totals(
     workbook: &mut Workbook,
     sheet: SheetId,
     aggregate: Aggregate,
+    filter: FilterState,
     totals: &[Total],
 ) -> Result<(), EngineError> {
     workbook.as_one_undo_step(|workbook| {
         for total in totals {
-            workbook.set_input(sheet, total.target, &aggregate.formula(total.source))?;
+            workbook.set_input(
+                sheet,
+                total.target,
+                &aggregate.formula(total.source, filter),
+            )?;
         }
         Ok(())
     })
@@ -511,34 +538,79 @@ mod tests {
     #[test]
     fn every_function_builds_its_english_formula() {
         let names = ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"];
-        for (aggregate, name) in all_five().into_iter().zip(names) {
+        let codes = [109, 101, 102, 104, 105];
+        for ((aggregate, name), code) in all_five().into_iter().zip(names).zip(codes) {
             assert_eq!(aggregate.function(), name);
-            assert_eq!(aggregate.formula(range("B2:B5")), format!("={name}(B2:B5)"));
-            assert_eq!(aggregate.formula(range("B2:D5")), format!("={name}(B2:D5)"));
-            assert_eq!(aggregate.formula(range("B2")), format!("={name}(B2)"));
-            assert_eq!(aggregate.empty_formula(), format!("={name}()"));
+            assert_eq!(aggregate.subtotal_code(), code);
+            assert_eq!(
+                aggregate.formula(range("B2:B5"), FilterState::Unfiltered),
+                format!("={name}(B2:B5)")
+            );
+            assert_eq!(
+                aggregate.formula(range("B2:D5"), FilterState::Unfiltered),
+                format!("={name}(B2:D5)")
+            );
+            assert_eq!(
+                aggregate.formula(range("B2"), FilterState::Unfiltered),
+                format!("={name}(B2)")
+            );
+            assert_eq!(
+                aggregate.empty_formula(FilterState::Unfiltered),
+                format!("={name}()")
+            );
+            assert_eq!(
+                aggregate.formula(range("B2:B5"), FilterState::Filtered),
+                format!("=SUBTOTAL({code},B2:B5)")
+            );
+            assert_eq!(
+                aggregate.formula(range("B2:D5"), FilterState::Filtered),
+                format!("=SUBTOTAL({code},B2:D5)")
+            );
+            assert_eq!(
+                aggregate.formula(range("B2"), FilterState::Filtered),
+                format!("=SUBTOTAL({code},B2)")
+            );
+            assert_eq!(
+                aggregate.empty_formula(FilterState::Filtered),
+                format!("=SUBTOTAL({code},)")
+            );
         }
         assert_eq!(
-            Aggregate::Average.formula(range("B2:B5")),
+            Aggregate::Average.formula(range("B2:B5"), FilterState::Unfiltered),
             "=AVERAGE(B2:B5)"
         );
-        assert_eq!(Aggregate::Max.formula(range("B2:D5")), "=MAX(B2:D5)");
-        assert_eq!(Aggregate::Min.empty_formula(), "=MIN()");
+        assert_eq!(
+            Aggregate::Max.formula(range("B2:D5"), FilterState::Unfiltered),
+            "=MAX(B2:D5)"
+        );
+        assert_eq!(
+            Aggregate::Min.empty_formula(FilterState::Unfiltered),
+            "=MIN()"
+        );
     }
 
     #[test]
     fn a_proposal_with_a_range_leaves_the_caret_at_the_end() {
-        let proposal = Aggregate::Average.proposal(Some(range("B2:B5")));
+        let proposal = Aggregate::Average.proposal(Some(range("B2:B5")), FilterState::Unfiltered);
         assert_eq!(proposal.text, "=AVERAGE(B2:B5)");
         assert_eq!(proposal.caret, proposal.text.len());
+
+        let filtered = Aggregate::Average.proposal(Some(range("B2:B5")), FilterState::Filtered);
+        assert_eq!(filtered.text, "=SUBTOTAL(101,B2:B5)");
+        assert_eq!(filtered.caret, filtered.text.len());
     }
 
     #[test]
     fn a_proposal_without_a_range_leaves_the_caret_between_the_parentheses() {
-        let proposal = Aggregate::Average.proposal(None);
+        let proposal = Aggregate::Average.proposal(None, FilterState::Unfiltered);
         assert_eq!(proposal.text, "=AVERAGE()");
         assert_eq!(&proposal.text[..proposal.caret], "=AVERAGE(");
         assert_eq!(&proposal.text[proposal.caret..], ")");
+
+        let filtered = Aggregate::Average.proposal(None, FilterState::Filtered);
+        assert_eq!(filtered.text, "=SUBTOTAL(101,)");
+        assert_eq!(&filtered.text[..filtered.caret], "=SUBTOTAL(101,");
+        assert_eq!(&filtered.text[filtered.caret..], ")");
     }
 
     #[test]
@@ -1149,7 +1221,14 @@ mod tests {
             )
             .unwrap()
         };
-        write_totals(&mut workbook, sheet, aggregate, &found).unwrap();
+        write_totals(
+            &mut workbook,
+            sheet,
+            aggregate,
+            FilterState::Unfiltered,
+            &found,
+        )
+        .unwrap();
         let value = |workbook: &Workbook, a1: &str| workbook.cell(sheet, pos(a1)).number;
         let expected: &[(&str, f64)] = match aggregate {
             Aggregate::Sum => &[
@@ -1220,7 +1299,7 @@ mod tests {
         for total in &found {
             assert_eq!(
                 workbook.input(sheet, total.target),
-                aggregate.formula(total.source)
+                aggregate.formula(total.source, FilterState::Unfiltered)
             );
         }
     }
@@ -1236,6 +1315,72 @@ mod tests {
     fn a_column_of_names_stays_empty_under_every_function() {
         for aggregate in all_five() {
             undone_and_redone(aggregate, true);
+        }
+    }
+
+    #[test]
+    fn every_function_totals_only_visible_rows_when_filtered() {
+        for (aggregate, code, want) in [
+            (Aggregate::Sum, 109, 30.0),
+            (Aggregate::Average, 101, 15.0),
+            (Aggregate::CountNumbers, 102, 2.0),
+            (Aggregate::Max, 104, 20.0),
+            (Aggregate::Min, 105, 10.0),
+        ] {
+            let mut workbook = Workbook::new_empty().unwrap();
+            let sheet = workbook.sheets().remove(0).id;
+            let rows = vec![
+                vec!["Group".to_string(), "Amount".to_string()],
+                vec!["keep".to_string(), "10".to_string()],
+                vec!["drop".to_string(), "100".to_string()],
+                vec!["keep".to_string(), "20".to_string()],
+                vec!["drop".to_string(), "200".to_string()],
+            ];
+            workbook.set_inputs(sheet, pos("A1"), &rows).unwrap();
+            workbook.toggle_auto_filter(sheet, range("A1:B5")).unwrap();
+            workbook
+                .set_column_filter(
+                    sheet,
+                    ColIdx::clamped(0),
+                    Some(zenkai_types::ShownValues {
+                        values: vec!["keep".to_string()],
+                        blanks: false,
+                    }),
+                )
+                .unwrap();
+
+            let found = {
+                let contents = workbook.contents(sheet).unwrap();
+                totals(
+                    range("B2:B5"),
+                    workbook.used_end(sheet),
+                    |p| contents(p).is_filled(),
+                    |p| matches!(contents(p), Contents::Number(_)),
+                )
+                .unwrap()
+            };
+            write_totals(
+                &mut workbook,
+                sheet,
+                aggregate,
+                FilterState::Filtered,
+                &found,
+            )
+            .unwrap();
+            assert_eq!(
+                workbook.input(sheet, pos("B6")),
+                format!("=SUBTOTAL({code},B2:B5)")
+            );
+            let got = workbook.cell(sheet, pos("B6")).number.unwrap_or(f64::NAN);
+            assert!((got - want).abs() < 1e-9, "{aggregate:?}: {got} != {want}");
+
+            workbook.undo().unwrap();
+            assert_eq!(workbook.input(sheet, pos("B6")), "");
+            workbook.redo().unwrap();
+            assert_eq!(
+                workbook.input(sheet, pos("B6")),
+                format!("=SUBTOTAL({code},B2:B5)")
+            );
         }
     }
 }
