@@ -11,7 +11,10 @@ use crate::{
         LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
     },
     expressions::{
-        parser::{structured_reference::names_table, CompletionContext},
+        parser::{
+            structured_reference::{names_table, TableMoves},
+            CompletionContext,
+        },
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
@@ -994,11 +997,14 @@ impl<'a> UserModel<'a> {
         // Formulas naming a table of the sheet read #REF! once it is gone, and a row or
         // column edit then writes them so; undo gives them back as they were.
         let tables = self.model.parser_tables();
-        let restored = self.formulas_naming_tables(&|name| {
-            tables
-                .get(name)
-                .is_some_and(|table| table.sheet_name == worksheet.name)
-        });
+        let restored = self.formulas_naming_tables(
+            &|name| {
+                tables
+                    .get(name)
+                    .is_some_and(|table| table.sheet_name == worksheet.name)
+            },
+            None,
+        );
         let mut diff_list: DiffList = restored.into_iter().collect();
         diff_list.push(Diff::DeleteSheet {
             sheet,
@@ -1134,11 +1140,16 @@ impl<'a> UserModel<'a> {
     // The step that gives back, on undo, every formula holding a structured reference as it
     // is now, before a row or column edit rewrites some of them as ranges.
     fn structured_formulas(&self) -> Result<Option<Diff>, String> {
-        Ok(self.formulas_naming_tables(&|_| true))
+        Ok(self.formulas_naming_tables(&|_| true, self.model.table_moves.clone()))
     }
 
-    // As `structured_formulas`, for the formulas naming a table `names` accepts.
-    fn formulas_naming_tables(&self, names: &dyn Fn(&str) -> bool) -> Option<Diff> {
+    // As `structured_formulas`, for the formulas naming a table `names` accepts. Redo hands
+    // `table_moves` to the edit the step precedes.
+    fn formulas_naming_tables(
+        &self,
+        names: &dyn Fn(&str) -> bool,
+        table_moves: Option<TableMoves>,
+    ) -> Option<Diff> {
         if self.model.workbook.tables.is_empty() {
             return None;
         }
@@ -1173,7 +1184,10 @@ impl<'a> UserModel<'a> {
                 }
             }
         }
-        (!formulas.is_empty()).then_some(Diff::RestoreFormulas { formulas })
+        (!formulas.is_empty()).then_some(Diff::RestoreFormulas {
+            formulas,
+            table_moves,
+        })
     }
 
     // Writes each kept formula back into its cell, which keeps its style and kind. It is
@@ -3157,6 +3171,15 @@ impl<'a> UserModel<'a> {
         }];
         self.push_diff_list(diff_list);
         self.model.set_timezone(timezone)
+    }
+
+    /// Hands the next row or column insert or delete the tables it carries along. Redo of that
+    /// edit carries them again.
+    ///
+    /// See also:
+    /// * [Model::carry_tables]
+    pub fn carry_tables(&mut self, table_moves: TableMoves) {
+        self.model.carry_tables(table_moves);
     }
 
     /// Replaces the table definitions the formula parser resolves structured references against

@@ -21,7 +21,7 @@ use crate::{
                 rename_defined_name_in_node, to_english_string, to_localized_string, to_rc_format,
             },
             structured_reference::{
-                forget_structured_references, has_structured_reference, may_read_tables,
+                forget_structured_references, has_structured_reference, may_read_tables, TableMoves,
             },
             ArrayNode, CompletionContext, NamedVariable, Node, Parser,
         },
@@ -266,6 +266,8 @@ pub struct Model<'a> {
     pub(crate) result_text: ResultText,
     /// Unknown function names whose cached values were kept on open, deduplicated, uppercase, sorted.
     pub(crate) unknown_functions: Vec<String>,
+    /// The tables the next row or column insert or delete carries along, taken by that edit.
+    pub(crate) table_moves: Option<TableMoves>,
 }
 
 // FIXME: Maybe this should be the same as CellReference
@@ -1918,6 +1920,7 @@ impl<'a> Model<'a> {
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            table_moves: None,
         };
 
         model.parse_formulas();
@@ -4565,6 +4568,14 @@ impl<'a> Model<'a> {
         self.parser.tables()
     }
 
+    /// Hands the next row or column insert or delete the tables it carries along, each to the
+    /// range it covers after the edit: structured references to them keep their text, and the
+    /// parser reads them at those ranges. Only such an edit takes them, so a caller sets them
+    /// right before it and clears them, with empty moves, if it did not run.
+    pub fn carry_tables(&mut self, table_moves: TableMoves) {
+        self.table_moves = (!table_moves.is_empty()).then_some(table_moves);
+    }
+
     /// As [Model::set_parser_tables], for a caller that drops tables the formulas still read,
     /// such as after a row or column edit a table could not follow: each formula that names a
     /// table the parser knows and `tables` lacks is first written as the ranges it reads, so
@@ -5060,5 +5071,83 @@ mod tests {
         user.set_parser_tables(price_tables_at("C5:C7"));
         assert_eq!(user.get_model()._get_formula("E1"), "=SUM(Sales[Price])+B1");
         assert_eq!(user.get_model()._get_text("E1"), "301");
+    }
+
+    // Excel keeps a structured reference as written when a row edit grows its table, also
+    // from a row inserted at the first data row, which a range written instead would miss.
+    #[test]
+    fn test_row_edit_carrying_a_table_keeps_its_structured_references() {
+        use crate::expressions::parser::structured_reference::TableMoves;
+        use crate::UserModel;
+
+        let mut model = new_empty_model();
+        model._set("B6", "1");
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.workbook.tables = price_tables_at("C5:C7");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])+B6");
+        model._set("E2", "=SUM(Sales[[#All],[Price]])");
+        model._set("E3", "=SUM(C6:C7)");
+        model.evaluate();
+        assert_eq!(model._get_text("E1"), "301");
+
+        let mut user = UserModel::from_model(model);
+        let mut moves = TableMoves::default();
+        moves.insert("SALES", "C5:C8".to_string());
+        user.carry_tables(moves);
+        user.insert_rows(0, 6, 1).expect("insert rows");
+        let shown = |user: &UserModel, cell: &str| {
+            let model = user.get_model();
+            (model._get_formula(cell), model._get_text(cell))
+        };
+        let inserted = [
+            ("=SUM(Sales[Price])+B7".to_string(), "301".to_string()),
+            ("=SUM(Sales[[#All],[Price]])".to_string(), "300".to_string()),
+            ("=SUM(C7:C8)".to_string(), "300".to_string()),
+        ];
+        let after_insert = |user: &UserModel| ["E1", "E2", "E3"].map(|cell| shown(user, cell));
+        assert_eq!(after_insert(&user), inserted);
+        assert!(user.get_model().table_moves.is_none());
+
+        user.set_user_input(0, 6, 3, "5").expect("set C6");
+        assert_eq!(user.get_model()._get_text("E1"), "306");
+        assert_eq!(user.get_model()._get_text("E3"), "300");
+
+        user.undo().expect("undo C6");
+        user.undo().expect("undo insert");
+        user.set_parser_tables(price_tables_at("C5:C7"));
+        assert_eq!(
+            shown(&user, "E1"),
+            ("=SUM(Sales[Price])+B6".to_string(), "301".to_string())
+        );
+        assert_eq!(
+            shown(&user, "E3"),
+            ("=SUM(C6:C7)".to_string(), "300".to_string())
+        );
+
+        user.redo().expect("redo insert");
+        assert_eq!(after_insert(&user), inserted);
+        user.redo().expect("redo C6");
+        assert_eq!(user.get_model()._get_text("E1"), "306");
+    }
+
+    // Without moves an edit writes the range a reference reads once it changes, as before.
+    #[test]
+    fn test_row_edit_carrying_no_table_writes_the_moved_range() {
+        use crate::UserModel;
+
+        let mut model = new_empty_model();
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.workbook.tables = price_tables_at("C5:C7");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])");
+        model.evaluate();
+
+        let mut user = UserModel::from_model(model);
+        user.insert_rows(0, 6, 1).expect("insert rows");
+        assert_eq!(user.get_model()._get_formula("E1"), "=SUM($C$7:$C$8)");
+        assert_eq!(user.get_model()._get_text("E1"), "300");
     }
 }

@@ -743,6 +743,7 @@ impl<'a> Model<'a> {
             open_allowance: None,
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            table_moves: None,
         };
         model.parse_formulas();
         model.evaluate_conditional_formatting();
