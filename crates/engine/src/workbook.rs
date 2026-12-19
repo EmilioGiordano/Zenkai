@@ -1887,12 +1887,24 @@ impl Workbook {
             let owner = sheet_by_name
                 .get(&orig.sheet_name.to_ascii_lowercase())
                 .copied();
-            let keep_unmodified = match owner.and_then(|id| self.carried.sheet_tables(id)) {
-                Some(SheetTables::Tracked(_)) | None => false,
-                Some(SheetTables::Unmanaged { dropped_by_move }) => !dropped_by_move,
-            };
-            if keep_unmodified {
-                parser_tables.insert(key.clone(), orig.clone());
+            match owner.map(|id| self.carried.sheet_tables(id)) {
+                Some(Some(SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                })) => {
+                    parser_tables.insert(key.clone(), orig.clone());
+                }
+                // A row or column edit dropped it.
+                Some(Some(SheetTables::Tracked(_) | SheetTables::Unmanaged { .. })) => {}
+                // No sheet holds the table any more: its sheet was deleted, maybe for a new
+                // one that took its name. Deliberate: known under no sheet, formulas naming it
+                // read #REF! as in Excel, and the new sheet does not inherit it.
+                Some(None) | None => {
+                    let orphan = ironcalc::base::types::Table {
+                        sheet_name: String::new(),
+                        ..orig.clone()
+                    };
+                    parser_tables.insert(key.clone(), orphan);
+                }
             }
         }
         self.model.edit_keeping_cells(|model| match dropped {
