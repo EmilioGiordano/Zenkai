@@ -831,6 +831,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/expressions/parser/mod.rs`). Stands on its own. Test:
   `table_references_that_do_not_parse_stay_parse_errors_in_r1c1` in
   `src/expressions/parser/tests/test_tables.rs`.
+- Parsing A1 text is a parse error too when text is left after the expression, so a typed
+  `=A1;B1` or `=SUM(A1))` is kept as typed and evaluates to `#ERROR!` instead of being
+  stored as `=A1`, and a defined name or conditional format formula with text left over is
+  refused instead of cut short (`parse` in `src/expressions/parser/mod.rs`). Needs the R1C1
+  parse patch above. Tests: `a1_text_left_after_the_expression_is_a_parse_error` in
+  `src/expressions/parser/tests/test_general.rs` and
+  `defined_name_with_text_after_the_lambda_is_refused` in `src/test/test_fn_lambda.rs`.
 - A cell with a cached value moves as it is when rows or columns are inserted, deleted or
   moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
   one block: the anchor keeps its kind, range and value, and the cells of its range are
