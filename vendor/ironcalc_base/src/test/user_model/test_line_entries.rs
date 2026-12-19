@@ -639,3 +639,23 @@ fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others(
     model.redo().unwrap();
     assert_eq!(rows_of(&model), after);
 }
+
+#[test]
+fn entering_several_lines_grows_the_row_without_marking_it_set_by_hand() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "uno\ndos\ntres").unwrap();
+    let grown = model.get_row_height(0, 1).unwrap();
+    assert!(grown > 25.0);
+    assert!(!rows_of(&model)[0].custom_height);
+
+    model.set_rows_height(0, 2, 2, 25.0).unwrap();
+    model.set_user_input(0, 2, 1, "uno\ndos\ntres").unwrap();
+    assert_eq!(model.get_row_height(0, 2).unwrap(), 25.0);
+
+    for _ in 0..3 {
+        model.undo().unwrap();
+    }
+    assert_eq!(model.get_row_height(0, 1).unwrap(), 25.0);
+    model.redo().unwrap();
+    assert_eq!(model.get_row_height(0, 1).unwrap(), grown);
+}

@@ -1,0 +1,367 @@
+use gpui_kit::base::GlobalState;
+use gpui_kit::component::RopeExt;
+use gpui_kit::*;
+use zenkai_i18n::t;
+use zenkai_types::Range;
+
+use super::{Severity, Workspace, display};
+use crate::pane_cycle::{self, Pane, Shown, Step};
+use crate::tab_wrap;
+
+const OVERLAY_CONTEXTS: [&str; 20] = [
+    "Palette",
+    "FindBar",
+    "RenameBar",
+    "ThemePicker",
+    "SearchOverlay",
+    "CloseDialog",
+    "Menu",
+    "Slash",
+    "AgentLaunchGate",
+    "SpaceRename",
+    "SpacePanel",
+    "MessagesPanel",
+    "NoticeCard",
+    "HeldSettings",
+    "AgentApproval",
+    "PdfFindBar",
+    "PdfOutline",
+    "NameBox",
+    "FilterList",
+    "ChartOpen",
+];
+
+pub(super) struct PaneFocus {
+    pub toolbar: FocusHandle,
+    pub name_box: FocusHandle,
+    pub formula_input: FocusHandle,
+    pub sheet_tabs: FocusHandle,
+    pub add_sheet: FocusHandle,
+    pub tabs_scroll: ScrollHandle,
+}
+
+impl PaneFocus {
+    pub fn new(cx: &mut App) -> PaneFocus {
+        PaneFocus {
+            toolbar: cx.focus_handle(),
+            name_box: cx.focus_handle().tab_stop(true),
+            formula_input: cx.focus_handle().tab_stop(true),
+            sheet_tabs: cx.focus_handle().tab_stop(true),
+            add_sheet: cx.focus_handle().tab_stop(true),
+            tabs_scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn in_formula_bar(&self, window: &Window) -> bool {
+        self.name_box.is_focused(window) || self.formula_input.is_focused(window)
+    }
+
+    fn in_sheet_tabs(&self, window: &Window) -> bool {
+        self.sheet_tabs.is_focused(window) || self.add_sheet.is_focused(window)
+    }
+}
+
+fn typed_text(keystroke: &Keystroke) -> Option<String> {
+    let modifiers = &keystroke.modifiers;
+    if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+        return None;
+    }
+    keystroke
+        .key_char
+        .clone()
+        .filter(|text| !text.chars().any(char::is_control))
+}
+
+fn is_plain_enter(keystroke: &Keystroke) -> bool {
+    keystroke.key == "enter" && !keystroke.modifiers.modified()
+}
+
+impl Workspace {
+    // The cycle belongs to a workbook; any other document keeps the old jump to the sidebar.
+    fn pane_cycle_applies(&self) -> bool {
+        self.documents.active().is_some() && self.csv_preview.is_none()
+    }
+
+    fn shown_panes(&self, cx: &App) -> Shown {
+        Shown {
+            formula_bar: display::formula_bar_shown(cx),
+            sidebar: self.sidebar.visible,
+            chat: self.chat.open
+                && self
+                    .chat
+                    .panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.read(cx).composer_shown()),
+        }
+    }
+
+    // None while the focus is inside an overlay, a dialog, a menu or a rename: the cycle
+    // leaves those alone.
+    pub(super) fn focused_pane(&self, window: &Window, cx: &App) -> Option<Pane> {
+        if self.grid.focus_handle(cx).contains_focused(window, cx) {
+            return Some(Pane::Grid);
+        }
+        if self.panes.toolbar.contains_focused(window, cx) {
+            return Some(Pane::Toolbar);
+        }
+        let editing_bar = self
+            .formula_bar
+            .as_ref()
+            .is_some_and(|bar| bar.input.focus_handle(cx).contains_focused(window, cx));
+        if self.panes.in_formula_bar(window) || editing_bar {
+            return Some(Pane::FormulaBar);
+        }
+        if self.panes.in_sheet_tabs(window) {
+            return Some(Pane::SheetTabs);
+        }
+        if self.sidebar.visible
+            && self.sidebar.renaming.is_none()
+            && self.sidebar.focus.contains_focused(window, cx)
+        {
+            return Some(Pane::Sidebar);
+        }
+        let in_chat = self.chat.panel.as_ref().is_some_and(|panel| {
+            let panel = panel.read(cx);
+            panel.has_focus(window, cx) && panel.at_rest(cx)
+        });
+        (self.chat.open && in_chat).then_some(Pane::Chat)
+    }
+
+    // A toolbar menu, colour picker or popover holds the keys while it is open.
+    fn popup_is_open(cx: &App) -> bool {
+        GlobalState::is_in_deferred_context(cx)
+    }
+
+    fn palette_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.palette
+            .as_ref()
+            .is_some_and(|state| state.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    fn focus_is_in_overlay(window: &Window) -> bool {
+        window.context_stack().iter().any(|context| {
+            OVERLAY_CONTEXTS
+                .iter()
+                .any(|overlay| context.contains(overlay))
+        })
+    }
+
+    // Running the command from the palette starts from the grid, where closing the palette
+    // would have put the focus.
+    pub(super) fn step_pane(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_fills_window()
+            || Self::popup_is_open(cx)
+            || self.panels.sidebar_edge_is_focused(window)
+        {
+            return;
+        }
+        let from_palette = self.palette_holds_focus(window, cx);
+        if !self.pane_cycle_applies() {
+            if from_palette || !Self::focus_is_in_overlay(window) {
+                self.focus_sidebar(window, cx);
+            }
+            return;
+        }
+        let from = if from_palette {
+            Some(Pane::Grid)
+        } else {
+            self.focused_pane(window, cx)
+        };
+        let Some(from) = from else {
+            return;
+        };
+        match from {
+            Pane::Grid if !self.commit_grid_edit(window, cx) => return,
+            Pane::FormulaBar if !self.leave_formula_bar_edit(window, cx) => return,
+            _ => {}
+        }
+        let to = pane_cycle::step(from, self.shown_panes(cx), step);
+        self.focus_pane(to, window, cx);
+    }
+
+    // What an entry needs to be written: the workbook is not read-only and no job holds it.
+    fn can_enter_text(&self) -> bool {
+        !self.prompts.blocks_input()
+            && !self.editing_blocked()
+            && self
+                .documents
+                .active()
+                .is_some_and(|document| !document.read_only)
+    }
+
+    fn refuse_text_entry(&mut self, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .active()
+            .is_some_and(|document| document.read_only)
+        {
+            self.notify(Severity::Warning, t!("notice.read_only_refused"), cx);
+        }
+    }
+
+    // The cell being typed in is entered as Enter would, without moving. When the workbook
+    // would refuse it the draft stays in the cell, the focus stays, and this says false.
+    fn commit_grid_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.grid.read(cx).editor().is_none() {
+            return true;
+        }
+        if !self.can_enter_text() {
+            self.refuse_text_entry(cx);
+            return false;
+        }
+        let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) else {
+            return true;
+        };
+        let Some(sheet) = self.active_sheet() else {
+            return true;
+        };
+        let entered = self.commit_text(sheet, pos, text, window, cx);
+        if entered {
+            self.forget_review_range(sheet, Range::single(pos), cx);
+        }
+        entered
+    }
+
+    // The bar's text is entered as leaving it does; when the workbook would refuse it the
+    // bar stays open with its text and keeps the focus.
+    fn leave_formula_bar_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(bar) = &self.formula_bar else {
+            return true;
+        };
+        let enters = bar.input.read(cx).value() != bar.original
+            && self
+                .documents
+                .active()
+                .is_some_and(|document| document.generation() == bar.generation);
+        if enters && !self.can_enter_text() {
+            self.refuse_text_entry(cx);
+            return false;
+        }
+        self.close_formula_bar(true, window, cx);
+        true
+    }
+
+    fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        match pane {
+            Pane::Grid => {
+                let grid = self.grid.focus_handle(cx);
+                window.focus(&grid, cx);
+            }
+            Pane::Toolbar => self.focus_first_tool(window, cx),
+            Pane::FormulaBar => window.focus(&self.panes.name_box, cx),
+            Pane::SheetTabs => window.focus(&self.panes.sheet_tabs, cx),
+            Pane::Sidebar => self.enter_sidebar(window, cx),
+            Pane::Chat => {
+                if let Some(panel) = self.chat.panel.clone() {
+                    panel.update(cx, |panel, cx| panel.focus_composer(window, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn leave_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::popup_is_open(cx) {
+            cx.propagate();
+            return;
+        }
+        self.focus_pane(Pane::Grid, window, cx);
+    }
+
+    fn focus_first_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        tab_wrap::focus_first(&self.panes.toolbar, window, cx);
+    }
+
+    // Tab and Shift+Tab stay inside the pane and wrap at its edges; only F6 leaves it.
+    pub(super) fn step_pane_control(
+        &mut self,
+        step: Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if Self::popup_is_open(cx) {
+            cx.propagate();
+            return;
+        }
+        match self.focused_pane(window, cx) {
+            Some(Pane::Toolbar) => tab_wrap::step_within(&self.panes.toolbar, step, window, cx),
+            Some(Pane::FormulaBar) => {
+                let target = if self.panes.name_box.is_focused(window) {
+                    &self.panes.formula_input
+                } else {
+                    &self.panes.name_box
+                };
+                window.focus(target, cx);
+            }
+            Some(Pane::SheetTabs) => {
+                let target = if self.panes.sheet_tabs.is_focused(window) {
+                    &self.panes.add_sheet
+                } else {
+                    &self.panes.sheet_tabs
+                };
+                window.focus(target, cx);
+            }
+            Some(Pane::Sidebar) => tab_wrap::step_within(&self.sidebar.focus, step, window, cx),
+            Some(Pane::Chat) => {
+                if let Some(panel) = self.chat.panel.clone() {
+                    panel.update(cx, |panel, cx| panel.tab_within(step, window, cx));
+                }
+            }
+            Some(Pane::Grid) | None => {
+                cx.propagate();
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    // Enter, or a typed character, on the idle formula input starts editing as a click does.
+    pub(super) fn formula_stop_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = if is_plain_enter(&event.keystroke) {
+            None
+        } else {
+            let Some(text) = typed_text(&event.keystroke) else {
+                return;
+            };
+            Some(text)
+        };
+        self.open_formula_bar(window, cx);
+        let Some(bar) = self.formula_bar.as_ref() else {
+            return;
+        };
+        cx.stop_propagation();
+        bar.input.update(cx, |input, cx| {
+            let end = input.text().offset_to_position(input.text().len());
+            input.set_cursor_position(end, window, cx);
+            if let Some(text) = typed {
+                input.insert(text, window, cx);
+            }
+        });
+    }
+
+    // The sheet switch gives the focus to the grid; from the tab strip it stays on the strip,
+    // which scrolls the new active tab into view.
+    pub(super) fn settle_tab_strip(
+        &mut self,
+        keep_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self.documents.active()
+            && let Some(index) = document
+                .strip_ids()
+                .iter()
+                .position(|sheet| *sheet == document.sheet)
+        {
+            self.panes.tabs_scroll.scroll_to_item(index);
+        }
+        if keep_focus {
+            window.focus(&self.panes.sheet_tabs, cx);
+        }
+    }
+}

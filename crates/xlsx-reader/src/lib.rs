@@ -9,6 +9,7 @@ mod layout;
 pub mod limits;
 mod links;
 mod nesting;
+mod notes;
 mod package;
 mod parallel;
 mod shapes;
@@ -39,7 +40,8 @@ pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
 pub use layout::{PackageLayout, PartNames, SharedStrings};
 pub use limits::CellBudget;
-pub use links::{SheetLink, SheetLinks, relationships_part};
+pub use links::{SheetLink, SheetLinks, normalized_part_name, relationships_part};
+pub use notes::{MAX_NOTE_PART_BYTES, MAX_WORKBOOK_NOTE_BYTES, NotePart, NoteParts};
 pub use shared_strings::SHARED_STRINGS_PART;
 pub use splice::{AnchorKind, ReachingAnchor, RowSpan, cannot_splice, is_cannot_splice};
 pub use styles_part::{STYLES_PART, StyleAppendix, StyleCounts, StylesShape};
@@ -77,6 +79,8 @@ pub struct OpenedBook {
     pub book: Workbook,
     pub sheet_configs: Vec<String>,
     pub layout: PackageLayout,
+    // By position, as the layout's worksheets.
+    pub notes: Vec<Option<NoteParts>>,
 }
 
 // Parts the model never uses and IronCalc's importer never parses are never
@@ -336,6 +340,15 @@ fn read_phases<R: Read + Seek>(
         .collect();
     let sheet_links = tracing::info_span!("open_sheet_links")
         .in_scope(|| links::sheet_links(&mut archive, meter, &budgets, &worksheet_paths))?;
+    let notes = tracing::info_span!("open_sheet_notes").in_scope(|| {
+        notes::sheet_notes(
+            &mut archive,
+            meter,
+            &budgets,
+            &worksheet_paths,
+            &sheet_links,
+        )
+    })?;
     // The importer read these two by name, under whatever spelling the archive keeps them.
     let mut entries = PartEntries::default();
     let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
@@ -388,6 +401,7 @@ fn read_phases<R: Read + Seek>(
             book,
             sheet_configs: configs,
             layout,
+            notes,
         })
 }
 

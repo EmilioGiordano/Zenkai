@@ -23,9 +23,12 @@ mod hibernation;
 mod ignored_errors;
 mod inputs_plan;
 mod model;
+mod note_drawing;
 mod number_text;
 #[cfg(test)]
 mod paint_format_tests;
+#[cfg(test)]
+mod paste_conditional_format_tests;
 mod paste_operation;
 #[cfg(test)]
 mod paste_operation_tests;
@@ -48,6 +51,7 @@ mod series;
 mod series_fill;
 mod sheet_copy;
 mod sheet_elements;
+mod sheet_notes;
 mod sheet_settings;
 mod shown_cells;
 mod sort_header;
@@ -107,8 +111,8 @@ pub use text_split::{Breaks, Consecutive, Delimiter, Qualifier, Spaces, Split};
 pub use text_to_columns::{SplitDone, SplitPlan, SplitRefusal, TextToColumns};
 pub use trace::DirectDependents;
 pub use workbook::{
-    Copied, Engine, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook, format_preview,
-    is_date_format, tiled_extent, tiled_range,
+    Copied, Engine, MAX_FILL_CELLS, NumberTextOutcome, NumberTextScan, SheetChangeCause, Workbook,
+    format_preview, is_date_format, tiled_extent, tiled_range,
 };
 pub use xlsx_read::{
     ListedSheet, ReadBook, ReaderComparison, XlsxReader, compare_readers, read_xlsx_bytes,
