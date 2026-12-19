@@ -1,3 +1,4 @@
+use crate::expressions::utils::parse_reference_a1;
 use crate::functions::Function;
 
 use super::Node;
@@ -174,7 +175,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                 if matches!(signature[index], Signature::Scalar)
                     && matches!(
                         run_static_analysis_on_node(&args[index]),
-                        StaticResult::Range(_, _) | StaticResult::Unknown
+                        StaticResult::Range(_, _)
+                            | StaticResult::SingleCell
+                            | StaticResult::Unknown
                     )
                 {
                     add_implicit_intersection(&mut args[index], true);
@@ -188,7 +191,7 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
                 && add
                 && matches!(
                     run_static_analysis_on_node(node),
-                    StaticResult::Range(_, _) | StaticResult::Unknown
+                    StaticResult::Range(_, _) | StaticResult::SingleCell | StaticResult::Unknown
                 )
             {
                 *node = Node::ImplicitIntersection {
@@ -292,24 +295,40 @@ pub enum StaticResult {
     Array(i32, i32),
     // The result of the evaluation is a range with dimensions (rows, columns)
     Range(i32, i32),
+    // The result of the evaluation is a reference to a single cell. It never spills, but an
+    // argument that expects a scalar still takes it through an implicit intersection.
+    SingleCell,
     // The result of the evaluation is unknown, we cannot guaranty it is a scalar, an array or a range
     Unknown,
     // TODO: What if one of the dimensions is known?
     // what if the dimensions are unknown but bounded?
 }
 
+impl StaticResult {
+    /// Whether a typed formula with this result is stored as a dynamic array, which may spill.
+    /// Any other formula is stored, and saved to xlsx, as a plain cell formula.
+    pub fn may_spill(&self) -> bool {
+        !matches!(self, StaticResult::Scalar | StaticResult::SingleCell)
+    }
+}
+
 fn static_analysis_op_nodes(left: &Node, right: &Node) -> StaticResult {
     let lhs = run_static_analysis_on_node(left);
     let rhs = run_static_analysis_on_node(right);
     match (lhs, rhs) {
-        (StaticResult::Scalar, StaticResult::Scalar) => StaticResult::Scalar,
-        (StaticResult::Scalar, StaticResult::Array(a, b) | StaticResult::Range(a, b)) => {
-            StaticResult::Array(a, b)
-        }
+        (
+            StaticResult::Scalar | StaticResult::SingleCell,
+            StaticResult::Scalar | StaticResult::SingleCell,
+        ) => StaticResult::Scalar,
+        (
+            StaticResult::Scalar | StaticResult::SingleCell,
+            StaticResult::Array(a, b) | StaticResult::Range(a, b),
+        ) => StaticResult::Array(a, b),
 
-        (StaticResult::Array(a, b) | StaticResult::Range(a, b), StaticResult::Scalar) => {
-            StaticResult::Array(a, b)
-        }
+        (
+            StaticResult::Array(a, b) | StaticResult::Range(a, b),
+            StaticResult::Scalar | StaticResult::SingleCell,
+        ) => StaticResult::Array(a, b),
         (
             StaticResult::Array(a1, b1) | StaticResult::Range(a1, b1),
             StaticResult::Array(a2, b2) | StaticResult::Range(a2, b2),
@@ -398,7 +417,7 @@ fn scalar_arguments(args: &[Node]) -> StaticResult {
     let mut m = 0;
     for arg in args {
         match run_static_analysis_on_node(arg) {
-            StaticResult::Scalar => {
+            StaticResult::Scalar | StaticResult::SingleCell => {
                 // noop
             }
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => {
@@ -427,7 +446,7 @@ fn sumif_static_result(args: &[Node]) -> StaticResult {
     match args.get(1) {
         Some(criteria) => match run_static_analysis_on_node(criteria) {
             StaticResult::Array(a, b) | StaticResult::Range(a, b) => StaticResult::Array(a, b),
-            StaticResult::Scalar => StaticResult::Scalar,
+            StaticResult::Scalar | StaticResult::SingleCell => StaticResult::Scalar,
             StaticResult::Unknown => StaticResult::Unknown,
         },
         None => StaticResult::Scalar,
@@ -476,14 +495,28 @@ fn static_analysis_offset(args: &[Node]) -> StaticResult {
 //     StaticResult::Unknown
 // }
 
-fn static_analysis_indirect(_args: &[Node]) -> StaticResult {
-    // We will always insert the @, but we don't need to do that in every scenario`
-    StaticResult::Unknown
+// A bare A1 address such as "B2" gives that cell, or #REF! past the sheet. Any other text,
+// a sheet-qualified one included, is left Unknown, as it may name a range.
+fn static_analysis_indirect(args: &[Node]) -> StaticResult {
+    let a1_style = matches!(args.get(1), None | Some(Node::BooleanKind(true)));
+    match args.first() {
+        Some(Node::StringKind(text))
+            if a1_style && parse_reference_a1(&text.to_ascii_uppercase()).is_some() =>
+        {
+            StaticResult::SingleCell
+        }
+        _ => StaticResult::Unknown,
+    }
 }
 
-fn static_analysis_index(_args: &[Node]) -> StaticResult {
-    // INDEX has two forms, but they are indistinguishable at parse time.
-    StaticResult::Unknown
+// INFO gives a single value; only this engine's "TIMEZONES", which Excel lacks, gives a list.
+fn static_analysis_info(args: &[Node]) -> StaticResult {
+    match args.first() {
+        Some(Node::StringKind(type_text)) if !type_text.eq_ignore_ascii_case("TIMEZONES") => {
+            StaticResult::Scalar
+        }
+        _ => StaticResult::Unknown,
+    }
 }
 
 #[derive(PartialEq)]
@@ -536,6 +569,54 @@ fn is_one_cell_or_constant(node: &Node) -> bool {
             | Node::ErrorKind(_)
             | Node::EmptyArgKind
     )
+}
+
+fn spans_of(node: &Node) -> Option<(Span, Span)> {
+    match node {
+        Node::ArrayKind(rows) => {
+            let span = |count: usize| if count == 1 { Span::One } else { Span::Many };
+            Some((
+                span(rows.len()),
+                span(rows.first().map_or(0, |row| row.len())),
+            ))
+        }
+        node if is_one_cell_or_constant(node) => Some((Span::One, Span::One)),
+        node => range_spans(node),
+    }
+}
+
+// An index INDEX is sure to read as a position from 1: a 0, or one left out, reads every row
+// or column. MATCH and XMATCH give a position from 1 or an error.
+fn is_position(node: &Node) -> bool {
+    match node {
+        Node::NumberKind(position) => *position >= 1.0,
+        Node::FunctionKind { kind, .. } => matches!(kind, Function::Match | Function::Xmatch),
+        _ => false,
+    }
+}
+
+/// INDEX gives the value of one cell unless an index picks a whole row or column of more than
+/// one cell. With only one index, a reference or array of one row takes it as the column.
+/// Anything whose shape the parser cannot know is Unknown.
+fn static_analysis_index(args: &[Node]) -> StaticResult {
+    let Some((rows, columns)) = args.first().and_then(spans_of) else {
+        return StaticResult::Unknown;
+    };
+    let one_cell = match args {
+        [_, position] => {
+            (rows == Span::One && columns == Span::One)
+                || (is_position(position) && (rows == Span::One || columns == Span::One))
+        }
+        [_, row, column, ..] => {
+            (rows == Span::One || is_position(row)) && (columns == Span::One || is_position(column))
+        }
+        _ => true,
+    };
+    if one_cell {
+        StaticResult::Scalar
+    } else {
+        StaticResult::Unknown
+    }
 }
 
 /// XLOOKUP returns the row of return_array at the match for a lookup_array that is a column,
@@ -665,17 +746,6 @@ fn args_signature_sumif_spill(arg_count: usize) -> Vec<Signature> {
         vec![Signature::Vector, Signature::Vector]
     } else if arg_count == 3 {
         vec![Signature::Vector, Signature::Vector, Signature::Vector]
-    } else {
-        vec![Signature::Error; arg_count]
-    }
-}
-
-// 1 or none scalars
-fn args_signature_sheet(arg_count: usize) -> Vec<Signature> {
-    if arg_count == 0 {
-        vec![]
-    } else if arg_count == 1 {
-        vec![Signature::Scalar]
     } else {
         vec![Signature::Error; arg_count]
     }
@@ -1129,7 +1199,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Isref => args_signature_one_vector(arg_count),
         Function::Istext => args_signature_scalars(arg_count, 1, 0),
         Function::Na => args_signature_no_args(arg_count),
-        Function::Sheet => args_signature_sheet(arg_count),
+        Function::Sheet => args_signature_row(arg_count),
         Function::Type => args_signature_one_vector(arg_count),
         Function::Address => args_signature_address(arg_count),
         Function::Areas => args_signature_one_vector(arg_count),
@@ -1433,7 +1503,7 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
             }
         }
         Function::N => args_signature_scalars(arg_count, 1, 0),
-        Function::Sheets => args_signature_scalars(arg_count, 0, 1),
+        Function::Sheets => args_signature_row(arg_count),
         Function::Cell => args_signature_scalars(arg_count, 1, 1),
         Function::Info => args_signature_scalars(arg_count, 1, 1),
         Function::Daverage => vec![Signature::Vector, Signature::Scalar, Signature::Vector],
@@ -2069,9 +2139,10 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Sumproduct => StaticResult::Scalar,
         Function::Percentof => StaticResult::Scalar,
         Function::N => scalar_arguments(args),
-        Function::Sheets => scalar_arguments(args),
-        Function::Cell => StaticResult::Unknown,
-        Function::Info => StaticResult::Unknown,
+        Function::Sheets => StaticResult::Scalar,
+        // CELL reads only the first cell of a reference, so it gives a single value.
+        Function::Cell => StaticResult::Scalar,
+        Function::Info => static_analysis_info(args),
         Function::Dget => not_implemented(args),
         Function::Dmax => not_implemented(args),
         Function::Dmin => not_implemented(args),
