@@ -2503,7 +2503,7 @@ impl Grid {
         self.select(selection.active, selection.corner, cx);
     }
 
-    fn scroll_to_active(&mut self, cx: &mut Context<Self>) {
+    pub fn scroll_to_active(&mut self, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             return;
         }
