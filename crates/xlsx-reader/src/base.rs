@@ -307,8 +307,10 @@ impl BasePackage {
     }
 
     // The entry holding `part`, under whatever spelling the package keeps it.
-    pub fn entry_name(&mut self, part: &str) -> String {
-        self.entries.entry_name(&mut self.archive, part)
+    pub fn entry_name(&mut self, part: &str) -> Result<String, ReadError> {
+        self.entries
+            .entry_name(&mut self.archive, part)
+            .map_err(ReadError::from)
     }
 
     // In archive order, which a save keeps.
@@ -333,7 +335,8 @@ impl BasePackage {
     // A part a calcChain relationship names is left out only when it is a calculation chain
     // and nothing else needs it: a hostile file can point that relationship at any part.
     pub fn calc_chain(&mut self) -> Result<Option<CalcChain>, ReadError> {
-        let rels_text = self.read_text(WORKBOOK_RELS_PART)?;
+        let rels_name = self.entry_name(WORKBOOK_RELS_PART)?;
+        let rels_text = self.read_text(&rels_name)?;
         let rels = roxmltree::Document::parse(&rels_text).map_err(unreadable)?;
         let (chains, others): (Vec<_>, Vec<_>) = rels
             .descendants()
@@ -376,7 +379,7 @@ impl BasePackage {
         let mut dropped_parts = HashSet::new();
         let named = match candidates.is_empty() {
             true => None,
-            false => self.named_by_other_relationships()?,
+            false => self.named_by_other_relationships(&rels_name)?,
         };
         for (part, name) in named.map_or(Vec::new(), |named| {
             candidates
@@ -390,7 +393,8 @@ impl BasePackage {
             }
         }
         let workbook_rels = without_ranges(&rels_text, chains.iter().map(|n| n.range()).collect());
-        let types_text = self.read_text(CONTENT_TYPES_PART)?;
+        let types_name = self.entry_name(CONTENT_TYPES_PART)?;
+        let types_text = self.read_text(&types_name)?;
         let types = roxmltree::Document::parse(&types_text).map_err(unreadable)?;
         let overrides = types
             .descendants()
@@ -405,23 +409,23 @@ impl BasePackage {
             .collect();
         Ok(Some(CalcChain {
             rewritten: vec![
-                (
-                    CONTENT_TYPES_PART.to_string(),
-                    without_ranges(&types_text, overrides),
-                ),
-                (WORKBOOK_RELS_PART.to_string(), workbook_rels),
+                (types_name, without_ranges(&types_text, overrides)),
+                (rels_name, workbook_rels),
             ],
             dropped,
         }))
     }
 
-    // The parts, in lowercase, the relationships of every part but the workbook name. None
-    // when one of them is past the cap or cannot be read, so what it names is not known;
-    // every chain part is then kept.
-    fn named_by_other_relationships(&mut self) -> Result<Option<HashSet<String>>, ReadError> {
+    // The parts, in lowercase, the relationships of every part but the workbook, kept in the
+    // entry `workbook_rels`, name. None when one of them is past the cap or cannot be read,
+    // so what it names is not known; every chain part is then kept.
+    fn named_by_other_relationships(
+        &mut self,
+        workbook_rels: &str,
+    ) -> Result<Option<HashSet<String>>, ReadError> {
         let mut named = HashSet::new();
         for name in self.part_names()? {
-            if !name.to_ascii_lowercase().ends_with(".rels") || name == WORKBOOK_RELS_PART {
+            if !name.to_ascii_lowercase().ends_with(".rels") || name == workbook_rels {
                 continue;
             }
             let entry = self.archive.by_name(&name).map_err(unreadable)?;
@@ -471,7 +475,8 @@ impl BasePackage {
         replaced: &[usize],
         names: &str,
     ) -> Result<Vec<u8>, ReadError> {
-        let text = self.read_text(WORKBOOK_PART)?;
+        let name = self.entry_name(WORKBOOK_PART)?;
+        let text = self.read_text(&name)?;
         with_filter_names(&text, replaced, names)
     }
 
@@ -483,11 +488,11 @@ impl BasePackage {
         appended: &[u8],
         out: &mut impl Write,
     ) -> io::Result<()> {
-        let entry = self
-            .archive
-            .by_name(SHARED_STRINGS_PART)
+        let name = self
+            .entry_name(SHARED_STRINGS_PART)
             .map_err(io::Error::other)?;
-        let mut guard = self.budgets.stream(entry, &self.meter, SHARED_STRINGS_PART);
+        let entry = self.archive.by_name(&name).map_err(io::Error::other)?;
+        let mut guard = self.budgets.stream(entry, &self.meter, &name);
         copy_appended(&mut guard, expected, appended, out)
     }
 
@@ -500,7 +505,8 @@ impl BasePackage {
         appendix: &StyleAppendix,
         out: &mut impl Write,
     ) -> io::Result<()> {
-        let text = self.read_text(STYLES_PART).map_err(io::Error::other)?;
+        let name = self.entry_name(STYLES_PART).map_err(io::Error::other)?;
+        let text = self.read_text(&name).map_err(io::Error::other)?;
         out.write_all(appended(&text, expected, appendix)?.as_bytes())
     }
 
@@ -524,23 +530,22 @@ impl BasePackage {
     // file can change on disk and keep its length and modification time.
     pub fn facts(&mut self) -> Result<BaseFacts, ReadError> {
         let package = read_package(&mut self.archive, &self.meter, &self.budgets)?;
+        let styles_name = self.entry_name(STYLES_PART)?;
         Ok(BaseFacts {
             worksheets: package
                 .worksheets
                 .into_iter()
                 .map(|part| part.path)
                 .collect(),
-            styles: style_counts(&mut self.archive, &self.meter, &self.budgets)?,
+            styles: style_counts(&mut self.archive, &styles_name, &self.meter, &self.budgets)?,
         })
     }
 
     // The items of the shared strings part, when a save could append to it.
     pub fn shared_string_count(&mut self) -> Result<Option<usize>, ReadError> {
-        let entry = self
-            .archive
-            .by_name(SHARED_STRINGS_PART)
-            .map_err(unreadable)?;
-        let mut guard = self.budgets.stream(entry, &self.meter, SHARED_STRINGS_PART);
+        let name = self.entry_name(SHARED_STRINGS_PART)?;
+        let entry = self.archive.by_name(&name).map_err(unreadable)?;
+        let mut guard = self.budgets.stream(entry, &self.meter, &name);
         let mut scan = StringScan::default();
         let mut chunk = vec![0u8; CHUNK_BYTES];
         loop {

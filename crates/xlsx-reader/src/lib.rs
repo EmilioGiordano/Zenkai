@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironcalc::base::types::Workbook;
-use ironcalc::import::{PartEntries, relationship_part_name};
+use ironcalc::import::{AmbiguousPart, PartEntries, relationship_part_name};
 
 pub use base::{BaseFacts, BasePackage, CalcChain, WORKBOOK_PART};
 pub use diff::workbook_differences;
@@ -63,6 +63,12 @@ pub enum ReadError {
     Unsupported(String),
     #[error("the file is no longer being read")]
     Cancelled,
+}
+
+impl From<AmbiguousPart> for ReadError {
+    fn from(error: AmbiguousPart) -> Self {
+        ReadError::Unreadable(error.to_string())
+    }
 }
 
 pub type Inspect<'a> = dyn Fn(&str, &[u8]) -> Result<(), ReadError> + Sync + 'a;
@@ -330,9 +336,14 @@ fn read_phases<R: Read + Seek>(
         .collect();
     let sheet_links = tracing::info_span!("open_sheet_links")
         .in_scope(|| links::sheet_links(&mut archive, meter, &budgets, &worksheet_paths))?;
+    // The importer read these two by name, under whatever spelling the archive keeps them.
+    let mut entries = PartEntries::default();
+    let strings_name = entries.entry_name(&mut archive, SHARED_STRINGS_PART)?;
+    let styles_name = entries.entry_name(&mut archive, STYLES_PART)?;
     let shared_strings = tracing::info_span!("open_shared_strings_layout").in_scope(|| {
         layout::shared_strings_layout(
             &mut archive,
+            &strings_name,
             meter,
             &budgets,
             &package,
@@ -340,7 +351,7 @@ fn read_phases<R: Read + Seek>(
         )
     })?;
     let styles = tracing::info_span!("open_style_counts")
-        .in_scope(|| styles_part::style_counts(&mut archive, meter, &budgets))?;
+        .in_scope(|| styles_part::style_counts(&mut archive, &styles_name, meter, &budgets))?;
     let part_names = tracing::info_span!("open_part_names").in_scope(|| {
         layout::names_in_order(&mut archive).map(|names| layout::part_names_of(&names))
     })?;

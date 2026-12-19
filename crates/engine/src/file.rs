@@ -184,7 +184,11 @@ pub(crate) fn inspect_part(
 }
 
 pub(crate) fn part_unsupported(name: &str, part: &[u8]) -> Result<Vec<Unsupported>, EngineError> {
-    let name = name.to_ascii_lowercase();
+    // Judged by the part the entry spells, as the readers find it: `xl/media/../styles.xml`
+    // is the styles, not an image.
+    let name = ironcalc::import::relationship_part_name("", name, None)
+        .unwrap_or_else(|| name.to_string())
+        .to_ascii_lowercase();
     let by_name = [
         ("xl/charts/", Unsupported::Charts),
         ("xl/media/", Unsupported::Images),

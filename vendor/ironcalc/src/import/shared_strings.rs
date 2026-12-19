@@ -9,8 +9,9 @@ use crate::error::XlsxError;
 /// See Section 18.4
 pub(crate) fn read_shared_strings<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    path: &str,
 ) -> Result<Vec<String>, XlsxError> {
-    match archive.by_name("xl/sharedStrings.xml") {
+    match archive.by_name(path) {
         Ok(mut file) => {
             let mut text = String::new();
             file.read_to_string(&mut text)?;

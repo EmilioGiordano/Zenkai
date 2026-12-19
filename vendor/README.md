@@ -246,6 +246,25 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `src/import/part_names.rs`, and `comments_load_from_an_entry_spelled_another_way` and
   `relationships_spelled_another_way_than_their_sheet_still_load` in
   `src/import/worksheets.rs`.
+- The parts the importer reads by a fixed name, `xl/workbook.xml` with its relationships,
+  `xl/sharedStrings.xml`, `xl/styles.xml` and `docProps/core.xml` and `docProps/app.xml`,
+  are found through `PartEntries` too, so an entry such as `xl/SharedStrings.xml` or
+  `xl//workbook.xml` loads instead of reading as no shared strings, which emptied every text
+  cell without an error, or failing the file. A part the archive lacks under every spelling
+  is missing as before: the workbook, its relationships and the styles still fail the import
+  (`src/import/mod.rs`, `src/import/metadata.rs`, `src/import/shared_strings.rs`,
+  `src/import/styles.rs`, `src/import/workbook.rs`). Depends on the patch above. Tests:
+  `test_parts_read_by_name_load_under_another_spelling` and
+  `test_missing_workbook_parts_still_fail_the_import` in `tests/test.rs`.
+- `PartEntries::entry_name` returns `AmbiguousPart` when no entry has the part's exact name
+  and several spell it another way (`xl//sharedStrings.xml` and `XL/sharedStrings.xml`),
+  instead of the part's own name, which opened as missing: every text cell loaded empty
+  without an error. The importer fails such a file, whichever part it is
+  (`src/import/part_names.rs`, `src/import/mod.rs`, `src/import/metadata.rs`,
+  `src/import/worksheets.rs`). Depends on the two patches above. Tests:
+  `a_spelling_two_entries_share_is_an_error_and_one_above_the_root_names_no_entry` in
+  `src/import/part_names.rs` and `test_two_spellings_of_a_part_read_by_name_fail_the_import`
+  in `tests/test.rs`.
 
 Zenkai-only, not for upstream:
 
