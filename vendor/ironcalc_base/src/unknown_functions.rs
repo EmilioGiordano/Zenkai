@@ -39,6 +39,11 @@ impl Calls {
     }
 }
 
+/// Whether a parse error stands anywhere in `root`: the formula is then only its raw text.
+pub fn has_parse_error(root: &Node) -> bool {
+    calls_in(root, &[], 0, &HashMap::new()).unparsed
+}
+
 // The defined LAMBDA a call by `name` on `sheet` evaluates: the sheet's own name first, as
 // the evaluation resolves it.
 fn lambda_key(name: &str, sheet: u32, names: &ParsedNames) -> Option<NameKey> {
