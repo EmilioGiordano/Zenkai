@@ -89,6 +89,30 @@ fn sum_keeps_explicit_intersection() {
     ]);
 }
 
+// SHEET and SHEETS take a reference: the import leaves a range argument alone, and an
+// explicit `@` on it is kept on export.
+#[test]
+fn sheet_functions_take_a_reference() {
+    check(&[
+        ("_xlfn.SHEET(A1:B2)", "SHEET(A1:B2)", "_xlfn.SHEET(A1:B2)"),
+        (
+            "_xlfn.SHEETS(A1:B2)",
+            "SHEETS(A1:B2)",
+            "_xlfn.SHEETS(A1:B2)",
+        ),
+        (
+            "_xlfn.SHEET(_xlfn.SINGLE(A1:B2))",
+            "SHEET(@A1:B2)",
+            "_xlfn.SHEET(_xlfn.SINGLE(A1:B2))",
+        ),
+        (
+            "_xlfn.SHEETS(_xlfn.SINGLE(A1:B2))",
+            "SHEETS(@A1:B2)",
+            "_xlfn.SHEETS(_xlfn.SINGLE(A1:B2))",
+        ),
+    ]);
+}
+
 // In a scalar context the operator is redundant: the import re-inserts it, so the
 // export drops `_xlfn.SINGLE`. This is the behaviour we must NOT lose for vector
 // arguments above.

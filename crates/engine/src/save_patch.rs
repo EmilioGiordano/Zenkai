@@ -286,9 +286,10 @@ fn check_strings(
     base: &SavedFile,
     package: &mut BasePackage,
     names: &[String],
+    strings_part: &str,
 ) -> Result<(), EngineError> {
     let unusable = base_unusable(base);
-    let present = names.iter().any(|name| name == SHARED_STRINGS_PART);
+    let present = names.iter().any(|name| name == strings_part);
     let same = match base.contents.strings {
         Strings::Absent => !present,
         Strings::Aligned(count) => {
@@ -320,24 +321,30 @@ pub(crate) fn write_patch<W: Write + Seek>(
     let checks = tracing::info_span!("save_base_checks").entered();
     let mut base = BasePackage::open(&saved.path).map_err(read_failed)?;
     let names = base.part_names().map_err(read_failed)?;
+    // The parts every reader opens by a fixed name are written back under the spelling the
+    // package keeps them.
+    let strings_part = base.entry_name(SHARED_STRINGS_PART).map_err(read_failed)?;
+    let styles_part = base.entry_name(STYLES_PART).map_err(read_failed)?;
     check_facts(saved, &mut base)?;
     // Appending checks the count as it copies.
     if !plan.sheets.is_empty() && plan.strings.is_empty() {
-        check_strings(saved, &mut base, &names)?;
+        check_strings(saved, &mut base, &names, &strings_part)?;
     }
     // A rewritten sheet written without the elements that point into its relationships
     // part leaves the part out; the parts it pointed at stay, unreferenced. A sheet written
-    // row by row keeps the part around its rows, and with it its relationships.
-    let rels: HashSet<String> = plan
-        .sheets
-        .iter()
-        .filter_map(|job| match job {
-            SheetPatch::Whole(job) if job.relationships() == Relationships::Dropped => {
-                Some(relationships_part(&job.part))
-            }
-            _ => None,
-        })
-        .collect();
+    // row by row keeps the part around its rows, and with it its relationships. The part is
+    // left out under the spelling the package keeps it, which may differ from the sheet's.
+    let mut rels: HashSet<String> = HashSet::new();
+    for job in &plan.sheets {
+        if let SheetPatch::Whole(job) = job
+            && job.relationships() == Relationships::Dropped
+        {
+            rels.insert(
+                base.entry_name(&relationships_part(&job.part))
+                    .map_err(read_failed)?,
+            );
+        }
+    }
     let chain = if plan.sheets.is_empty() {
         None
     } else {
@@ -351,7 +358,10 @@ pub(crate) fn write_patch<W: Write + Seek>(
         let workbook = base
             .workbook_with_filter_names(&names.replaced, &names.xml)
             .map_err(read_failed)?;
-        rewritten.insert(WORKBOOK_PART.to_string(), workbook);
+        rewritten.insert(
+            base.entry_name(WORKBOOK_PART).map_err(read_failed)?,
+            workbook,
+        );
     }
     drop(checks);
     let mut notes: HashMap<String, Vec<u8>> = HashMap::new();
@@ -398,14 +408,14 @@ pub(crate) fn write_patch<W: Write + Seek>(
             let _span = tracing::debug_span!("save_part", kind = "package", part = %name).entered();
             parts.start_generated(&name)?;
             parts.write_all(&bytes).map_err(rejected)?;
-        } else if let Some(appendix) = styles_left.take_if(|_| name == STYLES_PART) {
+        } else if let Some(appendix) = styles_left.take_if(|_| name == styles_part) {
             let _span = tracing::debug_span!("save_part", kind = "styles", part = %name).entered();
             parts.start_generated(&name)?;
             let mut buffered = BufWriter::new(&mut parts);
             base.copy_styles(saved.contents.styles.counts, &appendix, &mut buffered)
                 .map_err(copy_failed)?;
             buffered.flush().map_err(rejected)?;
-        } else if name == SHARED_STRINGS_PART && !strings_left.is_empty() {
+        } else if name == strings_part && !strings_left.is_empty() {
             let _span = tracing::debug_span!("save_part", kind = "strings", part = %name).entered();
             parts.start_generated(&name)?;
             let mut buffered = BufWriter::new(&mut parts);

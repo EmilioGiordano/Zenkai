@@ -135,6 +135,18 @@ fn formula() -> impl Strategy<Value = String> {
         4 => criteria_total(),
         2 => exact_lookup(),
         2 => date_formula(),
+        2 => one_cell_reference(),
+    ]
+}
+
+// Reference and information functions that read one cell, stored as plain formulas.
+fn one_cell_reference() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("=INDIRECT(\"C3\")".to_string()),
+        cell().prop_map(|a| format!("=CHOOSE(2,{a},INDIRECT(\"B2\"))")),
+        cell().prop_map(|a| format!("=CELL(\"contents\",{a})")),
+        range().prop_map(|r| format!("=INDEX({r},1,1)")),
+        cell().prop_map(|a| format!("=INDEX($A$1:$A$6,MATCH({a},$B$1:$B$6,0))")),
     ]
 }
 

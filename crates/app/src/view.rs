@@ -13,11 +13,12 @@ use gpui_kit::*;
 
 use zenkai_agent::settings::SettingsError;
 use zenkai_engine::{
-    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, save_xlsx,
+    Engine, EngineError, FillDirection, ShownCells, Unsupported, Workbook, YearlessDates, save_xlsx,
 };
 use zenkai_grid::{
-    CycleReference, Direction, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden, Layout,
-    MAX_TYPED_PREVIEW_CELLS, SheetView,
+    CycleReference, Direction, EditCell, EditMode, FillGesture, FilterBar, Grid, GridEvent, Hidden,
+    InsertLineBreak, Layout, MAX_TYPED_PREVIEW_CELLS, ScrollToActive, SelectAll, SelectColumn,
+    SelectRow, SheetView,
 };
 use zenkai_i18n::t;
 use zenkai_types::{
@@ -31,6 +32,8 @@ mod agent_calls;
 mod agent_chip;
 mod agent_files;
 mod agent_review;
+#[cfg(test)]
+mod alignment_paths;
 #[cfg(test)]
 mod announced_paths;
 mod areas;
@@ -46,6 +49,8 @@ mod condfmt_check;
 mod condfmt_clear;
 mod condfmt_combo;
 mod condfmt_job;
+#[cfg(test)]
+mod condfmt_paths;
 mod condfmt_preview;
 mod condfmt_render;
 mod csv_files;
@@ -82,6 +87,7 @@ mod format_painter;
 mod format_summary;
 mod goal_seek;
 mod goal_seek_dialog;
+mod grid_forward;
 mod messages;
 #[cfg(test)]
 mod multi_area_paths;
@@ -1568,9 +1574,10 @@ impl Workspace {
                         self.show_typed(*range, &text, cx);
                     }
                 }
+                let dates = yearless_dates();
                 self.edit(window, cx, move |wb| {
                     in_every_area(wb, &ranges, Budget::Filled, |wb, range| {
-                        wb.fill_with(sheet, pos, &text, range)
+                        wb.fill_typed(sheet, pos, &text, range, dates)
                     })
                 });
             }
@@ -3754,7 +3761,10 @@ impl Workspace {
         if self.active_sheet() == Some(sheet) {
             self.show_typed(Range::single(pos), &text, cx);
         }
-        self.edit(window, cx, move |wb| enter_text(wb, sheet, pos, &text));
+        let dates = yearless_dates();
+        self.edit(window, cx, move |wb| {
+            enter_text(wb, sheet, pos, &text, dates)
+        });
     }
 
     // Editing in the formula bar: Enter or leaving the bar enters the text in the
@@ -3843,6 +3853,11 @@ impl Workspace {
         let Some(selection) = self.single_area(cx) else {
             return;
         };
+        let filter = if filtered_out(self.filter_view()).is_empty() {
+            auto_sum::FilterState::Unfiltered
+        } else {
+            auto_sum::FilterState::Filtered
+        };
         let Some(workbook) = self.documents.active().and_then(Document::workbook) else {
             return;
         };
@@ -3867,7 +3882,7 @@ impl Workspace {
                 Ok(totals) if totals.is_empty() => {}
                 Ok(totals) => {
                     self.edit(window, cx, move |wb| {
-                        auto_sum::write_totals(wb, sheet, aggregate, &totals)
+                        auto_sum::write_totals(wb, sheet, aggregate, filter, &totals)
                     });
                 }
                 Err(auto_sum::TooLarge) => {
@@ -3876,7 +3891,7 @@ impl Workspace {
             }
         } else {
             let source = auto_sum::inferred_source(active, is_number, MAX_AUTOSUM_SCAN);
-            let proposal = aggregate.proposal(source);
+            let proposal = aggregate.proposal(source, filter);
             self.grid.update(cx, |grid, cx| {
                 grid.begin_edit(active, proposal.text, proposal.caret, EditMode::Enter, cx)
             });
@@ -3895,7 +3910,10 @@ impl Workspace {
         if !time {
             // An ISO date is recognised and formatted by the engine in one undo step.
             let text = now.format("%Y-%m-%d").to_string();
-            self.edit(window, cx, move |wb| enter_text(wb, sheet, active, &text));
+            let dates = yearless_dates();
+            self.edit(window, cx, move |wb| {
+                enter_text(wb, sheet, active, &text, dates)
+            });
             return;
         }
         let midnight = now.date().and_hms_opt(0, 0, 0).unwrap_or(now);
@@ -4791,6 +4809,25 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectCurrentRegion, window, cx| {
                 this.select_current_region_then(window, cx, any_time, |_, _, _, _| {});
             }))
+            // The palette is a sibling of the grid, so its commands reach the workspace, not the grid.
+            .on_action(cx.listener(|this, _: &ScrollToActive, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.scroll_to_active(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.select_all(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectColumn, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.select_column(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectRow, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.select_row(cx));
+            }))
+            .on_action(cx.listener(|this, _: &EditCell, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.edit_cell(cx));
+            }))
+            .on_action(cx.listener(|this, _: &InsertLineBreak, _, cx| {
+                this.forward_to_grid(cx, |grid, cx| grid.insert_line_break(cx));
+            }))
             .on_action(cx.listener(|this, _: &SelectVisibleCells, _, cx| {
                 this.select_visible_cells(cx);
             }))
@@ -4953,6 +4990,11 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenRecent5, window, cx| this.open_recent(4, window, cx)),
             )
             .on_action(cx.listener(|this, _: &CycleReference, window, cx| {
+                let mut cycled = false;
+                this.forward_to_grid(cx, |grid, cx| cycled = grid.cycle_reference(cx));
+                if cycled {
+                    return;
+                }
                 if let Some(change) = this.last_style.clone() {
                     this.style(change, window, cx);
                 }
@@ -5526,18 +5568,27 @@ fn rgb_of(color: Hsla) -> Rgb {
     Rgb(channel(rgba.r) << 16 | channel(rgba.g) << 8 | channel(rgba.b))
 }
 
+// The clock is read here, when text is entered, so the engine never reads it.
+fn yearless_dates() -> YearlessDates {
+    YearlessDates {
+        language: zenkai_i18n::active().language(),
+        this_year: chrono::Datelike::year(&chrono::Local::now()),
+    }
+}
+
 // Typed text with the wrap and widening it brings, as one undo step like Excel.
 fn enter_text(
     wb: &mut Workbook,
     sheet: SheetId,
     pos: CellPos,
     text: &str,
+    dates: YearlessDates,
 ) -> Result<(), EngineError> {
     wb.without_counting(|wb| {
         wb.as_one_undo_step(|wb| {
             // Excel turns on wrap text for a cell typed with a line break.
             let wraps = text.contains('\n') && !text.starts_with('=');
-            wb.set_input(sheet, pos, text)?;
+            wb.enter_typed(sheet, pos, text, dates)?;
             if wraps {
                 wb.apply_style(sheet, Range::single(pos), StyleChange::Wrap(true))?;
                 grow_wrapped_rows(wb, sheet, &[Range::single(pos)])?;
@@ -5686,9 +5737,14 @@ mod tests {
         grow_wrapped_rows, selection_edit, target_action, widen_for_numbers,
     };
     use crate::files::TargetProbe;
-    use zenkai_engine::{Engine, Workbook};
+    use zenkai_engine::{Engine, Workbook, YearlessDates};
     use zenkai_i18n::t;
-    use zenkai_types::{CellPos, ColIdx, DEFAULT_COL_WIDTH, Range, RowIdx, SheetId};
+    use zenkai_types::{CellPos, ColIdx, DEFAULT_COL_WIDTH, Language, Range, RowIdx, SheetId};
+
+    const IN_2026: YearlessDates = YearlessDates {
+        language: Language::English,
+        this_year: 2026,
+    };
 
     #[test]
     fn save_as_target_follows_the_probe_in_the_order_excel_asks() {
@@ -5831,7 +5887,7 @@ mod tests {
         for date in ["1/2/2024", "2024-01-02"] {
             let mut wb = Workbook::new_empty().unwrap();
             let before = wb.cell(SHEET, a1());
-            enter_text(&mut wb, SHEET, a1(), date).unwrap();
+            enter_text(&mut wb, SHEET, a1(), date, IN_2026).unwrap();
             assert!(column_is_widened(&wb), "{date}");
             let entered = wb.cell(SHEET, a1());
             let widened = wb.sizes(SHEET);
@@ -5851,9 +5907,22 @@ mod tests {
             assert_eq!(wb.sizes(SHEET), widened, "{date}");
 
             wb.undo().unwrap();
-            enter_text(&mut wb, SHEET, a1(), "7").unwrap();
+            enter_text(&mut wb, SHEET, a1(), "7", IN_2026).unwrap();
             assert_eq!(wb.cell(SHEET, a1()).text, "7", "{date}");
         }
+    }
+
+    // Issue 441: Excel reads a day and month without a year as that day of this year.
+    #[test]
+    fn a_typed_day_and_month_becomes_a_date_of_the_current_year() {
+        let mut wb = Workbook::new_empty().unwrap();
+        enter_text(&mut wb, SHEET, a1(), "1-2", IN_2026).unwrap();
+        let cell = wb.cell(SHEET, a1());
+        assert_eq!(cell.text, "2-Jan");
+        assert_eq!(cell.style.num_fmt, "d-mmm");
+        wb.undo().unwrap();
+        assert_eq!(wb.input(SHEET, a1()), "");
+        assert_eq!(wb.cell(SHEET, a1()).style.num_fmt, "general");
     }
 
     #[test]
@@ -5861,7 +5930,7 @@ mod tests {
         let mut wb = Workbook::new_empty().unwrap();
         wb.set_number_format(SHEET, Range::single(a1()), "$#,##0.00")
             .unwrap();
-        enter_text(&mut wb, SHEET, a1(), "=1234.5*1").unwrap();
+        enter_text(&mut wb, SHEET, a1(), "=1234.5*1", IN_2026).unwrap();
         assert!(column_is_widened(&wb));
     }
 

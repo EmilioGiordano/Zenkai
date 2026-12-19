@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::expressions::lexer::LexerMode;
+use crate::expressions::parser::stringify::to_rc_format;
 use crate::expressions::parser::tests::utils::{new_parser, to_english_localized_string};
+use crate::expressions::parser::Node;
 use crate::expressions::types::CellReferenceRC;
 use crate::expressions::utils::{number_to_column, parse_reference_a1};
 use crate::types::{Table, TableColumn, TableStyleInfo};
@@ -101,4 +104,87 @@ fn simple_table() {
         to_english_localized_string(&t, &cell_reference),
         "SUBTOTAL(109,'Sheet One'!$A$2:$A$3)"
     );
+}
+
+// A formula that does not parse is stored as written; reading that text back as R1C1 must
+// fail again instead of stopping at the table name.
+#[test]
+fn table_references_that_do_not_parse_stay_parse_errors_in_r1c1() {
+    let worksheets = vec!["Sheet One".to_string()];
+    let tables = create_test_table("tblIncome", &["Jan", "Feb"], "A1", 3);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 5,
+        column: 1,
+    };
+    for formula in [
+        "Missing[Jan]",
+        "tblIncome[[#Data],[#Totals],[Jan]]",
+        "Missing[Jan]+B1",
+    ] {
+        let a1 = parser.parse(formula, &cell_reference);
+        assert!(matches!(a1, Node::ParseErrorKind { .. }), "{formula}");
+        let stored = to_rc_format(&a1);
+        assert_eq!(stored, formula);
+
+        parser.set_lexer_mode(LexerMode::R1C1);
+        let r1c1 = parser.parse(&stored, &cell_reference);
+        parser.set_lexer_mode(LexerMode::A1);
+        assert!(matches!(r1c1, Node::ParseErrorKind { .. }), "{formula}");
+        assert_eq!(to_rc_format(&r1c1), formula);
+    }
+}
+
+#[test]
+fn table_named_like_a_cell() {
+    let worksheets = vec!["Sheet One".to_string()];
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 1,
+        column: 5,
+    };
+
+    let t = parser.parse("SUM(Tbl1[Qty])+Tbl1", &cell_reference);
+    assert_eq!(
+        to_english_localized_string(&t, &cell_reference),
+        "SUM($B$2:$B$4)+TBL1"
+    );
+    let t = parser.parse("SUM(Tbl1[[#Data],[Qty]])", &cell_reference);
+    assert_eq!(
+        to_english_localized_string(&t, &cell_reference),
+        "SUM($B$2:$B$4)"
+    );
+}
+
+#[test]
+fn text_a_table_named_like_a_cell_cannot_read_is_kept() {
+    let worksheets = vec!["Sheet One".to_string()];
+    let tables = create_test_table("Tbl1", &["Item", "Qty"], "A1", 4);
+    let mut parser = new_parser(worksheets, vec![], tables);
+    let cell_reference = CellReferenceRC {
+        sheet: "Sheet One".to_string(),
+        row: 1,
+        column: 5,
+    };
+    for formula in ["SUM(Tbl1[])", "SUM(A1[])", "SUM(tbl1[qty])", "XFD1048576"] {
+        let t = parser.parse(formula, &cell_reference);
+        assert_eq!(
+            to_english_localized_string(&t, &cell_reference),
+            formula,
+            "{formula}"
+        );
+    }
+    // A trailing '[' after a cell is text left over, so the formula keeps all its text.
+    let t = parser.parse("A1[", &cell_reference);
+    assert!(matches!(t, Node::ParseErrorKind { .. }));
+    assert_eq!(to_english_localized_string(&t, &cell_reference), "A1[");
+
+    parser.set_lexer_mode(LexerMode::R1C1);
+    for formula in ["SUM(Tbl1[Qty])", "R[1]C[1]"] {
+        let t = parser.parse(formula, &cell_reference);
+        assert_eq!(to_rc_format(&t), formula, "{formula}");
+    }
 }

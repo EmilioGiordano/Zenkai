@@ -1,0 +1,75 @@
+#![allow(clippy::unwrap_used)]
+
+use crate::test::util::new_empty_model;
+
+// Excel saves each of these as a plain formula: it gives a single value.
+#[test]
+fn formulas_that_give_one_value_are_plain_formulas() {
+    let mut model = new_empty_model();
+    model._set("C1", "1");
+    model._set("C2", "7");
+    model._set("C3", "x");
+    model._set("D2", "8");
+    let cases = [
+        ("A1", "=INDIRECT(\"C2\")", "7"),
+        ("A2", "=INDIRECT(\"$C$2\",TRUE)", "7"),
+        ("A3", "=INDIRECT(\"C2\")+1", "8"),
+        ("A4", "=CHOOSE(2,C1,INDIRECT(\"C2\"))", "7"),
+        ("A5", "=CELL(\"type\",C2)", "v"),
+        ("A6", "=CELL(\"address\",C1:C3)", "$C$1"),
+        ("A7", "=INFO(\"recalc\")", "Automatic"),
+        ("A8", "=INDEX(C1:C3,2)", "7"),
+        ("A9", "=INDEX(C1:D3,2,2)", "8"),
+        ("A10", "=INDEX(C1:C3,MATCH(\"x\",C1:C3,0))", "x"),
+        ("A11", "=INDEX({1,2,3},2)", "2"),
+        ("A12", "=INDEX(C1:D1,2)", "0"),
+        ("A13", "=OFFSET(C1,1,0)", "7"),
+        ("A14", "=ADDRESS(2,3)", "$C$2"),
+    ];
+    for (cell, formula, _) in cases {
+        model._set(cell, formula);
+    }
+    model.evaluate();
+    for (cell, formula, value) in cases {
+        assert!(
+            model._get_cell(cell).dynamic_range().is_none(),
+            "{cell}: {formula}"
+        );
+        assert_eq!(model._get_text(cell), value, "{cell}: {formula}");
+    }
+}
+
+#[test]
+fn formulas_that_may_spill_stay_dynamic_arrays() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("Sheet2!A1", "5");
+    model._set("B1", "C2");
+    model._set("B2", "2");
+    model._set("C1", "1");
+    model._set("C2", "7");
+    model._set("C3", "x");
+    let cases = [
+        ("F1", "=SEQUENCE(1)", "1"),
+        ("G1", "=INDIRECT(\"C1:C2\")", "1"),
+        ("H1", "=INDIRECT(B1)", "7"),
+        ("I1", "=INDIRECT(\"R2C3\",FALSE)", "7"),
+        ("J1", "=INDIRECT(\"Sheet2!A1\")", "5"),
+        ("K1", "=INDEX(C1:D3,2)", "7"),
+        ("M1", "=INDEX(C1:C3,0)", "1"),
+        ("N1", "=INDEX(C1:C3,B2)", "7"),
+    ];
+    for (cell, formula, _) in cases {
+        model._set(cell, formula);
+    }
+    model.evaluate();
+    for (cell, formula, value) in cases {
+        assert!(
+            model._get_cell(cell).dynamic_range().is_some(),
+            "{cell}: {formula}"
+        );
+        assert_eq!(model._get_text(cell), value, "{cell}: {formula}");
+    }
+    assert_eq!(model._get_text("G2"), "7");
+    assert_eq!(model._get_text("M3"), "x");
+}
