@@ -28,6 +28,10 @@ const THIS_ROW_PAIRS: [(&str, &str); 3] = [
 
 // The table Sales over A1:B5 of Sheet1: a header row, three rows of data and a totals row.
 fn sales_model() -> Model<'static> {
+    sales_model_with_totals(1)
+}
+
+fn sales_model_with_totals(totals_row_count: u32) -> Model<'static> {
     let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
     let rows = [
         ("Item", "Qty"),
@@ -57,7 +61,7 @@ fn sales_model() -> Model<'static> {
             display_name: "Sales".to_string(),
             sheet_name: "Sheet1".to_string(),
             reference: "A1:B5".to_string(),
-            totals_row_count: 1,
+            totals_row_count,
             header_row_count: 1,
             header_row_dxf_id: None,
             data_dxf_id: None,
@@ -432,5 +436,29 @@ fn names_typed_in_any_case_evaluate_and_are_written_in_the_tables_case() {
             "stored row {row}"
         );
         assert_eq!(stored._get_text_at(0, row, 3), value, "stored row {row}");
+    }
+}
+
+// Deliberate: as in Excel, a reference to rows the table lacks is #REF! and keeps its text.
+#[test]
+fn a_reference_to_rows_the_table_lacks_is_a_ref_error_that_keeps_its_text() {
+    let mut model = sales_model_with_totals(0);
+    let missing = ["=SUM(Sales[#Totals])", "=SUM(Sales[[#Totals],[Qty]])"];
+    for (row, formula) in (1..).zip(missing) {
+        model
+            .set_user_input(0, row, 8, formula.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    let mut stored = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+    stored.evaluate();
+    for (row, formula) in (1..).zip(missing) {
+        for model in [&model, &stored] {
+            assert_eq!(model._get_text_at(0, row, 8), "#REF!", "{formula}");
+            assert_eq!(
+                model.get_cell_formula(0, row, 8).unwrap().as_deref(),
+                Some(formula)
+            );
+        }
     }
 }

@@ -298,3 +298,27 @@ fn table_and_column_names_match_ignoring_case() {
         }
     }
 }
+
+// Excel keeps the text of a reference to rows the table lacks and evaluates it to #REF!.
+#[test]
+fn a_reference_to_rows_the_table_lacks_is_written_as_read() {
+    let column_names = ["Jan", "Feb", "Mar", "Apr", "Dec", "Year"];
+    let tables = create_test_table("tblIncome", &column_names, "A1", 4);
+    assert_written_as_read(
+        tables,
+        &[
+            "SUM(tblIncome[#Totals])",
+            "SUM(tblIncome[[#Totals],[Year]])",
+            "SUM(tblIncome[[#Totals],[Jan]:[Dec]])",
+        ],
+    );
+    let mut tables = create_test_table("tblIncome", &column_names, "A1", 4);
+    tables.get_mut("tblIncome").unwrap().header_row_count = 0;
+    assert_written_as_read(
+        tables,
+        &[
+            "SUM(tblIncome[#Headers])",
+            "SUM(tblIncome[[#Headers],[Feb]])",
+        ],
+    );
+}
