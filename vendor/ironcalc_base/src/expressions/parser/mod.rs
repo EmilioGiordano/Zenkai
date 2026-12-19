@@ -1200,14 +1200,8 @@ impl<'a> Parser<'a> {
                 };
                 let table_sheet_index = match self.get_sheet_index_by_name(&table.sheet_name) {
                     Some(i) => i,
-                    None => {
-                        return Node::ParseErrorKind {
-                            formula: self.lexer.get_formula(),
-                            expecting: vec![ExpectedTokens::Other],
-                            position: 0,
-                            message: format!("table sheet not found: {}", table.sheet_name),
-                        };
-                    }
+                    // The sheet that held the table was deleted, as a range into it would be.
+                    None => return Node::ErrorKind(token::Error::REF),
                 };
 
                 let sheet_name = if table_sheet_index == context_sheet_index {
