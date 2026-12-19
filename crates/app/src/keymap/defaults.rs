@@ -2296,7 +2296,9 @@ mod tests {
             defaults()
                 .into_iter()
                 .filter(|binding| {
-                    binding.context == Some(context) && binding.action.name() == action
+                    binding.context == Some(context)
+                        && binding.action.name() == action
+                        && !binding.chord.as_str().starts_with("cmd-")
                 })
                 .map(|binding| binding.chord.as_str().to_string())
                 .collect()
