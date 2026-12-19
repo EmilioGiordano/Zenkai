@@ -202,17 +202,11 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
     let result = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
-        // A clear over cells without contents changes nothing and records no undo step.
+        // A clear over cells without contents records no undo step, as in Excel. Counted by
+        // depth: an emptied quote-prefixed cell still reads as `'` but holds no contents.
         Op::Clear(a, b, c, d) => {
-            let target = range(*a, *b, *c, *d);
-            if !book
-                .filled_cells(SHEET)
-                .iter()
-                .any(|pos| target.contains(*pos))
-            {
-                return false;
-            }
-            book.clear(SHEET, target)
+            let depth = book.undo_depth();
+            return book.clear(SHEET, range(*a, *b, *c, *d)).is_ok() && book.undo_depth() > depth;
         }
         Op::Fill(a, b, c, d, down) => book.fill(SHEET, range(*a, *b, *c, *d), *down),
         Op::FillWith(a, b, c, d, text) => {
@@ -392,6 +386,22 @@ proptest! {
         }
         prop_assert_eq!(snapshot(&book), end);
     }
+}
+
+#[test]
+fn an_extend_then_an_empty_fill_and_a_clear_undo_back_to_the_start() {
+    let mut book = seeded();
+    let start = snapshot(&book);
+    let ops = [
+        Op::Extend(0, 4, 1, 3, 3, 2, FillMode::Auto),
+        Op::FillWith(0, 0, 1, 1, String::new()),
+        Op::Clear(0, 0, 0, 1),
+    ];
+    let applied = ops.iter().filter(|op| apply(&mut book, op)).count();
+    for _ in 0..applied {
+        book.undo().unwrap();
+    }
+    assert_eq!(snapshot(&book), start);
 }
 
 fn every_cell(book: &Workbook) -> Vec<(CellPos, String)> {
