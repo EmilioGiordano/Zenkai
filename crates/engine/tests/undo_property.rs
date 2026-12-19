@@ -202,17 +202,11 @@ fn apply(book: &mut Workbook, op: &Op) -> bool {
     let result = match op {
         Op::Set(r, c, v) => book.set_input(SHEET, pos(*r, *c), v),
         Op::Block(r, c, rows) => book.set_inputs(SHEET, pos(*r, *c), rows),
-        // A clear over cells without contents changes nothing and records no undo step.
+        // A clear over cells without contents records no undo step, as in Excel. Counted by
+        // depth: an emptied quote-prefixed cell still reads as `'` but holds no contents.
         Op::Clear(a, b, c, d) => {
-            let target = range(*a, *b, *c, *d);
-            if !book
-                .filled_cells(SHEET)
-                .iter()
-                .any(|pos| target.contains(*pos))
-            {
-                return false;
-            }
-            book.clear(SHEET, target)
+            let depth = book.undo_depth();
+            return book.clear(SHEET, range(*a, *b, *c, *d)).is_ok() && book.undo_depth() > depth;
         }
         Op::Fill(a, b, c, d, down) => book.fill(SHEET, range(*a, *b, *c, *d), *down),
         Op::FillWith(a, b, c, d, text) => {
