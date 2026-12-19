@@ -4466,6 +4466,11 @@ impl<'a> Model<'a> {
         self.reset_parsed_structures();
     }
 
+    /// The table definitions the formula parser resolves structured references against.
+    pub fn parser_tables(&self) -> &HashMap<String, Table> {
+        self.parser.tables()
+    }
+
     /// As [Model::set_parser_tables], for a caller that drops tables the formulas still read,
     /// such as after a row or column edit a table could not follow: each formula that names a
     /// table the parser knows and `tables` lacks is first written as the ranges it reads, so
