@@ -4420,9 +4420,15 @@ impl<'a> Model<'a> {
     }
 
     /// Replaces the table definitions the formula parser resolves structured references against
-    /// without changing `self.workbook.tables`.
+    /// without changing `self.workbook.tables`. Formulas store a structured reference as its
+    /// text, so when the tables change every formula is parsed again and the workbook
+    /// evaluated; a formula parsed before would keep reading where the table used to be.
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
+        if self.parser.tables() == &tables {
+            return;
+        }
         self.parser.set_tables(tables);
+        self.reset_parsed_structures();
     }
 
     /// Cycles the references touched by the cursor through the four
@@ -4617,6 +4623,14 @@ mod tests {
 
         let mut user = UserModel::from_model(model);
         user.set_parser_tables(HashMap::new());
+        let stored = user
+            .get_model()
+            .workbook
+            .worksheet(0)
+            .expect("sheet 0")
+            .cell(1, 1)
+            .expect("cell A1");
+        assert!(matches!(stored.formula_value(), Some(FormulaValue::Error(_))));
         assert_eq!(
             user.get_model()
                 .internal_formula_to_display("=SUM(Sales[Price])", &context),
@@ -4632,5 +4646,52 @@ mod tests {
             .cell(1, 2)
             .expect("cell B1");
         assert!(matches!(cell.formula_value(), Some(FormulaValue::Error(_))));
+    }
+
+    // A formula typed like one already stored shares its parsed form, so moving the table
+    // must parse the stored one again or the new one reads where the table was.
+    #[test]
+    fn test_set_parser_tables_moves_stored_structured_references() {
+        use std::collections::HashMap;
+
+        use crate::types::{Table, TableColumn, TableStyleInfo};
+
+        let table_at = |reference: &str| Table {
+            name: "Sales".to_string(),
+            display_name: "Sales".to_string(),
+            sheet_name: "Sheet1".to_string(),
+            reference: reference.to_string(),
+            totals_row_count: 0,
+            header_row_count: 1,
+            header_row_dxf_id: None,
+            data_dxf_id: None,
+            totals_row_dxf_id: None,
+            columns: vec![TableColumn {
+                id: 1,
+                name: "Price".to_string(),
+                ..Default::default()
+            }],
+            style_info: TableStyleInfo::default(),
+            has_filters: false,
+        };
+        let tables_at =
+            |reference: &str| HashMap::from([("Sales".to_string(), table_at(reference))]);
+
+        let mut model = new_empty_model();
+        model._set("C2", "10");
+        model._set("C3", "20");
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.set_parser_tables(tables_at("C1:C3"));
+        model._set("A1", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "30");
+
+        model.set_parser_tables(tables_at("C5:C7"));
+        assert_eq!(model._get_text("A1"), "300");
+        model._set("A2", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A2"), "300");
+        assert_eq!(model._get_formula("A2"), "=SUM(Sales[Price])");
     }
 }

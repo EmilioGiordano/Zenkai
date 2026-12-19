@@ -3142,7 +3142,7 @@ impl<'a> UserModel<'a> {
     }
 
     /// Replaces the table definitions the formula parser resolves structured references against
-    /// without changing `workbook.tables`.
+    /// without changing `workbook.tables`, and parses every formula again when they change.
     pub fn set_parser_tables(&mut self, tables: HashMap<String, Table>) {
         self.model.set_parser_tables(tables);
     }
