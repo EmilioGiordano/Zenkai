@@ -360,6 +360,17 @@ impl<'a> Lexer<'a> {
                             }
                             if self.mode == LexerMode::A1 {
                                 let parsed_reference = utils::parse_reference_a1(&name_upper);
+                                // A cell is never followed by '[', so a table whose name
+                                // reads as a cell, like Tbl1, is still a table here. Anything
+                                // else, `Tbl1[]` included, is read again below as before.
+                                if parsed_reference.is_some() && peek_char == Some('[') {
+                                    if let Ok(token @ TokenType::StructuredReference { .. }) =
+                                        self.consume_structured_reference(&name)
+                                    {
+                                        return token;
+                                    }
+                                    self.next_token_position = None;
+                                }
                                 if parsed_reference.is_some()
                                     || (utils::is_valid_column(name_upper.trim_start_matches('$'))
                                         && next_char_is_colon)
