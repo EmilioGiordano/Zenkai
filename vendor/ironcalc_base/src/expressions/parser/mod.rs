@@ -1225,10 +1225,13 @@ impl<'a> Parser<'a> {
                 let header_row_count = table.header_row_count as i32;
                 row_end -= totals_row_count;
 
+                let absolute_row = specifier != Some(token::TableSpecifier::ThisRow);
                 match specifier {
+                    // The row of the formula's own cell, kept relative so one stored formula
+                    // reads its own row in every cell that holds it.
                     Some(token::TableSpecifier::ThisRow) => {
-                        row_start = context.row;
-                        row_end = context.row;
+                        row_start = 0;
+                        row_end = 0;
                     }
                     Some(token::TableSpecifier::Totals) => {
                         if totals_row_count != 0 {
@@ -1259,11 +1262,11 @@ impl<'a> Parser<'a> {
                     None => Node::RangeKind {
                         sheet_name,
                         sheet_index: table_sheet_index,
-                        absolute_row1: true,
+                        absolute_row1: absolute_row,
                         absolute_column1: true,
                         row1: row_start,
                         column1: column_start,
-                        absolute_row2: true,
+                        absolute_row2: absolute_row,
                         absolute_column2: true,
                         row2: row_end,
                         column2: column_end,
@@ -1284,7 +1287,7 @@ impl<'a> Parser<'a> {
                             return Node::ReferenceKind {
                                 sheet_name,
                                 sheet_index: table_sheet_index,
-                                absolute_row: true,
+                                absolute_row,
                                 absolute_column: true,
                                 row: row_start,
                                 column: column_index,
@@ -1293,11 +1296,11 @@ impl<'a> Parser<'a> {
                         Node::RangeKind {
                             sheet_name,
                             sheet_index: table_sheet_index,
-                            absolute_row1: true,
+                            absolute_row1: absolute_row,
                             absolute_column1: true,
                             row1: row_start,
                             column1: column_index,
-                            absolute_row2: true,
+                            absolute_row2: absolute_row,
                             absolute_column2: true,
                             row2: row_end,
                             column2: column_index,
@@ -1334,11 +1337,11 @@ impl<'a> Parser<'a> {
                         Node::RangeKind {
                             sheet_name,
                             sheet_index: table_sheet_index,
-                            absolute_row1: true,
+                            absolute_row1: absolute_row,
                             absolute_column1: true,
                             row1: row_start,
                             column1: left_column_index,
-                            absolute_row2: true,
+                            absolute_row2: absolute_row,
                             absolute_column2: true,
                             row2: row_end,
                             column2: right_column_index,
