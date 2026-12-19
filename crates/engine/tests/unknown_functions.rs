@@ -543,6 +543,84 @@ fn cached_values_read_as_errors_are_written_back_as_the_file_wrote_them() {
     }
 }
 
+// A reference to a table the file does not have, and several specifiers at once, which
+// IronCalc cannot parse, with the values Excel cached for them.
+const UNPARSED_CELLS: [&str; 4] = [
+    r#"<c r="B1"><f>Missing[Qty]</f><v>42</v></c>"#,
+    r#"<c r="C1" t="str"><f>Sales[[#Data],[#Totals],[Qty]]</f><v>total</v></c>"#,
+    r#"<c r="D1" t="b"><f>Missing[Flag]</f><v>1</v></c>"#,
+    r#"<c r="E1" t="e"><f>Missing[Rate]</f><v>#DIV/0!</v></c>"#,
+];
+
+fn assert_unparsed_cells_kept(book: &Workbook) {
+    let sheet = SheetId(0);
+    assert!(book.unknown_functions().is_empty());
+    for (cell, text, kind, input) in [
+        ("B1", "42", ValueKind::Number, "=Missing[Qty]"),
+        (
+            "C1",
+            "total",
+            ValueKind::Text,
+            "=Sales[[#Data],[#Totals],[Qty]]",
+        ),
+        ("D1", "TRUE", ValueKind::Bool, "=Missing[Flag]"),
+        ("E1", "#DIV/0!", ValueKind::Error, "=Missing[Rate]"),
+    ] {
+        let shown = book.cell(sheet, pos(cell));
+        assert_eq!(shown.text, text, "{cell}");
+        assert_eq!(shown.kind, kind, "{cell}");
+        assert_eq!(book.input(sheet, pos(cell)), input, "{cell}");
+    }
+    // A dependent reads the kept value, as Excel computed it.
+    assert_eq!(book.cell(sheet, pos("F1")).number, Some(84.0));
+}
+
+#[test]
+fn formulas_that_do_not_parse_save_their_cached_values_unchanged() {
+    let sheet = SheetId(0);
+    let cells = UNPARSED_CELLS.concat();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:F80"/><sheetData><row r="1"><c r="A1"><v>10</v></c>{cells}<c r="F1"><f>B1*2</f><v>84</v></c></row>{FAR_ROWS}</sheetData></worksheet>"#
+    );
+    for reader in [XlsxReader::Fast, XlsxReader::IronCalc] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unparsed.xlsx");
+        std::fs::write(&path, build_xlsx(&xml)).unwrap();
+
+        let opened = open_xlsx_with(&path, reader).unwrap();
+        assert_eq!(opened.fallback, None);
+        let mut book = opened.workbook;
+        assert_unparsed_cells_kept(&book);
+
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        match reader {
+            XlsxReader::Fast => assert_eq!(saved, xml),
+            XlsxReader::IronCalc | XlsxReader::Shadow => {
+                for expected in UNPARSED_CELLS {
+                    assert!(saved.contains(expected), "{expected} in {saved}");
+                }
+            }
+        }
+
+        // Every block changed, so every reader writes the sheet whole.
+        edit_every_block(&mut book, "5");
+        save_xlsx(book.save_snapshot(&path, SaveTarget::Document).unwrap()).unwrap();
+        let saved = read_sheet1_xml(&path);
+        assert!(saved.contains(r#"<c r="A80"><v>5</v></c>"#), "{saved}");
+        for expected in UNPARSED_CELLS {
+            assert!(saved.contains(expected), "{expected} in {saved}");
+        }
+
+        let mut book = open_xlsx_with(&path, reader).unwrap().workbook;
+        assert_unparsed_cells_kept(&book);
+        book.set_input(sheet, pos("B1"), "5").unwrap();
+        assert_eq!(book.cell(sheet, pos("F1")).number, Some(10.0));
+        book.undo().unwrap();
+        assert_unparsed_cells_kept(&book);
+    }
+}
+
 #[test]
 fn no_save_after_one_that_wrote_its_own_metadata_part_writes_a_value_metadata_index() {
     let sheet = SheetId(0);
