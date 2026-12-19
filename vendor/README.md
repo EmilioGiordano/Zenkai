@@ -1288,13 +1288,22 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   and `internal_formula_to_display` reads `self.parser.tables()` so localized display
   formulas use the same table definitions (`Parser::tables` and `Parser::set_tables` in
   `src/expressions/parser/mod.rs`, `src/model.rs`, `src/user_model/common.rs`).
-  `Model::parser_tables` reads that map. When the map changes, every formula is parsed
-  again and the workbook evaluated, as formulas store a structured reference as its text.
+  `Model::parser_tables` reads that map. When the map changes, the shared formulas that may
+  read a table defined anew are parsed again, as formulas store a structured reference as
+  its text: those naming it, those that did not parse, and those reading `#REF!` when a
+  table's sheet is gone (`may_read_tables` in `structured_reference.rs`). The model returns
+  them and `UserModel` evaluates only their cells and what depends on them, unless the
+  whole workbook is pending anyway (`Model::cells_with_formulas`,
+  `PendingRecalculation::add_cells`). Deleting a sheet records a `Diff::RestoreFormulas`
+  step for the formulas naming its tables, which read `#REF!` and which a later row or
+  column edit writes so.
   `set_parser_tables_keeping_dropped_reads` first points each cell whose formula names a
   table the new map lacks at that formula written with the ranges it reads, leaving the
   shared formula itself for the cells the undo history holds. Needs the structured
   reference patch above. Tests: `test_set_parser_tables_updates_structured_references_and_display`,
   `test_set_parser_tables_moves_stored_structured_references`,
+  `test_set_parser_tables_parses_again_only_formulas_naming_changed_tables`,
+  `test_defined_names_hold_no_table_to_drop`,
   `test_rename_sheet_keeps_the_parser_tables`,
   `test_dropped_parser_tables_leave_their_ranges_in_formulas` and
   `test_undo_restores_structured_formulas_while_the_table_is_away` in `src/model.rs`.
