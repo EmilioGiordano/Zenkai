@@ -3,9 +3,9 @@ use zenkai_grid::{
     Cancel, ConfirmDown, ConfirmInSelection, ConfirmLeft, ConfirmRight, ConfirmUp, CycleReference,
     DeleteBackward, DeleteForward, EditCell, InsertLineBreak, JumpDown, JumpLeft, JumpRight,
     JumpSelectDown, JumpSelectLeft, JumpSelectRight, JumpSelectUp, JumpUp, MoveDown, MoveLeft,
-    MoveRight, MoveUp, PageDown, PageUp, RowStart, SelectAll, SelectColumn, SelectDown, SelectLeft,
-    SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart, SelectSheetEnd,
-    SelectSheetStart, SelectUp, SheetEnd, SheetStart,
+    MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll, SelectColumn,
+    SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart,
+    SelectSheetEnd, SelectSheetStart, SelectUp, SheetEnd, SheetStart,
 };
 
 use super::chord::Chord;
@@ -77,6 +77,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", Cancel, GRID),
         bind("delete", DeleteForward, GRID),
         bind("backspace", DeleteBackward, GRID),
+        bind("ctrl-backspace", ScrollToActive, GRID),
         bind("ctrl-n", NewWorkbook, CONTEXT),
         bind("ctrl-o", Open, CONTEXT),
         bind("ctrl-s", Save, CONTEXT),
@@ -747,12 +748,28 @@ pub fn defaults() -> Vec<Binding> {
     macos_defaults().into_iter().chain(defaults).collect()
 }
 
-// Excel for Mac turns the filter on and off with Cmd+Shift+F.
 fn macos_defaults() -> Vec<Binding> {
     if cfg!(target_os = "macos") {
-        bind("cmd-shift-f", ToggleAutoFilter, GRID)
-            .into_iter()
-            .collect()
+        [
+            bind("cmd-c", Copy, CONTEXT),
+            bind("cmd-x", Cut, CONTEXT),
+            bind("cmd-v", Paste, CONTEXT),
+            bind("cmd-z", Undo, CONTEXT),
+            bind("cmd-y", Redo, CONTEXT),
+            bind("cmd-n", NewWorkbook, CONTEXT),
+            bind("cmd-o", Open, CONTEXT),
+            bind("cmd-s", Save, CONTEXT),
+            bind("cmd-shift-s", SaveAs, CONTEXT),
+            bind("cmd-a", SelectAll, GRID),
+            bind("cmd-f", Find, CONTEXT),
+            bind("cmd-b", ToggleBold, CONTEXT),
+            bind("cmd-i", ToggleItalic, CONTEXT),
+            bind("cmd-u", ToggleUnderline, CONTEXT),
+            bind("cmd-shift-f", ToggleAutoFilter, GRID),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     } else {
         Vec::new()
     }
@@ -786,18 +803,74 @@ mod tests {
     #[test]
     fn every_default_shortcut_parses() {
         // The Alt keys of the CSV preview come after the marker, as only some systems have them.
-        let written = include_str!("defaults.rs")
+        let source = include_str!("defaults.rs");
+        let before_csv_preview = source
             .split("// Excel for Mac has no Alt keys")
             .next()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let written = before_csv_preview
             .lines()
             .take_while(|line| !line.starts_with("fn macos_defaults"))
             .filter(|line| line.starts_with("        bind("))
             .count();
+        let written_macos = before_csv_preview
+            .lines()
+            .skip_while(|line| !line.starts_with("fn macos_defaults"))
+            .filter(|line| line.starts_with("            bind(\"cmd-"))
+            .count();
+        let expected_macos = if cfg!(target_os = "macos") {
+            written_macos
+        } else {
+            0
+        };
         assert_eq!(
             defaults().len(),
-            written + macos_defaults().len() + csv_preview_mnemonics().len()
+            written + expected_macos + csv_preview_mnemonics().len()
         );
+    }
+
+    #[test]
+    fn the_macos_shortcuts_parse_and_have_no_duplicate_chord() {
+        let source = include_str!("defaults.rs");
+        let macos = source
+            .split("fn macos_defaults")
+            .nth(1)
+            .unwrap_or_default()
+            .split("// Excel for Mac has no Alt keys")
+            .next()
+            .unwrap_or_default();
+        let mut chords = Vec::new();
+        let mut written = Vec::new();
+        for line in macos.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("bind(\"") else {
+                continue;
+            };
+            let Some(chord) = rest.split('"').next() else {
+                continue;
+            };
+            written.push(chord.to_string());
+            let parsed = Chord::parse(chord)
+                .or_else(|_| Chord::parse(&chord.replacen("cmd", "platform", 1)));
+            let Ok(parsed) = parsed else {
+                panic!("{chord} does not parse");
+            };
+            chords.push(parsed.as_str().to_string());
+        }
+        let mut sorted = chords.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), chords.len(), "a macOS chord is bound twice");
+        assert!(written.iter().any(|chord| chord.as_str() == "cmd-s"));
+        assert!(written.iter().any(|chord| chord.as_str() == "cmd-shift-s"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(macos_defaults().len(), chords.len());
+            let mut bound: Vec<String> = macos_defaults()
+                .into_iter()
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect();
+            bound.sort();
+            assert_eq!(bound, sorted);
+        }
     }
 
     #[test]
@@ -1182,14 +1255,12 @@ mod tests {
 
     #[test]
     fn macos_turns_the_filter_on_with_cmd_shift_f() {
-        let bindings: Vec<Binding> = bind("cmd-shift-f", ToggleAutoFilter, GRID)
-            .into_iter()
-            .collect();
-        assert_eq!(bindings.len(), 1);
-        assert_eq!(
-            macos_defaults().len(),
-            usize::from(cfg!(target_os = "macos"))
-        );
+        let expected = if cfg!(target_os = "macos") {
+            Some(<ToggleAutoFilter as Action>::name_for_type())
+        } else {
+            None
+        };
+        assert_eq!(bound_to("cmd-shift-f", "Grid"), expected);
     }
 
     #[test]

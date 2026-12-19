@@ -252,6 +252,9 @@ pub struct Model<'a> {
     pub(crate) criteria_deltas: u64,
     /// How many times every formula was evaluated, since the model was created.
     pub(crate) full_evaluations: u64,
+    /// How many times every conditional formatting rule was evaluated, since the model was
+    /// created.
+    pub(crate) conditional_formatting_evaluations: u64,
     /// The clock NOW and TODAY read, taken once at the start of each evaluation as Excel does
     pub(crate) evaluation_milliseconds: i64,
     /// What the workbook was opened within, until its first evaluation.
@@ -375,17 +378,12 @@ impl<'a> Model<'a> {
                     },
                 }
             }
+            // `@` over something that is not a reference gives that value, as in a value
+            // context; an import adds `@` to any argument that may be one.
             Node::ImplicitIntersection {
                 automatic: _,
                 child,
-            } => match self.evaluate_node_with_reference(child, cell) {
-                CalcResult::Range { left, right } => CalcResult::Range { left, right },
-                _ => CalcResult::new_error(
-                    Error::ERROR,
-                    cell,
-                    format!("Error with Implicit Intersection in cell {cell:?}"),
-                ),
-            },
+            } => self.evaluate_node_with_reference(child, cell),
             _ => self.evaluate_node_in_context(node, cell),
         }
     }
@@ -1906,6 +1904,7 @@ impl<'a> Model<'a> {
             lookup_indexes: LookupIndexes::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: Some(open_allowance),
             result_text: ResultText::Unbounded,
@@ -2906,7 +2905,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = static_result.may_spill();
         let found = self
             .workbook
             .worksheet(sheet)?
@@ -2934,7 +2933,7 @@ impl<'a> Model<'a> {
     ) -> Result<(i32, bool), String> {
         let (parsed_formula, static_result, s) =
             self.parse_stored_formula(sheet, row, column, formula)?;
-        let is_dynamic = !matches!(static_result, StaticResult::Scalar);
+        let is_dynamic = static_result.may_spill();
         let found = {
             let shared_formulas = &self.workbook.worksheet(sheet)?.shared_formulas;
             if usize::try_from(hint)
