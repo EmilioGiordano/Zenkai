@@ -325,7 +325,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   The parser keeps a `StructuredReference` on the `ReferenceKind` or `RangeKind` it
   resolves to, which evaluation ignores (`src/expressions/parser/structured_reference.rs`,
   `src/expressions/parser/mod.rs`). Stringify writes it while a displacement leaves its
-  cells in place and the moved range otherwise, as tables do not grow or move yet;
+  cells in place and the moved range otherwise, unless the edit carries its table (see
+  `carry_tables` below);
   `[#This Row]` is kept while whole rows move with its formula (`stringify.rs`). Cut and
   paste keep it while its cells stay (`move_formula.rs`). The R1C1 lexer reads structured
   references, so the internal form stores them (`src/expressions/lexer/mod.rs`).
@@ -1307,6 +1308,17 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   `test_rename_sheet_keeps_the_parser_tables`,
   `test_dropped_parser_tables_leave_their_ranges_in_formulas` and
   `test_undo_restores_structured_formulas_while_the_table_is_away` in `src/model.rs`.
+- `UserModel::carry_tables` (and `Model::carry_tables`) hands the next row or column insert
+  or delete the tables it carries along, each with the range it covers after the edit
+  (`TableMoves` in `structured_reference.rs`). The edit takes them first thing: stringify
+  keeps the structured references to those tables as written, as Excel does when a table
+  grows or moves, and the parser then reads the tables at their new ranges, parsing again
+  only the formulas naming them (`displace_cells` and `move_parser_tables` in
+  `src/actions.rs`, `Displacement` in `stringify.rs`). The edit's `Diff::RestoreFormulas`
+  keeps the moves, and redo hands them to the edit again, so redo writes what the edit
+  wrote. Without moves an edit writes the moved range, as before. Needs the parser tables
+  patch above. Tests: `test_row_edit_carrying_a_table_keeps_its_structured_references` and
+  `test_row_edit_carrying_no_table_writes_the_moved_range` in `src/model.rs`.
 - A copy keeps the conditional formats over the copied area (`Clipboard`'s
   `conditional_formats`), and `UserModel::paste_from_clipboard_with_conditional_formats`
   pastes those instead of reading the source again, so pasting the copy several times
