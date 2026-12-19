@@ -283,8 +283,8 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   in, so a copied or filled formula reads its own row, as in Excel. A structured reference
   into a deleted sheet is `#REF!`. Renaming a sheet moves its tables with it, and a
   duplicated sheet reads its own cells instead of the table it copied
-  (`src/new_empty.rs`). Names and conditional formats keep storing ranges, as Excel
-  refuses a table in a conditional format (`src/model.rs`).
+  (`src/new_empty.rs`). Conditional formats keep storing ranges, as Excel refuses a
+  table in them (`src/model.rs`).
   `forget_structured_references` lets a caller write ranges for tables a file drops.
   Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
   `src/expressions/parser/tests/test_tables.rs` and
