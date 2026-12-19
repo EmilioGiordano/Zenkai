@@ -419,3 +419,74 @@ fn scroll_to_the_active_cell_from_the_palette_reaches_the_grid(cx: &mut TestAppC
     app.dispatch(zenkai_grid::ScrollToActive);
     assert!(top(&mut app) > RowIdx::default());
 }
+
+fn open_palette(app: &mut Harness<'_>) {
+    app.dispatch(actions::TogglePalette);
+    assert!(app.update_in(|workspace, _, _| workspace.palette.is_some()));
+}
+
+fn selected_range(app: &mut Harness<'_>) -> Range {
+    app.update_in(|workspace, _, cx| workspace.grid.read(cx).selection().range())
+}
+
+fn editor_text(app: &mut Harness<'_>) -> Option<String> {
+    app.update_in(|workspace, _, cx| {
+        workspace
+            .grid
+            .read(cx)
+            .editor()
+            .map(|editor| editor.text.clone())
+    })
+}
+
+#[gpui_kit::test]
+fn select_all_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::SelectAll);
+    assert_eq!(
+        selected_range(&mut app),
+        Range::new(CellPos::default(), CellPos::new(RowIdx::LAST, ColIdx::LAST))
+    );
+}
+
+#[gpui_kit::test]
+fn select_column_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.select("B2");
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::SelectColumn);
+    let col = ColIdx::new(1).unwrap();
+    assert_eq!(
+        selected_range(&mut app),
+        Range::new(
+            CellPos::new(RowIdx::default(), col),
+            CellPos::new(RowIdx::LAST, col)
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn select_row_from_the_palette_reaches_the_grid(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["a", "b"]));
+    app.select("B2");
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::SelectRow);
+    let row = RowIdx::new(1).unwrap();
+    assert_eq!(
+        selected_range(&mut app),
+        Range::new(
+            CellPos::new(row, ColIdx::default()),
+            CellPos::new(row, ColIdx::LAST)
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn edit_cell_from_the_palette_opens_the_editor_on_the_active_cell(cx: &mut TestAppContext) {
+    let mut app = Harness::open(cx, column(&["first", "second"]));
+    app.select("A2");
+    open_palette(&mut app);
+    app.dispatch(zenkai_grid::EditCell);
+    assert_eq!(editor_text(&mut app).as_deref(), Some("second"));
+}
