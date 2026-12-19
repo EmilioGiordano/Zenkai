@@ -9,6 +9,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.3]
 
+- The context menus gain Excel's entries: Format cells… (Ctrl+1) in the cell, row header
+  and column header menus, and Move or copy… in the sheet tab menu with a Move or Copy
+  dialog. The dialog moves the active sheet before a chosen sheet or to the end, or copies
+  it there in one undo step named like Duplicate, and grid menus scroll instead of running
+  past a short window
+  ([#144](https://github.com/EmilioGiordano/Zenkai/issues/144)).
 - The CSV Open dialog no longer cuts or overlaps its texts: no block that holds wrapping text
   has a fixed height any more, so a long label, hint, note or warning grows its block instead
   of spilling over the next one, and the warning that tells you to choose Text is never clipped.
