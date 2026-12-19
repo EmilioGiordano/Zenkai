@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CSV Open dialog, edge states (Dark)</title>
+<style>
+*{box-sizing:border-box}
+.t-dark{--bg:#0a0a0a;--ink:#fafafa;--muted:#a3a3a3;--hair:#222222;--hairs:#353535;--field:#141414;--head:#171717;--cb:#656565;--wash:#181818;--sel:#222222;--focus:#a3a3a3;--pri:#f3f3f3;--prifg:#0a0a0a;--warn:#facc15;--shadow:0 18px 40px -12px rgba(0,0,0,.72);--scrim:#050505;--page:#050505;--pagefg:#b5b5b5;--pagehead:#e5e5e5;--stage:#1a1a1a;--mark:#f87171}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+figure{margin:0 0 30px}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:980px}
+figcaption b{color:var(--pagehead);font-weight:600}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+.stage{position:relative;background:var(--scrim);border:1px solid var(--stage);border-radius:8px;padding:24px 40px 28px;overflow:auto}
+.dlg{position:relative;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:var(--w,920px);height:var(--h,auto);padding:16px;background:var(--bg);color:var(--ink);border:1px solid var(--hairs);border-radius:10px;box-shadow:var(--shadow);font-size:14px;line-height:18px}
+.ti{flex:none;min-height:28px;font-size:18px;line-height:28px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.set{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-height:30px}
+.grp{display:flex;align-items:center;gap:8px;white-space:nowrap}.grp>span:first-child{color:var(--muted)}
+.chc{height:26px;padding:0 10px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;background:var(--bg)}
+.chc.on{background:var(--sel);font-weight:600}
+.off{opacity:.45}
+.sum{margin-left:auto;color:var(--muted);white-space:nowrap}
+.keep{flex:none;display:flex;gap:10px;align-items:flex-start;min-height:30px}
+.cbx{display:flex;gap:10px;align-items:center;height:30px;white-space:nowrap;flex:none}
+.box{width:16px;height:16px;border:1px solid var(--cb);border-radius:4px;background:var(--field);display:flex;align-items:center;justify-content:center}
+.box.on{background:var(--pri);border-color:var(--pri);color:var(--prifg)}
+.keep .hint{flex:1;min-width:0;color:var(--muted);padding-top:6px}
+.note{flex:none;min-height:54px;display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border:1px solid var(--hair);border-radius:8px;background:var(--field)}
+.note svg{flex:none;margin-top:1px;color:var(--muted)}
+.note .tx{flex:1;min-width:0}
+.note .en{display:flex;flex-wrap:wrap;gap:0 16px}
+.note .en b{font-weight:500;text-decoration:underline}
+.tbl{flex:none;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:6px;background:var(--field);overflow:hidden}
+.vp{flex:1;overflow:hidden}
+table.g{border-collapse:collapse;table-layout:fixed}
+.g th{height:48px;padding:8px 10px 0;text-align:left;vertical-align:top;background:var(--head);border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);font-weight:400;line-height:16px}
+.g th .l{display:flex;justify-content:space-between;align-items:center;height:16px;font-weight:600}
+.g th .f{display:flex;align-items:center;gap:4px;height:16px;font-size:12px;color:var(--muted)}
+.g th.on{background:var(--sel);box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 2px 0 var(--ink)}
+.g th.on .l{font-weight:700}.g th.on .f{color:var(--ink)}
+.g td{height:22px;line-height:22px;padding:0 8px;border-right:1px solid var(--hair);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g tbody tr:nth-child(even) td{background:var(--wash)}
+.g td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink)}
+.g tbody tr:last-child td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 -2px 0 var(--ink)}
+.sb{height:10px;flex:none;border-top:1px solid var(--hair)}
+.empty{display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.pnl{flex:none;display:flex;gap:16px;min-height:90px;padding:8px 12px;border:1px solid var(--hair);border-radius:6px;background:var(--field)}
+.pl{flex:none;width:240px}
+.pl .lbl{color:var(--muted)}
+.rad{display:flex;align-items:center;gap:10px;height:24px}
+.dot{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--cb);background:var(--field);display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--pri)}.dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--pri)}
+.pr{flex:1;min-width:0}
+.pr .tt{font-weight:600;overflow-wrap:anywhere}
+.foot{flex:none;display:flex;align-items:center;gap:8px;min-height:34px}
+.foot .h{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--muted)}
+.btn{height:30px;min-width:80px;padding:0 14px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:500;background:var(--bg)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--prifg);font-weight:600}
+.grip{position:absolute;right:4px;bottom:4px;width:12px;height:12px;color:var(--cb)}
+.scr{position:absolute;right:0;top:0;bottom:0;width:8px;border-radius:4px;background:var(--hair)}
+.scr i{position:absolute;left:1px;right:1px;top:0;height:64%;border-radius:3px;background:var(--cb)}
+.fade{position:absolute;left:0;right:10px;bottom:0;height:18px;background:linear-gradient(transparent,var(--bg))}
+</style></head><body class="t-dark">
+<h1>CSV Open dialog, edge states (Dark)</h1>
+<p class="lead">Four states that stress the layout: Keep everything as text on, an empty file, a very long column name, and a window shorter than the minimum size. Strings are the ones in <code>en.properties</code> and <code>es.properties</code>. Figures 1 and 3 are drawn at the minimum of four preview rows with a height that follows the content; figure 2 is at the default size 920 x 734. Text is 14 px on an 18 px line (<code>text_sm</code>, README, Text size). Disabled parts are dimmed (opacity 45%) and also explained in words in the note and the panel, so the state is never colour or dimming alone; in High Contrast they are <code>#a0a0a0</code> at full opacity, as in the calm style.</p>
+
+<figure><div class="stage"><div class="dlg" role="dialog" aria-label="Open customers.csv">
+<div class="ti">Open customers.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separator</span><span class="chc on">&#10003; comma</span><span class="chc">semicolon</span><span class="chc">tab</span><span class="chc">pipe</span></div>
+<div class="grp off"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp off"><span>Dates</span><span class="chc on">&#10003; d/m/y</span><span class="chc">m/d/y</span></div>
+<div class="sum">UTF-8, 1,203 rows, 5 columns</div></div>
+<div class="keep"><div class="cbx"><span class="box on">&#10003;</span>Keep everything as text</div><div class="hint">Every value opens exactly as written. Decimal and Dates are not used.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx">Every column opens as text. The format of each column, Decimal and Dates are not used.</div></div>
+<div class="tbl" style="height:148px"><div class="vp"><table class="g">
+<colgroup><col style="width:120px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A</div><div class="f">Text</div></th><th><div class="l">B</div><div class="f">Text</div></th><th><div class="l">C</div><div class="f">Text</div></th><th><div class="l">D</div><div class="f">Text</div></th><th><div class="l">E</div><div class="f">Text</div></th></tr></thead>
+<tbody><tr><td class="on">Code</td><td>Name</td><td>Amount</td><td>Date</td><td>City</td></tr>
+<tr><td class="on">00123</td><td>Ana Ruiz</td><td>1250.00</td><td>2026-03-04</td><td>Madrid</td></tr>
+<tr><td class="on">00124</td><td>Luis Pons</td><td>980.50</td><td>2026-03-04</td><td>Sevilla</td></tr>
+<tr><td class="on">00125</td><td>Marta Gil</td><td>15400.00</td><td>2026-03-05</td><td>Bilbao</td></tr></tbody></table></div><div class="sb"></div></div>
+<div class="pnl"><div class="pl off"><div class="lbl">Column data format</div><div class="rad"><span class="dot"></span>General</div><div class="rad"><span class="dot on"></span>Text</div></div>
+<div class="pr"><div class="tt">Column A: Code</div><div>Keep everything as text is on, so this column opens exactly as written. Clear it to choose a format for each column.</div></div></div>
+</div>
+<div class="foot"><div class="h">Left and Right: choose a column. Enter: Open. Esc: Cancel.</div><span class="btn">Cancel</span><span class="btn pri">Open</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div></div>
+<figcaption><b>Keep everything as text on.</b> Decimal, Dates and the format radios are dimmed and out of the Tab order (existing behaviour), and the three texts that explain why are whole: the hint, the note and the panel reason, each wrapping as far as it needs.</figcaption></figure>
+
+<figure><div class="stage"><div class="dlg" style="--h:734px" role="dialog" aria-label="Open empty.csv">
+<div class="ti">Open empty.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separator</span><span class="chc on">&#10003; comma</span><span class="chc">semicolon</span><span class="chc">tab</span><span class="chc">pipe</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Dates</span><span class="chc on">&#10003; d/m/y</span><span class="chc">m/d/y</span></div>
+<div class="sum">UTF-8, 0 rows, 0 columns</div></div>
+<div class="keep"><div class="cbx off"><span class="box"></span>Keep everything as text</div><div class="hint">Every value opens exactly as written, like Do not detect data types in Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx">This file is empty, so there are no columns to set.</div></div>
+<div class="tbl" style="height:346px"><div class="empty" style="height:334px">Nothing to show.</div></div>
+<div class="pnl"><div class="pl off"><div class="lbl">Column data format</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Text</div></div>
+<div class="pr"><div class="tt">No column</div><div>Open the file to get an empty workbook, or cancel.</div></div></div>
+</div>
+<div class="foot"><div class="h">Enter: Open. Esc: Cancel.</div><span class="btn">Cancel</span><span class="btn pri">Open</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div></div>
+<figcaption><b>Empty file.</b> The preview frame has the same height as the frame of a file with rows: 13 rows at this size (free height 362 px, <code>floor((362 - 60) / 22)</code>, as in Main.html), so the panel does not leave blank space under it. It says <code>Nothing to show.</code> and is not a Tab stop. The note is a plain sentence: it draws no row of entries, so a sentence that wraps adds no empty line under it. The dialog still resizes; nothing in it depends on the size.</figcaption></figure>
+
+<figure><div class="stage"><div class="dlg" role="dialog" aria-label="Open customers.csv">
+<div class="ti">Open customers.csv</div>
+<div class="sec">
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>These columns were set to Text so their values stay exactly as written:</div><div class="en"><b>B Identificador de cliente&hellip; (starts with 0)</b></div></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Column data format</div><div class="rad"><span class="dot"></span>General</div><div class="rad"><span class="dot on"></span>Text</div></div>
+<div class="pr"><div class="tt">Column B: Identificador de cliente en el sistema antiguo de facturacion del grupo comercial_2019_2021_v3_final</div><div>Set to Text automatically because values start with 0, for example 00123 (row 1).</div></div></div>
+</div></div></div>
+<figcaption><b>Very long column name.</b> The name comes from the file, so it is data and may have no spaces. The note entry cuts it at 20 characters with an ellipsis, as today. The panel title wraps at any character (<code>overflow-wrap: anywhere</code>) and takes as many lines as it needs; the reason follows below it. The panel grows and the preview above it gives back the rows the extra lines need. This example is two lines (one row). A name at the 200-character cap (<code>SAMPLE_CHARACTERS</code>) takes 3 lines at 920 px and 4 to 5 at 760 px, so the panel grows by 36 to 72 px and the preview gives back 2 to 4 rows, down to its minimum of four; below that the middle part scrolls.</figcaption></figure>
+
+<figure><div class="stage" style="background:#111"><div style="width:800px;height:560px;position:relative;background:var(--scrim);border:1px solid var(--hairs);margin:0 auto;overflow:hidden">
+<div class="dlg" style="--w:752px;--h:512px;position:absolute;left:24px;top:24px;margin:0" role="dialog" aria-label="Abrir clientes.csv">
+<div class="ti">Abrir clientes.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separador</span><span class="chc on">&#10003; coma</span><span class="chc">punto y coma</span><span class="chc">tabulación</span><span class="chc">barra vertical</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Fechas</span><span class="chc on">&#10003; d/m/a</span><span class="chc">m/d/a</span></div>
+<div class="sum">UTF-8, 1.203 filas, 5 columnas</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0, más de 15 dígitos, ahora General)</b><b>C Identificador_client&hellip; (más de 15 dígitos)</b><b>+3 más</b></div></div></div>
+<div class="tbl" style="height:148px"><div class="vp"><table class="g">
+<colgroup><col style="width:168px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A</div><div class="f">General</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C</div><div class="f">Texto</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody><tr><td class="on">Código</td><td>Nombre</td><td>Identificador_cliente_largo</td><td>Fecha</td><td>Ciudad</td></tr>
+<tr><td class="on">123</td><td>Ana Ruiz</td><td>12345678901234567</td><td>04/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">124</td><td>Luis Pons</td><td>12345678901234568</td><td>04/03/2026</td><td>Sevilla</td></tr>
+<tr><td class="on">125</td><td>Marta Gil</td><td>12345678901234569</td><td>05/03/2026</td><td>Bilbao</td></tr></tbody></table></div><div class="sb"><i style="--tw:98%"></i></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div>Aviso: General convierte 00123 en 123 y quita todos los ceros iniciales. General redondea 12345678901234567 a 15 dígitos. Elige Texto para conservar los valores exactamente como están escritos.</div></div></div>
+</div>
+<div class="scr" style="right:4px;top:60px;bottom:60px"><i></i></div>
+<div class="foot"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span></div>
+</div></div></div>
+<figcaption><b>Window shorter than the minimum.</b> A 800 x 560 window leaves 752 x 512 for the dialog: that is below the minimum, so both axes are locked: the window wins, the handles show no resize cursor and do nothing, and the grip is hidden (nothing to grow into, nothing allowed to shrink). The scrollbar sits in the dialog's right padding, clear of the content and of the right-edge band. A window that locks only one axis keeps the grip (Resize.html, diagram 3). The title and the footer stay put; the middle part scrolls with the existing scrollbar, with <kbd>Up</kbd> and <kbd>Down</kbd> as today, and moves by itself to the block that takes keyboard focus. This is the only case where anything in the dialog is out of sight, and it is the case that exists today.</figcaption></figure>
+</body></html>

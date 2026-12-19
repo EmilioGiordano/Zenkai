@@ -198,6 +198,29 @@ fn test_negative_currencies() {
 }
 
 #[test]
+fn test_negative_currency_exponent() {
+    let mut model = new_empty_model();
+    model.set_user_input(0, 1, 1, "-$1E3".to_string()).unwrap();
+    model.set_user_input(0, 2, 1, "$-1E3".to_string()).unwrap();
+    model.set_user_input(0, 3, 1, "-1E3$".to_string()).unwrap();
+
+    model.evaluate();
+
+    assert_eq!(
+        model.get_cell_value_by_ref("Sheet1!A1"),
+        Ok(CellValue::Number(-1000.0))
+    );
+    assert_eq!(
+        model.get_cell_value_by_ref("Sheet1!A2"),
+        Ok(CellValue::Number(-1000.0))
+    );
+    assert_eq!(
+        model.get_cell_value_by_ref("Sheet1!A3"),
+        Ok(CellValue::Number(-1000.0))
+    );
+}
+
+#[test]
 fn test_formulas() {
     let mut model = new_empty_model();
     model._set("A1", "$100");
