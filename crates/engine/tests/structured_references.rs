@@ -260,3 +260,28 @@ fn a_transposed_paste_keeps_only_references_that_stay_put() {
     let this_row = book.input(SHEET, at("G8"));
     assert!(!this_row.contains("Tbl1["), "{this_row}");
 }
+
+// A header edit makes a save that copies from the file drop the sheet's link to its table,
+// so the sheet written again names no table: its formulas are written as ranges.
+#[test]
+fn a_patch_save_that_drops_the_table_writes_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("A1"), "Renamed").unwrap();
+
+    let saved = dir.path().join("saved.xlsx");
+    save_xlsx(book.save_snapshot(&saved, SaveTarget::Document).unwrap()).unwrap();
+    let element = cell_element(&saved, "D1");
+    assert!(element.contains("<f>SUM($B$2:$B$4)</f>"), "{element}");
+    assert!(element.contains("<v>36</v>"), "{element}");
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(&saved).unwrap())).unwrap();
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut sheet)
+        .unwrap();
+    assert!(!sheet.contains("tableParts"), "{sheet}");
+}
