@@ -24,7 +24,7 @@ pub(crate) struct ColumnData {
     pub(crate) data: HashMap<i32, Cell>,
 }
 
-// The formula a cell held, as the user reads it.
+// The formula a cell held, in the internal form its sheet stores it in.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct KeptFormula {
     pub(crate) sheet: u32,

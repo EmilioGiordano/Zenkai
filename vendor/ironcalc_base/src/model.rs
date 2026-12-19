@@ -3003,6 +3003,41 @@ impl<'a> Model<'a> {
         Ok((parsed_formula, static_result, s))
     }
 
+    /// Stores `formula`, already in the internal R1C1 form, as a shared formula of `sheet`
+    /// unless the sheet holds it already, and returns its index. Unlike
+    /// [Model::store_formula] the text is kept as given, not written again from what the
+    /// parser reads in it.
+    pub(crate) fn store_internal_formula(
+        &mut self,
+        sheet: u32,
+        formula: &str,
+    ) -> Result<i32, String> {
+        let worksheet = self.workbook.worksheet(sheet)?;
+        if let Some(index) = worksheet
+            .shared_formulas
+            .iter()
+            .position(|stored| stored == formula)
+        {
+            return Ok(index as i32);
+        }
+        let cell_reference = CellReferenceRC {
+            sheet: worksheet.get_name(),
+            row: 1,
+            column: 1,
+        };
+        let locale = self.locale;
+        let language = self.language;
+        self.parser.set_locale(get_default_locale());
+        self.parser.set_language(get_default_language());
+        self.parser.set_lexer_mode(LexerMode::R1C1);
+        let parsed_formula = self.parser.parse(formula, &cell_reference);
+        self.parser.set_lexer_mode(LexerMode::A1);
+        self.parser.set_locale(locale);
+        self.parser.set_language(language);
+        let static_result = run_static_analysis_on_node(&parsed_formula);
+        self.push_shared_formula(sheet, formula.to_string(), parsed_formula, static_result)
+    }
+
     fn push_shared_formula(
         &mut self,
         sheet: u32,
@@ -4713,5 +4748,30 @@ mod tests {
         model.evaluate();
         assert_eq!(model._get_text("A1"), "300");
         assert_eq!(model._get_formula("A1"), "=SUM(Sales[Price])");
+    }
+
+    // Undoing an edit after which the table left the parser writes the formula back before
+    // the table returns, so it must not be read again then: its `B1` would be lost.
+    #[test]
+    fn test_undo_restores_structured_formulas_while_the_table_is_away() {
+        use crate::UserModel;
+
+        let mut model = new_empty_model();
+        model._set("B1", "1");
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.workbook.tables = price_tables_at("C5:C7");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        model._set("E1", "=SUM(Sales[Price])+B1");
+        model.evaluate();
+        assert_eq!(model._get_text("E1"), "301");
+
+        let mut user = UserModel::from_model(model);
+        user.insert_rows(0, 3, 2).expect("insert rows");
+        user.set_parser_tables(std::collections::HashMap::new());
+        user.undo().expect("undo");
+        user.set_parser_tables(price_tables_at("C5:C7"));
+        assert_eq!(user.get_model()._get_formula("E1"), "=SUM(Sales[Price])+B1");
+        assert_eq!(user.get_model()._get_text("E1"), "301");
     }
 }

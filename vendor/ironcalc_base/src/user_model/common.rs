@@ -1146,12 +1146,15 @@ impl<'a> UserModel<'a> {
                 if !holds_one {
                     continue;
                 }
-                if let Some(formula) = self.model.get_cell_formula(sheet, row, column)? {
+                let stored = cell
+                    .get_formula()
+                    .and_then(|f| worksheet.shared_formulas.get(f as usize));
+                if let Some(formula) = stored {
                     formulas.push(KeptFormula {
                         sheet,
                         row,
                         column,
-                        formula,
+                        formula: formula.clone(),
                     });
                 }
             }
@@ -1159,13 +1162,14 @@ impl<'a> UserModel<'a> {
         Ok((!formulas.is_empty()).then_some(Diff::RestoreFormulas { formulas }))
     }
 
-    // Writes each kept formula back into its cell, which keeps its style and kind.
+    // Writes each kept formula back into its cell, which keeps its style and kind. It is
+    // stored as it was, not read again: a table the edit dropped may only come back to the
+    // parser once the whole step is undone.
     pub(crate) fn restore_formulas(&mut self, formulas: &[KeptFormula]) -> Result<(), String> {
         for kept in formulas {
-            let body = kept.formula.strip_prefix('=').unwrap_or(&kept.formula);
-            let (index, _) = self
+            let index = self
                 .model
-                .store_formula(kept.sheet, kept.row, kept.column, body)?;
+                .store_internal_formula(kept.sheet, &kept.formula)?;
             if let Some(cell) = self
                 .model
                 .workbook
