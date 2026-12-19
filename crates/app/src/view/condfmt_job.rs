@@ -69,25 +69,26 @@ pub(super) struct Working {
 }
 
 // The steps of a background rule edit: nothing is written once it is cancelled, and a cancel
-// that arrives while it writes, or a write that fails partway, takes the step back.
+// that arrives while it writes, or a write that fails partway, takes the step back. The write
+// gets `cancelled` too, so its loops over the sheet's rules stop at a cancel.
 pub(super) fn apply(
     workbook: &mut Workbook,
     cancelled: impl Fn() -> bool,
-    write: impl FnOnce(&mut Workbook) -> Result<Written, EngineError>,
+    write: impl FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError>,
 ) -> (Outcome, Result<(), EngineError>) {
     if cancelled() {
         return (Outcome::Cancelled, Ok(()));
     }
     let depth = workbook.undo_depth();
-    let written = write(workbook);
-    let stopped = cancelled();
+    let written = write(workbook, &cancelled);
+    let stopped = matches!(written, Err(EngineError::Cancelled)) || cancelled();
     let undone = if stopped || written.is_err() {
         workbook.take_back_past(depth)
     } else {
         Ok(())
     };
     match (written, undone) {
-        (Ok(_), Ok(())) if stopped => (Outcome::Cancelled, Ok(())),
+        (Ok(_) | Err(EngineError::Cancelled), Ok(())) if stopped => (Outcome::Cancelled, Ok(())),
         (Ok(written), Ok(())) => (Outcome::Written(written), Ok(())),
         (Err(error), Ok(())) | (_, Err(error)) => (Outcome::Failed, Err(error)),
     }
@@ -98,7 +99,9 @@ pub(super) fn apply(
 pub(super) fn edit(
     slot: Slot,
     stop: Arc<AtomicBool>,
-    write: impl FnOnce(&mut Workbook) -> Result<Written, EngineError> + Send + 'static,
+    write: impl FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError>
+    + Send
+    + 'static,
 ) -> impl FnOnce(&mut Workbook) -> Result<(), EngineError> + Send + 'static {
     move |workbook| {
         let (outcome, result) = apply(workbook, || stop.load(Ordering::Relaxed), write);
@@ -133,7 +136,9 @@ impl Workspace {
     pub(super) fn start_condfmt_job(
         &mut self,
         command: Command,
-        write: impl FnOnce(&mut Workbook) -> Result<Written, EngineError> + Send + 'static,
+        write: impl FnOnce(&mut Workbook, &dyn Fn() -> bool) -> Result<Written, EngineError>
+        + Send
+        + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -202,6 +207,7 @@ impl Workspace {
             }
             // The read ends its own pill when it returns.
             CondFmt::Reading(reading) if reading.origin.document == id => {
+                reading.cancel.store(true, Ordering::Relaxed);
                 self.condfmt = CondFmt::Idle;
             }
             _ => {}
@@ -224,7 +230,7 @@ mod tests {
     #[test]
     fn a_write_that_ends_uncancelled_reports_what_it_wrote() {
         let mut book = Workbook::new_empty().unwrap();
-        let (outcome, result) = apply(&mut book, || false, |_| written(RuleAdded::Added));
+        let (outcome, result) = apply(&mut book, || false, |_, _| written(RuleAdded::Added));
         assert_eq!(outcome, Outcome::Written(Written::Rule(RuleAdded::Added)));
         assert!(result.is_ok());
     }
@@ -236,7 +242,7 @@ mod tests {
         let (outcome, result) = apply(
             &mut book,
             || true,
-            |_| {
+            |_, _| {
                 ran.set(true);
                 written(RuleAdded::Added)
             },
@@ -255,7 +261,26 @@ mod tests {
                 calls.set(calls.get() + 1);
                 calls.get() > 1
             },
-            |_| written(RuleAdded::Added),
+            |_, _| written(RuleAdded::Added),
+        );
+        assert_eq!(outcome, Outcome::Cancelled);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_write_that_stops_at_the_cancel_it_was_given_reports_cancelled() {
+        let mut book = Workbook::new_empty().unwrap();
+        let calls = Cell::new(0);
+        let (outcome, result) = apply(
+            &mut book,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+            |_, cancelled| {
+                assert!(cancelled());
+                Err(EngineError::Cancelled)
+            },
         );
         assert_eq!(outcome, Outcome::Cancelled);
         assert!(result.is_ok());
@@ -267,7 +292,7 @@ mod tests {
         let (outcome, result) = apply(
             &mut book,
             || false,
-            |_| Err(EngineError::UnknownSheet(zenkai_types::SheetId(9))),
+            |_, _| Err(EngineError::UnknownSheet(zenkai_types::SheetId(9))),
         );
         assert_eq!(outcome, Outcome::Failed);
         assert!(matches!(result, Err(EngineError::UnknownSheet(_))));

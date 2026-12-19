@@ -4,7 +4,7 @@ use std::io::{Read, Seek};
 use crate::ReadError;
 use crate::links::SheetLinks;
 use crate::package::Package;
-use crate::shared_strings::{SHARED_STRINGS_PART, SST_HEAD_BYTES, sst_root};
+use crate::shared_strings::{SST_HEAD_BYTES, sst_root};
 use crate::stream::{Budgets, CHUNK_BYTES, CompressedMeter};
 use crate::styles_part::StyleCounts;
 
@@ -62,23 +62,26 @@ pub enum SharedStrings {
     Unaligned,
 }
 
+// `name` is the entry holding `SHARED_STRINGS_PART`, which the importer reads whatever the
+// relationships say, under whatever spelling the archive keeps it.
 pub(crate) fn shared_strings_layout<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    name: &str,
     meter: &CompressedMeter,
     budgets: &Budgets,
     package: &Package,
     imported: usize,
 ) -> Result<SharedStrings, ReadError> {
-    let exists = archive.by_name(SHARED_STRINGS_PART).is_ok();
+    let exists = archive.by_name(name).is_ok();
     match package.shared_strings.as_deref() {
         None if !exists => return Ok(SharedStrings::Absent),
-        Some(SHARED_STRINGS_PART) if exists => {}
+        Some(named) if exists && named == name => {}
         _ => return Ok(SharedStrings::Unaligned),
     }
     let entry = archive
-        .by_name(SHARED_STRINGS_PART)
+        .by_name(name)
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;
-    let mut guard = budgets.stream_reread(entry, meter, SHARED_STRINGS_PART);
+    let mut guard = budgets.stream_reread(entry, meter, name);
     let mut scan = StringScan::default();
     let mut chunk = [0u8; CHUNK_BYTES];
     loop {

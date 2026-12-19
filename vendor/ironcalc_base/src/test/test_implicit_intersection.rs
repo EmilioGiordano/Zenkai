@@ -88,3 +88,84 @@ fn scalar_context_unwraps_1x1_array_from_offset_for_dependents() {
     assert_eq!(model._get_text("C1"), "31".to_string());
     assert_eq!(model._get_text("D1"), "30".to_string());
 }
+
+#[test]
+fn cell_on_another_sheet() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("Sheet2!B2", "42");
+
+    model._set("A1", "=@INDIRECT(\"Sheet2!B2\")");
+    model._set("A2", "=@INDIRECT(\"Sheet2!R2C2\",FALSE)");
+    model._set("A3", "=@INDIRECT(\"Sheet2!B2\")+0");
+    model._set("A4", "=@Sheet2!B2");
+    model._set("A5", "=SUM(INDIRECT(\"Sheet2!B1:B5\"))");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), *"42");
+    assert_eq!(model._get_text("A2"), *"42");
+    assert_eq!(model._get_text("A3"), *"42");
+    assert_eq!(model._get_text("A4"), *"42");
+    assert_eq!(model._get_text("A5"), *"42");
+}
+
+#[test]
+fn range_on_another_sheet() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("E2", "5");
+    model._set("Sheet2!A1", "1");
+    model._set("Sheet2!A2", "2");
+    model._set("Sheet2!A3", "3");
+    model._set("Sheet2!B5", "20");
+    model._set("Sheet2!C5", "30");
+    model._set("Sheet2!D5", "40");
+    // The formula cell's row and column pick the cell, as on its own sheet
+    model._set("C2", "=@Sheet2!A1:A3");
+    model._set("C3", "=@INDIRECT(\"Sheet2!A1:A3\")+0");
+    model._set("C1", "=@Sheet2!B5:D5");
+    model._set("D7", "=@OFFSET(Sheet2!A5,0,1,1,3)");
+    model._set("C9", "=@Sheet2!A1:A3");
+    model._set("F9", "=@Sheet2!B5:D5");
+    model._set("Sheet2!D2", "=@Sheet1!E1:E3");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("C2"), *"2");
+    assert_eq!(model._get_text("C3"), *"3");
+    assert_eq!(model._get_text("C1"), *"30");
+    assert_eq!(model._get_text("D7"), *"40");
+    assert_eq!(model._get_text("C9"), *"#VALUE!");
+    assert_eq!(model._get_text("F9"), *"#VALUE!");
+    assert_eq!(model._get_text("Sheet2!D2"), *"5");
+}
+
+#[test]
+fn range_on_the_same_sheet() {
+    let mut model = new_empty_model();
+    model.add_sheet("Sheet2").unwrap();
+    model._set("A1", "1");
+    model._set("A2", "2");
+    model._set("A3", "3");
+    model._set("B5", "20");
+    model._set("C5", "30");
+    model._set("E1", "7");
+    model._set("Sheet2!A2", "200");
+
+    model._set("C2", "=@A1:A3");
+    model._set("C1", "=@B5:C5");
+    model._set("C9", "=@A1:A3");
+    model._set("D3", "=@A1:B3");
+    model._set("G9", "=@INDIRECT(\"E1\")");
+    model._set("Sheet2!C2", "=@A1:A3");
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("C2"), *"2");
+    assert_eq!(model._get_text("C1"), *"30");
+    assert_eq!(model._get_text("C9"), *"#VALUE!");
+    assert_eq!(model._get_text("D3"), *"#VALUE!");
+    assert_eq!(model._get_text("G9"), *"7");
+    assert_eq!(model._get_text("Sheet2!C2"), *"200");
+}

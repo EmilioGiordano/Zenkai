@@ -44,7 +44,7 @@ fn test_cell_get_type() {
 }
 
 #[test]
-fn cell_is_always_dynamic() {
+fn cell_is_a_plain_formula() {
     let mut model = new_empty_model();
     model._set("A1", "42");
     model._set("B1", "=CELL(\"address\", A1)");
@@ -56,7 +56,7 @@ fn cell_is_always_dynamic() {
         .get(1, 2)
         .unwrap()
         .clone();
-    assert!(b1_cell.dynamic_range().is_some());
+    assert!(b1_cell.dynamic_range().is_none());
     assert!(matches!(
         b1_cell.formula_value(),
         Some(FormulaValue::Text(v)) if v == "$A$1"
@@ -67,7 +67,7 @@ fn cell_is_always_dynamic() {
         .get(2, 2)
         .unwrap()
         .clone();
-    assert!(b2_cell.dynamic_range().is_some());
+    assert!(b2_cell.dynamic_range().is_none());
     assert!(matches!(
         b2_cell.formula_value(),
         Some(FormulaValue::Number(v)) if *v == 0.0

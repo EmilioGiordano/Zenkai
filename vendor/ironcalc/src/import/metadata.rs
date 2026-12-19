@@ -20,8 +20,9 @@ struct CoreData {
 
 fn load_core<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    path: &str,
 ) -> Result<CoreData, XlsxError> {
-    let mut file = archive.by_name("docProps/core.xml")?;
+    let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let doc = roxmltree::Document::parse(&text)?;
@@ -47,8 +48,9 @@ fn load_core<R: Read + std::io::Seek>(
 
 fn load_app<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    path: &str,
 ) -> Result<AppData, XlsxError> {
-    let mut file = archive.by_name("docProps/app.xml")?;
+    let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let doc = roxmltree::Document::parse(&text)?;
@@ -67,9 +69,11 @@ fn load_app<R: Read + std::io::Seek>(
 
 pub(super) fn load_metadata<R: Read + std::io::Seek>(
     archive: &mut zip::read::ZipArchive<R>,
+    app_path: &str,
+    core_path: &str,
 ) -> Result<Metadata, XlsxError> {
-    let app_data = load_app(archive)?;
-    let core_data = load_core(archive)?;
+    let app_data = load_app(archive, app_path)?;
+    let core_data = load_core(archive, core_path)?;
     Ok(Metadata {
         application: app_data.application,
         app_version: app_data.app_version,
