@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.3]
 
+- Cell borders are drawn in the colour the file gives them, one per side, and the Red Border
+  preset of conditional formatting draws a red border instead of one in the text colour; a
+  border without a colour keeps following the theme
+  ([#443](https://github.com/EmilioGiordano/Zenkai/issues/443)).
 - The context menus gain Excel's entries: Format cells… (Ctrl+1) in the cell, row header
   and column header menus, and Move or copy… in the sheet tab menu with a Move or Copy
   dialog. The dialog moves the active sheet before a chosen sheet or to the end, or copies
