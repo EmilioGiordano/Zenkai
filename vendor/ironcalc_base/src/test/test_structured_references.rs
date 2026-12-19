@@ -205,6 +205,18 @@ fn renaming_the_sheet_of_the_table_keeps_structured_references() {
     assert_pairs_agree(&stored, 0, 0, "renamed and stored");
 }
 
+// The table stays with its sheet, so the copy reads its own cells, as it did before.
+#[test]
+fn a_duplicated_sheet_reads_its_own_cells() {
+    let mut model = sales_model();
+    model.duplicate_sheet(0).unwrap();
+    model.set_user_input(1, 2, 2, "20".to_string()).unwrap();
+    model.evaluate();
+    assert_eq!(model._get_text_at(0, 1, 4), "36");
+    assert_eq!(model._get_text_at(1, 1, 4), "46");
+    assert_pairs_agree(&model, 1, 0, "duplicated");
+}
+
 #[test]
 fn a_structured_reference_into_a_deleted_sheet_is_a_ref_error() {
     let mut model = sales_model();
