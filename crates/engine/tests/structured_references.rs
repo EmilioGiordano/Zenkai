@@ -323,7 +323,7 @@ fn fast_reader_saves_a_reference_to_missing_totals_as_written() {
         assert!(element.contains("#REF!"), "{element}");
     }
 
-    let mut reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
+    let reopened = open_xlsx_with(&saved, XlsxReader::Fast).unwrap().workbook;
     for (cell, formula) in typed {
         assert_eq!(reopened.input(SHEET, at(cell)), format!("={formula}"));
         assert_eq!(reopened.cell(SHEET, at(cell)).text, "#REF!", "{cell}");
