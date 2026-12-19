@@ -5,8 +5,10 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use rust_xlsxwriter::{Formula, Table, TableColumn, Workbook as Source};
-use zenkai_engine::{Engine, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx};
-use zenkai_types::{CellPos, SheetId};
+use zenkai_engine::{
+    Blanks, Engine, Orientation, PasteContent, SaveTarget, XlsxReader, open_xlsx_with, save_xlsx,
+};
+use zenkai_types::{CellPos, Range, SheetId};
 
 const SHEET: SheetId = SheetId(0);
 
@@ -230,4 +232,31 @@ fn fast_reader_saves_ranges_once_the_table_is_dropped() {
 #[test]
 fn ironcalc_reader_saves_ranges_once_the_table_is_dropped() {
     a_save_without_the_table_writes_ranges(XlsxReader::IronCalc);
+}
+
+// Deliberate: as in Excel, a transposed column of the table still names the table, while
+// [#This Row] moves with the transposed cell and is pasted as the range it reads.
+#[test]
+fn a_transposed_paste_keeps_only_references_that_stay_put() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("table.xlsx");
+    table_book(&path, "Tbl1");
+    let mut book = open_xlsx_with(&path, XlsxReader::Fast).unwrap().workbook;
+    book.set_input(SHEET, at("G3"), "=Tbl1[[#This Row],[Qty]]*2")
+        .unwrap();
+    for (from, to) in [("D1", "D8"), ("G3", "G8")] {
+        let copied = book.copy(SHEET, Range::single(at(from))).unwrap();
+        book.paste_special(
+            SHEET,
+            Range::single(at(to)),
+            &copied,
+            PasteContent::All,
+            Orientation::Transposed,
+            Blanks::Paste,
+        )
+        .unwrap();
+    }
+    assert_eq!(book.input(SHEET, at("D8")), "=SUM(Tbl1[Qty])");
+    let this_row = book.input(SHEET, at("G8"));
+    assert!(!this_row.contains("Tbl1["), "{this_row}");
 }
