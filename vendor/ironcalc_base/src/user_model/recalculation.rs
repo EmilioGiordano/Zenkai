@@ -7,7 +7,7 @@ use crate::{
     },
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Edits {
     pub(crate) cells: Vec<(u32, i32, i32)>,
     // Hiding or showing a row changes no cell, only what SUBTOTAL gives over its sheet, so
@@ -15,6 +15,7 @@ pub(crate) struct Edits {
     pub(crate) sheets_with_rows_shown_or_hidden: Vec<u32>,
 }
 
+#[derive(Clone)]
 pub(crate) enum PendingRecalculation {
     Cells(Edits),
     // The edits, and every conditional formatting rule: rules were added, removed or
@@ -26,6 +27,24 @@ pub(crate) enum PendingRecalculation {
 impl PendingRecalculation {
     pub(crate) fn nothing() -> PendingRecalculation {
         PendingRecalculation::Cells(Edits::default())
+    }
+
+    pub(crate) fn is_nothing(&self) -> bool {
+        matches!(
+            self,
+            PendingRecalculation::Cells(edits)
+                if edits.cells.is_empty() && edits.sheets_with_rows_shown_or_hidden.is_empty()
+        )
+    }
+
+    // No cell value can differ from what the last evaluation left: only rules may be pending.
+    pub(crate) fn changes_no_cell(&self) -> bool {
+        match self {
+            PendingRecalculation::Cells(edits) | PendingRecalculation::CellsAndRules(edits) => {
+                edits.cells.is_empty() && edits.sheets_with_rows_shown_or_hidden.is_empty()
+            }
+            PendingRecalculation::Workbook => false,
+        }
     }
 
     fn edits_mut(&mut self) -> Option<&mut Edits> {
@@ -44,6 +63,12 @@ impl PendingRecalculation {
     fn add_rules(&mut self) {
         if let PendingRecalculation::Cells(edits) = self {
             *self = PendingRecalculation::CellsAndRules(std::mem::take(edits));
+        }
+    }
+
+    pub(crate) fn add_cells(&mut self, edited: Vec<(u32, i32, i32)>) {
+        if let Some(cells) = self.cells_mut() {
+            cells.extend(edited);
         }
     }
 

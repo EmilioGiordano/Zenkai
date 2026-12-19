@@ -14,6 +14,7 @@ use ironcalc::base::types::{
 
 use crate::error::EngineError;
 use crate::row_split::{Formulas, over_formulas, over_rows};
+use crate::sheet_notes::Notes;
 use crate::sheet_settings::SheetSettings;
 
 // Rows are compared in blocks this tall, so a save can tell which rows changed.
@@ -34,6 +35,9 @@ pub(crate) struct SheetPrint {
     dynamic_arrays: DynamicArrays,
     // Kept out of the hash: an insert undone before a save leaves the part as it was.
     moves: u64,
+    // Where the sheet's notes stand (`Notes::print`), so a save writes their parts again
+    // only when the file holds them elsewhere.
+    notes: Option<u64>,
 }
 
 // What IronCalc's `Worksheet::dimension` reports, found in the pass that hashes the rows
@@ -116,6 +120,10 @@ impl SheetPrint {
     // holds beyond the model (validations, hyperlinks, drawings) and a copy would keep.
     pub(crate) fn moved_since(&self, saved: &SheetPrint) -> bool {
         self.moves != saved.moves
+    }
+
+    pub(crate) fn notes_moved_since(&self, saved: &SheetPrint) -> bool {
+        self.notes != saved.notes
     }
 
     pub(crate) fn row_blocks(&self) -> Option<&[u64]> {
@@ -226,6 +234,7 @@ fn row_style_hash(row: &Row) -> u64 {
     let Row {
         r,
         height,
+        has_height,
         custom_format,
         custom_height,
         s,
@@ -233,7 +242,17 @@ fn row_style_hash(row: &Row) -> u64 {
     } = row;
     let mut hasher = DefaultHasher::new();
     "row style".hash(&mut hasher);
-    (r, height.to_bits(), custom_format, custom_height, s, hidden).hash(&mut hasher);
+    // The export writes no height for a row without one, so its stand-in does not count.
+    (
+        r,
+        has_height.then(|| height.to_bits()),
+        has_height,
+        custom_format,
+        custom_height,
+        s,
+        hidden,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -422,6 +441,9 @@ pub(crate) fn sheet_print(
         bounds: used_bounds(row_reach, column_reach),
         dynamic_arrays,
         moves,
+        notes: settings
+            .and_then(|settings| settings.elements.notes())
+            .map(Notes::print),
     })
 }
 
@@ -590,6 +612,7 @@ mod tests {
         tall.workbook.worksheets[0].rows.push(Row {
             r: 20,
             height: 30.0,
+            has_height: true,
             custom_format: false,
             custom_height: true,
             s: 0,
@@ -604,6 +627,29 @@ mod tests {
             .merge_cells
             .push("A1:B1".to_string());
         assert!(!print(&merged, 0).same_frame(&before));
+    }
+
+    #[test]
+    fn the_height_of_a_row_without_one_is_not_part_of_the_print() {
+        let entry = |height, has_height| Row {
+            r: 20,
+            height,
+            has_height,
+            custom_format: false,
+            custom_height: false,
+            s: 0,
+            hidden: true,
+        };
+        let printed = |entry: Row| {
+            let mut book = model();
+            book.workbook.worksheets[0].rows.push(entry);
+            print(&book, 0)
+        };
+        let imported = printed(entry(14.5, false));
+        assert!(!changed(&imported, &printed(entry(16.0, false))));
+        let written = printed(entry(14.5, true));
+        assert!(changed(&written, &printed(entry(16.0, true))));
+        assert!(changed(&imported, &written));
     }
 
     #[test]

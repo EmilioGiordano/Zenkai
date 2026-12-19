@@ -3,9 +3,9 @@ use zenkai_grid::{
     Cancel, ConfirmDown, ConfirmInSelection, ConfirmLeft, ConfirmRight, ConfirmUp, CycleReference,
     DeleteBackward, DeleteForward, EditCell, InsertLineBreak, JumpDown, JumpLeft, JumpRight,
     JumpSelectDown, JumpSelectLeft, JumpSelectRight, JumpSelectUp, JumpUp, MoveDown, MoveLeft,
-    MoveRight, MoveUp, PageDown, PageUp, RowStart, SelectAll, SelectColumn, SelectDown, SelectLeft,
-    SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart, SelectSheetEnd,
-    SelectSheetStart, SelectUp, SheetEnd, SheetStart,
+    MoveRight, MoveUp, PageDown, PageUp, RowStart, ScrollToActive, SelectAll, SelectColumn,
+    SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectRow, SelectRowStart,
+    SelectSheetEnd, SelectSheetStart, SelectUp, SheetEnd, SheetStart,
 };
 
 use super::chord::Chord;
@@ -77,6 +77,7 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", Cancel, GRID),
         bind("delete", DeleteForward, GRID),
         bind("backspace", DeleteBackward, GRID),
+        bind("ctrl-backspace", ScrollToActive, GRID),
         bind("ctrl-n", NewWorkbook, CONTEXT),
         bind("ctrl-o", Open, CONTEXT),
         bind("ctrl-s", Save, CONTEXT),
@@ -454,7 +455,17 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-shift-t", ReopenClosedDocument, CONTEXT),
         bind("ctrl-alt-b", ToggleSidebar, CONTEXT),
         bind("ctrl-e", SearchFiles, CONTEXT),
-        bind("f6", FocusSidebar, CONTEXT),
+        bind("f6", FocusNextPane, CONTEXT),
+        bind("shift-f6", FocusPreviousPane, CONTEXT),
+        bind("escape", LeavePane, Some("PaneStop")),
+        bind("tab", NextPaneControl, Some("PaneStop")),
+        bind("shift-tab", PreviousPaneControl, Some("PaneStop")),
+        bind("tab", NextPaneControl, Some("Sidebar")),
+        bind("shift-tab", PreviousPaneControl, Some("Sidebar")),
+        bind("tab", NextPaneControl, Some("AgentChat")),
+        bind("shift-tab", PreviousPaneControl, Some("AgentChat")),
+        bind("left", PreviousSheet, Some("SheetTabs")),
+        bind("right", NextSheet, Some("SheetTabs")),
         bind("ctrl-alt-r", RenameSpace, CONTEXT),
         bind("ctrl-alt-k", CycleSpaceColor, CONTEXT),
         bind("ctrl-alt-shift-k", CustomizeSpace, CONTEXT),
@@ -527,6 +538,21 @@ pub fn defaults() -> Vec<Binding> {
         bind("escape", CancelUnhide, Some("UnhideDialog")),
         bind("tab", FocusNextControl, Some("UnhideDialog")),
         bind("shift-tab", FocusPreviousControl, Some("UnhideDialog")),
+        bind("up", MoveCopyUp, Some("MoveOrCopyList")),
+        bind("down", MoveCopyDown, Some("MoveOrCopyList")),
+        bind("home", MoveCopyFirst, Some("MoveOrCopyList")),
+        bind("end", MoveCopyLast, Some("MoveOrCopyList")),
+        bind("pageup", MoveCopyPageUp, Some("MoveOrCopyList")),
+        bind("pagedown", MoveCopyPageDown, Some("MoveOrCopyList")),
+        bind(
+            "enter",
+            ConfirmMoveOrCopy,
+            Some("MoveOrCopyDialog && !MoveOrCopyButton"),
+        ),
+        bind("space", ToggleMoveCopy, Some("MoveOrCopyCheck")),
+        bind("escape", CloseMoveOrCopy, Some("MoveOrCopyDialog")),
+        bind("tab", FocusNextControl, Some("MoveOrCopyDialog")),
+        bind("shift-tab", FocusPreviousControl, Some("MoveOrCopyDialog")),
         bind("ctrl-g", GoTo, CONTEXT),
         bind("enter", ConfirmCsvImport, Some("CsvPreview && !CsvControl")),
         bind("escape", CancelCsvImport, Some("CsvPreview")),
@@ -562,6 +588,8 @@ pub fn defaults() -> Vec<Binding> {
         bind("ctrl-:", InsertTime, CONTEXT),
         bind("escape", CloseGoTo, Some("NameBox")),
         bind("escape", CloseFind, Some("FindBar")),
+        bind("tab", FocusNextControl, Some("FindBar")),
+        bind("shift-tab", FocusPreviousControl, Some("FindBar")),
         bind("escape", CancelFormulaBar, Some("FormulaBar")),
         bind("escape", ClosePalette, Some("Palette")),
         bind("escape", CancelThemePicker, Some("ThemePicker")),
@@ -745,12 +773,28 @@ pub fn defaults() -> Vec<Binding> {
     macos_defaults().into_iter().chain(defaults).collect()
 }
 
-// Excel for Mac turns the filter on and off with Cmd+Shift+F.
 fn macos_defaults() -> Vec<Binding> {
     if cfg!(target_os = "macos") {
-        bind("cmd-shift-f", ToggleAutoFilter, GRID)
-            .into_iter()
-            .collect()
+        [
+            bind("cmd-c", Copy, CONTEXT),
+            bind("cmd-x", Cut, CONTEXT),
+            bind("cmd-v", Paste, CONTEXT),
+            bind("cmd-z", Undo, CONTEXT),
+            bind("cmd-y", Redo, CONTEXT),
+            bind("cmd-n", NewWorkbook, CONTEXT),
+            bind("cmd-o", Open, CONTEXT),
+            bind("cmd-s", Save, CONTEXT),
+            bind("cmd-shift-s", SaveAs, CONTEXT),
+            bind("cmd-a", SelectAll, GRID),
+            bind("cmd-f", Find, CONTEXT),
+            bind("cmd-b", ToggleBold, CONTEXT),
+            bind("cmd-i", ToggleItalic, CONTEXT),
+            bind("cmd-u", ToggleUnderline, CONTEXT),
+            bind("cmd-shift-f", ToggleAutoFilter, GRID),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     } else {
         Vec::new()
     }
@@ -784,18 +828,74 @@ mod tests {
     #[test]
     fn every_default_shortcut_parses() {
         // The Alt keys of the CSV preview come after the marker, as only some systems have them.
-        let written = include_str!("defaults.rs")
+        let source = include_str!("defaults.rs");
+        let before_csv_preview = source
             .split("// Excel for Mac has no Alt keys")
             .next()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let written = before_csv_preview
             .lines()
             .take_while(|line| !line.starts_with("fn macos_defaults"))
             .filter(|line| line.starts_with("        bind("))
             .count();
+        let written_macos = before_csv_preview
+            .lines()
+            .skip_while(|line| !line.starts_with("fn macos_defaults"))
+            .filter(|line| line.starts_with("            bind(\"cmd-"))
+            .count();
+        let expected_macos = if cfg!(target_os = "macos") {
+            written_macos
+        } else {
+            0
+        };
         assert_eq!(
             defaults().len(),
-            written + macos_defaults().len() + csv_preview_mnemonics().len()
+            written + expected_macos + csv_preview_mnemonics().len()
         );
+    }
+
+    #[test]
+    fn the_macos_shortcuts_parse_and_have_no_duplicate_chord() {
+        let source = include_str!("defaults.rs");
+        let macos = source
+            .split("fn macos_defaults")
+            .nth(1)
+            .unwrap_or_default()
+            .split("// Excel for Mac has no Alt keys")
+            .next()
+            .unwrap_or_default();
+        let mut chords = Vec::new();
+        let mut written = Vec::new();
+        for line in macos.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("bind(\"") else {
+                continue;
+            };
+            let Some(chord) = rest.split('"').next() else {
+                continue;
+            };
+            written.push(chord.to_string());
+            let parsed = Chord::parse(chord)
+                .or_else(|_| Chord::parse(&chord.replacen("cmd", "platform", 1)));
+            let Ok(parsed) = parsed else {
+                panic!("{chord} does not parse");
+            };
+            chords.push(parsed.as_str().to_string());
+        }
+        let mut sorted = chords.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), chords.len(), "a macOS chord is bound twice");
+        assert!(written.iter().any(|chord| chord.as_str() == "cmd-s"));
+        assert!(written.iter().any(|chord| chord.as_str() == "cmd-shift-s"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(macos_defaults().len(), chords.len());
+            let mut bound: Vec<String> = macos_defaults()
+                .into_iter()
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect();
+            bound.sort();
+            assert_eq!(bound, sorted);
+        }
     }
 
     #[test]
@@ -898,6 +998,58 @@ mod tests {
         assert_eq!(
             action_in("ctrl-0", "WhatsNew"),
             Some(<ResetDocumentZoom as Action>::name_for_type())
+        );
+    }
+
+    #[test]
+    fn f6_and_shift_f6_cycle_the_panes_and_the_old_sidebar_command_is_gone() {
+        assert_eq!(
+            bound_to("f6", "Workspace"),
+            Some(<FocusNextPane as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("shift-f6", "Workspace"),
+            Some(<FocusPreviousPane as Action>::name_for_type())
+        );
+        assert!(
+            defaults()
+                .iter()
+                .all(|binding| binding.action.name() != "zenkai::FocusSidebar")
+        );
+    }
+
+    #[test]
+    fn the_pane_stops_have_escape_and_tab_and_the_sheet_tabs_have_left_and_right() {
+        let pane_stop = [
+            ("escape", <LeavePane as Action>::name_for_type()),
+            ("tab", <NextPaneControl as Action>::name_for_type()),
+            (
+                "shift-tab",
+                <PreviousPaneControl as Action>::name_for_type(),
+            ),
+        ];
+        for (chord, action) in pane_stop {
+            assert_eq!(bound_to(chord, "PaneStop"), Some(action), "{chord}");
+        }
+        for context in ["Sidebar", "AgentChat"] {
+            assert_eq!(
+                bound_to("tab", context),
+                Some(<NextPaneControl as Action>::name_for_type()),
+                "{context}"
+            );
+            assert_eq!(
+                bound_to("shift-tab", context),
+                Some(<PreviousPaneControl as Action>::name_for_type()),
+                "{context}"
+            );
+        }
+        assert_eq!(
+            bound_to("left", "SheetTabs"),
+            Some(<PreviousSheet as Action>::name_for_type())
+        );
+        assert_eq!(
+            bound_to("right", "SheetTabs"),
+            Some(<NextSheet as Action>::name_for_type())
         );
     }
 
@@ -1180,14 +1332,12 @@ mod tests {
 
     #[test]
     fn macos_turns_the_filter_on_with_cmd_shift_f() {
-        let bindings: Vec<Binding> = bind("cmd-shift-f", ToggleAutoFilter, GRID)
-            .into_iter()
-            .collect();
-        assert_eq!(bindings.len(), 1);
-        assert_eq!(
-            macos_defaults().len(),
-            usize::from(cfg!(target_os = "macos"))
-        );
+        let expected = if cfg!(target_os = "macos") {
+            Some(<ToggleAutoFilter as Action>::name_for_type())
+        } else {
+            None
+        };
+        assert_eq!(bound_to("cmd-shift-f", "Grid"), expected);
     }
 
     #[test]
@@ -1312,6 +1462,7 @@ mod tests {
             <FillDownToData as Action>::name_for_type(),
             <HideSheet as Action>::name_for_type(),
             <UnhideSheet as Action>::name_for_type(),
+            <MoveOrCopySheet as Action>::name_for_type(),
         ] {
             assert!(
                 !defaults()
@@ -1365,6 +1516,28 @@ mod tests {
         assert!(
             names(Some("UnhideDialog && !UnhideButton"))
                 .contains(&<ConfirmUnhide as Action>::name_for_type())
+        );
+        let list = names(Some("MoveOrCopyList"));
+        for action in [
+            <MoveCopyUp as Action>::name_for_type(),
+            <MoveCopyDown as Action>::name_for_type(),
+            <MoveCopyFirst as Action>::name_for_type(),
+            <MoveCopyLast as Action>::name_for_type(),
+            <MoveCopyPageUp as Action>::name_for_type(),
+            <MoveCopyPageDown as Action>::name_for_type(),
+        ] {
+            assert!(list.contains(&action), "the list lacks {action}");
+        }
+        assert!(
+            names(Some("MoveOrCopyCheck")).contains(&<ToggleMoveCopy as Action>::name_for_type())
+        );
+        let move_copy = names(Some("MoveOrCopyDialog"));
+        assert!(move_copy.contains(&<CloseMoveOrCopy as Action>::name_for_type()));
+        assert!(move_copy.contains(&<FocusNextControl as Action>::name_for_type()));
+        assert!(move_copy.contains(&<FocusPreviousControl as Action>::name_for_type()));
+        assert!(
+            names(Some("MoveOrCopyDialog && !MoveOrCopyButton"))
+                .contains(&<ConfirmMoveOrCopy as Action>::name_for_type())
         );
     }
 
@@ -2210,6 +2383,63 @@ mod tests {
                 "Workspace && FillingSeries",
                 <CancelFillSeries as Action>::name_for_type(),
                 &["escape"],
+            ),
+        ];
+        for (context, action, keys) in cases {
+            assert_eq!(chords(context, action), keys, "{action} in {context}");
+        }
+    }
+
+    #[test]
+    fn the_find_bar_keeps_its_two_shortcuts_and_adds_only_escape_and_tab() {
+        let chords = |context: &str, action: &'static str| -> Vec<String> {
+            defaults()
+                .into_iter()
+                .filter(|binding| {
+                    binding.context == Some(context)
+                        && binding.action.name() == action
+                        && !binding.chord.as_str().starts_with("cmd-")
+                })
+                .map(|binding| binding.chord.as_str().to_string())
+                .collect()
+        };
+        for action in [
+            <FindNext as Action>::name_for_type(),
+            <FindPrevious as Action>::name_for_type(),
+            <ReplaceMatch as Action>::name_for_type(),
+            <ReplaceAllMatches as Action>::name_for_type(),
+            <FindAll as Action>::name_for_type(),
+            <ToggleFindOptions as Action>::name_for_type(),
+            <CancelFind as Action>::name_for_type(),
+        ] {
+            assert!(
+                !defaults()
+                    .iter()
+                    .any(|binding| binding.action.name() == action),
+                "{action}"
+            );
+        }
+        let cases: [(&str, &'static str, &[&str]); 5] = [
+            ("Workspace", <Find as Action>::name_for_type(), &["ctrl-f"]),
+            (
+                "Workspace",
+                <Replace as Action>::name_for_type(),
+                &["ctrl-h"],
+            ),
+            (
+                "FindBar",
+                <CloseFind as Action>::name_for_type(),
+                &["escape"],
+            ),
+            (
+                "FindBar",
+                <FocusNextControl as Action>::name_for_type(),
+                &["tab"],
+            ),
+            (
+                "FindBar",
+                <FocusPreviousControl as Action>::name_for_type(),
+                &["shift-tab"],
             ),
         ];
         for (context, action, keys) in cases {

@@ -194,11 +194,72 @@ fn row(r: i32, height: f64, hidden: bool) -> Row {
     Row {
         r,
         height,
+        has_height: true,
         custom_format: false,
         custom_height: true,
         s: 0,
         hidden,
     }
+}
+
+// As both readers make a row the file gives no `ht`.
+fn without_height(r: i32, hidden: bool) -> Row {
+    Row {
+        has_height: false,
+        custom_height: false,
+        ..row(r, 14.5, hidden)
+    }
+}
+
+#[test]
+fn showing_rows_takes_back_the_entries_hiding_gave_and_undo_and_redo_give_them_again() {
+    let mut model = new_empty_user_model();
+    model.set_rows_height(0, 4, 4, 62.5).unwrap();
+    let before = rows_of(&model);
+    let wanted = |hidden| [(2, hidden), (4, hidden), (6, hidden)];
+
+    model.set_scattered_rows_hidden(0, &wanted(true)).unwrap();
+    let hidden = rows_of(&model);
+    assert_eq!(hidden.len(), 3);
+    model.set_scattered_rows_hidden(0, &wanted(false)).unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), hidden);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model), before);
+
+    model.set_rows_hidden_in_bulk(0, 2, 6, true).unwrap();
+    model.set_rows_hidden_in_bulk(0, 2, 6, false).unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model).len(), 5);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model), before);
+}
+
+#[test]
+fn a_row_the_file_hides_without_a_height_has_no_entry_once_shown_and_one_with_a_height_keeps_it() {
+    let mut model = new_empty_user_model();
+    let file_rows = vec![
+        without_height(3, true),
+        Row {
+            has_height: true,
+            ..without_height(5, true)
+        },
+        without_height(8, true),
+        row(8, 30.0, false),
+    ];
+    model.model.workbook.worksheet_mut(0).unwrap().rows = file_rows.clone();
+
+    model
+        .set_scattered_rows_hidden(0, &[(3, false), (5, false), (8, false)])
+        .unwrap();
+    let shown = rows_of(&model);
+    let numbers: Vec<i32> = shown.iter().map(|entry| entry.r).collect();
+    assert_eq!(numbers, [5, 8, 8]);
+    assert!(!shown[0].hidden && !shown[1].hidden);
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), file_rows);
 }
 
 #[test]
@@ -520,4 +581,81 @@ fn clearing_row_styles_changes_only_each_rows_first_entry_and_undoes_exactly() {
     assert_eq!(rows_of(&model), before);
     model.redo().unwrap();
     assert_eq!(rows_of(&model)[0], row(3, 30.0, true));
+}
+
+#[test]
+fn a_fit_never_changes_a_custom_or_hidden_row_and_keeps_the_style_of_the_others() {
+    let mut model = new_empty_user_model();
+    let styled = Row {
+        r: 3,
+        height: 12.0,
+        has_height: true,
+        custom_format: true,
+        custom_height: false,
+        s: 1,
+        hidden: false,
+    };
+    let hidden = Row {
+        r: 2,
+        height: 12.0,
+        has_height: true,
+        custom_format: false,
+        custom_height: false,
+        s: 0,
+        hidden: true,
+    };
+    model.model.workbook.worksheet_mut(0).unwrap().rows =
+        vec![row(1, 10.0, false), hidden.clone(), styled.clone()];
+    let before = rows_of(&model);
+
+    model
+        .fit_row_heights(0, &[(1, 62.5), (2, 62.5), (3, 62.5), (4, 62.5)])
+        .unwrap();
+    let after = rows_of(&model);
+    assert_eq!(after.len(), 4);
+    assert_eq!(after[..2], before[..2]);
+    assert_eq!(
+        after[2],
+        Row {
+            height: 62.5 / 1.5625,
+            ..styled
+        }
+    );
+    assert_eq!(
+        after[3],
+        Row {
+            r: 4,
+            height: 62.5 / 1.5625,
+            has_height: true,
+            custom_format: false,
+            custom_height: false,
+            s: 0,
+            hidden: false,
+        }
+    );
+
+    model.undo().unwrap();
+    assert_eq!(rows_of(&model), before);
+    model.redo().unwrap();
+    assert_eq!(rows_of(&model), after);
+}
+
+#[test]
+fn entering_several_lines_grows_the_row_without_marking_it_set_by_hand() {
+    let mut model = new_empty_user_model();
+    model.set_user_input(0, 1, 1, "uno\ndos\ntres").unwrap();
+    let grown = model.get_row_height(0, 1).unwrap();
+    assert!(grown > 25.0);
+    assert!(!rows_of(&model)[0].custom_height);
+
+    model.set_rows_height(0, 2, 2, 25.0).unwrap();
+    model.set_user_input(0, 2, 1, "uno\ndos\ntres").unwrap();
+    assert_eq!(model.get_row_height(0, 2).unwrap(), 25.0);
+
+    for _ in 0..3 {
+        model.undo().unwrap();
+    }
+    assert_eq!(model.get_row_height(0, 1).unwrap(), 25.0);
+    model.redo().unwrap();
+    assert_eq!(model.get_row_height(0, 1).unwrap(), grown);
 }

@@ -28,6 +28,47 @@ PDFs from a development build, build the host and put the pinned DLL next to the
 powershell -File packaging\windows\fetch-pdfium.ps1 -Destination target\release
 ```
 
+## Build and run on Linux and macOS
+
+Requirements: rustup. The toolchain version is pinned in `rust-toolchain.toml` and installs
+itself on the first build. On Ubuntu/Debian, install a C toolchain and the GPUI system
+packages first:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+  libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+  libfontconfig1-dev libfreetype-dev libvulkan1
+```
+
+On macOS (Apple Silicon; official macOS builds target `arm64`), install Xcode with the Metal
+toolchain (`xcodebuild -downloadComponent MetalToolchain` if
+`xcrun -sdk macosx metal --version` fails).
+
+Then build and run the release binary:
+
+```sh
+cargo build --release -p zenkai -p zenkai-mcp -p zenkai-pdf-host -p zenkai-values-host -j 4
+./target/release/zenkai                    # empty workbook
+./target/release/zenkai path/to/book.xlsx  # open a file
+```
+
+`-j 4` keeps the first build (GPUI is large) from saturating the machine; drop it on a
+dedicated build box. The release binary is `target/release/zenkai`.
+
+Platform differences from Windows:
+
+- **PDF viewing:** PDFs do not open yet on Linux or macOS (see #269). `crates/pdf-host`
+  currently looks up `zenkai-pdf-host.exe` and `pdfium.dll`, so placing a native `libpdfium`
+  next to `zenkai` does not enable PDF viewing. Everything else works and the PDF tab reports
+  that the viewer is unavailable.
+- **Updates:** There is no launcher or auto-updater on Linux or macOS in any layout. Check for
+  Updates still checks GitHub and shows the update notice, and Update now opens the Releases
+  page.
+- **Tray and single instance:** System tray integration (`tray`) is Windows-only, so there is
+  no tray icon or single-instance handoff. Closing the window quits Zenkai, and running
+  `zenkai` again starts a new process.
+
 ## Agents over MCP
 
 Zenkai can let an MCP client, such as Claude Code, read and edit the workbook that is open,
@@ -209,10 +250,10 @@ the hidden row index or runs a filter span:
 GitHub Actions, in `.github/workflows/`:
 
 - `ci.yml` (pull requests and pushes to `main` and `next`, skipped when only docs, `scripts/pr`,
-  Markdown, `.claude` or `.agents` change; each push to `next` runs to the end): draft PRs run `cargo fmt --check` and `cargo clippy
-  --all-targets -- -D warnings` on Linux. Ready PRs and pushes to `next` add `cargo nextest
-  run` and `cargo test --doc` and run on Linux, Windows and macOS, plus the `vendor/` crates'
-  own tests when `vendor/` changed. A push to `main` only warms the cache on all three: it runs
+  Markdown, `.claude` or `.agents` change; each push to `next` runs to the end): draft PRs run `cargo fmt --check`, `cargo clippy
+  --all-targets -- -D warnings`, `cargo nextest run` and `cargo test --doc` on Linux and
+  Windows, plus the `vendor/` crates' own tests when `vendor/` changed. Ready PRs and pushes
+  to `next` run the same on Linux, Windows and macOS. A push to `main` only warms the cache on all three: it runs
   clippy and builds the test artifacts (`cargo test --workspace --no-run`); runs on `main` are
   never cancelled. The cache is saved on `main` and `next`. A manual dispatch runs everything
   on macOS. Jobs time out after 30 minutes.

@@ -98,8 +98,8 @@ pub(super) fn write_fill_key(
                     write_offset(key, range_column, absolute, column);
                 }
                 Word::Column { absolute: true, .. } => return false,
-                // After a sheet the lexer reads a reference from the start of the word and
-                // drops the rest, as in `Sheet1!D5D5`, so only a clean reference is scanned.
+                // After a sheet the lexer reads a reference from the start of the word, as
+                // in `Sheet1!D5D5`, so only a clean reference is scanned.
                 Word::Column { .. } | Word::Other if after_bang => return false,
                 Word::Column { .. } | Word::Other => key.extend_from_slice(word.as_bytes()),
             }
@@ -142,7 +142,7 @@ pub(super) fn write_fill_key(
         // Only the one-byte tokens that read no byte after them are copied. Every other
         // byte starts a token the scan does not mirror: `#` reads an error name (`#N/A1`
         // is the error and a number) or a spill, `{` an array, `[` a table or workbook,
-        // and `\` and `?` end a reference that the parser reads up to them (`Q1\x` is Q1).
+        // and `\` and `?` end a reference that the lexer reads up to them (`Q1\x`).
         if !matches!(
             byte,
             b' ' | b'\t'

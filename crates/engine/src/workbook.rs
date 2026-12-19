@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use ironcalc::base::cf_types::CfRule;
+use ironcalc::base::expressions::parser::structured_reference::TableMoves;
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex};
 use ironcalc::base::types::{
-    Alignment, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment, SpillValue,
-    Style, VerticalAlignment,
+    Alignment, BorderItem, Cell, CellType, Color, DefaultSizes, FormulaValue, HorizontalAlignment,
+    SpillValue, Style, VerticalAlignment,
 };
 use ironcalc::base::{
     BorderArea, ClipboardData, Model, PaintFormatError, Recalculation, UserModel,
@@ -39,25 +41,28 @@ use crate::range_set::RangeSet;
 use crate::rectangles::covering_rectangles;
 use crate::save::{ModelData, SaveSnapshot, SaveTarget};
 use crate::saved::{FileOnDisk, KnownFile, SavedSlot};
+use crate::sheet_elements::Relationships;
 use crate::sheet_settings::{Carried, SheetSettings, color_key};
 use crate::shown_cells::UNREADABLE_CELL;
 use crate::sort_header::sort_has_header;
+use crate::table_shift::{SheetTables, build_sheet_tables, table_moves};
+use crate::table_xml::format_table_range;
 use crate::trace::DirectDependents;
 use crate::watch::Watch;
 use zenkai_types::{
-    BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan, Contents,
-    DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp, LineSize,
-    MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo, SheetSizes,
-    SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
+    BorderColors, BorderPreset, CellPos, CellStyle, CellView, ColIdx, ColumnSpan, ContentSpan,
+    Contents, DefinedName, FilterList, FilterView, FontSize, HAlign, LineAxis, LineChange, LineOp,
+    LineSize, MAX_ROW_POINTS, Range, Rgb, Rotation, RowIdx, SheetChange, SheetId, SheetInfo,
+    SheetSizes, SheetVisibility, ShownValues, StyleChange, VAlign, ValueKind,
 };
 
 const LOCALE: &str = "en";
-pub(crate) const MAX_FILL_CELLS: u64 = 1_000_000;
+pub const MAX_FILL_CELLS: u64 = 1_000_000;
 // IronCalc's undo history keeps about 1.5 KB per styled cell (measured: 2.8M cells cost
 // 4.3 GB, 6.4 GB peak on undo), so styling is capped by memory, not by what the sheet holds.
 const STYLE_HISTORY_BYTES_PER_CELL: u64 = 1536;
 const STYLE_HISTORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
-const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
+pub(crate) const MAX_STYLED_CELLS: u64 = STYLE_HISTORY_BUDGET_BYTES / STYLE_HISTORY_BYTES_PER_CELL;
 pub(crate) const LANGUAGE: &str = "en";
 // Stored heights are in points, which give Excel's pixels; widths are in `column_units`.
 const PIXELS_PER_POINT: f64 = 4.0 / 3.0;
@@ -314,6 +319,13 @@ pub trait Engine: Send {
         sheet: SheetId,
         heights: &[(RowIdx, f32)],
     ) -> Result<(), EngineError>;
+    // The heights the content needs, stored without the set-by-hand mark so a later fit can
+    // change them. A row set by hand or hidden keeps its height; a taller row shows it.
+    fn fit_row_heights(
+        &mut self,
+        sheet: SheetId,
+        heights: &[(RowIdx, f32)],
+    ) -> Result<(), EngineError>;
     fn set_column_widths(
         &mut self,
         sheet: SheetId,
@@ -380,6 +392,17 @@ pub trait Engine: Send {
         col: ColIdx,
         descending: bool,
     ) -> Result<(), EngineError>;
+}
+
+// What becomes of the formulas naming a table that leaves the parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DroppedTables {
+    // Right after a row or column edit every formula still reads the cells it read, which a
+    // formula naming a table the edit dropped keeps as ranges.
+    KeepTheirReads,
+    // The parser may hold tables formulas no longer read, as right after a load, which
+    // knows every table of the file: a formula naming a dropped one stays unresolved.
+    Unresolved,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -528,6 +551,16 @@ pub(crate) fn rejected(message: impl ToString) -> EngineError {
     EngineError::Rejected(message.to_string())
 }
 
+// The heights IronCalc (16) and the reader (14.5, a row the file gives no height) store for
+// rows nobody sized say nothing about their content, so they never show.
+const UNSIZED_ROW_POINTS: [f64; 2] = [16.0, 14.5];
+const AUTOMATIC_SHOWN_ABOVE_PIXELS: f32 = 2.0;
+
+fn shows_automatic(points: f64, default_pixels: f32) -> bool {
+    !UNSIZED_ROW_POINTS.contains(&points)
+        && row_pixels(points) >= default_pixels + AUTOMATIC_SHOWN_ABOVE_PIXELS
+}
+
 // A file can say anything: what is not a height is hidden, and what is too tall is the
 // tallest row.
 fn row_pixels(points: f64) -> f32 {
@@ -573,6 +606,31 @@ fn visible_pixels(pixels: f32) -> Result<f64, EngineError> {
 }
 
 impl Workbook {
+    // `rows` into `range` but for the rows a filter hides, as one undo step.
+    pub(crate) fn fill_rows(
+        &mut self,
+        sheet: SheetId,
+        range: Range,
+        rows: &[Vec<String>],
+        skipped: &HashSet<u32>,
+    ) -> Result<(), EngineError> {
+        if skipped.is_empty() {
+            return self.set_inputs(sheet, range.start, rows);
+        }
+        let runs = crate::auto_filter::rows_around(range, skipped);
+        self.as_one_undo_step(|book| {
+            runs.iter().try_for_each(|(first, last)| {
+                let offset = (first.get() - range.start.row.get()) as usize;
+                let count = (last.get() - first.get()) as usize + 1;
+                book.set_inputs(
+                    sheet,
+                    CellPos::new(*first, range.start.col),
+                    &rows[offset..offset + count],
+                )
+            })
+        })
+    }
+
     // What a column and a row with no size of their own measure, when the sheet says.
     fn default_sizes_of(
         &self,
@@ -1671,7 +1729,8 @@ impl Workbook {
         book: ironcalc::base::types::Workbook,
     ) -> Result<Workbook, EngineError> {
         let model = engine_model(book, &AtomicBool::new(false))?;
-        evaluated(model, Carried::default(), SavedSlot::default(), Vec::new())
+        let carried = unmanaged_tables(&model);
+        evaluated(model, carried, SavedSlot::default(), Vec::new())
     }
 
     // `settings` are by position among the file's worksheets, the order IronCalc loads them
@@ -1680,6 +1739,7 @@ impl Workbook {
     pub(crate) fn from_file(
         book: ironcalc::base::types::Workbook,
         settings: Vec<SheetSettings>,
+        tables: Vec<Option<Vec<zenkai_xlsx_reader::SheetTablePart>>>,
         file: Option<FileOnDisk<'_>>,
         known: Option<KnownFile>,
         opened: &[Unsupported],
@@ -1687,7 +1747,7 @@ impl Workbook {
     ) -> Result<Workbook, EngineError> {
         let model =
             tracing::info_span!("open_engine_model").in_scope(|| engine_model(book, cancel))?;
-        let carried = carried_by_position(&model, settings);
+        let carried = carried_by_position(&model, settings, tables);
         let saved = SavedSlot::default();
         saved.set_known(known);
         if let Some(file) = file {
@@ -1782,10 +1842,108 @@ impl Workbook {
         self.model.sheet_key(sheet.0)
     }
 
-    fn rows_moved(&mut self, sheet: SheetId, from: RowIdx) {
-        if let Some(id) = self.sheet_key(sheet) {
-            self.carried.rows_moved(id, from.get() + 1);
+    // Runs `edit`, the row or column insert or delete `op` describes, handing it the tables
+    // it carries along, then shifts the tables, settings and ignored errors kept outside the
+    // model.
+    fn edit_lines(
+        &mut self,
+        sheet: SheetId,
+        op: LineOp,
+        edit: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let moves = self
+            .sheet_key(sheet)
+            .and_then(|id| self.carried.sheet_tables(id))
+            .map(|tables| table_moves(tables, op))
+            .filter(|moves| !moves.is_empty());
+        if let Some(moves) = moves {
+            self.model
+                .edit_keeping_cells(|model| model.carry_tables(moves));
         }
+        if let Err(error) = edit(self) {
+            // An edit that stopped before taking the moves must not leave them to the next.
+            self.model
+                .edit_keeping_cells(|model| model.carry_tables(TableMoves::default()));
+            return Err(error);
+        }
+        self.log_lines(sheet, op);
+        self.lines_moved(sheet, op);
+        self.shift_ignores(sheet, op);
+        Ok(())
+    }
+
+    fn lines_moved(&mut self, sheet: SheetId, op: LineOp) {
+        if let Some(id) = self.sheet_key(sheet) {
+            self.carried
+                .lines_moved(id, op, &self.model.get_model().workbook);
+            self.sync_parser_tables(DroppedTables::KeepTheirReads);
+        }
+    }
+
+    pub(crate) fn sync_parser_tables(&mut self, dropped: DroppedTables) {
+        let book = &self.model.get_model().workbook;
+        if book.tables.is_empty() {
+            return;
+        }
+        let mut sheet_by_name = std::collections::HashMap::with_capacity(book.worksheets.len());
+        let mut name_by_id = std::collections::HashMap::with_capacity(book.worksheets.len());
+        for ws in &book.worksheets {
+            sheet_by_name.insert(ws.name.to_ascii_lowercase(), ws.sheet_id);
+            name_by_id.insert(ws.sheet_id, ws.name.clone());
+        }
+        let mut tracked_by_name = std::collections::HashMap::new();
+        for ws in &book.worksheets {
+            if let Some(SheetTables::Tracked(list)) = self.carried.sheet_tables(ws.sheet_id) {
+                for table in list {
+                    tracked_by_name.insert(
+                        table.name.to_ascii_lowercase(),
+                        (ws.sheet_id, format_table_range(table.range)),
+                    );
+                }
+            }
+        }
+        let mut parser_tables = std::collections::HashMap::new();
+        for (key, orig) in &book.tables {
+            if let Some((sheet_id, reference)) =
+                tracked_by_name.get(&orig.name.to_ascii_lowercase())
+            {
+                let mut updated = orig.clone();
+                updated.reference = reference.clone();
+                if let Some(current_name) = name_by_id.get(sheet_id) {
+                    updated.sheet_name = current_name.clone();
+                }
+                parser_tables.insert(key.clone(), updated);
+                continue;
+            }
+            let owner = sheet_by_name
+                .get(&orig.sheet_name.to_ascii_lowercase())
+                .copied();
+            match owner.map(|id| self.carried.sheet_tables(id)) {
+                Some(Some(SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                })) => {
+                    parser_tables.insert(key.clone(), orig.clone());
+                }
+                // A row or column edit dropped it.
+                Some(Some(SheetTables::Tracked(_) | SheetTables::Unmanaged { .. })) => {}
+                // No sheet holds the table any more: its sheet was deleted, maybe for a new
+                // one that took its name. Deliberate: known under no sheet, formulas naming it
+                // read #REF! as in Excel, and the new sheet does not inherit it.
+                Some(None) | None => {
+                    let orphan = ironcalc::base::types::Table {
+                        sheet_name: String::new(),
+                        ..orig.clone()
+                    };
+                    parser_tables.insert(key.clone(), orphan);
+                }
+            }
+        }
+        self.model.edit_keeping_cells(|model| match dropped {
+            DroppedTables::KeepTheirReads => {
+                model.set_parser_tables_keeping_dropped_reads(parser_tables)
+            }
+            DroppedTables::Unresolved => model.set_parser_tables(parser_tables),
+        });
     }
 
     // The ids of the sheets a replayed step moves rows or columns on, read before the
@@ -1810,6 +1968,8 @@ impl Workbook {
     // count; a failed replay may have stopped anywhere, so it counts every sheet.
     fn history_replayed(&mut self, moved: Option<Vec<u32>>, replayed: bool, step: HistoryStep) {
         let depth = self.model.undo_depth();
+        // Before the ignored errors, which write into the settings a delete's undo restores.
+        self.carried.deletes_replayed(step, depth, replayed);
         if moved.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if replayed {
                 self.carried.move_replayed(step);
@@ -1818,10 +1978,12 @@ impl Workbook {
             }
         }
         if replayed {
+            self.carried.sheet_delete_replayed(step, depth);
             for id in Arc::make_mut(&mut self.ignored).replayed(step, depth) {
                 self.write_ignored_xml(id);
             }
         } else {
+            self.carried.sheet_delete_replay_failed(step, depth);
             Arc::make_mut(&mut self.ignored).replay_failed(step, depth);
         }
         let sheet_ids = match moved.filter(|_| replayed) {
@@ -1832,19 +1994,20 @@ impl Workbook {
             }
         };
         self.carried.history_replayed(sheet_ids);
+        // A replay that failed part way may have left formulas reading anything.
+        self.sync_parser_tables(if replayed {
+            DroppedTables::KeepTheirReads
+        } else {
+            DroppedTables::Unresolved
+        });
     }
 
-    fn columns_moved(&mut self, sheet: SheetId, from: ColIdx) {
-        if let Some(id) = self.sheet_key(sheet) {
-            self.carried.columns_moved(id, u32::from(from.get()) + 1);
-        }
-    }
-
-    // Called after `rows_moved` or `columns_moved`, which take the sheet's elements as they
-    // were.
+    // Called after `lines_moved`, which takes the sheet's elements as they were.
     fn shift_ignores(&mut self, sheet: SheetId, op: LineOp) {
+        // Inside an edit group the model holds the move once the group ends, one step deeper.
+        let depth = self.model.undo_depth() + usize::from(self.model.is_edit_group_open());
         if let Some(id) = self.sheet_key(sheet)
-            && Arc::make_mut(&mut self.ignored).lines_moved(id, op, self.model.undo_depth())
+            && Arc::make_mut(&mut self.ignored).lines_moved(id, op, depth)
         {
             self.rebuild_ignored_xml(sheet);
         }
@@ -1913,9 +2076,9 @@ impl Workbook {
         Ok(())
     }
 
-    // `edit` must not fill, extend or move rows or columns: a fill opens its own undo step
-    // and the carried row data counts one move per step. Inside a step that is open, the
-    // edits join it.
+    // `edit` must not fill or extend: a fill opens its own undo step. It may move rows or
+    // columns; what those moves took is joined into the one entry of the step. Inside a
+    // step that is open, the edits join it.
     pub fn as_one_undo_step<T>(
         &mut self,
         edit: impl FnOnce(&mut Workbook) -> Result<T, EngineError>,
@@ -1923,6 +2086,7 @@ impl Workbook {
         if self.model.is_edit_group_open() {
             return edit(self);
         }
+        let moves_before = self.carried.moves_taken();
         self.model
             .edit_keeping_cells(|model| {
                 model.begin_edit_group()?;
@@ -1937,6 +2101,7 @@ impl Workbook {
             .model
             .edit_keeping_cells(|model| model.end_edit_group())
             .map_err(rejected);
+        self.carried.join_moves_since(moves_before);
         self.settle_ignores();
         let value = edited?;
         ended?;
@@ -2073,6 +2238,10 @@ impl Workbook {
         h_align_of(xf.and_then(|xf| xf.alignment.as_ref()))
     }
 
+    fn border_color(&self, side: &Option<BorderItem>) -> Option<Rgb> {
+        side.as_ref().and_then(|item| self.resolve(&item.color))
+    }
+
     pub(crate) fn style_view(&self, style: &Style) -> CellStyle {
         let align = h_align_of(style.alignment.as_ref());
         let valign = v_align_of(style.alignment.as_ref());
@@ -2096,6 +2265,12 @@ impl Workbook {
             border_left: style.border.left.is_some(),
             border_bottom: style.border.bottom.is_some(),
             border_right: style.border.right.is_some(),
+            border_colors: BorderColors {
+                top: self.border_color(&style.border.top),
+                left: self.border_color(&style.border.left),
+                bottom: self.border_color(&style.border.bottom),
+                right: self.border_color(&style.border.right),
+            },
             num_fmt: style.num_fmt.clone(),
         }
     }
@@ -2422,21 +2597,7 @@ impl Engine for Workbook {
                 .collect::<Result<Vec<_>, _>>()
         })?;
         let skipped = self.skipped_rows(sheet, range)?;
-        if skipped.is_empty() {
-            return self.set_inputs(sheet, range.start, &rows);
-        }
-        let runs = crate::auto_filter::rows_around(range, &skipped);
-        self.as_one_undo_step(|book| {
-            runs.iter().try_for_each(|(first, last)| {
-                let offset = (first.get() - range.start.row.get()) as usize;
-                let count = (last.get() - first.get()) as usize + 1;
-                book.set_inputs(
-                    sheet,
-                    CellPos::new(*first, range.start.col),
-                    &rows[offset..offset + count],
-                )
-            })
-        })
+        self.fill_rows(sheet, range, &rows, &skipped)
     }
 
     fn extend(
@@ -2535,6 +2696,8 @@ impl Engine for Workbook {
         let source_sheet: u32 = serde_json::from_value(field("sheet")?).map_err(parse)?;
         let source_range: (i32, i32, i32, i32) =
             serde_json::from_value(field("range")?).map_err(parse)?;
+        let conditional_formats: Vec<(String, CfRule)> =
+            serde_json::from_value(field("conditional_formats")?).map_err(parse)?;
         let (first_row, first_col, last_row, last_col) = source_range;
         let (height, width) = (
             i64::from(last_row) - i64::from(first_row),
@@ -2561,7 +2724,13 @@ impl Engine for Workbook {
         }
         let pasted = self
             .model
-            .paste_from_clipboard(source_sheet, source_range, &data, cut)
+            .paste_from_clipboard_with_conditional_formats(
+                source_sheet,
+                source_range,
+                &data,
+                &conditional_formats,
+                cut,
+            )
             .map_err(rejected)
             .inspect(|()| {
                 if copied.styled {
@@ -3069,16 +3238,17 @@ impl Engine for Workbook {
             })
             .collect();
         columns.sort_by_key(|span| span.first);
+        let (default_column_width, default_row_height) = self.default_sizes_of(ws);
+        let default_pixels = default_row_height.unwrap_or(zenkai_types::DEFAULT_ROW_HEIGHT);
         let rows = ws
             .rows
             .iter()
-            .filter(|r| r.custom_height || r.hidden)
+            .filter(|r| r.custom_height || r.hidden || shows_automatic(r.height, default_pixels))
             .map(|r| {
                 let height = if r.hidden { 0.0 } else { row_pixels(r.height) };
                 (RowIdx::clamped(i64::from(r.r) - 1), height)
             })
             .collect();
-        let (default_column_width, default_row_height) = self.default_sizes_of(ws);
         SheetSizes {
             columns,
             rows,
@@ -3211,6 +3381,24 @@ impl Engine for Workbook {
             .inspect(|()| self.model.count_style_edit())
     }
 
+    fn fit_row_heights(
+        &mut self,
+        sheet: SheetId,
+        heights: &[(RowIdx, f32)],
+    ) -> Result<(), EngineError> {
+        if heights.is_empty() {
+            return Ok(());
+        }
+        let heights: Vec<(i32, f64)> = heights
+            .iter()
+            .map(|(row, pixels)| (row_i32(*row), height_of(*pixels)))
+            .collect();
+        self.model
+            .edit_keeping_cells(|model| model.fit_row_heights(sheet.0, &heights))
+            .map_err(rejected)
+            .inspect(|()| self.model.count_style_edit())
+    }
+
     fn set_column_widths(
         &mut self,
         sheet: SheetId,
@@ -3294,6 +3482,10 @@ impl Engine for Workbook {
                     pixels: row_pixels(entry.height),
                     own: true,
                 },
+                Some(entry) if shows_automatic(entry.height, by_default.pixels) => LineSize {
+                    pixels: row_pixels(entry.height),
+                    own: false,
+                },
                 _ => by_default,
             })
             .collect()
@@ -3355,37 +3547,33 @@ impl Engine for Workbook {
     }
 
     fn insert_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let count = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .insert_rows(sheet.0, row_i32(at), count)
-            .map_err(rejected)?;
+        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Insert,
             at: at.get(),
-            count: count.unsigned_abs(),
+            count,
         };
-        self.log_lines(sheet, op);
-        self.rows_moved(sheet, at);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .insert_rows(sheet.0, row_i32(at), rows)
+                .map_err(rejected)
+        })
     }
 
     fn delete_rows(&mut self, sheet: SheetId, at: RowIdx, count: u32) -> Result<(), EngineError> {
-        let count = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
-        self.model
-            .delete_rows(sheet.0, row_i32(at), count)
-            .map_err(rejected)?;
+        let rows = i32::try_from(count).map_err(|e| rejected(e.to_string()))?;
         let op = LineOp {
             axis: LineAxis::Row,
             change: LineChange::Delete,
             at: at.get(),
-            count: count.unsigned_abs(),
+            count,
         };
-        self.log_lines(sheet, op);
-        self.rows_moved(sheet, at);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .delete_rows(sheet.0, row_i32(at), rows)
+                .map_err(rejected)
+        })
     }
 
     fn insert_columns(
@@ -3394,19 +3582,17 @@ impl Engine for Workbook {
         at: ColIdx,
         count: u16,
     ) -> Result<(), EngineError> {
-        self.model
-            .insert_columns(sheet.0, col_i32(at), i32::from(count))
-            .map_err(rejected)?;
         let op = LineOp {
             axis: LineAxis::Column,
             change: LineChange::Insert,
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.log_lines(sheet, op);
-        self.columns_moved(sheet, at);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        self.edit_lines(sheet, op, |book| {
+            book.model
+                .insert_columns(sheet.0, col_i32(at), i32::from(count))
+                .map_err(rejected)
+        })
     }
 
     fn delete_columns(
@@ -3420,24 +3606,22 @@ impl Engine for Workbook {
                 .delete_columns(sheet.0, col_i32(at), i32::from(count))
                 .map_err(rejected)
         };
-        if self.deletes_criteria(sheet, at, count)? {
-            self.as_one_undo_step(|book| {
-                delete(book)?;
-                book.reapply_filter(sheet)
-            })?;
-        } else {
-            delete(self)?;
-        }
         let op = LineOp {
             axis: LineAxis::Column,
             change: LineChange::Delete,
             at: u32::from(at.get()),
             count: u32::from(count),
         };
-        self.log_lines(sheet, op);
-        self.columns_moved(sheet, at);
-        self.shift_ignores(sheet, op);
-        Ok(())
+        if self.deletes_criteria(sheet, at, count)? {
+            // The filter is applied again only once the tables kept outside the model moved
+            // with the delete, so its failure cannot leave them apart from the parser's.
+            self.as_one_undo_step(|book| {
+                book.edit_lines(sheet, op, delete)?;
+                book.reapply_filter(sheet)
+            })
+        } else {
+            self.edit_lines(sheet, op, delete)
+        }
     }
 
     fn merged(&self, sheet: SheetId) -> Vec<Range> {
@@ -3700,6 +3884,7 @@ impl Engine for Workbook {
     fn add_sheet(&mut self) -> Result<SheetId, EngineError> {
         self.model.new_sheet().map_err(rejected)?;
         self.last_sheet_change = SheetChangeCause::Command;
+        self.sync_parser_tables(DroppedTables::Unresolved);
         let count = self.model.get_worksheets_properties().len();
         Ok(SheetId(u32::try_from(count.saturating_sub(1)).unwrap_or(0)))
     }
@@ -3710,6 +3895,7 @@ impl Engine for Workbook {
         self.model.duplicate_sheet(sheet.0).map_err(rejected)?;
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
+        self.sync_parser_tables(DroppedTables::Unresolved);
         Ok(())
     }
 
@@ -3722,6 +3908,7 @@ impl Engine for Workbook {
         self.model.rename_sheet(sheet.0, name).map_err(rejected)?;
         if changed {
             self.last_sheet_change = SheetChangeCause::Command;
+            self.sync_parser_tables(DroppedTables::Unresolved);
         }
         Ok(())
     }
@@ -3736,16 +3923,19 @@ impl Engine for Workbook {
         let id = self.sheet_key(sheet);
         let depth = self.model.undo_depth();
         self.model.delete_sheet(sheet.0).map_err(rejected)?;
-        if let Some(id) = id
-            && Arc::make_mut(&mut self.ignored).delete_sheet(id, depth)
-        {
-            self.write_ignored_xml(id);
+        if let Some(id) = id {
+            self.carried.delete_sheet(id, depth);
+            if Arc::make_mut(&mut self.ignored).delete_sheet(id, depth) {
+                self.write_ignored_xml(id);
+            }
+            self.carried.sheet_deleted(id, depth);
         }
         // A sheet added next may take the identity of this one, so what is logged for it
         // no longer says what it did.
         self.model.record_unknown();
         self.last_sheet_change = SheetChangeCause::Command;
         self.keep_selection_visible();
+        self.sync_parser_tables(DroppedTables::Unresolved);
         Ok(())
     }
 
@@ -4280,7 +4470,31 @@ fn ignored_from_carried(model: &UserModel<'static>, carried: &Carried) -> Ignore
     IgnoredNumbers::from_parts(parts)
 }
 
-fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carried {
+fn unmanaged_tables(model: &Model<'_>) -> Carried {
+    if model.workbook.tables.is_empty() {
+        return Carried::default();
+    }
+    let tables = model
+        .workbook
+        .worksheets
+        .iter()
+        .map(|sheet| {
+            (
+                sheet.sheet_id,
+                SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                },
+            )
+        })
+        .collect();
+    Carried::with_tables(std::collections::HashMap::new(), tables)
+}
+
+fn carried_by_position(
+    model: &Model<'_>,
+    settings: Vec<SheetSettings>,
+    sheet_tables: Vec<Option<Vec<zenkai_xlsx_reader::SheetTablePart>>>,
+) -> Carried {
     let ids: Vec<u32> = model
         .workbook
         .worksheets
@@ -4293,18 +4507,32 @@ fn carried_by_position(model: &Model<'_>, settings: Vec<SheetSettings>) -> Carri
             read = settings.len(),
             "sheet settings do not match the loaded sheets; they are not kept"
         );
-        return Carried::default();
+        return unmanaged_tables(model);
     }
-    let read = model
-        .workbook
-        .worksheets
-        .iter()
-        .zip(settings)
-        .map(|(sheet, settings)| SheetSettings {
+    let aligned_tables = sheet_tables.len() == ids.len();
+    let mut carried_tables = std::collections::HashMap::new();
+    let mut carried_settings = std::collections::HashMap::with_capacity(ids.len());
+    for (index, (sheet, settings)) in model.workbook.worksheets.iter().zip(settings).enumerate() {
+        let settings = SheetSettings {
             tab_color_read: color_key(&sheet.color),
             ..settings
-        });
-    Carried::new(ids.into_iter().zip(read).collect())
+        };
+        if aligned_tables {
+            let rel_ids = settings.elements.table_part_rel_ids();
+            let kept = settings.elements.relationships() != Relationships::Dropped;
+            let parts = sheet_tables.get(index).and_then(Option::as_deref);
+            carried_tables.insert(sheet.sheet_id, build_sheet_tables(parts, &rel_ids, kept));
+        } else if !model.workbook.tables.is_empty() {
+            carried_tables.insert(
+                sheet.sheet_id,
+                SheetTables::Unmanaged {
+                    dropped_by_move: false,
+                },
+            );
+        }
+        carried_settings.insert(sheet.sheet_id, settings);
+    }
+    Carried::with_tables(carried_settings, carried_tables)
 }
 
 #[cfg(test)]

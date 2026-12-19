@@ -364,13 +364,10 @@ impl Workspace {
     // Everything tied to the workbook on screen is put away or dropped: a pending copy,
     // the Format Cells dialog and open bars would otherwise act on the next one.
     pub(super) fn park_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.active_sheet() else {
+        if self.active_sheet().is_none() {
             return;
-        };
-        self.close_formula_bar(true, window, cx);
-        if let Some((pos, text)) = self.grid.update(cx, |grid, cx| grid.take_edit(cx)) {
-            self.commit_text(sheet, pos, text, window, cx);
         }
+        self.commit_edit_text(window, cx);
         let view = self.grid.read(cx).view_state();
         if let Some(document) = self.documents.active_mut() {
             document.view = view;
@@ -379,17 +376,18 @@ impl Workspace {
         self.error_menu = None;
         self.error_state = None;
         self.disarm_format_painter(crate::format_painter::Input::WorkbookClosedOrSwitched, cx);
-        self.grid.update(cx, |grid, cx| grid.set_marquee(None, cx));
+        self.grid.update(cx, |grid, cx| grid.set_marquee(&[], cx));
         self.format_dialog = None;
         self.tab_color = None;
         self.unhide = None;
+        self.move_copy = None;
         self.size_dialog = None;
         self.paste_special = None;
         self.reset_paste_special_run(cx);
         self.duplicates = Duplicates::Idle;
         self.close_condfmt_dialog();
         self.reset_text_columns();
-        self.reset_goal_seek(cx);
+        self.reset_goal_seek(window, cx);
         self.chart = None;
         self.rename = None;
         self.go_to = None;

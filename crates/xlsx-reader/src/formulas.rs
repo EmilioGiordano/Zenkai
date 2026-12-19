@@ -295,6 +295,62 @@ mod tests {
     }
 
     #[test]
+    fn sheet_functions_keep_a_range_argument_as_a_reference() {
+        let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+        let mut parser = new_parser_english(sheets, Vec::new(), HashMap::new());
+        for (text, intersected) in [
+            ("_xlfn.SHEETS(Sheet2!A1:B2)", false),
+            ("_xlfn.SHEET(Sheet2!A1:B2)", false),
+            ("SIN(Sheet2!A1:B2)", true),
+        ] {
+            let job = FormulaJob {
+                text: text.to_string(),
+                row: 1,
+                column: 1,
+                array: false,
+                sharing: Sharing::PerCell,
+            };
+            let node = parse_node(&mut parser, "Sheet1", &job);
+            assert_eq!(to_rc_format(&node).contains('@'), intersected, "{text}");
+        }
+    }
+
+    // Excel stores no `@`; both importers add it to INDIRECT, whose argument is a scalar.
+    #[test]
+    fn indirect_to_another_sheet_reads_that_cell_once_imported() {
+        use crate::test_sheets::{SHEET_HEAD, SHEET_TAIL, workbook_with_sheets};
+        use ironcalc::base::Model;
+
+        let formulas = [
+            r#"INDIRECT("Sheet2!B2")"#,
+            r#"INDIRECT("Sheet2!R2C2",FALSE)"#,
+            r#"INDIRECT("Sheet2!B2")+0"#,
+            r#"SUM(INDIRECT("Sheet2!B1:B5"))"#,
+        ];
+        let cells: String = (1..)
+            .zip(formulas)
+            .map(|(row, formula)| {
+                format!(r#"<row r="{row}"><c r="A{row}"><f>{formula}</f></c></row>"#)
+            })
+            .collect();
+        let first = format!("{SHEET_HEAD}{cells}{SHEET_TAIL}");
+        let second = format!(r#"{SHEET_HEAD}<row r="2"><c r="B2"><v>42</v></c></row>{SHEET_TAIL}"#);
+        let bytes = workbook_with_sheets(&[first.into_bytes(), second.into_bytes()]);
+        let fast = crate::read_xlsx(&bytes, "b", "en", "UTC", &|_, _| Ok(()))
+            .unwrap()
+            .book;
+        let ironcalc = ironcalc::import::load_from_xlsx_bytes(&bytes, "b", "en", "UTC").unwrap();
+        for (reader, book) in [("fast", fast), ("ironcalc", ironcalc)] {
+            let mut model = Model::from_workbook(book, "en").unwrap();
+            model.evaluate();
+            for (row, formula) in (1..).zip(formulas) {
+                let value = model.get_formatted_cell_value(0, row, 1).unwrap();
+                assert_eq!(value, "42", "{reader}: {formula}");
+            }
+        }
+    }
+
+    #[test]
     fn only_a_parse_error_keeps_the_cell_text() {
         assert!(keeps_cell_text(&parsed("A1*(2")));
         assert!(keeps_cell_text(&parsed("1+SUM(B1,(2")));

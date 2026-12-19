@@ -540,13 +540,20 @@ impl<'a> Model<'a> {
 
         // Update the name of the worksheet
         self.workbook.worksheet_mut(sheet_index)?.set_name(new_name);
-        // Formulas reach a table by its name, and the table names its sheet.
+        // Formulas reach a table by its name, and the table names its sheet. The parser may
+        // hold other tables than the workbook (`set_parser_tables`), so each is renamed in place.
         for table in self.workbook.tables.values_mut() {
             if table.sheet_name == old_name {
                 table.sheet_name = new_name.to_string();
             }
         }
-        self.parser.set_tables(self.workbook.tables.clone());
+        let mut parser_tables = self.parser.tables().clone();
+        for table in parser_tables.values_mut() {
+            if table.sheet_name == old_name {
+                table.sheet_name = new_name.to_string();
+            }
+        }
+        self.parser.set_tables(parser_tables);
         self.reset_parsed_structures();
         Ok(())
     }
@@ -731,10 +738,12 @@ impl<'a> Model<'a> {
             lookup_indexes: LookupIndexes::new(),
             criteria_deltas: 0,
             full_evaluations: 0,
+            conditional_formatting_evaluations: 0,
             evaluation_milliseconds: get_milliseconds_since_epoch(),
             open_allowance: None,
             result_text: ResultText::Unbounded,
             unknown_functions: Vec::new(),
+            table_moves: None,
         };
         model.parse_formulas();
         model.evaluate_conditional_formatting();

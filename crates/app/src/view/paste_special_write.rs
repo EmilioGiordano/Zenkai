@@ -68,7 +68,7 @@ impl Workspace {
             .current_clip(cx)
             .is_some_and(|clip| Arc::ptr_eq(&clip, &pasting.clip));
         if !current || !still_copied {
-            self.notify(Severity::Info, t!("notice.paste_special_cancelled"), cx);
+            self.notify(Severity::Info, pasting.cancelled_text(), cx);
             return;
         }
         let (sheet, target) = (pasting.origin.sheet, pasting.target);
@@ -102,7 +102,7 @@ impl Workspace {
             self.forget_review_range(sheet, source, cx);
         }
         self.grid.update(cx, |grid, cx| {
-            grid.set_marquee(None, cx);
+            grid.set_marquee(&[], cx);
             grid.select(target.start, target.end, cx);
         });
         self.paste_run = Some(PasteRun {
@@ -157,9 +157,7 @@ impl Workspace {
                 cx,
             ),
             Finished::Written { .. } | Finished::Failed => {}
-            Finished::Cancelled => {
-                self.notify(Severity::Info, t!("notice.paste_special_cancelled"), cx)
-            }
+            Finished::Cancelled => self.notify(Severity::Info, pasting.cancelled_text(), cx),
             Finished::Changed(found) => {
                 self.paste_run = Some(PasteRun {
                     pasting,
