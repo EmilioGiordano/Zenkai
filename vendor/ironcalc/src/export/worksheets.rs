@@ -35,6 +35,7 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::number_to_column,
     },
+    has_parse_error,
     types::{
         ArrayFormulaCell, ArrayKind, CachedValue, Cell, FormulaValue, Row, SpillValue, StoredKind,
         StoredValue, Worksheet,
@@ -149,8 +150,11 @@ pub enum SharedFormula {
 // Cells down a column that hold the same formula have it shifted by their row, which
 // is what a shared formula stands for. The first cell of a run of two or more writes the
 // text and the range, the rest only point at it.
+// A formula that did not parse is its raw text, which does not shift with the row, so it
+// is always written whole.
 fn shared_formula_of(
     worksheet: &Worksheet,
+    unparsed: &[bool],
     row: i32,
     column: i32,
     cell: &Cell,
@@ -160,6 +164,14 @@ fn shared_formula_of(
     let Cell::CellFormula { f, .. } = cell else {
         return SharedFormula::No;
     };
+    if usize::try_from(*f)
+        .ok()
+        .and_then(|index| unparsed.get(index))
+        .copied()
+        .unwrap_or(false)
+    {
+        return SharedFormula::No;
+    }
     let formulas = &worksheet.shared_formulas;
     let same_formula = |row: i32| {
         matches!(
@@ -357,6 +369,10 @@ pub fn write_worksheet_xml<W: Write>(
     )?;
 
     let sheet_name = worksheet.get_name();
+    let unparsed: Vec<bool> = parsed_formulas
+        .iter()
+        .map(|(node, _)| has_parse_error(node))
+        .collect();
     let mut shared_runs = HashMap::new();
     let mut next_si = 0;
     for row_index in &worksheet.sheet_data.rows_sorted() {
@@ -371,6 +387,7 @@ pub fn write_worksheet_xml<W: Write>(
             |column_index, cell| {
                 shared_formula_of(
                     worksheet,
+                    &unparsed,
                     *row_index,
                     column_index,
                     cell,

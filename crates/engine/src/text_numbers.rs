@@ -30,7 +30,7 @@ pub struct CalendarDate {
 }
 
 impl CalendarDate {
-    fn new(year: u32, month: u32, day: u32) -> Option<CalendarDate> {
+    pub(crate) fn new(year: u32, month: u32, day: u32) -> Option<CalendarDate> {
         // Excel treats 1900 as a leap year; kept for date serial compatibility.
         let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100))
             || year.is_multiple_of(400)
