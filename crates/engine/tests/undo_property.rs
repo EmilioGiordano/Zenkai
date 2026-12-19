@@ -394,6 +394,22 @@ proptest! {
     }
 }
 
+#[test]
+fn an_extend_then_an_empty_fill_and_a_clear_undo_back_to_the_start() {
+    let mut book = seeded();
+    let start = snapshot(&book);
+    let ops = [
+        Op::Extend(0, 4, 1, 3, 3, 2, FillMode::Auto),
+        Op::FillWith(0, 0, 1, 1, String::new()),
+        Op::Clear(0, 0, 0, 1),
+    ];
+    let applied = ops.iter().filter(|op| apply(&mut book, op)).count();
+    for _ in 0..applied {
+        book.undo().unwrap();
+    }
+    assert_eq!(snapshot(&book), start);
+}
+
 fn every_cell(book: &Workbook) -> Vec<(CellPos, String)> {
     let mut cells: Vec<(CellPos, String)> = book
         .filled_cells(SHEET)
