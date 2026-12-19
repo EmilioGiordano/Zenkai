@@ -1135,6 +1135,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Where a reference is read, `@` over a value now gives that value instead of `#ERROR!`
   (`evaluate_node_with_reference` in `src/model.rs`). `INDEX` nested in another function,
   as in `SHEET(CHOOSE(1,INDEX(...)))`, still gives a value.
+- Implicit intersection (`@`, which an xlsx import adds to `INDIRECT` and other scalar
+  arguments) over a reference on another sheet takes the cell of that sheet at the
+  formula's row or column, as Excel does, instead of `#VALUE!`; a single cell is that
+  cell, and a range spanning several sheets is still `#VALUE!`
+  (`src/implicit_intersection.rs`). Stands on its own. Tests: `cell_on_another_sheet`,
+  `range_on_another_sheet` and `range_on_the_same_sheet` in
+  `src/test/test_implicit_intersection.rs`.
 
 Zenkai-only, not for upstream:
 
