@@ -4630,7 +4630,10 @@ mod tests {
             .expect("sheet 0")
             .cell(1, 1)
             .expect("cell A1");
-        assert!(matches!(stored.formula_value(), Some(FormulaValue::Error(_))));
+        assert!(matches!(
+            stored.formula_value(),
+            Some(FormulaValue::Error(_))
+        ));
         assert_eq!(
             user.get_model()
                 .internal_formula_to_display("=SUM(Sales[Price])", &context),
@@ -4648,15 +4651,11 @@ mod tests {
         assert!(matches!(cell.formula_value(), Some(FormulaValue::Error(_))));
     }
 
-    // A formula typed like one already stored shares its parsed form, so moving the table
-    // must parse the stored one again or the new one reads where the table was.
-    #[test]
-    fn test_set_parser_tables_moves_stored_structured_references() {
-        use std::collections::HashMap;
-
+    // The table Sales of Sheet1 over `reference`: a header row and a column Price.
+    fn price_tables_at(reference: &str) -> std::collections::HashMap<String, crate::types::Table> {
         use crate::types::{Table, TableColumn, TableStyleInfo};
 
-        let table_at = |reference: &str| Table {
+        let table = Table {
             name: "Sales".to_string(),
             display_name: "Sales".to_string(),
             sheet_name: "Sheet1".to_string(),
@@ -4674,24 +4673,45 @@ mod tests {
             style_info: TableStyleInfo::default(),
             has_filters: false,
         };
-        let tables_at =
-            |reference: &str| HashMap::from([("Sales".to_string(), table_at(reference))]);
+        std::collections::HashMap::from([("Sales".to_string(), table)])
+    }
 
+    // A formula typed like one already stored shares its parsed form, so moving the table
+    // must parse the stored one again or the new one reads where the table was.
+    #[test]
+    fn test_set_parser_tables_moves_stored_structured_references() {
         let mut model = new_empty_model();
         model._set("C2", "10");
         model._set("C3", "20");
         model._set("C6", "100");
         model._set("C7", "200");
-        model.set_parser_tables(tables_at("C1:C3"));
+        model.set_parser_tables(price_tables_at("C1:C3"));
         model._set("A1", "=SUM(Sales[Price])");
         model.evaluate();
         assert_eq!(model._get_text("A1"), "30");
 
-        model.set_parser_tables(tables_at("C5:C7"));
+        model.set_parser_tables(price_tables_at("C5:C7"));
         assert_eq!(model._get_text("A1"), "300");
         model._set("A2", "=SUM(Sales[Price])");
         model.evaluate();
         assert_eq!(model._get_text("A2"), "300");
         assert_eq!(model._get_formula("A2"), "=SUM(Sales[Price])");
+    }
+
+    #[test]
+    fn test_rename_sheet_keeps_the_parser_tables() {
+        let mut model = new_empty_model();
+        model._set("C6", "100");
+        model._set("C7", "200");
+        model.set_parser_tables(price_tables_at("C5:C7"));
+        assert!(model.workbook.tables.is_empty());
+        model._set("A1", "=SUM(Sales[Price])");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "300");
+
+        model.rename_sheet("Sheet1", "Data").expect("rename");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "300");
+        assert_eq!(model._get_formula("A1"), "=SUM(Sales[Price])");
     }
 }
