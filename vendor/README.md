@@ -291,6 +291,13 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   Needs the lexer patch above. Tests: `src/test/test_structured_references.rs`,
   `src/expressions/parser/tests/test_tables.rs` and
   `src/expressions/lexer/test/test_tables.rs`.
+- Table names, column names and the special items of a structured reference match ignoring
+  case, as in Excel, and the reference keeps the table's and column's own case
+  (`src/expressions/parser/mod.rs`, `src/expressions/lexer/structured_references.rs`)
+  (#554). Needs the structured references patch above. Tests: `table_and_column_names_match_ignoring_case`
+  in `src/expressions/parser/tests/test_tables.rs` and
+  `names_typed_in_any_case_evaluate_and_are_written_in_the_tables_case` in
+  `src/test/test_structured_references.rs`.
 - Incremental recalculation: `src/dependency_index.rs`, `src/incremental.rs`,
   `src/user_model/recalculation.rs` and the hooks in `src/model.rs`, `src/new_empty.rs`,
   `src/lib.rs`, `src/user_model/{common,undo_redo,clipboard,mod}.rs`. Builds on
