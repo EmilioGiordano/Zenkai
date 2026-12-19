@@ -28,6 +28,47 @@ PDFs from a development build, build the host and put the pinned DLL next to the
 powershell -File packaging\windows\fetch-pdfium.ps1 -Destination target\release
 ```
 
+## Build and run on Linux and macOS
+
+Requirements: rustup. The toolchain version is pinned in `rust-toolchain.toml` and installs
+itself on the first build. On Ubuntu/Debian, install a C toolchain and the GPUI system
+packages first:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+  libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+  libfontconfig1-dev libfreetype-dev libvulkan1
+```
+
+On macOS (Apple Silicon; official macOS builds target `arm64`), install Xcode with the Metal
+toolchain (`xcodebuild -downloadComponent MetalToolchain` if
+`xcrun -sdk macosx metal --version` fails).
+
+Then build and run the release binary:
+
+```sh
+cargo build --release -p zenkai -p zenkai-mcp -p zenkai-pdf-host -p zenkai-values-host -j 4
+./target/release/zenkai                    # empty workbook
+./target/release/zenkai path/to/book.xlsx  # open a file
+```
+
+`-j 4` keeps the first build (GPUI is large) from saturating the machine; drop it on a
+dedicated build box. The release binary is `target/release/zenkai`.
+
+Platform differences from Windows:
+
+- **PDF viewing:** PDFs do not open yet on Linux or macOS (see #269). `crates/pdf-host`
+  currently looks up `zenkai-pdf-host.exe` and `pdfium.dll`, so placing a native `libpdfium`
+  next to `zenkai` does not enable PDF viewing. Everything else works and the PDF tab reports
+  that the viewer is unavailable.
+- **Updates:** There is no launcher or auto-updater on Linux or macOS in any layout. Check for
+  Updates still checks GitHub and shows the update notice, and Update now opens the Releases
+  page.
+- **Tray and single instance:** System tray integration (`tray`) is Windows-only, so there is
+  no tray icon or single-instance handoff. Closing the window quits Zenkai, and running
+  `zenkai` again starts a new process.
+
 ## Agents over MCP
 
 Zenkai can let an MCP client, such as Claude Code, read and edit the workbook that is open,
