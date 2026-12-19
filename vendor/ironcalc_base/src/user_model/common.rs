@@ -11,7 +11,7 @@ use crate::{
         LAST_COLUMN, LAST_ROW, MAX_FONT_SIZE, MAX_ROW_HEIGHT, MIN_FONT_SIZE, ROW_HEIGHT_FACTOR,
     },
     expressions::{
-        parser::CompletionContext,
+        parser::{structured_reference::has_structured_reference, CompletionContext},
         types::{Area, CellReferenceIndex},
         utils::{is_valid_column_number, is_valid_row},
     },
@@ -25,8 +25,8 @@ use crate::{
 };
 
 use crate::user_model::history::{
-    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, QueueDiffs, RowChange,
-    RowData, StepCells,
+    sheets_moved, step_cells, ColumnData, Diff, DiffList, DiffType, History, KeptFormula,
+    QueueDiffs, RowChange, RowData, StepCells,
 };
 
 use super::border_utils::is_max_border;
@@ -1089,6 +1089,62 @@ impl<'a> UserModel<'a> {
         Ok(())
     }
 
+    // The step that gives back, on undo, every formula holding a structured reference as it
+    // is now, before a row or column edit rewrites some of them as ranges.
+    fn structured_formulas(&self) -> Result<Option<Diff>, String> {
+        if self.model.workbook.tables.is_empty() {
+            return Ok(None);
+        }
+        let mut formulas = Vec::new();
+        for (index, worksheet) in self.model.workbook.worksheets.iter().enumerate() {
+            let structured: Vec<bool> = self.model.parsed_formulas[index]
+                .iter()
+                .map(|(node, _)| has_structured_reference(node))
+                .collect();
+            if !structured.contains(&true) {
+                continue;
+            }
+            let sheet = index as u32;
+            for (row, column, cell) in worksheet.sheet_data.iter() {
+                let holds_one = cell
+                    .get_formula()
+                    .and_then(|f| structured.get(f as usize))
+                    .is_some_and(|holds| *holds);
+                if !holds_one {
+                    continue;
+                }
+                if let Some(formula) = self.model.get_cell_formula(sheet, row, column)? {
+                    formulas.push(KeptFormula {
+                        sheet,
+                        row,
+                        column,
+                        formula,
+                    });
+                }
+            }
+        }
+        Ok((!formulas.is_empty()).then_some(Diff::RestoreFormulas { formulas }))
+    }
+
+    // Writes each kept formula back into its cell, which keeps its style and kind.
+    pub(crate) fn restore_formulas(&mut self, formulas: &[KeptFormula]) -> Result<(), String> {
+        for kept in formulas {
+            let body = kept.formula.strip_prefix('=').unwrap_or(&kept.formula);
+            let (index, _) = self
+                .model
+                .store_formula(kept.sheet, kept.row, kept.column, body)?;
+            if let Some(cell) = self
+                .model
+                .workbook
+                .worksheet_mut(kept.sheet)?
+                .cell_mut(kept.row, kept.column)
+            {
+                cell.set_formula(index);
+            }
+        }
+        Ok(())
+    }
+
     // What undo puts back for `cell`. A spill cell comes back from evaluating its anchor, so
     // only its style is kept; one of a cached array is never evaluated again and is kept whole.
     fn kept_for_undo(&self, sheet: u32, cell: &Cell) -> Result<Cell, String> {
@@ -1508,13 +1564,15 @@ impl<'a> UserModel<'a> {
     ///
     /// See also [`Model::insert_rows`].
     pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
+        let restored = self.structured_formulas()?;
         self.model.insert_rows(sheet, row, row_count)?;
 
-        let mut diff_list = vec![Diff::InsertRows {
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::InsertRows {
             sheet,
             row,
             count: row_count,
-        }];
+        });
         let moved = LineMove::Insert {
             at: row,
             count: row_count,
@@ -1548,13 +1606,15 @@ impl<'a> UserModel<'a> {
         column: i32,
         column_count: i32,
     ) -> Result<(), String> {
+        let restored = self.structured_formulas()?;
         self.model.insert_columns(sheet, column, column_count)?;
 
-        let mut diff_list = vec![Diff::InsertColumns {
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::InsertColumns {
             sheet,
             column,
             count: column_count,
-        }];
+        });
         self.move_auto_filter(
             sheet,
             &mut diff_list,
@@ -1597,14 +1657,16 @@ impl<'a> UserModel<'a> {
             });
         }
 
+        let restored = self.structured_formulas()?;
         self.model.delete_rows(sheet, row, row_count)?;
 
-        let mut diff_list = vec![Diff::DeleteRows {
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteRows {
             sheet,
             row,
             count: row_count,
             old_data,
-        }];
+        });
         let moved = LineMove::Delete {
             at: row,
             count: row_count,
@@ -1665,14 +1727,16 @@ impl<'a> UserModel<'a> {
             });
         }
 
+        let restored = self.structured_formulas()?;
         self.model.delete_columns(sheet, column, column_count)?;
 
-        let mut diff_list = vec![Diff::DeleteColumns {
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteColumns {
             sheet,
             column,
             count: column_count,
             old_data,
-        }];
+        });
         self.move_auto_filter(
             sheet,
             &mut diff_list,
@@ -1717,15 +1781,18 @@ impl<'a> UserModel<'a> {
             }
         }
 
+        let restored = self.structured_formulas()?;
         self.model
             .move_columns_action(sheet, column, column_count, new_delta)?;
 
-        self.push_diff_list(vec![Diff::MoveColumns {
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::MoveColumns {
             sheet,
             column,
             column_count,
             delta: new_delta,
-        }]);
+        });
+        self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
     }
@@ -1757,15 +1824,18 @@ impl<'a> UserModel<'a> {
             }
         }
 
+        let restored = self.structured_formulas()?;
         self.model
             .move_rows_action(sheet, row, row_count, new_delta)?;
 
-        self.push_diff_list(vec![Diff::MoveRows {
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::MoveRows {
             sheet,
             row,
             row_count,
             delta: new_delta,
-        }]);
+        });
+        self.push_diff_list(diff_list);
         self.evaluate_if_not_paused();
         Ok(())
     }

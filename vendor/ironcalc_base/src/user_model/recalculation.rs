@@ -194,6 +194,7 @@ impl PendingRecalculation {
                 | Diff::DeleteColumns { .. }
                 | Diff::MoveColumns { .. }
                 | Diff::MoveRows { .. }
+                | Diff::RestoreFormulas { .. }
                 | Diff::NewSheet { .. }
                 | Diff::DuplicateSheet { .. }
                 | Diff::DeleteSheet { .. }

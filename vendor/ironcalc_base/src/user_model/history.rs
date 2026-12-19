@@ -24,6 +24,15 @@ pub(crate) struct ColumnData {
     pub(crate) data: HashMap<i32, Cell>,
 }
 
+// The formula a cell held, as the user reads it.
+#[derive(Clone, Encode, Decode)]
+pub(crate) struct KeptFormula {
+    pub(crate) sheet: u32,
+    pub(crate) row: i32,
+    pub(crate) column: i32,
+    pub(crate) formula: String,
+}
+
 // A cell as it was at `row`, `column`.
 #[derive(Clone, Encode, Decode)]
 pub(crate) struct KeptCell {
@@ -439,6 +448,12 @@ pub(crate) enum Diff {
         old_cells: Vec<KeptCell>,
         empty_rows: Vec<i32>,
     },
+    // The formulas holding a structured reference before a row or column edit. Undoing the
+    // edit moves their ranges back but cannot tell which were written as a table, so undo
+    // writes these back once the edit is undone; redo has nothing to do.
+    RestoreFormulas {
+        formulas: Vec<KeptFormula>,
+    },
     // FIXME: we are missing SetViewDiffs
 }
 
@@ -629,6 +644,11 @@ pub(crate) fn step_cells(diff_list: &[Diff]) -> Option<StepCells> {
             | Diff::DeleteColumns { sheet, .. }
             | Diff::MoveColumns { sheet, .. }
             | Diff::MoveRows { sheet, .. } => cells.sheets.push(*sheet),
+            Diff::RestoreFormulas { formulas } => cells.areas.extend(
+                formulas
+                    .iter()
+                    .map(|kept| cell_area(kept.sheet, kept.row, kept.column, 1, 1)),
+            ),
             Diff::SetColumnWidth { .. }
             | Diff::SetColumnHidden { .. }
             | Diff::SetRowHeight { .. }
