@@ -818,6 +818,19 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   the unknown function cached values patch. Test:
   `a_lambda_name_whose_body_calls_an_unknown_function_keeps_the_cached_value` in
   `src/unknown_functions.rs`.
+- A formula from an opened file that IronCalc cannot parse, such as a reference to a missing
+  table or several table specifiers at once, keeps its cached value like an unknown function
+  instead of evaluating to `#ERROR!`, and dependents read the kept value; no name is reported
+  for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
+  the R1C1 parse patch below. Test:
+  `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- Parsing R1C1 text, which is always a stored formula, is a parse error when text is left
+  after the expression. A formula that did not parse is stored as written, and reading it
+  back stopped at the first name, so `Missing[Qty]` became the name `Missing` (`#NAME?`),
+  and a sheet or name rename wrote that shorter text back (`parse` in
+  `src/expressions/parser/mod.rs`). Stands on its own. Test:
+  `table_references_that_do_not_parse_stay_parse_errors_in_r1c1` in
+  `src/expressions/parser/tests/test_tables.rs`.
 - A cell with a cached value moves as it is when rows or columns are inserted, deleted or
   moved, its formula stored again where it lands, and a cached dynamic or CSE array moves as
   one block: the anchor keeps its kind, range and value, and the cells of its range are
