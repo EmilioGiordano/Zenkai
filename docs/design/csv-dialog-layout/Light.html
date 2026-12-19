@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>CSV Open dialog, after (Light, Spanish)</title>
+<style>
+*{box-sizing:border-box}
+.t-light{--bg:#ffffff;--ink:#0a0a0a;--muted:#6b6b6b;--hair:#e6e6e6;--hairs:#c9c9c9;--field:#ffffff;--head:#f4f4f5;--cb:#8c8c8c;--wash:#f5f5f5;--sel:#ebebeb;--focus:#535353;--pri:#191919;--prifg:#ffffff;--danger:#b91c1c;--warn:#b45309;--shadow:0 18px 40px -12px rgba(10,10,10,.14),0 2px 6px rgba(10,10,10,.06);--scrim:#d6d8dc;--page:#eceef0;--pagefg:#404040;--pagehead:#111111;--stage:#c9ccd1;--mark:#b91c1c}
+body{margin:0;padding:24px;font:14px/1.4 'IBM Plex Sans','Segoe UI',system-ui,sans-serif;background:var(--page);color:var(--pagefg)}
+h1{margin:0 0 6px;font-size:16px;font-weight:600;color:var(--pagehead)}
+p.lead{margin:0 0 18px;font-size:12px;line-height:1.55;max-width:980px}
+figure{margin:0 0 30px}
+figcaption{margin-top:8px;font-size:12px;line-height:1.5;max-width:980px}
+figcaption b{color:var(--pagehead);font-weight:600}
+code{font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px}
+.stage{position:relative;background:var(--scrim);border:1px solid var(--stage);border-radius:8px;padding:24px 40px 28px;overflow:auto}
+.dlg{position:relative;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:var(--w);height:var(--h);padding:16px;background:var(--bg);color:var(--ink);border:1px solid var(--hairs);border-radius:10px;box-shadow:var(--shadow);font-size:14px;line-height:18px}
+.ti{flex:none;min-height:28px;font-size:18px;line-height:28px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.set{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-height:30px}
+.grp{display:flex;align-items:center;gap:8px;white-space:nowrap}.grp>span:first-child{color:var(--muted)}
+.chc{height:26px;padding:0 10px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;background:var(--bg);box-shadow:0 1px 2px rgba(10,10,10,.06)}
+.chc.on{background:var(--sel);font-weight:600}
+.sum{margin-left:auto;color:var(--muted);white-space:nowrap}
+.keep{flex:none;display:flex;gap:10px;align-items:flex-start;min-height:30px}
+.cbx{display:flex;gap:10px;align-items:center;height:30px;white-space:nowrap;flex:none}
+.box{width:16px;height:16px;border:1px solid var(--cb);border-radius:4px;background:var(--field)}
+.keep .hint{flex:1;min-width:0;color:var(--muted);padding-top:6px}
+.note{flex:none;min-height:54px;display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border:1px solid var(--hair);border-radius:8px;background:var(--field)}
+.note svg{flex:none;margin-top:1px;color:var(--muted)}
+.note .tx{flex:1;min-width:0}
+.note .en{display:flex;flex-wrap:wrap;gap:0 16px}
+.note .en b{font-weight:500;text-decoration:underline}
+.tbl{flex:none;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:6px;background:var(--field);overflow:hidden}
+.vp{flex:1;overflow:hidden}
+table.g{border-collapse:collapse;table-layout:fixed}
+.g th{height:48px;padding:8px 10px 0;text-align:left;vertical-align:top;background:var(--head);border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);font-weight:400;line-height:16px}
+.g th .l{display:flex;justify-content:space-between;align-items:center;height:16px;font-weight:600}
+.g th .f{display:flex;align-items:center;gap:4px;height:16px;font-size:12px;color:var(--muted)}
+.g th.on{background:var(--sel);box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 2px 0 var(--ink)}
+.g th.on .l{font-weight:700}.g th.on .f{color:var(--ink)}
+.g td{height:22px;line-height:22px;padding:0 8px;border-right:1px solid var(--hair);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g tbody tr:nth-child(even) td{background:var(--wash)}
+.g td.r,.g tbody tr:not(:first-child) td.on:first-child{text-align:right}
+.g td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink)}
+.g tbody tr:last-child td.on{box-shadow:inset 2px 0 0 var(--ink),inset -2px 0 0 var(--ink),inset 0 -2px 0 var(--ink)}
+.pill{padding:0 5px;border:1px solid currentColor;border-radius:9px;font-size:12px;font-weight:400;line-height:14px}
+.sb{height:10px;flex:none;border-top:1px solid var(--hair);position:relative}
+.sb i{position:absolute;left:2px;width:var(--tw,60%);top:2px;bottom:2px;border-radius:3px;background:var(--cb)}
+.pnl{flex:none;display:flex;gap:16px;min-height:90px;padding:8px 12px;border:1px solid var(--hair);border-radius:6px;background:var(--field)}
+.pl{flex:none;width:240px}
+.pl .lbl{color:var(--muted);margin-bottom:0}
+.rad{display:flex;align-items:center;gap:10px;height:24px}
+.dot{flex:none;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--cb);background:var(--field);display:flex;align-items:center;justify-content:center}
+.dot.on{border-color:var(--pri)}.dot.on::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--pri)}
+.pr{flex:1;min-width:0}
+.pr .tt{font-weight:600;overflow-wrap:anywhere}
+.pr .rs{display:flex;gap:6px;align-items:flex-start}
+.pr .rs p{margin:0;flex:1;min-width:0}
+.pr .rs svg{flex:none;margin-top:2px;color:var(--warn)}
+.foot{flex:none;display:flex;align-items:center;gap:8px;min-height:34px}
+.foot .h{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--muted)}
+.btn{height:30px;min-width:80px;padding:0 14px;border:1px solid var(--cb);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-weight:500;background:var(--bg);box-shadow:0 1px 2px rgba(10,10,10,.06)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:var(--prifg);font-weight:600;box-shadow:none}
+.grip{position:absolute;right:4px;bottom:4px;width:12px;height:12px;color:var(--cb)}
+.tag{position:absolute;z-index:4;width:20px;height:20px;border-radius:10px;border:1.5px solid var(--mark);background:var(--bg);color:var(--mark);font:600 11px/17px system-ui,sans-serif;text-align:center}
+</style></head><body class="t-light">
+<h1>CSV Open dialog, after (Light, Spanish)</h1>
+<p class="lead">Light tokens from <code>docs/design/calm-style/README.md</code>: dialog <code>#ffffff</code>, text <code>#0a0a0a</code> (19.80:1), muted text <code>#6b6b6b</code> (5.33:1), control border <code>#8c8c8c</code> (3.36:1, also the resize grip), warning icon <code>#b45309</code> (5.0:1 on white; the text <code>Aviso:</code> carries the meaning, the icon never stands alone). Selected column fill <code>#ebebeb</code> with a 2 px ink outline and a bold letter.</p>
+
+<figure><div class="stage"><div class="dlg" style="--w:920px;--h:734px" role="dialog" aria-label="Abrir clientes.csv">
+<div class="ti">Abrir clientes.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separador</span><span class="chc on">&#10003; coma</span><span class="chc">punto y coma</span><span class="chc">tabulación</span><span class="chc">barra vertical</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Fechas</span><span class="chc on">&#10003; d/m/a</span><span class="chc">m/d/a</span></div>
+<div class="sum">UTF-8, 1.203 filas, 5 columnas</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0, ahora General)</b></div></div></div>
+<div class="tbl" style="height:324px"><div class="vp"><table class="g">
+<colgroup><col style="width:120px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A</div><div class="f"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg>General</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C</div><div class="f">General</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody>
+<tr><td class="on">Código</td><td>Nombre</td><td>Importe</td><td>Fecha</td><td>Ciudad</td></tr>
+<tr><td class="on">123</td><td>Ana Ruiz</td><td class="r">1250,00</td><td class="r">04/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">124</td><td>Luis Pons</td><td class="r">980,50</td><td class="r">04/03/2026</td><td>Sevilla</td></tr>
+<tr><td class="on">125</td><td>Marta Gil</td><td class="r">15400,00</td><td class="r">05/03/2026</td><td>Bilbao</td></tr>
+<tr><td class="on">126</td><td>Pedro Sanz</td><td class="r">310,25</td><td class="r">05/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">127</td><td>Eva Ríos</td><td class="r">72,00</td><td class="r">06/03/2026</td><td>Vigo</td></tr>
+<tr><td class="on">128</td><td>Jon Etxe</td><td class="r">2115,90</td><td class="r">06/03/2026</td><td>Bilbao</td></tr>
+<tr><td class="on">129</td><td>Sara Vidal</td><td class="r">640,00</td><td class="r">07/03/2026</td><td>Murcia</td></tr>
+<tr><td class="on">130</td><td>Hugo Mora</td><td class="r">88,75</td><td class="r">07/03/2026</td><td>León</td></tr>
+<tr><td class="on">131</td><td>Nora Peña</td><td class="r">4050,00</td><td class="r">08/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">132</td><td>Iván Soto</td><td class="r">129,99</td><td class="r">08/03/2026</td><td>Cádiz</td></tr>
+<tr><td class="on">133</td><td>Lola Cano</td><td class="r">905,10</td><td class="r">09/03/2026</td><td>Madrid</td></tr>
+</tbody></table></div><div class="sb"></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div class="rs"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg><p>Aviso: General convierte 00123 en 123 y quita todos los ceros iniciales. Elige Texto para conservar los valores exactamente como están escritos.</p></div></div></div>
+</div>
+<div class="foot"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div></div>
+<figcaption><b>Default size, 920 x 734.</b> The user switched column A of the leading-zero ID file to General, so the warning shows with its icon and the word <code>Aviso:</code>. The label of the panel sits on one line, with <code>General</code> under it.</figcaption></figure>
+
+<figure><div class="stage"><div class="dlg" style="--w:760px;--h:640px" role="dialog" aria-label="Abrir clientes.csv">
+<div class="ti">Abrir clientes.csv</div>
+<div class="sec">
+<div class="set">
+<div class="grp"><span>Separador</span><span class="chc on">&#10003; coma</span><span class="chc">punto y coma</span><span class="chc">tabulación</span><span class="chc">barra vertical</span></div>
+<div class="grp"><span>Decimal</span><span class="chc on">&#10003; 1.5</span><span class="chc">1,5</span></div>
+<div class="grp"><span>Fechas</span><span class="chc on">&#10003; d/m/a</span><span class="chc">m/d/a</span></div>
+<div class="sum">UTF-8, 1.203 filas, 5 columnas</div></div>
+<div class="keep"><div class="cbx"><span class="box"></span>Mantener todo como texto&nbsp;(K)</div><div class="hint">Cada valor se abre exactamente como está escrito, como No detectar tipos de datos en Excel.</div></div>
+<div class="note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6v.1" stroke-linecap="round"/></svg><div class="tx"><div>Estas columnas se pusieron como Texto para que sus valores queden exactamente como están escritos:</div><div class="en"><b>A Código (empieza con 0, más de 15 dígitos, ahora General)</b><b>C Identificador_client&hellip; (más de 15 dígitos)</b><b>+3 más</b></div></div></div>
+<div class="tbl" style="height:148px"><div class="vp"><table class="g">
+<colgroup><col style="width:168px"><col style="width:192px"><col style="width:112px"><col style="width:120px"><col style="width:144px"></colgroup>
+<thead><tr><th class="on"><div class="l">A</div><div class="f"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg>General</div></th><th><div class="l">B</div><div class="f">General</div></th><th><div class="l">C <span class="pill">auto</span></div><div class="f">Texto</div></th><th><div class="l">D</div><div class="f">General</div></th><th><div class="l">E</div><div class="f">General</div></th></tr></thead>
+<tbody>
+<tr><td class="on">Código</td><td>Nombre</td><td>Identificador_cliente_largo</td><td>Fecha</td><td>Ciudad</td></tr>
+<tr><td class="on">123</td><td>Ana Ruiz</td><td>12345678901234567</td><td class="r">04/03/2026</td><td>Madrid</td></tr>
+<tr><td class="on">12345678901234600</td><td>Luis Pons</td><td>12345678901234568</td><td class="r">04/03/2026</td><td>Sevilla</td></tr>
+<tr><td class="on">125</td><td>Marta Gil</td><td>12345678901234569</td><td class="r">05/03/2026</td><td>Bilbao</td></tr>
+</tbody></table></div><div class="sb"><i style="--tw:98%"></i></div></div>
+<div class="pnl"><div class="pl"><div class="lbl">Formato de datos de la columna</div><div class="rad"><span class="dot on"></span>General</div><div class="rad"><span class="dot"></span>Texto</div></div>
+<div class="pr"><div class="tt">Columna A: Código</div><div class="rs"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.1" stroke-linecap="round"/></svg><p>Aviso: General convierte 00123 en 123 y quita todos los ceros iniciales. General redondea 12345678901234567 a 15 dígitos. Elige Texto para conservar los valores exactamente como están escritos.</p></div></div></div>
+</div>
+<div class="foot"><div class="h">Izquierda y Derecha: elegir columna. Espacio: cambiar entre Texto y General. Enter: Abrir. Esc: Cancelar.</div><span class="btn">Cancelar</span><span class="btn pri">Abrir</span></div>
+<svg class="grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M11 1 1 11M11 5 5 11M11 9 9 11"/></svg>
+</div></div>
+<figcaption><b>Minimum size, 760 x 640, worst case.</b> Same content as the Dark minimum figure; every text wraps, none is cut.</figcaption></figure>
+</body></html>

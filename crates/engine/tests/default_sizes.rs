@@ -6,7 +6,7 @@
     reason = "a failed unwrap in a test is a failed test"
 )]
 
-use std::io::Read;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::Workbook as Source;
@@ -205,4 +205,75 @@ fn the_widest_default_column_is_saved_and_read_back() {
     assert!(xml.contains(r#" defaultColWidth="255.7109375""#), "{xml}");
     let reopened = open_xlsx(&path).unwrap().workbook;
     assert_eq!(reopened.sizes(SHEET).default_column_width, Some(1790.0));
+}
+
+fn edit_sheet_xml(path: &Path, edit: impl Fn(String) -> String) {
+    let bytes = std::fs::read(path).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut out);
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().to_string();
+            let mut part = Vec::new();
+            file.read_to_end(&mut part).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                part = edit(String::from_utf8(part).unwrap()).into_bytes();
+            }
+            writer
+                .start_file(name, zip::write::FileOptions::default())
+                .unwrap();
+            writer.write_all(&part).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    std::fs::write(path, out.into_inner()).unwrap();
+}
+
+#[test]
+fn the_automatic_rows_ironcalc_stores_do_not_show_on_a_sheet_with_short_rows() {
+    let mut book = Workbook::new_empty().unwrap();
+    book.set_default_row_height(SHEET, 15.0).unwrap();
+    let row = Range::parse_a1("A3:A3").unwrap();
+    book.set_rows_hidden(SHEET, row, true).unwrap();
+    book.set_rows_hidden(SHEET, row, false).unwrap();
+    assert!(book.sizes(SHEET).rows.is_empty());
+    let size = book.row_sizes(SHEET, &[RowIdx::clamped(2)])[0];
+    assert_eq!((size.pixels, size.own), (15.0, false));
+}
+
+#[test]
+fn a_row_the_file_gives_no_height_does_not_show_on_a_sheet_with_short_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.set_default_row_height(11.25);
+    let bold = rust_xlsxwriter::Format::new().set_bold();
+    sheet.set_row_format(2, &bold).unwrap();
+    sheet.write_number(0, 0, 1.0).unwrap();
+    source.save(&path).unwrap();
+    edit_sheet_xml(&path, |xml| {
+        xml.replace(r#" ht="11.25" customHeight="1""#, "")
+    });
+    let book = open_xlsx(&path).unwrap().workbook;
+    assert_eq!(book.sizes(SHEET).default_row_height, Some(15.0));
+    assert!(book.sizes(SHEET).rows.is_empty());
+}
+
+#[test]
+fn a_row_the_file_gives_a_height_without_the_custom_flag_draws_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automatic.xlsx");
+    let mut source = Source::new();
+    let sheet = source.add_worksheet();
+    sheet.set_row_height(1, 30).unwrap();
+    sheet.write_number(1, 0, 1.0).unwrap();
+    source.save(&path).unwrap();
+    edit_sheet_xml(&path, |xml| xml.replace(r#" customHeight="1""#, ""));
+    let book = open_xlsx(&path).unwrap().workbook;
+    let size = book.row_sizes(SHEET, &[RowIdx::clamped(1)])[0];
+    assert_eq!((size.pixels, size.own), (40.0, false));
+    assert_eq!(book.sizes(SHEET).rows, [(RowIdx::clamped(1), 40.0)]);
 }

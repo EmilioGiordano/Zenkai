@@ -6,6 +6,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read, Seek};
 
+use ironcalc::import::relationship_part_name;
+pub use ironcalc::import::relationships_part;
+
 use crate::ReadError;
 use crate::drawing_cells;
 use crate::layout::names_in_order;
@@ -44,14 +47,6 @@ pub enum SheetLinks {
     Unknown,
 }
 
-// The relationships part of `part`, beside it in a `_rels` folder.
-pub fn relationships_part(part: &str) -> String {
-    match part.rsplit_once('/') {
-        Some((folder, file)) => format!("{folder}/_rels/{file}.rels"),
-        None => format!("_rels/{part}.rels"),
-    }
-}
-
 // %XX escapes are decoded; a malformed one is kept as written.
 fn percent_decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -79,29 +74,15 @@ fn percent_decoded(text: &str) -> Option<String> {
 
 // Part names are compared without case, as the package format does. Targets are read as
 // leniently as any reader might, so an oddly spelled target cannot hide what it points at.
-fn resolve(source: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve(source: &str, target: &str) -> Option<String> {
     let without_fragment = target.split('#').next().unwrap_or_default();
     let target = percent_decoded(&without_fragment.replace('\\', "/"))?;
-    if let Some(absolute) = target.strip_prefix('/') {
-        return Some(absolute.to_ascii_lowercase());
-    }
-    let mut segments: Vec<&str> = source.split('/').collect();
-    segments.pop();
-    for segment in target.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop()?;
-            }
-            name => segments.push(name),
-        }
-    }
-    Some(segments.join("/").to_ascii_lowercase())
+    relationship_part_name(source, &target, None).map(|part| part.to_ascii_lowercase())
 }
 
 // An entry name spelled as `resolve` spells targets, so two spellings of one part collide
 // and count as a part stored twice.
-fn normalized(name: &str) -> String {
+pub fn normalized_part_name(name: &str) -> String {
     name.replace('\\', "/")
         .split('/')
         .filter(|segment| !segment.is_empty() && *segment != ".")
@@ -214,7 +195,7 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
         let mut names: HashMap<String, Option<usize>> = HashMap::new();
         for (index, name) in names_in_order(archive)?.into_iter().enumerate() {
             names
-                .entry(normalized(&name))
+                .entry(normalized_part_name(&name))
                 .and_modify(|stored| *stored = None)
                 .or_insert(Some(index));
         }
@@ -233,7 +214,7 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
 
     // A part without a relationships part points at nothing.
     fn relationships(&mut self, source: &str) -> Result<Option<Found>, ReadError> {
-        let name = normalized(&relationships_part(source));
+        let name = normalized_part_name(&relationships_part(source));
         let index = match self.names.get(&name) {
             None => return Ok(Some(Vec::new())),
             Some(None) => return Ok(None),

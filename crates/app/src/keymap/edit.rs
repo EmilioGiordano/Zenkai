@@ -73,7 +73,7 @@ mod tests {
             &mut raw,
             &[Edit::Set {
                 command: BOLD,
-                keys: vec![chord("ctrl-b")],
+                keys: model.default_keys(model.command(BOLD).expect("bold is a command")),
             }],
         );
         assert!(raw.is_empty());

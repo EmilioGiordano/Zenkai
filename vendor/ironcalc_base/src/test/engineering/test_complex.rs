@@ -167,3 +167,494 @@ fn fn_power() {
     assert_eq!(model._get_text("A3"), "TRUE");
     assert_eq!(model._get_text("A3"), "TRUE");
 }
+
+#[test]
+fn fn_imsum() {
+    let mut model = new_empty_model();
+    model._set("A1", r#"=IMSUM("3+4i","5-3i")"#);
+    model._set("A2", r#"=IMSUM("3+6i","5-2i")"#);
+    model._set("A3", r#"=IMSUM("3+4j","5-3j")"#);
+    model._set("A4", r#"=IMSUM("3+4i",5)"#);
+    model._set("A5", r#"=IMSUM("4i","3i")"#);
+
+    model._set("B1", "=IMSUM()");
+    model._set("B2", r#"=IMSUM("text","1+i")"#);
+    model._set("B3", r#"=IMSUM("1+i","1+j")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "8+i");
+    assert_eq!(model._get_text("A2"), "8+4i");
+    assert_eq!(model._get_text("A3"), "8+j");
+    assert_eq!(model._get_text("A4"), "8+4i");
+    assert_eq!(model._get_text("A5"), "7i");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#NUM!");
+    assert_eq!(model._get_text("B3"), *"#VALUE!");
+}
+
+#[test]
+fn fn_imsub() {
+    let mut model = new_empty_model();
+    model._set("A1", r#"=IMSUB("13+4i","5+3i")"#);
+    model._set("A2", r#"=IMSUB("13+4j","5+3j")"#);
+    model._set("A3", r#"=IMSUB("5","3+4i")"#);
+    model._set("A4", r#"=IMSUB("3+4i","i")"#);
+
+    model._set("B1", "=IMSUB()");
+    model._set("B2", r#"=IMSUB("1+i")"#);
+    model._set("B3", r#"=IMSUB("1+i","2+i","3+i")"#);
+    model._set("B4", r#"=IMSUB("text","1+i")"#);
+    model._set("B5", r#"=IMSUB("1+i","1+j")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "8+i");
+    assert_eq!(model._get_text("A2"), "8+j");
+    assert_eq!(model._get_text("A3"), "2-4i");
+    assert_eq!(model._get_text("A4"), "3+3i");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#ERROR!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+    assert_eq!(model._get_text("B5"), *"#VALUE!");
+}
+
+#[test]
+fn fn_imdiv() {
+    let mut model = new_empty_model();
+    model._set("A1", r#"=IMDIV("-238+240i","10+24i")"#);
+    model._set("A2", r#"=IMDIV("-238+240j","10+24j")"#);
+    model._set("A3", r#"=IMDIV("6+8i",2)"#);
+    model._set("A4", r#"=IMDIV("3+4i","i")"#);
+
+    model._set("B1", "=IMDIV()");
+    model._set("B2", r#"=IMDIV("1+i")"#);
+    model._set("B3", r#"=IMDIV("1+i","2+i","3+i")"#);
+    model._set("B4", r#"=IMDIV("text","1+i")"#);
+    model._set("B5", r#"=IMDIV("1+i","1+j")"#);
+    model._set("B6", r#"=IMDIV("1+i","0")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "5+12i");
+    assert_eq!(model._get_text("A2"), "5+12j");
+    assert_eq!(model._get_text("A3"), "3+4i");
+    assert_eq!(model._get_text("A4"), "4-3i");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#ERROR!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+    assert_eq!(model._get_text("B5"), *"#VALUE!");
+    assert_eq!(model._get_text("B6"), *"#NUM!");
+}
+
+#[test]
+fn fn_improduct() {
+    let mut model = new_empty_model();
+    model._set("A1", r#"=IMPRODUCT("3+4i","5-3i")"#);
+    model._set("A2", r#"=IMPRODUCT("1+2i",30)"#);
+    model._set("A3", r#"=IMPRODUCT("3+4j","5-3j")"#);
+    model._set("A4", r#"=IMPRODUCT("i","4+3i")"#);
+
+    model._set("B1", "=IMPRODUCT()");
+    model._set("B2", r#"=IMPRODUCT("text","1+i")"#);
+    model._set("B3", r#"=IMPRODUCT("1+i","1+j")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "27+11i");
+    assert_eq!(model._get_text("A2"), "30+60i");
+    assert_eq!(model._get_text("A3"), "27+11j");
+    assert_eq!(model._get_text("A4"), "-3+4i");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#NUM!");
+    assert_eq!(model._get_text("B3"), *"#VALUE!");
+}
+
+#[test]
+fn fn_imexp() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMEXP("1+i"), COMPLEX(1.46869393991589, 2.28735528717884)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMEXP("1+j"), COMPLEX(1.46869393991589, 2.28735528717884, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMEXP("1"), COMPLEX(2.71828182845905, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMEXP("i"), COMPLEX(0.54030230586814, 0.841470984807897)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMEXP()");
+    model._set("B2", r#"=IMEXP("1+i","2+i")"#);
+    model._set("B3", r#"=IMEXP("text")"#);
+    model._set("B4", r#"=IMEXP("1+I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imln() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMLN("3+4i"), COMPLEX(1.6094379124341, 0.927295218001612)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMLN("3+4j"), COMPLEX(1.6094379124341, 0.927295218001612, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMLN("3"), COMPLEX(1.09861228866811, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMLN("i"), COMPLEX(0, 1.5707963267949)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMLN()");
+    model._set("B2", r#"=IMLN("1+i","2+i")"#);
+    model._set("B3", r#"=IMLN("text")"#);
+    model._set("B4", r#"=IMLN("3+4I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imlog10() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMLOG10("3+4i"), COMPLEX(0.698970004336019, 0.402719196273373)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMLOG10("3+4j"), COMPLEX(0.698970004336019, 0.402719196273373, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMLOG10("3"), COMPLEX(0.477121254719662, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMLOG10("i"), COMPLEX(0, 0.682188176920921)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMLOG10()");
+    model._set("B2", r#"=IMLOG10("1+i","2+i")"#);
+    model._set("B3", r#"=IMLOG10("text")"#);
+    model._set("B4", r#"=IMLOG10("3+4I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imlog2() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMLOG2("3+4i"), COMPLEX(2.32192809488736, 1.33780421245098)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMLOG2("3+4j"), COMPLEX(2.32192809488736, 1.33780421245098, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMLOG2("3"), COMPLEX(1.58496250072116, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMLOG2("i"), COMPLEX(0, 2.2661800709136)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMLOG2()");
+    model._set("B2", r#"=IMLOG2("1+i","2+i")"#);
+    model._set("B3", r#"=IMLOG2("text")"#);
+    model._set("B4", r#"=IMLOG2("3+4I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imsqrt() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMSQRT("1+i"), COMPLEX(1.09868411346781, 0.455089860562227)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMSQRT("1+j"), COMPLEX(1.09868411346781, 0.455089860562227, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMSQRT("3"), COMPLEX(1.73205080756888, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMSQRT("4i"), COMPLEX(1.4142135623731, 1.4142135623731)))<G1"#,
+    );
+    model._set("A5", r#"=IMSQRT("3+4i")"#);
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMSQRT()");
+    model._set("B2", r#"=IMSQRT("1+i","2+i")"#);
+    model._set("B3", r#"=IMSQRT("text")"#);
+    model._set("B4", r#"=IMSQRT("1+I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+    assert_eq!(model._get_text("A5"), "2+i");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imsec() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMSEC("4+3i"), COMPLEX(-0.0652940278579471, -0.0752249603027732)))<G1"#,
+    );
+    model._set("A2", r#"=IMABS(IMSUB(IMSEC("4+3j"), COMPLEX(-0.0652940278579471, -0.0752249603027732, "j")))<G1"#);
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMSEC("1"), COMPLEX(1.85081571768093, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMSEC("i"), COMPLEX(0.648054273663885, 0)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMSEC()");
+    model._set("B2", r#"=IMSEC("1+i","2+i")"#);
+    model._set("B3", r#"=IMSEC("text")"#);
+    model._set("B4", r#"=IMSEC("4+3I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imsech() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMSECH("4+3i"), COMPLEX(-0.0362534969158689, -0.00516434460775318)))<G1"#,
+    );
+    model._set("A2", r#"=IMABS(IMSUB(IMSECH("4+3j"), COMPLEX(-0.0362534969158689, -0.00516434460775318, "j")))<G1"#);
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMSECH("1"), COMPLEX(0.648054273663885, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMSECH("i"), COMPLEX(1.85081571768093, 0)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMSECH()");
+    model._set("B2", r#"=IMSECH("1+i","2+i")"#);
+    model._set("B3", r#"=IMSECH("text")"#);
+    model._set("B4", r#"=IMSECH("4+3I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imcsc() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMCSC("4+3i"), COMPLEX(-0.0754898329158637, 0.0648774713706355)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMCSC("4+3j"), COMPLEX(-0.0754898329158637, 0.0648774713706355, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMCSC("1"), COMPLEX(1.18839510577812, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMCSC("i"), COMPLEX(0, -0.850918128239322)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMCSC()");
+    model._set("B2", r#"=IMCSC("1+i","2+i")"#);
+    model._set("B3", r#"=IMCSC("text")"#);
+    model._set("B4", r#"=IMCSC("4+3I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imcsch() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMCSCH("4+3i"), COMPLEX(-0.036275889628626, -0.0051744731840194)))<G1"#,
+    );
+    model._set("A2", r#"=IMABS(IMSUB(IMCSCH("4+3j"), COMPLEX(-0.036275889628626, -0.0051744731840194, "j")))<G1"#);
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMCSCH("1"), COMPLEX(0.850918128239322, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMCSCH("i"), COMPLEX(0, -1.18839510577812)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMCSCH()");
+    model._set("B2", r#"=IMCSCH("1+i","2+i")"#);
+    model._set("B3", r#"=IMCSCH("text")"#);
+    model._set("B4", r#"=IMCSCH("4+3I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}
+
+#[test]
+fn fn_imsinh() {
+    let mut model = new_empty_model();
+    model._set(
+        "A1",
+        r#"=IMABS(IMSUB(IMSINH("4+3i"), COMPLEX(-27.0168132580039, 3.85373803791938)))<G1"#,
+    );
+    model._set(
+        "A2",
+        r#"=IMABS(IMSUB(IMSINH("4+3j"), COMPLEX(-27.0168132580039, 3.85373803791938, "j")))<G1"#,
+    );
+    model._set(
+        "A3",
+        r#"=IMABS(IMSUB(IMSINH("1"), COMPLEX(1.1752011936438, 0)))<G1"#,
+    );
+    model._set(
+        "A4",
+        r#"=IMABS(IMSUB(IMSINH("i"), COMPLEX(0, 0.841470984807897)))<G1"#,
+    );
+    model._set("G1", "0.0000001");
+
+    model._set("B1", "=IMSINH()");
+    model._set("B2", r#"=IMSINH("1+i","2+i")"#);
+    model._set("B3", r#"=IMSINH("text")"#);
+    model._set("B4", r#"=IMSINH("4+3I")"#);
+
+    model.evaluate();
+
+    assert_eq!(model._get_text("A1"), "TRUE");
+    assert_eq!(model._get_text("A2"), "TRUE");
+    assert_eq!(model._get_text("A3"), "TRUE");
+    assert_eq!(model._get_text("A4"), "TRUE");
+
+    assert_eq!(model._get_text("B1"), *"#ERROR!");
+    assert_eq!(model._get_text("B2"), *"#ERROR!");
+    assert_eq!(model._get_text("B3"), *"#NUM!");
+    assert_eq!(model._get_text("B4"), *"#NUM!");
+}

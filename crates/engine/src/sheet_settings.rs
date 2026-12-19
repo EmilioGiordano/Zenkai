@@ -11,13 +11,14 @@ use std::io::{self, Write};
 
 use ironcalc::base::types::{Color, DefaultSizes};
 use roxmltree::Node;
+use zenkai_types::{LineAxis, LineOp};
 
 use crate::carried_moves::{LostKind, MoveTaken, Moves, Restored, Taken};
 use crate::column_units;
 use crate::file::Unsupported;
 use crate::model::HistoryStep;
 use crate::saved::Remains;
-use crate::sheet_elements::{Axis, ElementBudget, Elements, Place};
+use crate::sheet_elements::{ElementBudget, Elements, Place};
 
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
@@ -442,11 +443,23 @@ fn properties_with_tab_color(properties: &str, color: &Color) -> String {
     format!("<sheetPr>{element}{others}</sheetPr>")
 }
 
+// A deleted sheet's settings, set aside because IronCalc gives its id to the next sheet
+// added. `from` is the model's undo depth before the delete, so undoing down to it brings
+// them back; each undo or redo exchanges `held` with what the id holds then.
+#[derive(Clone, Debug)]
+struct DeletedSheet {
+    id: u32,
+    from: usize,
+    held: Option<SheetSettings>,
+}
+
 // The settings carried for every sheet, by IronCalc's sheet id so they follow a sheet
-// that is renamed or moved.
+// that is renamed or moved. Only live sheets have them; a deleted one's are set aside.
 #[derive(Clone, Debug, Default)]
 pub struct Carried {
     sheets: HashMap<u32, SheetSettings>,
+    deleted: Vec<DeletedSheet>,
+    undeleted: Vec<DeletedSheet>,
     taken: Moves,
     restored: Restored,
     // Each kind lost by an edit, with the count of losses when it last was. A sheet that
@@ -460,6 +473,8 @@ impl Carried {
     pub fn new(sheets: HashMap<u32, SheetSettings>) -> Carried {
         Carried {
             sheets,
+            deleted: Vec::new(),
+            undeleted: Vec::new(),
             taken: Moves::default(),
             restored: Restored::default(),
             dropped: BTreeMap::new(),
@@ -516,19 +531,12 @@ impl Carried {
         (!settings.is_empty()).then_some(settings)
     }
 
-    pub fn rows_moved(&mut self, sheet_id: u32, from: u32) {
-        self.count_move(sheet_id);
-        self.moved(sheet_id, Axis::Rows, from);
-    }
-
-    pub fn columns_moved(&mut self, sheet_id: u32, from: u32) {
-        self.count_move(sheet_id);
-        self.moved(sheet_id, Axis::Columns, from);
-    }
-
     // The elements a move drops are reported by the save that writes the sheet without
     // them, against what the file it copies from holds (`Held`).
-    fn moved(&mut self, sheet_id: u32, axis: Axis, from: u32) {
+    pub fn lines_moved(&mut self, sheet_id: u32, op: LineOp) {
+        self.count_move(sheet_id);
+        // 1-based, the first row or column that moved.
+        let from = op.at.saturating_add(1);
         let mut lost = Vec::new();
         let mut taken = Vec::new();
         for (id, settings) in &mut self.sheets {
@@ -536,18 +544,18 @@ impl Carried {
             if *id != sheet_id {
                 gone.elements = settings.elements.moved_elsewhere();
             } else {
-                let indexed = match axis {
-                    Axis::Rows => &mut settings.rows,
-                    Axis::Columns => &mut settings.columns,
+                let indexed = match op.axis {
+                    LineAxis::Row => &mut settings.rows,
+                    LineAxis::Column => &mut settings.columns,
                 };
                 if let Some((kinds, old)) = indexed.moved_from(from) {
                     lost = kinds;
-                    match axis {
-                        Axis::Rows => gone.rows = Some(old),
-                        Axis::Columns => gone.columns = Some(old),
+                    match op.axis {
+                        LineAxis::Row => gone.rows = Some(old),
+                        LineAxis::Column => gone.columns = Some(old),
                     }
                 }
-                gone.elements = settings.elements.moved(axis, from);
+                gone.elements = settings.elements.moved(op);
             }
             if !gone.is_empty() {
                 taken.push((*id, gone));
@@ -644,9 +652,51 @@ impl Carried {
         }
     }
 
-    // The model's history has nothing to redo, so the moves kept for redoing are stale.
+    // The model's history has nothing to redo, so the moves and deletes kept for redoing
+    // are stale.
     pub(crate) fn redo_emptied(&mut self) {
         self.taken.redo_emptied();
+        self.undeleted.clear();
+    }
+
+    // The step after `model_depth` deleted the sheet `id`.
+    pub(crate) fn sheet_deleted(&mut self, id: u32, model_depth: usize) {
+        self.undeleted.clear();
+        self.deleted.push(DeletedSheet {
+            id,
+            from: model_depth,
+            held: self.sheets.remove(&id),
+        });
+    }
+
+    // The model replayed a step, or failed to, and is now at `model_depth`. A failed
+    // replay drops the deletes it passed, as the ignored errors do.
+    pub(crate) fn deletes_replayed(
+        &mut self,
+        step: HistoryStep,
+        model_depth: usize,
+        replayed: bool,
+    ) {
+        loop {
+            let next = match step {
+                HistoryStep::Undo => self.deleted.pop_if(|sheet| sheet.from >= model_depth),
+                HistoryStep::Redo => self.undeleted.pop_if(|sheet| sheet.from < model_depth),
+            };
+            let Some(mut sheet) = next else {
+                return;
+            };
+            if !replayed {
+                continue;
+            }
+            sheet.held = match sheet.held.take() {
+                Some(settings) => self.sheets.insert(sheet.id, settings),
+                None => self.sheets.remove(&sheet.id),
+            };
+            match step {
+                HistoryStep::Undo => self.undeleted.push(sheet),
+                HistoryStep::Redo => self.deleted.push(sheet),
+            }
+        }
     }
 
     fn record(&mut self, lost: Vec<Unsupported>) {
@@ -1275,6 +1325,16 @@ mod tests {
         assert_eq!(columns, 16_384);
     }
 
+    // `from` is the 1-based first row or column that moves.
+    fn inserted(axis: LineAxis, from: u32) -> LineOp {
+        LineOp {
+            axis,
+            change: zenkai_types::LineChange::Insert,
+            at: from - 1,
+            count: 1,
+        }
+    }
+
     #[test]
     fn moving_rows_before_the_outline_drops_it_and_reports_it() {
         let mut settings = SheetSettings::default();
@@ -1288,11 +1348,11 @@ mod tests {
         let mut carried = Carried::new(HashMap::from([(1, settings)]));
         let dropped =
             |carried: &Carried, through| carried.dropped_after(through).collect::<Vec<_>>();
-        carried.rows_moved(1, 6);
+        carried.lines_moved(1, inserted(LineAxis::Row, 6));
         assert!(dropped(&carried, 0).is_empty());
-        carried.columns_moved(1, 1);
+        carried.lines_moved(1, inserted(LineAxis::Column, 1));
         assert!(dropped(&carried, 0).is_empty());
-        carried.rows_moved(1, 5);
+        carried.lines_moved(1, inserted(LineAxis::Row, 5));
         assert_eq!(dropped(&carried, 0), [Unsupported::Outline]);
         assert!(dropped(&carried, carried.losses()).is_empty());
         assert!(carried.get(1).is_some_and(|s| s.rows.outline.is_empty()));
@@ -1301,8 +1361,8 @@ mod tests {
     #[test]
     fn moves_are_counted_per_sheet_and_for_the_sheets_of_a_replayed_step() {
         let mut carried = Carried::default();
-        carried.rows_moved(1, 3);
-        carried.columns_moved(1, 2);
+        carried.lines_moved(1, inserted(LineAxis::Row, 3));
+        carried.lines_moved(1, inserted(LineAxis::Column, 2));
         assert_eq!((carried.moves(1), carried.moves(2)), (2, 0));
         carried.history_replayed([1, 2]);
         assert_eq!((carried.moves(1), carried.moves(2)), (3, 1));
