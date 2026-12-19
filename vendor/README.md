@@ -28,6 +28,12 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   formula (`<f t="shared" ref=".." si="..">` once, then `<f t="shared" si=".."/>`), so the
   formula is stringified once per run and the part is smaller (`src/export/worksheets.rs`).
   Tests: `src/export/test/test_export.rs`.
+- A formula that did not parse is never part of a shared formula run: its raw text does not
+  shift with the row, so Excel would read the followers as other formulas
+  (`src/export/worksheets.rs`). Needs the shared formula runs above and `has_parse_error`
+  from the `ironcalc_base` patch. Test:
+  `formulas_that_do_not_parse_are_never_saved_as_a_shared_formula` in
+  `crates/engine/tests/unknown_functions.rs`.
 - The xlsx export writes an `@` in an array or dynamic array formula as `_xlfn.SINGLE`
   instead of dropping it where a plain formula's import would add it again, which the import
   of an array formula never does, so `=B1:B3+@C1:E1` reopened as `=B1:B3+C1:E1`
@@ -824,6 +830,9 @@ Meant for upstream, each with tests. Unless noted, each stands on its own:
   for it (`src/unknown_functions.rs`). Needs the unknown function cached values patch and
   the R1C1 parse patch below. Test:
   `formulas_that_do_not_parse_keep_their_cached_values` in `src/unknown_functions.rs`.
+- `has_parse_error` tells whether a parse error stands anywhere in a parsed formula, so the
+  export can write such a formula whole (`src/unknown_functions.rs`, exported from
+  `src/lib.rs`). Needs the patch above. Tested through the export patch that uses it.
 - Parsing R1C1 text, which is always a stored formula, is a parse error when text is left
   after the expression. A formula that did not parse is stored as written, and reading it
   back stopped at the first name, so `Missing[Qty]` became the name `Missing` (`#NAME?`),
