@@ -588,8 +588,9 @@ fn entering_several_lines_grows_the_row_without_marking_it_set_by_hand() {
     model.set_user_input(0, 2, 1, "uno\ndos\ntres").unwrap();
     assert_eq!(model.get_row_height(0, 2).unwrap(), 25.0);
 
-    model.undo().unwrap();
-    model.undo().unwrap();
+    for _ in 0..3 {
+        model.undo().unwrap();
+    }
     assert_eq!(model.get_row_height(0, 1).unwrap(), 25.0);
     model.redo().unwrap();
     assert_eq!(model.get_row_height(0, 1).unwrap(), grown);
