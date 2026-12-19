@@ -17,7 +17,8 @@ impl StructuredReference {
         let table = &self.table_name;
         let bracketed = |column: &str| format!("[{}]", escape_column(column));
         match (&self.specifier, &self.table_reference) {
-            (None, None) => format!("{table}[]"),
+            // `Sales[]` reads back as the bare table name, so the same rows are named.
+            (None, None) => format!("{table}[#Data]"),
             (Some(specifier), None) => format!("{table}[{}]", specifier_text(specifier)),
             // Excel writes a lone column in one pair of brackets unless its name starts or
             // ends with a space.
