@@ -421,12 +421,12 @@ fn clearing_find_what_asks_for_a_query_again(cx: &mut TestAppContext) {
     app.type_text("zebra");
     app.press("enter");
     assert_eq!(message(&mut app), Message::NotFound);
-    app.press("ctrl-a");
+    app.press("secondary-a");
     app.press("backspace");
     assert_eq!(message(&mut app), Message::None);
     app.type_text("north");
     app.press("enter");
-    app.press("ctrl-a");
+    app.press("secondary-a");
     app.press("backspace");
     assert!(app.update(|workspace, _| workspace.find_bar().unwrap().results.is_none()));
 }
