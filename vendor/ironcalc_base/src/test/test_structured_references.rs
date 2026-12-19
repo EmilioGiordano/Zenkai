@@ -32,6 +32,10 @@ fn sales_model() -> Model<'static> {
 }
 
 fn sales_model_with_totals(totals_row_count: u32) -> Model<'static> {
+    sales_model_with_rows(totals_row_count, 1)
+}
+
+fn sales_model_with_rows(totals_row_count: u32, header_row_count: u32) -> Model<'static> {
     let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
     let rows = [
         ("Item", "Qty"),
@@ -62,7 +66,7 @@ fn sales_model_with_totals(totals_row_count: u32) -> Model<'static> {
             sheet_name: "Sheet1".to_string(),
             reference: "A1:B5".to_string(),
             totals_row_count,
-            header_row_count: 1,
+            header_row_count,
             header_row_dxf_id: None,
             data_dxf_id: None,
             totals_row_dxf_id: None,
@@ -460,5 +464,28 @@ fn a_reference_to_rows_the_table_lacks_is_a_ref_error_that_keeps_its_text() {
                 Some(formula)
             );
         }
+    }
+}
+
+#[test]
+fn a_header_or_totals_reference_to_a_table_without_those_rows_is_a_ref_error() {
+    let mut model = sales_model_with_rows(0, 0);
+    let missing = [
+        "=SUM(Sales[#Headers])",
+        "=SUM(Sales[[#Headers],[Qty]])",
+        "=SUM(Sales[[#Totals],[Item]:[Qty]])",
+    ];
+    for (row, formula) in (1..).zip(missing) {
+        model
+            .set_user_input(0, row, 8, formula.to_string())
+            .unwrap();
+    }
+    model.evaluate();
+    for (row, formula) in (1..).zip(missing) {
+        assert_eq!(model._get_text_at(0, row, 8), "#REF!", "{formula}");
+        assert_eq!(
+            model.get_cell_formula(0, row, 8).unwrap().as_deref(),
+            Some(formula)
+        );
     }
 }
