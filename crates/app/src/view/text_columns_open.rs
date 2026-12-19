@@ -97,6 +97,7 @@ impl Workspace {
             destination_error: None,
             destination_valid: None,
             marks: NumberMarks::default(),
+            dates: super::yearless_dates(),
             decimal_text: input_state(".", window, cx),
             thousands_text: input_state(",", window, cx),
             trailing_minus: true,

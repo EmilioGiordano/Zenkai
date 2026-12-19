@@ -1,6 +1,7 @@
 mod auto_filter;
 mod conditional_formatting;
 mod metadata;
+mod part_names;
 pub(crate) mod shared_strings;
 mod styles;
 mod tables;
@@ -31,6 +32,9 @@ use crate::error::XlsxError;
 use shared_strings::read_shared_strings;
 
 pub use auto_filter::is_auto_filter_damaged;
+pub use part_names::{
+    relationship_part_name, relationships_part, AmbiguousPart, PartEntries, MAX_TARGET_BYTES,
+};
 
 use metadata::load_metadata;
 use styles::load_styles;
@@ -40,8 +44,9 @@ use worksheets::{load_sheets, Relationship};
 
 fn load_relationships<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
+    path: &str,
 ) -> Result<HashMap<String, Relationship>, XlsxError> {
-    let mut file = archive.by_name("xl/_rels/workbook.xml.rels")?;
+    let mut file = archive.by_name(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     let doc = roxmltree::Document::parse(&text)?;
@@ -56,6 +61,7 @@ fn load_relationships<R: Read + std::io::Seek>(
             Relationship {
                 rel_type: get_attribute(&node, "Type")?.to_string(),
                 target: get_attribute(&node, "Target")?.to_string(),
+                target_mode: node.attribute("TargetMode").map(str::to_string),
             },
         );
     }
@@ -63,16 +69,9 @@ fn load_relationships<R: Read + std::io::Seek>(
 }
 
 fn resolve_theme_path(rels: &HashMap<String, Relationship>) -> Option<String> {
-    let target = rels
-        .values()
+    rels.values()
         .find(|r| r.rel_type.ends_with("/theme"))?
-        .target
-        .clone();
-    Some(if let Some(absolute) = target.strip_prefix('/') {
-        absolute.to_string()
-    } else {
-        format!("xl/{target}")
-    })
+        .part_name()
 }
 
 // FIXME: This is a bit of a HACK. We basically re-parse all the defined names assuming the context is `A1`
@@ -125,24 +124,35 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     tz: &str,
 ) -> Result<Workbook, XlsxError> {
     let mut archive = zip::ZipArchive::new(reader)?;
+    let mut entries = PartEntries::default();
+
+    // Parts read by a fixed name are found under whatever spelling the archive keeps them.
+    let shared_strings_path = entries.entry_name(&mut archive, "xl/sharedStrings.xml")?;
+    let workbook_path = entries.entry_name(&mut archive, "xl/workbook.xml")?;
+    let rels_path = entries.entry_name(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    let styles_path = entries.entry_name(&mut archive, "xl/styles.xml")?;
+    let app_path = entries.entry_name(&mut archive, "docProps/app.xml")?;
+    let core_path = entries.entry_name(&mut archive, "docProps/core.xml")?;
 
     let budget = ironcalc_base::open_budget::production_budget_bytes();
     oversized_part(
         &mut archive,
-        "xl/sharedStrings.xml",
+        &shared_strings_path,
         ironcalc_base::open_budget::SST_BYTES_PER_XML_BYTE,
         budget,
     )?;
-    let mut shared_strings = read_shared_strings(&mut archive)?;
-    let mut workbook = load_workbook(&mut archive)?;
-    let rels = load_relationships(&mut archive)?;
-    let theme_path = resolve_theme_path(&rels);
+    let mut shared_strings = read_shared_strings(&mut archive, &shared_strings_path)?;
+    let mut workbook = load_workbook(&mut archive, &workbook_path)?;
+    let rels = load_relationships(&mut archive, &rels_path)?;
+    let theme_path = resolve_theme_path(&rels)
+        .map(|part| entries.entry_name(&mut archive, &part))
+        .transpose()?;
     let theme = theme::load(&mut archive, theme_path.as_deref());
     let mut tables = HashMap::new();
     // Styles must be loaded before the worksheets: conditional-formatting rules
     // stored in x14 `extLst` extensions carry inline `<x14:dxf>` formats that we
     // append to `styles.dxfs`, referencing them back by index from the rule.
-    let mut styles = load_styles(&mut archive, &theme)?;
+    let mut styles = load_styles(&mut archive, &styles_path, &theme)?;
     for sheet in &workbook.worksheets {
         let rel = rels.get(&sheet.id).ok_or_else(|| {
             XlsxError::Workbook(format!("sheet {} has no relationship", sheet.name))
@@ -151,10 +161,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
             continue;
         }
         // Same resolution as load_sheets below.
-        let path = match rel.target.strip_prefix('/') {
-            Some(path) => path.to_string(),
-            None => format!("xl/{}", rel.target),
-        };
+        let path = rel.entry_name(&mut archive, &mut entries)?;
         oversized_part(
             &mut archive,
             &path,
@@ -164,6 +171,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
     }
     let (worksheets, selected_sheet) = load_sheets(
         &mut archive,
+        &mut entries,
         &rels,
         &workbook,
         &mut tables,
@@ -191,7 +199,7 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         !(crate::export::auto_filter::is_filter_database(&dn.name)
             && dn.sheet_id.is_some_and(|id| filtered_sheets.contains(&id)))
     });
-    let metadata = match load_metadata(&mut archive) {
+    let metadata = match load_metadata(&mut archive, &app_path, &core_path) {
         Ok(metadata) => metadata,
         Err(_) => {
             // In case there is no metadata, add some
