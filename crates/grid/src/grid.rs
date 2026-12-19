@@ -2507,7 +2507,7 @@ impl Grid {
         if self.editor.is_some() {
             return;
         }
-        self.reveal(Some(self.selection.active.row), Some(self.selection.active.col), cx);
+        self.scroll_into_view(self.selection.active, cx);
     }
 
     fn sheet_start(&mut self, extend: bool, cx: &mut Context<Self>) {
