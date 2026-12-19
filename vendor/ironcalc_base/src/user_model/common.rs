@@ -991,11 +991,20 @@ impl<'a> UserModel<'a> {
     /// * [Model::delete_sheet]
     pub fn delete_sheet(&mut self, sheet: u32) -> Result<(), String> {
         let worksheet = self.model.workbook.worksheet(sheet)?;
-
-        self.push_diff_list(vec![Diff::DeleteSheet {
+        // Formulas naming a table of the sheet read #REF! once it is gone, and a row or
+        // column edit then writes them so; undo gives them back as they were.
+        let tables = self.model.parser_tables();
+        let restored = self.formulas_naming_tables(&|name| {
+            tables
+                .get(name)
+                .is_some_and(|table| table.sheet_name == worksheet.name)
+        });
+        let mut diff_list: DiffList = restored.into_iter().collect();
+        diff_list.push(Diff::DeleteSheet {
             sheet,
             old_data: Box::new(worksheet.clone()),
-        }]);
+        });
+        self.push_diff_list(diff_list);
 
         let sheet_count = self.model.workbook.worksheets.len() as u32;
         // If we are deleting the last sheet we need to change the selected sheet
